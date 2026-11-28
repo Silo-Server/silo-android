@@ -2434,10 +2434,13 @@ class TvItemDetailViewModel(
         val activeId = activeSeriesEpisodeContentId
         var active = activeId?.let { id -> episodes.firstOrNull { it.contentId == id } }
         if (active == null && activeId != null && foldedEntryEpisode?.contentId == activeId) {
-            // Rebuilt from the refreshed row, so its watch state is current;
-            // dropped once no row holds the folded episode any more.
-            foldedEntryEpisode = EpisodeRange.foldedRow(episodes, activeId)
-            active = foldedEntryEpisode
+            // Rebuilt from the refreshed row, so its watch state is current. A
+            // list without that row (a stale cached season) skips it without
+            // forgetting it, so the fresh list can still restore it.
+            EpisodeRange.foldedRow(episodes, activeId)?.let { refreshed ->
+                foldedEntryEpisode = refreshed
+                active = refreshed
+            }
         }
         updateNextUp(active ?: resolveNextUpEpisode(episodes))
     }
