@@ -2431,15 +2431,14 @@ class TvItemDetailViewModel(
         // previous season as a placeholder. That load refreshes next-up when
         // it lands; resolving one now would let Play launch the old season.
         if (loadedSeason != _uiState.value.selectedSeason) return
-        val active = activeSeriesEpisodeContentId
-            ?.let { contentId ->
-                episodes.firstOrNull { it.contentId == contentId }
-                    // Rebuilt from the refreshed row, so its watch state is current;
-                    // dropped once no row holds the folded episode any more.
-                    ?: foldedEntryEpisode?.takeIf { it.contentId == contentId }?.let {
-                        EpisodeRange.foldedRow(episodes, contentId).also { rebuilt -> foldedEntryEpisode = rebuilt }
-                    }
-            }
+        val activeId = activeSeriesEpisodeContentId
+        var active = activeId?.let { id -> episodes.firstOrNull { it.contentId == id } }
+        if (active == null && activeId != null && foldedEntryEpisode?.contentId == activeId) {
+            // Rebuilt from the refreshed row, so its watch state is current;
+            // dropped once no row holds the folded episode any more.
+            foldedEntryEpisode = EpisodeRange.foldedRow(episodes, activeId)
+            active = foldedEntryEpisode
+        }
         updateNextUp(active ?: resolveNextUpEpisode(episodes))
     }
 

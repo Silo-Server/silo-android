@@ -3116,7 +3116,8 @@ private fun sectionItemToAudiobookRelatedItem(item: SectionItem): MediaRelatedIt
 
 private fun ItemDetail.resumePositionSeconds(): Double? = userData?.resumePositionSeconds()
 
-private fun org.siloserver.silo.model.catalog.LeafItemUserData.resumePositionSeconds(): Double? {
+/** The position the hero's Resume starts from; null offers Play. */
+internal fun org.siloserver.silo.model.catalog.LeafItemUserData.resumePositionSeconds(): Double? {
     val pos = positionSeconds ?: return null
     val dur = durationSeconds ?: return null
     if (pos <= 30 || dur <= 0 || pos >= dur - 5) return null
@@ -3127,7 +3128,9 @@ private fun org.siloserver.silo.model.catalog.LeafItemUserData.resumePositionSec
  * Hero Play button label. Movie / episode detail keep the plain Play /
  * Resume<hms> form; series / season detail target the next-up episode and read
  * "Play S2:E3" / "Resume S2:E3" (series) or "Play E4" / "Resume E4"
- * (season), mirroring silo-apple's `playButtonLabel(for:)`.
+ * (season). A multi-episode video reads its range on both, "Play S1·E4–E5"
+ * / "Resume S1·E4–E5", and a date-labeled series its air date ("Play Nov 20,
+ * 2026") or a plain "Resume". Mirrors silo-apple's `playButtonLabel(for:)`.
  */
 private fun playButtonLabel(
     resources: Resources,

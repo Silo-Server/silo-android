@@ -389,20 +389,24 @@ class TvNextUpSelectionHandoffTest {
     @Test
     fun aFoldedEntryEpisodeFollowsItsRowsRefreshedWatchState() = runDetailTest {
         val scenario = Scenario(suffix = "-folded-refresh")
-        fun page(played: Boolean) = """{"items":[{"content_id":"${scenario.episodeOneId}","season_number":1,"episode_number":1,"episode_number_end":2,"spanned_episodes":[{"content_id":"${scenario.episodeTwoId}","episode_number":2}],"user_data":{"played":$played,"is_in_progress":${!played},"position_seconds":30.0}}]}"""
+        // Ten minutes into a 50-minute video offers Resume; marked watched,
+        // its position resets.
+        fun page(played: Boolean) = """{"items":[{"content_id":"${scenario.episodeOneId}","season_number":1,"episode_number":1,"episode_number_end":2,"spanned_episodes":[{"content_id":"${scenario.episodeTwoId}","episode_number":2}],"user_data":{"played":$played,"is_in_progress":${!played},"position_seconds":${if (played) 0.0 else 600.0},"duration_seconds":3000.0}}]}"""
         scenario.seasonOnePageOverride = page(played = false)
         val fixture = createFixture(scenario)
         awaitEpisode(fixture.viewModel, scenario.episodeOneId)
         fixture.viewModel.onEntrySeriesEpisodeRequested(scenario.episodeTwoId)
         awaitEpisode(fixture.viewModel, scenario.episodeTwoId)
-        assertEquals(true, fixture.viewModel.uiState.value.nextUpEpisode?.userData?.isInProgress)
+        assertEquals(600.0, fixture.viewModel.uiState.value.nextUpEpisode?.userData?.resumePositionSeconds())
 
         // Marked watched elsewhere: the folded page must not keep offering Resume.
         scenario.seasonOnePageOverride = page(played = true)
         fixture.viewModel.refreshOnReturn()
         awaitCondition { fixture.viewModel.uiState.value.episodes.singleOrNull()?.userData?.played == true }
         awaitCondition(timeoutMs = 5_000) { fixture.viewModel.uiState.value.nextUpEpisode?.userData?.played == true }
-        assertEquals(scenario.episodeTwoId, fixture.viewModel.uiState.value.nextUpEpisode?.contentId)
+        val nextUp = fixture.viewModel.uiState.value.nextUpEpisode
+        assertEquals(scenario.episodeTwoId, nextUp?.contentId)
+        assertNull(nextUp?.userData?.resumePositionSeconds())
     }
 
     @Test

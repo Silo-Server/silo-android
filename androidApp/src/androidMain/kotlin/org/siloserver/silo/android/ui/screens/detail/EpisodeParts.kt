@@ -16,6 +16,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -54,9 +55,11 @@ internal fun EpisodePartTabs(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // A long range (E1–E10) scrolls sideways rather than squeezing the
-        // later tabs off a narrow phone.
+        // later tabs off a narrow phone. Keyed to the row, so another range
+        // opens at its first tab instead of where the last one was scrolled.
+        val scrollState = key(parts.firstOrNull()?.contentId) { rememberScrollState() }
         Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()).selectableGroup(),
+            modifier = Modifier.horizontalScroll(scrollState).selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(SmallPadding),
         ) {
             parts.forEachIndexed { index, part ->
