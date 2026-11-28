@@ -143,7 +143,7 @@ object EpisodeRange {
 
     /** "Episode 5, World War Three", how a screen reader says an episode tab. */
     fun partSpoken(part: Part): UiText =
-        UiText.Key(SharedString.EpisodePartSpoken, listOf(UiText.Number(part.episodeNumber), part.title?.trim().orEmpty()))
+        UiText.Key(SharedString.EpisodePartSpoken, listOf(UiText.Number(part.episodeNumber), isolated(part.title?.trim().orEmpty())))
 
     /**
      * "Part of S12·E15–E16 · Of Course He's Dead", the link on a folded
@@ -156,6 +156,14 @@ object EpisodeRange {
         } else {
             EpisodeLabel.code(anchor.seasonNumber, anchor.episodeNumber, EpisodeCodeStyle.Dotted, end)
         }
-        return UiText.Key(SharedString.EpisodePartOf, listOf(code, combinedTitle(anchor)))
+        return UiText.Key(SharedString.EpisodePartOf, listOf(code, isolated(combinedTitle(anchor))))
     }
+
+    /**
+     * [title] in Unicode isolates (FSI…PDI) where it is joined to a code, so
+     * a right-to-left title cannot reorder the code and separator beside it
+     * in any interface, while the sentence keeps its own direction. A title
+     * shown alone stays as it is.
+     */
+    private fun isolated(title: String): String = if (title.isEmpty()) title else "\u2068$title\u2069"
 }

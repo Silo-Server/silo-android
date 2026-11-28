@@ -111,4 +111,24 @@ class EpisodeRangeTest {
             EpisodeLabel.code(twoPart.copy(episodeNumberEnd = null, spannedEpisodes = emptyList())),
         )
     }
+
+    @Test fun aTitleJoinedToARangeCodeIsIsolatedButAStandaloneTitleIsNot() {
+        val twoPart = row("שלום (1)", "שלום (2)" to null).copy(seasonNumber = 12, episodeNumber = 15, episodeNumberEnd = 16)
+        assertEquals("שלום", EpisodeRange.combinedTitle(twoPart))
+        assertEquals(
+            UiText.Key(
+                SharedString.EpisodePartOf,
+                listOf(EpisodeLabel.code(12, 15, EpisodeCodeStyle.Dotted, 16), "\u2068שלום\u2069"),
+            ),
+            EpisodeRange.partOf(twoPart),
+        )
+        assertEquals(
+            UiText.Key(SharedString.EpisodePartSpoken, listOf(UiText.Number(5), "\u2068World War Three\u2069")),
+            EpisodeRange.partSpoken(EpisodeRange.Part("e5", 5, " World War Three ", null)),
+        )
+        assertEquals(
+            UiText.Key(SharedString.EpisodePartSpoken, listOf(UiText.Number(5), "")),
+            EpisodeRange.partSpoken(EpisodeRange.Part("e5", 5, null, null)),
+        )
+    }
 }
