@@ -50,7 +50,8 @@ object EpisodeRange {
     /**
      * The episode [contentId] folded into a row of [rows], as a single-episode
      * row of its own: its number, title and description, with its video's
-     * still, runtime and watch state. Null unless it is folded into one.
+     * still, runtime and watch state. It has no air date: the anchor's is the
+     * first episode's. Null unless it is folded into one.
      */
     fun foldedRow(rows: List<EpisodeListItem>, contentId: String?): EpisodeListItem? =
         anchorOf(rows, contentId)?.let { foldedRow(it, contentId) }
@@ -63,6 +64,7 @@ object EpisodeRange {
             episodeNumber = part.episodeNumber,
             title = part.title,
             overview = part.overview,
+            airDate = null,
             episodeNumberEnd = null,
             spannedEpisodes = emptyList(),
             pendingTranslationLanguage = null,

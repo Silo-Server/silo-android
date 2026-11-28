@@ -2434,7 +2434,11 @@ class TvItemDetailViewModel(
         val active = activeSeriesEpisodeContentId
             ?.let { contentId ->
                 episodes.firstOrNull { it.contentId == contentId }
-                    ?: foldedEntryEpisode?.takeIf { it.contentId == contentId }
+                    // Rebuilt from the refreshed row, so its watch state is current;
+                    // dropped once no row holds the folded episode any more.
+                    ?: foldedEntryEpisode?.takeIf { it.contentId == contentId }?.let {
+                        EpisodeRange.foldedRow(episodes, contentId).also { rebuilt -> foldedEntryEpisode = rebuilt }
+                    }
             }
         updateNextUp(active ?: resolveNextUpEpisode(episodes))
     }

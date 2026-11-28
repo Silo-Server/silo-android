@@ -3149,8 +3149,8 @@ private fun playButtonLabel(
         }
     }
     // A video holding several episodes plays its range: "Play S1·E4–E5",
-    // "Resume S1·E4–E5".
-    if (isSeriesOrSeason && seriesContainer && nextUp != null && EpisodeRange.isMultiEpisode(nextUp)) {
+    // "Resume S1·E4–E5", on a season page too.
+    if (isSeriesOrSeason && nextUp != null && EpisodeRange.isMultiEpisode(nextUp)) {
         val label = if (hasResume) CommonR.string.detail_resumeEpisodeCode else CommonR.string.detail_playEpisodeCode
         return resources.getString(label, EpisodeLabel.code(nextUp, EpisodeCodeStyle.Dotted).text(resources))
     }

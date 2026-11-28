@@ -52,7 +52,7 @@ class EpisodeRangeTest {
 
     @Test fun aFoldedEpisodeIsFoundInItsAnchorsRowAndShownAsASingleEpisode() {
         val anchor = row("Of Course He's Dead (1)", "Of Course He's Dead (2)" to "Same").copy(
-            contentId = "e15", episodeNumber = 15, episodeNumberEnd = 16, runtime = 25,
+            contentId = "e15", episodeNumber = 15, episodeNumberEnd = 16, runtime = 25, airDate = "2026-01-05",
             spannedEpisodes = listOf(SpannedEpisode("e16", 16, "Of Course He's Dead (2)", "Same")),
         )
         val rows = listOf(EpisodeListItem("e14", 1, 14), anchor)
@@ -62,6 +62,7 @@ class EpisodeRangeTest {
         assertEquals(16, folded.episodeNumber)
         assertEquals("Of Course He's Dead (2)", folded.title)
         assertEquals(25, folded.runtime)
+        assertNull(folded.airDate, "the anchor's air date is its first episode's")
         assertFalse(EpisodeRange.isMultiEpisode(folded))
         assertEquals(null, EpisodeRange.foldedRow(rows, "e14"))
     }
