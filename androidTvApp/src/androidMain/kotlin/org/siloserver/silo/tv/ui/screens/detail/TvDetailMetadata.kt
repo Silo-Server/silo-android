@@ -1,5 +1,7 @@
 package org.siloserver.silo.tv.ui.screens.detail
 
+import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.model.catalog.EpisodeRange
 import java.util.Locale
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.getStringWithNames
@@ -19,6 +21,7 @@ import android.content.res.Resources
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleInteger
 import org.siloserver.silo.model.catalog.EpisodeLabel
+import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 
 /**
  * Pure functions that build the hero metadata for the cinematic detail
@@ -63,11 +66,17 @@ internal object TvDetailMetadata {
      * ([episodeLabels] `air_date`, sports) leaves its synthetic episode number
      * out: its air date already leads the facts line below.
      */
-    fun seriesEpisodeSourceTokens(resources: Resources, episode: EpisodeListItem, episodeLabels: String? = null): List<String> = listOfNotNull(
-        seasonLabel(resources, episode.seasonNumber),
-        resources.getString(CommonR.string.detail_episode, LocaleFormat.integer(episode.episodeNumber))
-            .takeIf { episode.episodeNumber > 0 && EpisodeLabel.airDate(episodeLabels, episode.airDate) == null },
-    )
+    fun seriesEpisodeSourceTokens(resources: Resources, episode: EpisodeListItem, episodeLabels: String? = null): List<String> =
+        // A video holding several episodes names its range ("S1·E4–E5"), season included.
+        if (EpisodeRange.isMultiEpisode(episode)) {
+            listOf(EpisodeLabel.code(episode, EpisodeCodeStyle.Dotted).text(resources))
+        } else {
+            listOfNotNull(
+                seasonLabel(resources, episode.seasonNumber),
+                resources.getString(CommonR.string.detail_episode, LocaleFormat.integer(episode.episodeNumber))
+                    .takeIf { episode.episodeNumber > 0 && EpisodeLabel.airDate(episodeLabels, episode.airDate) == null },
+            )
+        }
 
     /** Episode editorial facts used by the combined Series page. These mirror
      * tvOS: the episode's air date and runtime replace the Show facts, while
@@ -85,6 +94,7 @@ internal object TvDetailMetadata {
             add(TvHeroFactToken.TextToken(it))
         }
         runtimeLabel(resources, runtimeMinutes)?.let { add(TvHeroFactToken.TextToken(it)) }
+        EpisodeRange.countOrNull(episode)?.let { add(TvHeroFactToken.EpisodeCount(it)) }
         ratings.forEach { add(TvHeroFactToken.ExternalRating(it)) }
     }
 

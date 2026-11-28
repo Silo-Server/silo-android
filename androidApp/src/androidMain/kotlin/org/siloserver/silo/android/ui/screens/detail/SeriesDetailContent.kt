@@ -41,6 +41,7 @@ import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.common.i18n.displayLowercaseFirst
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.model.catalog.EpisodeListItem
+import org.siloserver.silo.model.catalog.EpisodeRange
 import org.siloserver.silo.model.catalog.hasMachineTranslatedOverview
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.ItemExtra
@@ -129,7 +130,10 @@ fun SeriesDetailContent(
     val factsLine = HeroMetadata.seriesFactsLine(detail)
 
     val selectedSeason = seasons.firstOrNull { it.seasonNumber == selectedSeasonNumber }
-    val selectedEpisode = episodes.firstOrNull { it.contentId == selectedEpisodeContentId }
+    // An episode folded into another row's video (opened from search or an
+    // old link) is no rail row; its page shows it from that row's video.
+    val foldedAnchor = EpisodeRange.anchorOf(episodes, selectedEpisodeContentId)
+    val selectedEpisode = EpisodeRange.rowFor(episodes, selectedEpisodeContentId)
     val loadedSelectedEpisodeDetail = selectedEpisodeDetail
         ?.takeIf { it.contentId == selectedEpisodeContentId }
     val usesEpisodeEditorial = selectedEpisode != null || selectedEpisodeContentId != null
@@ -146,6 +150,37 @@ fun SeriesDetailContent(
         loadedSelectedEpisodeDetail?.overview
             ?.takeIf { it.isNotBlank() }
             ?: selectedEpisode?.overview?.takeIf { it.isNotBlank() }
+    }
+    // A video holding several episodes is listed as its first one (the
+    // anchor). Its page offers a tab per episode when their descriptions
+    // differ; spoiler protection hides the description, so the tabs too.
+    val rangeAnchorId = selectedEpisode?.takeIf(EpisodeRange::isMultiEpisode)?.contentId
+    var selectedPartIndex by remember(rangeAnchorId) { mutableStateOf(0) }
+    val partTabs = EpisodeRange.partTabs(selectedEpisode, hidesSelectedEpisodeOverview, selectedPartIndex)
+    val shownPartIndex = partTabs?.selectedIndex ?: 0
+    val shownEpisodeOverview = if (partTabs != null) partTabs.overview(selectedEpisodeOverview) else selectedEpisodeOverview
+    // On a phone the hero sits above the episode carousel, so while a season
+    // has a tabbed row every shown description keeps the tabs' space, as the
+    // overview keeps its three lines.
+    val spoilerPrefs = LocalEpisodeSpoilerPrefs.current
+    val reservesPartTabsSpace = partTabs == null && !hidesSelectedEpisodeOverview && usesEpisodeEditorial &&
+        episodes.any { row ->
+            EpisodeRange.partTabs(row, spoilerPrefs.hidesOverview(EpisodeSpoilers.isUnwatched(row.userData)), 0) != null
+        }
+    val partTabsSlot: (@Composable () -> Unit)? = when {
+        partTabs != null -> {
+            {
+                EpisodePartTabs(
+                    parts = partTabs.parts,
+                    selectedIndex = partTabs.selectedIndex,
+                    onSelect = { selectedPartIndex = it },
+                )
+            }
+        }
+        reservesPartTabsSpace -> {
+            { EpisodePartTabsSpace() }
+        }
+        else -> null
     }
     // Mark the episode overview by the same source the text above came from.
     val selectedEpisodeOverviewMachineTranslated = when {
@@ -167,6 +202,8 @@ fun SeriesDetailContent(
     )
     val episodeTranslationLabel: (@Composable () -> Unit)? = when {
         hidesSelectedEpisodeOverview -> null
+        // The label describes the first episode's description.
+        shownPartIndex > 0 -> null
         selectedEpisodeTranslating -> {
             { TranslatingDescriptionLabel() }
         }
@@ -343,7 +380,7 @@ fun SeriesDetailContent(
                 overviewText = if (isExpandedDetailLayout) {
                     detail.overview
                 } else if (usesEpisodeEditorial) {
-                    selectedEpisodeOverview
+                    shownEpisodeOverview
                 } else {
                     detail.overview
                 },
@@ -356,6 +393,10 @@ fun SeriesDetailContent(
                 reserveCreditSpace = !isExpandedDetailLayout && usesEpisodeEditorial,
                 translation = if (isExpandedDetailLayout || !usesEpisodeEditorial) translation else episodeTranslationLabel,
                 belowOverview = if (isExpandedDetailLayout) null else playbackSelector,
+                belowTitle = foldedAnchor?.let { anchor ->
+                    { EpisodePartOfLink(anchor = anchor, onClick = { onEpisodeDetailClick(anchor.contentId) }) }
+                },
+                aboveOverview = partTabsSlot,
                 expandedBelowOverview = {
                     episodeSection(true)
                     playbackSelector()

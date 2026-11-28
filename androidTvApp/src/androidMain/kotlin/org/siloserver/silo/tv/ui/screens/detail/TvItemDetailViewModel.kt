@@ -29,6 +29,7 @@ import org.siloserver.silo.model.catalog.CastMember
 import org.siloserver.silo.model.catalog.withTranslatedDescription
 import org.siloserver.silo.model.catalog.withEpisodeDescription
 import org.siloserver.silo.model.catalog.EpisodeListItem
+import org.siloserver.silo.model.catalog.EpisodeRange
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.withLastPlayedFile
 import org.siloserver.silo.model.catalog.ItemDetail
@@ -1921,8 +1922,33 @@ class TvItemDetailViewModel(
             _uiState.update {
                 it.copy(carouselJump = TvEpisodeCarouselJump(active.contentId, ++carouselJumpRevision))
             }
+            return
+        }
+        // An episode folded into another row's video (opened from search or an
+        // old link) has no card. The hero shows it, from its row's video, with
+        // a link to that row; the rail opens on the row.
+        val anchor = EpisodeRange.anchorOf(state.episodes, contentId) ?: return
+        val folded = EpisodeRange.foldedRow(anchor, contentId) ?: return
+        pendingCarouselSeasonJump = null
+        pendingCarouselEdge = null
+        foldedEntryEpisode = folded
+        activeSeriesEpisodeContentId = folded.contentId
+        updateNextUp(folded)
+        _uiState.update {
+            it.copy(carouselJump = TvEpisodeCarouselJump(anchor.contentId, ++carouselJumpRevision))
         }
     }
+
+    /** The "Part of …" link on a folded episode: show and focus the row whose video holds it. */
+    fun onFoldedEpisodeAnchorRequested(anchorContentId: String) {
+        onSeriesEpisodeActivated(anchorContentId)
+        _uiState.update {
+            it.copy(carouselJump = TvEpisodeCarouselJump(anchorContentId, ++carouselJumpRevision, requestFocus = true))
+        }
+    }
+
+    /** The folded episode the page was opened on, while it is the hero's; see [onEntrySeriesEpisodeRequested]. */
+    private var foldedEntryEpisode: EpisodeListItem? = null
 
     private val episodeWindow = TvEpisodeWindow()
     private val carouselLoads = mutableMapOf<Int, Job>()
@@ -2406,7 +2432,10 @@ class TvItemDetailViewModel(
         // it lands; resolving one now would let Play launch the old season.
         if (loadedSeason != _uiState.value.selectedSeason) return
         val active = activeSeriesEpisodeContentId
-            ?.let { contentId -> episodes.firstOrNull { it.contentId == contentId } }
+            ?.let { contentId ->
+                episodes.firstOrNull { it.contentId == contentId }
+                    ?: foldedEntryEpisode?.takeIf { it.contentId == contentId }
+            }
         updateNextUp(active ?: resolveNextUpEpisode(episodes))
     }
 

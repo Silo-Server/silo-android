@@ -205,6 +205,10 @@ fun AdaptiveDetailHero(
      * cropped backdrop and 2:3 poster.
      */
     coverAspectRatio: Float? = null,
+    /** A line under the title, such as a folded episode's "Part of …" link. */
+    belowTitle: (@Composable () -> Unit)? = null,
+    /** Compact phones only: drawn just above the overview, such as episode tabs. */
+    aboveOverview: (@Composable () -> Unit)? = null,
     actions: @Composable () -> Unit,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
@@ -232,6 +236,7 @@ fun AdaptiveDetailHero(
                 belowOverview = expandedBelowOverview,
                 displayTitle = displayTitle,
                 coverAspectRatio = coverAspectRatio,
+                belowTitle = belowTitle,
                 actions = actions,
             )
         } else {
@@ -252,6 +257,8 @@ fun AdaptiveDetailHero(
                 artworkHeightFactor = compactArtworkHeightFactor,
                 displayTitle = displayTitle,
                 coverAspectRatio = coverAspectRatio,
+                belowTitle = belowTitle,
+                aboveOverview = aboveOverview,
                 actions = actions,
             )
         }
@@ -336,6 +343,7 @@ private fun ExpandedDetailHero(
     belowOverview: (@Composable () -> Unit)?,
     displayTitle: String,
     coverAspectRatio: Float?,
+    belowTitle: (@Composable () -> Unit)?,
     actions: @Composable () -> Unit,
 ) {
     val hasPortrait = portraitArtwork.reserveSpace || !portraitArtwork.url.isNullOrBlank()
@@ -422,6 +430,7 @@ private fun ExpandedDetailHero(
                         ) {
                             ExpandedHeroTitle(detail = detail, displayTitle = displayTitle)
                         }
+                        belowTitle?.invoke()
                         val metadataTokens = (factsLine + sourceTokens).distinct()
                         if (metadataTokens.isNotEmpty() || detail.contentRating != null) {
                             SourceRow(
@@ -677,6 +686,10 @@ fun DetailHero(
     displayTitle: String = detail.title,
     /** Draws the poster whole over a wash of itself; see [AdaptiveDetailHero]. */
     coverAspectRatio: Float? = null,
+    /** See [AdaptiveDetailHero]. */
+    belowTitle: (@Composable () -> Unit)? = null,
+    /** See [AdaptiveDetailHero]. */
+    aboveOverview: (@Composable () -> Unit)? = null,
     actions: @Composable () -> Unit,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
@@ -711,6 +724,7 @@ fun DetailHero(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            belowTitle?.invoke()
             if (showEyebrow && !eyebrow.isNullOrBlank()) {
                 EyebrowChip(text = eyebrow)
             }
@@ -728,6 +742,7 @@ fun DetailHero(
                 }
             }
             actions()
+            aboveOverview?.invoke()
             if (reserveOverviewSpace || !overviewText.isNullOrBlank()) {
                 OverviewBlock(
                     text = overviewText.orEmpty(),

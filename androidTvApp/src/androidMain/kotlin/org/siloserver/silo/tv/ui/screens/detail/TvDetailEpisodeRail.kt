@@ -77,6 +77,8 @@ import org.siloserver.silo.common.ui.components.SpoilerImage
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.model.catalog.EpisodeListItem
+import org.siloserver.silo.model.catalog.EpisodeRange
+import org.siloserver.silo.common.ui.components.EpisodeRangeCountTag
 import org.siloserver.silo.model.catalog.EpisodeCardCaption
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.hasMachineTranslatedOverview
@@ -587,7 +589,10 @@ private fun TvDetailEpisodeCard(
             val episodeForCaption = if (rtl || EpisodeLabel.labelsByAirDate(episodeLabels)) {
                 episode
             } else {
-                episode.copy(title = episode.title?.trim()?.let { bidiIsolated(it, false) })
+                // Combine a multi-episode row's titles before isolating, so the
+                // isolate marks do not hide the "(1)" part markers.
+                val combined = EpisodeRange.combinedTitle(episode).takeIf { it.isNotEmpty() }
+                episode.copy(title = combined?.let { bidiIsolated(it, false) }, spannedEpisodes = emptyList())
             }
             EpisodeCardCaption.title(episodeForCaption, episodeLabels).text(resources)
         }
@@ -619,6 +624,15 @@ private fun TvDetailEpisodeCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
+                EpisodeRange.countOrNull(episode)?.let { count ->
+                    val metadataStyle = if (usesSeriesGeometry) SeriesCaptionMetadataStyle else CaptionMetadataStyle
+                    EpisodeRangeCountTag(
+                        count = count,
+                        color = SiloOnSurface.copy(alpha = 0.7f),
+                        fontSize = metadataStyle.fontSize,
+                        iconSize = if (usesSeriesGeometry) 11.dp else 14.dp,
+                    )
+                }
                 // Only these cards show the description, so only they mark a
                 // translated one.
                 if (!usesSeriesGeometry && visibleOverview != null &&

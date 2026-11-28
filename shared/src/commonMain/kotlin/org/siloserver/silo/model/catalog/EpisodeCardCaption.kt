@@ -14,10 +14,12 @@ object EpisodeCardCaption {
      * "S01E02 · Pilot", or the code alone when the episode has no title. For a
      * date-labeled series ([episodeLabels] `air_date`, sports) the title leads
      * on its own, since the air date is on the metadata line below; an
-     * untitled episode shows its air date, or its code when undated.
+     * untitled episode shows its air date, or its code when undated. A row
+     * whose video plays several episodes shows its range ("S01E04–E05") and
+     * their combined title ([EpisodeRange.combinedTitle]).
      */
     fun title(episode: EpisodeListItem, episodeLabels: String? = null): UiText {
-        val title = episode.title?.trim().orEmpty()
+        val title = EpisodeRange.combinedTitle(episode)
         if (EpisodeLabel.labelsByAirDate(episodeLabels)) {
             return if (title.isEmpty()) {
                 EpisodeLabel.text(episode.seasonNumber, episode.episodeNumber, episodeLabels, episode.airDate)
@@ -25,7 +27,7 @@ object EpisodeCardCaption {
                 UiText.Raw(title)
             }
         }
-        val code = EpisodeLabel.code(episode.seasonNumber, episode.episodeNumber)
+        val code = EpisodeLabel.code(episode)
         return if (title.isEmpty()) code else UiText.Key(SharedString.EpisodeCardTitle, listOf(code, title))
     }
 
