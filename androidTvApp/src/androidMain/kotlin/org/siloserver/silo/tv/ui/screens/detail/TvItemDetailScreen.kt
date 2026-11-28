@@ -790,8 +790,7 @@ private fun TvDetailContent(
     }
     var selectedPartIndex by remember(rangeAnchor?.contentId) { mutableStateOf(0) }
     val heroTitle = activeSeriesEpisode?.let { episode ->
-        rangeAnchor?.let(EpisodeRange::combinedTitle)?.takeIf { it.isNotBlank() }
-            ?: activeSeriesPlaybackDetail?.title
+        activeSeriesPlaybackDetail?.title
             ?: episode.title
             ?: resources.getString(CommonR.string.detail_episode, LocaleFormat.integer(episode.episodeNumber))
     } ?: detail.title

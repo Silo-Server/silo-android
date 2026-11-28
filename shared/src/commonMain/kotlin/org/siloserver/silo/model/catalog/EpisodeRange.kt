@@ -72,26 +72,6 @@ object EpisodeRange {
         )
     }
 
-    // A trailing part number: "Name (2)", "Name, Part 2", "Name: Part 2",
-    // "Name - Part 2". Metadata providers title the halves of a two-parter this way.
-    private val PartSuffix = Regex("""^(.*?)(?:\s*\(\d+\)|[\s,:–-]+Part\s+\d+)\s*$""", RegexOption.IGNORE_CASE)
-
-    /**
-     * The title a multi-episode row shows. Parts named "Name (1)", "Name (2)"
-     * (or "Name, Part 1") show their shared name once; numbered parts with
-     * other names drop their numbers and are joined with " / ", as are parts
-     * without numbers (kept as given). Untitled parts are left out.
-     */
-    fun combinedTitle(row: EpisodeListItem): String {
-        val titles = (listOf(row.title) + row.spannedEpisodes.map { it.title })
-            .map { it?.trim().orEmpty() }
-            .filter { it.isNotEmpty() }
-        if (titles.size <= 1) return titles.firstOrNull().orEmpty()
-        val bases = titles.map { PartSuffix.find(it)?.groupValues?.get(1)?.trim().orEmpty() }
-        if (bases.any { it.isEmpty() }) return titles.joinToString(" / ")
-        return if (bases.all { it == bases.first() }) bases.first() else bases.joinToString(" / ")
-    }
-
     /**
      * Whether [row]'s episodes have different descriptions, so its page offers
      * a tab per episode. When they share one, or none has one, the page shows
@@ -148,8 +128,9 @@ object EpisodeRange {
         UiText.Key(SharedString.EpisodePartSpoken, listOf(UiText.Number(part.episodeNumber), isolated(part.title?.trim().orEmpty())))
 
     /**
-     * "Part of S12·E15–E16 · Of Course He's Dead", the link on a folded
-     * episode's page; [spoken] words the code for a screen reader.
+     * "Part of S12·E15–E16 · Of Course He's Dead (1)", the link on a folded
+     * episode's page, named by [anchor]'s own (first episode's) title;
+     * [spoken] words the code for a screen reader.
      */
     fun partOf(anchor: EpisodeListItem, spoken: Boolean = false): UiText {
         val end = end(anchor) ?: anchor.episodeNumber
@@ -158,7 +139,7 @@ object EpisodeRange {
         } else {
             EpisodeLabel.code(anchor.seasonNumber, anchor.episodeNumber, EpisodeCodeStyle.Dotted, end)
         }
-        return UiText.Key(SharedString.EpisodePartOf, listOf(code, isolated(combinedTitle(anchor))))
+        return UiText.Key(SharedString.EpisodePartOf, listOf(code, isolated(anchor.title?.trim().orEmpty())))
     }
 
     /**

@@ -16,10 +16,10 @@ object EpisodeCardCaption {
      * on its own, since the air date is on the metadata line below; an
      * untitled episode shows its air date, or its code when undated. A row
      * whose video plays several episodes shows its range ("S01E04–E05") and
-     * their combined title ([EpisodeRange.combinedTitle]).
+     * its first episode's own title.
      */
     fun title(episode: EpisodeListItem, episodeLabels: String? = null): UiText {
-        val title = EpisodeRange.combinedTitle(episode)
+        val title = episode.title?.trim().orEmpty()
         if (EpisodeLabel.labelsByAirDate(episodeLabels)) {
             return if (title.isEmpty()) {
                 EpisodeLabel.text(episode.seasonNumber, episode.episodeNumber, episodeLabels, episode.airDate)

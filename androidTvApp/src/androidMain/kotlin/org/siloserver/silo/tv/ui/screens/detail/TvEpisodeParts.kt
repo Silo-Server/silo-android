@@ -84,7 +84,7 @@ internal fun TvEpisodePartTabs(
 }
 
 /**
- * "2 episodes · Part of S12·E15–E16 · Of Course He's Dead" on the page of an
+ * "2 episodes · Part of S12·E15–E16 · Of Course He's Dead (1)" on the page of an
  * episode folded into [anchor]'s video: a focusable row that opens the anchor.
  */
 @Composable

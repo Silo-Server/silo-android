@@ -122,7 +122,7 @@ internal fun EpisodePartTabsSpace(modifier: Modifier = Modifier) {
 }
 
 /**
- * "2 episodes · Part of S12·E15–E16 · Of Course He's Dead" under the title of
+ * "2 episodes · Part of S12·E15–E16 · Of Course He's Dead (1)" under the title of
  * an episode whose video is listed as [anchor]; opens the anchor's page.
  */
 @Composable

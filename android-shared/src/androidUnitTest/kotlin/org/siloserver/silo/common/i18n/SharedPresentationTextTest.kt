@@ -199,8 +199,9 @@ class SharedPresentationTextTest {
             episodeNumberEnd = 5,
             spannedEpisodes = listOf(SpannedEpisode("e5", episodeNumber = 5, title = "World War Three (2)")),
         )
-        // A multi-episode card reads like its single-episode neighbours ("S01E03").
-        assertEquals("S01E04–E05 · Aliens of London / World War Three", EpisodeCardCaption.title(twoPart).en())
+        // A multi-episode card reads like its single-episode neighbours ("S01E03"),
+        // named by its first episode's own title.
+        assertEquals("S01E04–E05 · Aliens of London (1)", EpisodeCardCaption.title(twoPart).en())
         assertEquals("S01E04–E05", EpisodeCardCaption.title(twoPart.copy(title = null, spannedEpisodes = emptyList())).en())
         assertEquals("Feb 18, 2026  ·  52m", EpisodeCardCaption.metadata("Feb 18, 2026", 52).en())
         assertEquals("1h 5m", EpisodeCardCaption.metadata(null, 65).en())

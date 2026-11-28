@@ -22,27 +22,6 @@ class EpisodeRangeTest {
             },
         )
 
-    @Test fun numberedPartsOfOneStoryShowTheirNameOnce() {
-        assertEquals("Of Course He's Dead", EpisodeRange.combinedTitle(row("Of Course He's Dead (1)", "Of Course He's Dead (2)" to null)))
-        assertEquals("The Finale", EpisodeRange.combinedTitle(row("The Finale, Part 1", "The Finale, Part 2" to null)))
-    }
-
-    @Test fun numberedPartsWithDifferentNamesDropTheNumbers() {
-        assertEquals(
-            "Aliens of London / World War Three",
-            EpisodeRange.combinedTitle(row("Aliens of London (1)", "World War Three (2)" to null)),
-        )
-    }
-
-    @Test fun anUnnumberedPartKeepsEveryTitleAsGiven() {
-        assertEquals("Pilot (1) / Tabula Rasa", EpisodeRange.combinedTitle(row("Pilot (1)", "Tabula Rasa" to null)))
-    }
-
-    @Test fun untitledPartsAreLeftOut() {
-        assertEquals("Pilot", EpisodeRange.combinedTitle(row("Pilot", "  " to null)))
-        assertEquals("", EpisodeRange.combinedTitle(row(null)))
-    }
-
     @Test fun tabsShowOnlyWhenTheEpisodesDescriptionsDiffer() {
         assertTrue(EpisodeRange.partsDiffer(row("A", "B" to "Second", overview = "First")))
         assertFalse(EpisodeRange.partsDiffer(row("A", "B" to " Same ", overview = "Same")))
@@ -113,13 +92,13 @@ class EpisodeRangeTest {
         )
     }
 
-    @Test fun aTitleJoinedToARangeCodeIsIsolatedButAStandaloneTitleIsNot() {
-        val twoPart = row("שלום (1)", "שלום (2)" to null).copy(seasonNumber = 12, episodeNumber = 15, episodeNumberEnd = 16)
-        assertEquals("שלום", EpisodeRange.combinedTitle(twoPart))
+    @Test fun aTitleJoinedToARangeCodeOrSpokenLabelIsIsolated() {
+        val twoPart = row(" שלום (1) ", "שלום (2)" to null).copy(seasonNumber = 12, episodeNumber = 15, episodeNumberEnd = 16)
+        // The link names the video by its first episode's own title.
         assertEquals(
             UiText.Key(
                 SharedString.EpisodePartOf,
-                listOf(EpisodeLabel.code(12, 15, EpisodeCodeStyle.Dotted, 16), "\u2068שלום\u2069"),
+                listOf(EpisodeLabel.code(12, 15, EpisodeCodeStyle.Dotted, 16), "\u2068שלום (1)\u2069"),
             ),
             EpisodeRange.partOf(twoPart),
         )

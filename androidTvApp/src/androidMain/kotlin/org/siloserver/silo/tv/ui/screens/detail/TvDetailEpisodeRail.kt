@@ -589,10 +589,7 @@ private fun TvDetailEpisodeCard(
             val episodeForCaption = if (rtl || EpisodeLabel.labelsByAirDate(episodeLabels)) {
                 episode
             } else {
-                // Combine a multi-episode row's titles before isolating, so the
-                // isolate marks do not hide the "(1)" part markers.
-                val combined = EpisodeRange.combinedTitle(episode).takeIf { it.isNotEmpty() }
-                episode.copy(title = combined?.let { bidiIsolated(it, false) }, spannedEpisodes = emptyList())
+                episode.copy(title = episode.title?.trim()?.let { bidiIsolated(it, false) })
             }
             EpisodeCardCaption.title(episodeForCaption, episodeLabels).text(resources)
         }
