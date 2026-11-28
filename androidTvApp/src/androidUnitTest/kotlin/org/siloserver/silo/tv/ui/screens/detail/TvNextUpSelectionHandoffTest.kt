@@ -397,6 +397,7 @@ class TvNextUpSelectionHandoffTest {
         awaitEpisode(fixture.viewModel, scenario.episodeOneId)
         fixture.viewModel.onEntrySeriesEpisodeRequested(scenario.episodeTwoId)
         awaitEpisode(fixture.viewModel, scenario.episodeTwoId)
+        assertEquals(true, fixture.viewModel.uiState.value.nextUpEpisode?.userData?.isInProgress)
         assertEquals(600.0, fixture.viewModel.uiState.value.nextUpEpisode?.userData?.resumePositionSeconds())
 
         // Marked watched elsewhere: the folded page must not keep offering Resume.
