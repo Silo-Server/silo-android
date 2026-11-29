@@ -153,9 +153,11 @@ private fun NotInterestedRow(
                     color = SiloSecondaryText,
                 )
             }
-        }
-        OutlinedButton(onClick = onRestore, enabled = !restoring) {
-            Text(stringResource(CommonR.string.settings_notInterested_restore), maxLines = 2)
+            // Below the text rather than beside it, so a long title or a long
+            // translation of the label never squeezes the title column.
+            OutlinedButton(onClick = onRestore, enabled = !restoring) {
+                Text(stringResource(CommonR.string.settings_notInterested_restore))
+            }
         }
     }
 }
