@@ -1931,7 +1931,6 @@ class TvItemDetailViewModel(
         val folded = EpisodeRange.foldedRow(anchor, contentId) ?: return
         pendingCarouselSeasonJump = null
         pendingCarouselEdge = null
-        foldedEntryEpisode = folded
         activeSeriesEpisodeContentId = folded.contentId
         updateNextUp(folded)
         _uiState.update {
@@ -1946,9 +1945,6 @@ class TvItemDetailViewModel(
             it.copy(carouselJump = TvEpisodeCarouselJump(anchorContentId, ++carouselJumpRevision, requestFocus = true))
         }
     }
-
-    /** The folded episode the page was opened on, while it is the hero's; see [onEntrySeriesEpisodeRequested]. */
-    private var foldedEntryEpisode: EpisodeListItem? = null
 
     private val episodeWindow = TvEpisodeWindow()
     private val carouselLoads = mutableMapOf<Int, Job>()
@@ -2431,17 +2427,11 @@ class TvItemDetailViewModel(
         // previous season as a placeholder. That load refreshes next-up when
         // it lands; resolving one now would let Play launch the old season.
         if (loadedSeason != _uiState.value.selectedSeason) return
-        val activeId = activeSeriesEpisodeContentId
-        var active = activeId?.let { id -> episodes.firstOrNull { it.contentId == id } }
-        if (active == null && activeId != null && foldedEntryEpisode?.contentId == activeId) {
-            // Rebuilt from the refreshed row, so its watch state is current. A
-            // list without that row (a stale cached season) skips it without
-            // forgetting it, so the fresh list can still restore it.
-            EpisodeRange.foldedRow(episodes, activeId)?.let { refreshed ->
-                foldedEntryEpisode = refreshed
-                active = refreshed
-            }
-        }
+        // A folded episode (opened directly) is rebuilt from its refreshed row,
+        // so its watch state is current, including one only this refresh
+        // folded. A list without that row (a stale cached season) skips it
+        // without forgetting it, so the fresh list can still restore it.
+        val active = EpisodeRange.rowFor(episodes, activeSeriesEpisodeContentId)
         updateNextUp(active ?: resolveNextUpEpisode(episodes))
     }
 
