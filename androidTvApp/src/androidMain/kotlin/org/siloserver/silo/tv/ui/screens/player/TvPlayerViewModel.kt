@@ -4950,7 +4950,9 @@ class TvPlayerViewModel(
             seekRecoveryRollbackInvalidated = false
             transportMountGate.reset()
             endedSinceSeek = mediaEnded
-            val closeAtEnd = closeAtEndIfSeekRollsBack && mediaEnded &&
+            // An overlay the viewer opened since Off dismissed the automatic one stays theirs.
+            val viewerOverlayShowing = _uiState.value.showNextUp && nextUpOpenedByViewer
+            val closeAtEnd = closeAtEndIfSeekRollsBack && mediaEnded && !viewerOverlayShowing &&
                 !nextUpEnabled.value && shufflePlayback == null && roomId == null
             closeAtEndIfSeekRollsBack = false
             Log.w(TAG, "seek_recovery action=rollback message=$message")
