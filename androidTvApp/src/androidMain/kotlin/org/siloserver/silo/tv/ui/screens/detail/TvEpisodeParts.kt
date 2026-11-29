@@ -7,6 +7,7 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -49,12 +50,14 @@ internal fun TvEpisodePartTabs(
     downFocus: FocusRequester? = null,
 ) {
     val tabFocus = remember(parts.size) { List(parts.size) { FocusRequester() } }
+    // Keyed to the row, so another range opens at its first tab.
+    val scrollState = key(parts.firstOrNull()?.contentId) { rememberScrollState() }
     Row(
         modifier = modifier
             .focusProperties { enter = { tabFocus.getOrNull(selectedIndex) ?: FocusRequester.Default } }
             .focusGroup()
             // A long range (up to eleven episodes) scrolls the focused tab into view.
-            .horizontalScroll(rememberScrollState()),
+            .horizontalScroll(scrollState),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
