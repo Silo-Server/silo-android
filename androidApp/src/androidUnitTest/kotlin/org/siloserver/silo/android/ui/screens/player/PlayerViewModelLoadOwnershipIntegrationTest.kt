@@ -679,6 +679,16 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
 
     @Test
     fun nextUpTurnedOffWhileASeekFromTheFinishedCardIsPendingClosesWhenItRollsBack() = runTest(dispatcher) {
+        assertEquals(1, offWhileASeekFromTheFinishedCardIsPending(playbackLeavesTheEnd = false))
+    }
+
+    @Test
+    fun nextUpTurnedOffWhileASeekFromTheFinishedCardIsPendingKeepsPlayingOnceItLeavesTheEnd() = runTest(dispatcher) {
+        assertEquals(0, offWhileASeekFromTheFinishedCardIsPending(playbackLeavesTheEnd = true))
+    }
+
+    /** Returns the close requests after the seek settles. */
+    private suspend fun TestScope.offWhileASeekFromTheFinishedCardIsPending(playbackLeavesTheEnd: Boolean): Int {
         val starter = DeferredNonCooperativeStarter()
         val nextUpEnabled = MutableStateFlow(true)
         val fixture = playerViewModel(starter, backgroundScope, nextUpEnabled = nextUpEnabled)
@@ -704,16 +714,20 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             // Off reaches the ViewModel's collector through its stateIn hop, and
             // the seek starts between the two: the collector then runs ahead of
             // the re-anchor job, while the seek may yet move playback, so it
-            // only dismisses the card.
+            // only dismisses the card. When playback leaves the end, Media3
+            // reports it after the collector and before the seek settles.
             nextUpEnabled.value = false
-            launch { viewModel.remoteSeek(30.0) }
+            launch {
+                if (playbackLeavesTheEnd) launch { viewModel.onPlaybackLeftEnd() }
+                viewModel.remoteSeek(30.0)
+            }
             runCurrent()
 
-            // This fake server refuses the re-anchor, so the ended Media3 item never moved.
+            // This fake server refuses the re-anchor and the seek rolls back.
             viewModel.awaitState { it.position == 1_200.0 }
             runCurrent()
             assertFalse(viewModel.uiState.value.showUpNext)
-            assertEquals(1, closes.size)
+            return closes.size
         } finally {
             store.clear()
         }
