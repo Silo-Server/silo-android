@@ -1914,6 +1914,9 @@ class TvPlayerViewModel(
     // when Media3 leaves that state. A rolled-back re-anchor never touched the
     // Media3 item, so it restores [endedSinceSeek] from this.
     private var mediaEnded = false
+    // Off dismissed the finished overlay only because a seek from it was still
+    // pending. If that seek rolls back, playback never left the end: close.
+    private var closeAtEndIfSeekRollsBack = false
     // The running shuffle this player plays picks from; null outside a shuffle.
     private var shufflePlayback: org.siloserver.silo.playback.ShufflePlayback? =
         launchArgs.shuffleId?.takeIf { it.isNotBlank() }?.let { id -> shuffleFeatureStore?.playback(id) }
@@ -2066,7 +2069,12 @@ class TvPlayerViewModel(
                 val state = _uiState.value
                 if (enabled || roomId != null || shufflePlayback != null || nextUpOpenedByViewer) return@collect
                 if (!state.showNextUp || state.isNextUpTransitioning) return@collect
-                if (state.isAtEndOfPlayback()) closeAtEndWithNextUpOff() else dismissNextUp()
+                if (state.isAtEndOfPlayback()) {
+                    closeAtEndWithNextUpOff()
+                } else {
+                    closeAtEndIfSeekRollsBack = state.nextUpVideoEnded && mediaEnded
+                    dismissNextUp()
+                }
             }
         }
     }
@@ -4376,6 +4384,7 @@ class TvPlayerViewModel(
     fun onPlaybackLeftEnd() {
         endedSinceSeek = false
         mediaEnded = false
+        closeAtEndIfSeekRollsBack = false
     }
 
     /** A deliberate interaction shows someone is still watching. */
@@ -4941,6 +4950,9 @@ class TvPlayerViewModel(
             seekRecoveryRollbackInvalidated = false
             transportMountGate.reset()
             endedSinceSeek = mediaEnded
+            val closeAtEnd = closeAtEndIfSeekRollsBack && mediaEnded &&
+                !nextUpEnabled.value && shufflePlayback == null && roomId == null
+            closeAtEndIfSeekRollsBack = false
             Log.w(TAG, "seek_recovery action=rollback message=$message")
             DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.RolledBack)
             _uiState.update {
@@ -4950,6 +4962,9 @@ class TvPlayerViewModel(
                     error = null,
                 )
             }
+            // Off arrived while this seek was pending and dismissed the
+            // finished overlay; the seek failed, so playback is still at the end.
+            if (closeAtEnd) closeAtEndWithNextUpOff()
             return
         }
         DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.Failed)
@@ -5013,6 +5028,7 @@ class TvPlayerViewModel(
         pendingApproachingEndVideoEnded = null
         endedSinceSeek = false
         mediaEnded = false
+        closeAtEndIfSeekRollsBack = false
         episodeSelectionHandoffSlot.invalidate()
         _uiState.update { it.copy(contentId = newContentId, nextEpisode = null) }
     }
@@ -5827,6 +5843,7 @@ class TvPlayerViewModel(
             pendingApproachingEndVideoEnded = null
             endedSinceSeek = false
             mediaEnded = false
+            closeAtEndIfSeekRollsBack = false
             shuffleNextPartFileId = null
             shuffleRefreshedForPostRoll = false
             episodeSelectionHandoffSlot.replace(handoff)
