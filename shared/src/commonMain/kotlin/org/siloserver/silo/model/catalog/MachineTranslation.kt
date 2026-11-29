@@ -46,12 +46,20 @@ fun ItemDetail.withEpisodeDescription(row: EpisodeListItem): ItemDetail {
     )
 }
 
-/** A translation poll owns description fields; the current row owns user state. */
+/**
+ * A translation poll owns description fields; the current row owns user state.
+ * The descriptions of a multi-episode row's later episodes come along by
+ * content ID, so its episode tabs translate with it.
+ */
 fun EpisodeListItem.withTranslatedDescription(row: EpisodeListItem): EpisodeListItem {
     if (row.contentId != contentId) return this
+    val partOverviews = row.spannedEpisodes.associate { it.contentId to it.overview }
     return copy(
         overview = row.overview,
         machineTranslatedFields = row.machineTranslatedFields,
         pendingTranslationLanguage = row.pendingTranslationLanguage,
+        spannedEpisodes = spannedEpisodes.map { part ->
+            if (part.contentId in partOverviews) part.copy(overview = partOverviews[part.contentId]) else part
+        },
     )
 }

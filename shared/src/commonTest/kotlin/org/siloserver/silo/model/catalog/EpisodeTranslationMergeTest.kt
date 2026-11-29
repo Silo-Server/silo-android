@@ -18,6 +18,16 @@ class EpisodeTranslationMergeTest {
         assertEquals(listOf("overview"), merged.machineTranslatedFields)
     }
 
+    @Test fun aMultiEpisodeRowsLaterEpisodesTranslateWithIt() {
+        val current = EpisodeListItem("e4", 1, 4, overview = "Original", episodeNumberEnd = 5,
+            spannedEpisodes = listOf(SpannedEpisode("e5", 5, "Five", "Second")))
+        val translated = current.copy(overview = "Localized",
+            spannedEpisodes = listOf(SpannedEpisode("e5", 5, "Five", "Zweite")))
+        val merged = current.withTranslatedDescription(translated)
+        assertEquals(listOf(SpannedEpisode("e5", 5, "Five", "Zweite")), merged.spannedEpisodes)
+        assertEquals(true, EpisodeRange.partsDiffer(merged))
+    }
+
     @Test fun sameTextStillUpdatesProvenanceAndClearsPendingLanguage() {
         val detail = ItemDetail("episode", "episode", title = "Episode", overview = "Same",
             pendingTranslationLanguage = "de", userData = LeafItemUserData(played = true))
