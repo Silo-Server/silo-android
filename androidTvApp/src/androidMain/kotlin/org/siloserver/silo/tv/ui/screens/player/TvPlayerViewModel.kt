@@ -1910,6 +1910,10 @@ class TvPlayerViewModel(
     // Playback reached STATE_ENDED and no seek has moved it since. The overlay's
     // nextUpVideoEnded outlives a seek back, so closing at the end reads this.
     private var endedSinceSeek = false
+    // Media3 is in STATE_ENDED: set with [endedSinceSeek] but cleared only
+    // when Media3 leaves that state. A rolled-back re-anchor never touched the
+    // Media3 item, so it restores [endedSinceSeek] from this.
+    private var mediaEnded = false
     // The running shuffle this player plays picks from; null outside a shuffle.
     private var shufflePlayback: org.siloserver.silo.playback.ShufflePlayback? =
         launchArgs.shuffleId?.takeIf { it.isNotBlank() }?.let { id -> shuffleFeatureStore?.playback(id) }
@@ -4371,6 +4375,7 @@ class TvPlayerViewModel(
      */
     fun onPlaybackLeftEnd() {
         endedSinceSeek = false
+        mediaEnded = false
     }
 
     /** A deliberate interaction shows someone is still watching. */
@@ -4935,6 +4940,7 @@ class TvPlayerViewModel(
             sameRouteSeekRecoveryAttempted = false
             seekRecoveryRollbackInvalidated = false
             transportMountGate.reset()
+            endedSinceSeek = mediaEnded
             Log.w(TAG, "seek_recovery action=rollback message=$message")
             DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.RolledBack)
             _uiState.update {
@@ -5006,6 +5012,7 @@ class TvPlayerViewModel(
         reachedCreditsOrEnd = false
         pendingApproachingEndVideoEnded = null
         endedSinceSeek = false
+        mediaEnded = false
         episodeSelectionHandoffSlot.invalidate()
         _uiState.update { it.copy(contentId = newContentId, nextEpisode = null) }
     }
@@ -5507,6 +5514,7 @@ class TvPlayerViewModel(
         if (videoEnded) {
             reachedCreditsOrEnd = true
             endedSinceSeek = true
+            mediaEnded = true
         }
         if (shufflePlayback != null) {
             // A multi-part pick plays its later parts before the shuffle moves on.
@@ -5818,6 +5826,7 @@ class TvPlayerViewModel(
             reachedCreditsOrEnd = false
             pendingApproachingEndVideoEnded = null
             endedSinceSeek = false
+            mediaEnded = false
             shuffleNextPartFileId = null
             shuffleRefreshedForPostRoll = false
             episodeSelectionHandoffSlot.replace(handoff)
@@ -6025,9 +6034,10 @@ class TvPlayerViewModel(
 
     /**
      * The stream ended and nothing has moved it since: [endedSinceSeek] is set
-     * only by STATE_ENDED and cleared by every seek and by Media3 leaving the
-     * ended state. The position isn't compared with the duration, which can
-     * run past where the stream really ends.
+     * only by STATE_ENDED and cleared by every seek (a rolled-back re-anchor
+     * restores it) and by Media3 leaving the ended state. The position isn't
+     * compared with the duration, which can run past where the stream really
+     * ends.
      */
     private fun UiState.isAtEndOfPlayback(): Boolean = nextUpVideoEnded && endedSinceSeek
 

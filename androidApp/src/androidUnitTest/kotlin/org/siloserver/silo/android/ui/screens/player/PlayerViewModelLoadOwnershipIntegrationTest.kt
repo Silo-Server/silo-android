@@ -639,6 +639,45 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     }
 
     @Test
+    fun nextUpTurnedOffAfterARolledBackSeekFromTheFinishedCardClosesThePlayer() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val nextUpEnabled = MutableStateFlow(true)
+        val fixture = playerViewModel(starter, backgroundScope, nextUpEnabled = nextUpEnabled)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            val closes = mutableListOf<Unit>()
+            backgroundScope.launch { viewModel.closeAtEndRequests.collect { closes += it } }
+            viewModel.loadContent("episode-a", preferredFileId = 1)
+            starter.awaitRequestCount(1)
+            // No seek window: every seek is a server re-anchor.
+            val plan = executionPlan().copy(
+                timeline = org.siloserver.silo.model.playback.PlaybackTimeline(canSeekAnywhere = false),
+            )
+            starter.complete(0, ready(starter.request(0), "session-a").copy(playbackPlan = plan))
+            viewModel.awaitState { it.sessionId == "session-a" && !it.isLoading }
+            viewModel.onMediaMountApplied(viewModel.uiState.value.mediaMountGeneration)
+            viewModel.onPositionChanged(1_200_000L, 1_200_000L)
+            viewModel.onApproachingEnd(videoEnded = true)
+            runCurrent()
+            assertTrue(viewModel.uiState.value.showUpNext)
+
+            // This fake server refuses the re-anchor, so the seek rolls back and
+            // the ended Media3 item never moved.
+            viewModel.remoteSeek(30.0)
+            assertEquals(30.0, viewModel.uiState.value.position)
+            viewModel.awaitState { it.position == 1_200.0 }
+            assertTrue(viewModel.uiState.value.showUpNext)
+
+            nextUpEnabled.value = false
+            runCurrent()
+            assertEquals(1, closes.size)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
     fun nextUpTurnedOffAfterTheSystemControlsLeaveTheEndKeepsPlaying() = runTest(dispatcher) {
         val starter = DeferredNonCooperativeStarter()
         val nextUpEnabled = MutableStateFlow(true)

@@ -1122,6 +1122,10 @@ class PlayerViewModel(
     // Playback reached STATE_ENDED and no seek has moved it since. The card's
     // upNextVideoEnded outlives a seek back, so closing at the end reads this.
     private var endedSinceSeek = false
+    // Media3 is in STATE_ENDED: set with [endedSinceSeek] but cleared only
+    // when Media3 leaves that state. A rolled-back re-anchor never touched the
+    // Media3 item, so it restores [endedSinceSeek] from this.
+    private var mediaEnded = false
     private var upNextCountdownJob: Job? = null
     private val nextUpTransitionGate = NextUpTransitionGate()
     // The running shuffle this player plays picks from; null outside a shuffle.
@@ -1835,6 +1839,7 @@ class PlayerViewModel(
         autoAdvanceHandled = false
         pendingApproachingEndVideoEnded = null
         endedSinceSeek = false
+        mediaEnded = false
         shuffleNextPartFileId = null
         shuffleRefreshedForPostRoll = false
         resetPlaybackRecoveryState()
@@ -3555,6 +3560,7 @@ class PlayerViewModel(
      */
     fun onPlaybackLeftEnd() {
         endedSinceSeek = false
+        mediaEnded = false
     }
 
     /** Toggle play/pause — tracks user intent; PlayerScreen mirrors this to playWhenReady. */
@@ -4068,6 +4074,7 @@ class PlayerViewModel(
             seekRecoveryRollbackInvalidated = false
             positionReportsBlockedForPendingLoad = false
             awaitingMediaMountGeneration = null
+            endedSinceSeek = mediaEnded
             Log.w(TAG, "seek_recovery action=rollback message=${message.debugText}")
             DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.RolledBack)
             _uiState.update {
@@ -6336,7 +6343,10 @@ class PlayerViewModel(
      */
     fun onApproachingEnd(videoEnded: Boolean = false) {
         if (nextUpTransitionGate.isActive) return
-        if (videoEnded) endedSinceSeek = true
+        if (videoEnded) {
+            endedSinceSeek = true
+            mediaEnded = true
+        }
         // Watch Party is authoritative — never auto-advance a room member.
         if (remoteTransportSuppressed) return
         if (shufflePlayback != null) {
@@ -6401,10 +6411,10 @@ class PlayerViewModel(
 
     /**
      * The stream ended and nothing has moved it since: [endedSinceSeek] is set
-     * only by STATE_ENDED and cleared by every seek and by Media3 leaving the
-     * ended state. The position isn't compared with the duration: the plan's
-     * duration can run past where the stream really ends, and the position
-     * ticker stops in the background.
+     * only by STATE_ENDED and cleared by every seek (a rolled-back re-anchor
+     * restores it) and by Media3 leaving the ended state. The position isn't
+     * compared with the duration: the plan's duration can run past where the
+     * stream really ends, and the position ticker stops in the background.
      */
     private fun isAtEndOfPlayback(state: PlayerUiState): Boolean = state.upNextVideoEnded && endedSinceSeek
 
