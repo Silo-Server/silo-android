@@ -1008,8 +1008,6 @@ class TvPlayerViewModel(
         // Auto-play countdown shown on the Up-Next overlay before the next
         // episode starts (mirrors tvOS CountdownRing default).
         const val NEXT_UP_COUNTDOWN_SECONDS = 10
-        // How close to the duration the reported position counts as the end.
-        private const val END_POSITION_TOLERANCE_SECONDS = 2.0
         // A room player sample older than this cannot vouch for buffered media.
         private const val ROOM_SAMPLE_MAX_AGE_MS = 1_000L
         // How long a coordinated source fallback may take before the original
@@ -5699,10 +5697,12 @@ class TvPlayerViewModel(
                     if (startedAtEnd) wallRemaining <= 0 else _uiState.value.nextUpVideoEnded
                 if (!playbackEnded) continue
                 // Next Up turned off while this countdown ran: the end closes
-                // the player instead of starting the next episode.
+                // the player instead of starting the next episode. A seek that
+                // left the end first (from the system media controls, say)
+                // keeps playing, as Keep Watching would.
                 if (shufflePlayback == null && !nextUpEnabled.value) {
                     nextUpCountdownJob = null
-                    closeAtEndWithNextUpOff()
+                    if (_uiState.value.isAtEndOfPlayback()) closeAtEndWithNextUpOff() else dismissNextUp()
                     return@launch
                 }
                 // Automatic countdown-expiry advance: increment the pass-out streak
@@ -6024,12 +6024,12 @@ class TvPlayerViewModel(
     }
 
     /**
-     * The stream ended and no seek has moved it since, and the position is at
-     * the duration when the plan gave one.
+     * The stream ended and nothing has moved it since: [endedSinceSeek] is set
+     * only by STATE_ENDED and cleared by every seek and by Media3 leaving the
+     * ended state. The position isn't compared with the duration, which can
+     * run past where the stream really ends.
      */
-    private fun UiState.isAtEndOfPlayback(): Boolean =
-        nextUpVideoEnded && endedSinceSeek &&
-            (duration <= 0.0 || duration - position <= END_POSITION_TOLERANCE_SECONDS)
+    private fun UiState.isAtEndOfPlayback(): Boolean = nextUpVideoEnded && endedSinceSeek
 
     /**
      * Next Up off at the end: drop any overlay or countdown left from before

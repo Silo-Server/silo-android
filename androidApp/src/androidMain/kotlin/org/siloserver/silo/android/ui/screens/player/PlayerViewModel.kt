@@ -490,8 +490,6 @@ class PlayerViewModel(
         private const val BUFFERING_RESTORE_POLL_MS = 250L
         // Up-next auto-play countdown length (matches TV's NEXT_UP_COUNTDOWN_SECONDS).
         const val UP_NEXT_COUNTDOWN_SECONDS = 10
-        // How close to the duration the reported position counts as the end.
-        private const val END_POSITION_TOLERANCE_SECONDS = 2.0
         val SHUFFLE_CONTINUE_FAILED = CommonR.string.upNext_shuffleContinueFailed
         val SHUFFLE_PICK_FAILED = CommonR.string.upNext_pickAnotherFailed
         /** iOS resolveOnDeckItems: section pools feeding the On Deck carousel. */
@@ -6402,12 +6400,13 @@ class PlayerViewModel(
     }
 
     /**
-     * The stream ended and no seek has moved it since, and the position is at
-     * the duration when the plan gave one.
+     * The stream ended and nothing has moved it since: [endedSinceSeek] is set
+     * only by STATE_ENDED and cleared by every seek and by Media3 leaving the
+     * ended state. The position isn't compared with the duration: the plan's
+     * duration can run past where the stream really ends, and the position
+     * ticker stops in the background.
      */
-    private fun isAtEndOfPlayback(state: PlayerUiState): Boolean =
-        state.upNextVideoEnded && endedSinceSeek &&
-            (state.duration <= 0.0 || state.duration - state.position <= END_POSITION_TOLERANCE_SECONDS)
+    private fun isAtEndOfPlayback(state: PlayerUiState): Boolean = state.upNextVideoEnded && endedSinceSeek
 
     private fun commitApproachingEnd(next: NextEpisodeInfo, videoEnded: Boolean) {
         autoAdvanceHandled = true
@@ -6470,10 +6469,12 @@ class PlayerViewModel(
                     if (startedAtEnd) wallRemaining <= 0 else _uiState.value.upNextVideoEnded
                 if (!playbackEnded) continue
                 // Next Up turned off while this countdown ran: the end closes
-                // the player instead of starting the next episode.
+                // the player instead of starting the next episode. A seek that
+                // left the end first (from the system media controls, say)
+                // keeps playing, as Keep Watching would.
                 if (shufflePlayback == null && !nextUpEnabled.value) {
                     upNextCountdownJob = null
-                    closeAtEndWithNextUpOff()
+                    if (isAtEndOfPlayback(_uiState.value)) closeAtEndWithNextUpOff() else dismissUpNext()
                     return@launch
                 }
                 // Unattended countdown-expiry advance: increment the pass-out streak

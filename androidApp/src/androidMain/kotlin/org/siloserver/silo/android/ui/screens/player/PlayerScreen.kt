@@ -696,7 +696,9 @@ fun PlayerScreen(
     // leaving the route would fill the window with the screen behind the
     // player, so the ended frame stays until picture-in-picture ends. Playback
     // restarted from its controls meanwhile (playing or paused partway) keeps
-    // the player; its next end asks again.
+    // the player; its next end asks again. The check runs outside
+    // picture-in-picture too, so a second end queued while the window was up
+    // can't close playback restarted since.
     LaunchedEffect(Unit) {
         viewModel.closeAtEndRequests.collect {
             mediaController?.takeIf { it.mediaItemCount > 0 }?.let { controller ->
@@ -704,12 +706,12 @@ fun PlayerScreen(
             }
             if (pictureInPictureCoordinator.isInPictureInPictureMode.value) {
                 pictureInPictureCoordinator.isInPictureInPictureMode.first { !it }
-                val controller = mediaController
-                if (controller != null && controller.mediaItemCount > 0 &&
-                    (controller.playbackState == Player.STATE_READY || controller.playbackState == Player.STATE_BUFFERING)
-                ) {
-                    return@collect
-                }
+            }
+            val controller = mediaController
+            if (controller != null && controller.mediaItemCount > 0 &&
+                (controller.playbackState == Player.STATE_READY || controller.playbackState == Player.STATE_BUFFERING)
+            ) {
+                return@collect
             }
             exitPlayer()
         }
