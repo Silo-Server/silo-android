@@ -1585,8 +1585,11 @@ private fun TvDetailContent(
                                     // When Similar is the first body rail (movie with no
                                     // episode rail, cast, trailers or box set), Up returns to the hero
                                     // action the viewer left instead of relying on geometry.
+                                    // Play, not heroActionFocus.target: the hero row's enter
+                                    // redirects it, and reading target here would recompose the
+                                    // whole body on every move along the hero row.
                                     upFocusRequester = if (!hasEpisodeNavAbove && !showsCastSection && !showsTrailersSection && !showsBoxSetRow && collectionsRow == null) {
-                                        heroActionFocus.target
+                                        playFocus
                                     } else {
                                         null
                                     },
@@ -1877,7 +1880,9 @@ private class TvHeroActionFocus(val play: FocusRequester) {
     /**
      * Where focus returns: [last], unless that control is hidden right now.
      * Resolved on each read, not stored, because Start Over and Edition
-     * hide only while the next episode's details load and come back after.
+     * can hide for a moment (while the next episode's details load) and
+     * come back; Start Over also stays hidden on an episode with no resume
+     * point.
      */
     val target: FocusRequester
         get() = when {
