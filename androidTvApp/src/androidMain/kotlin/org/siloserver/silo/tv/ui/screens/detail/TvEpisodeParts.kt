@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.focus.FocusRequester
@@ -50,7 +52,9 @@ internal fun TvEpisodePartTabs(
     Row(
         modifier = modifier
             .focusProperties { enter = { tabFocus.getOrNull(selectedIndex) ?: FocusRequester.Default } }
-            .focusGroup(),
+            .focusGroup()
+            // A long range (up to eleven episodes) scrolls the focused tab into view.
+            .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

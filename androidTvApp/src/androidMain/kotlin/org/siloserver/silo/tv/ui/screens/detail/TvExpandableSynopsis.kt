@@ -57,6 +57,15 @@ import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.theme.DarkSurfaceElevated
 
+/** The clamped synopsis text, also used for a line that stands in its place. */
+internal val TvSynopsisPreviewStyle = TextStyle(
+    fontWeight = FontWeight.Normal,
+    fontSize = 13.sp,
+    lineHeight = 17.5.sp,
+    color = Color.White.copy(alpha = 0.82f),
+    textAlign = TextAlign.Start,
+)
+
 /**
  * The hero's clamped overview and entry point to its full-description popup.
  *
@@ -75,15 +84,6 @@ import org.siloserver.silo.tv.ui.theme.DarkSurfaceElevated
  * [previewText] can include compact context (for example the focused episode
  * name) while [overview] remains the clean full text displayed in the popup.
  */
-/** The clamped synopsis text, also used for a line that stands in its place. */
-internal val TvSynopsisPreviewStyle = TextStyle(
-    fontWeight = FontWeight.Normal,
-    fontSize = 13.sp,
-    lineHeight = 17.5.sp,
-    color = Color.White.copy(alpha = 0.82f),
-    textAlign = TextAlign.Start,
-)
-
 @Composable
 internal fun TvExpandableSynopsis(
     overview: String,

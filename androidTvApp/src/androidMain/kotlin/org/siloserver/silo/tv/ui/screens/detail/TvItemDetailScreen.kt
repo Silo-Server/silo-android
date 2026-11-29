@@ -818,8 +818,12 @@ private fun TvDetailContent(
     // spoiler protection hides the description, and the tabs with it.
     val partTabs = EpisodeRange.partTabs(rangeAnchor, hidesHeroOverview, selectedPartIndex)
     val shownPartIndex = partTabs?.selectedIndex ?: 0
-    // A tab shows its own episode's title, and past the first its own description.
-    val shownHeroTitle = partTabs?.selected?.title?.trim()?.takeIf { it.isNotEmpty() } ?: heroTitle
+    // Past the first tab, a tab shows its own episode's title (or "Episode 5")
+    // and description.
+    val shownHeroTitle = partTabs?.takeIf { it.selectedIndex > 0 }?.selected?.let { part ->
+        part.title?.trim()?.takeIf { it.isNotEmpty() }
+            ?: resources.getString(CommonR.string.detail_episode, LocaleFormat.integer(part.episodeNumber))
+    } ?: heroTitle
     val shownHeroOverview = if (partTabs != null) partTabs.overview(heroOverview) else heroOverview
     // Always derive the Series credit from the Show itself. Episode focus can
     // replace the synopsis and playback target, but must never make Starring or
