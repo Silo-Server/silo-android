@@ -80,7 +80,8 @@ class MembershipActivationTest {
                 actions.perform(intent)
                 assertTrue(actions.confirmed(intent), "$kind must save after switching profiles")
             }
-            assertEquals(listOf(HttpMethod.Put, HttpMethod.Put, HttpMethod.Delete, HttpMethod.Delete), methods)
+            val kinds = MembershipPort.Kind.entries.size
+            assertEquals(List(kinds) { HttpMethod.Put } + List(kinds) { HttpMethod.Delete }, methods)
         } finally {
             app.close()
         }
@@ -301,7 +302,7 @@ class MembershipActivationTest {
         assertFalse(vm.uiState.value.sections.single().items.single().userState!!.isFavorite)
     }
 
-    @Test fun authoritativeMembershipGetsReplaceSharedDisplayBaselineForBothFields() = runTest {
+    @Test fun authoritativeMembershipGetsReplaceSharedDisplayBaselineForEveryField() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val methods = mutableListOf<HttpMethod>()
         val client = client(MockEngine { request ->
@@ -313,14 +314,18 @@ class MembershipActivationTest {
             val intent = repository.memberships.begin("item", kind, true)
             repository.memberships.perform(intent)
             assertEquals(true, repository.memberships.actions.value.getValue(intent.key).baseline?.present)
-            val result = if (kind == MembershipPort.Kind.FAVORITE) repository.isFavorite("item") else repository.isInWatchlist("item")
+            val result = when (kind) {
+                MembershipPort.Kind.FAVORITE -> repository.isFavorite("item")
+                MembershipPort.Kind.WATCHLIST -> repository.isInWatchlist("item")
+                MembershipPort.Kind.NOT_INTERESTED -> repository.memberships.read("item", kind)
+            }
             assertEquals(false, assertIs<ApiResult.Success<Boolean>>(result).data)
             val action = repository.memberships.actions.value.getValue(intent.key)
             assertEquals(false, action.baseline?.present)
             assertEquals(intent, action.intent) // GET updates display truth, not the user's command.
             assertEquals(MembershipPort.Disposition.ACKNOWLEDGED, action.completion?.disposition)
         }
-        assertEquals(listOf(HttpMethod.Put, HttpMethod.Get, HttpMethod.Put, HttpMethod.Get), methods)
+        assertEquals(MembershipPort.Kind.entries.flatMap { listOf(HttpMethod.Put, HttpMethod.Get) }, methods)
     }
 
 }

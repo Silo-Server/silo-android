@@ -17,6 +17,8 @@ import org.siloserver.silo.model.catalog.withWatched
 import org.siloserver.silo.model.catalog.MediaItemUserState
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.MembershipActions
+import org.siloserver.silo.repository.withMembership
+import org.siloserver.silo.model.catalog.NotInterested
 import org.siloserver.silo.repository.port.MembershipPort
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -52,6 +54,7 @@ fun rememberTvBrowseItemCardActions(
         var previous = state
         coordinator.tvCardActions(
             contentId = item.contentId,
+            offersNotInterested = NotInterested.canMark(item.type),
             context = context,
             scope = scope,
             onWatchedChanged = { watched ->
@@ -67,7 +70,7 @@ fun rememberTvBrowseItemCardActions(
     return Triple(actions, displayed, state.positionSeconds)
 }
 
-/** [userState] with the favorite and watchlist changes still current for [contentId]. */
+/** [userState] with the favorite, watchlist and Not interested changes still current for [contentId]. */
 fun MediaActionsCoordinator.withMembershipChanges(
     contentId: String,
     userState: MediaItemUserState?,
@@ -75,8 +78,7 @@ fun MediaActionsCoordinator.withMembershipChanges(
 ): MediaItemUserState {
     var displayed = userState ?: MediaItemUserState()
     membershipActions.values.filter { it.intent.key.itemId == contentId && it.baseline != null && memberships.current(it.intent) }.forEach {
-        displayed = if (it.intent.key.kind == MembershipPort.Kind.FAVORITE)
-            displayed.copy(isFavorite = it.baseline!!.present) else displayed.copy(inWatchlist = it.baseline!!.present)
+        displayed = displayed.withMembership(it.intent.key.kind, it.baseline!!.present)
     }
     return displayed
 }
@@ -95,6 +97,8 @@ fun MediaActionsCoordinator.tvCardActions(
     onWatchedWriteFailed: () -> Unit,
     /** The latest watched write succeeded. */
     onWatchedWriteSucceeded: () -> Unit = {},
+    /** A movie or series, which can be marked Not interested. */
+    offersNotInterested: Boolean = false,
 ): TvMediaCardActions = TvMediaCardActions(
     onSetWatched = { watched ->
         val writeIntent = beginWatched(contentId, watched)
@@ -117,6 +121,14 @@ fun MediaActionsCoordinator.tvCardActions(
     onToggleWatchlist = { inWatchlist ->
         val intent = memberships.begin(contentId, MembershipPort.Kind.WATCHLIST, inWatchlist)
         scope.launch { memberships.perform(intent) }
+    },
+    onToggleNotInterested = if (offersNotInterested) {
+        { notInterested ->
+            val intent = memberships.begin(contentId, MembershipPort.Kind.NOT_INTERESTED, notInterested)
+            scope.launch { memberships.perform(intent) }
+        }
+    } else {
+        null
     },
 )
 

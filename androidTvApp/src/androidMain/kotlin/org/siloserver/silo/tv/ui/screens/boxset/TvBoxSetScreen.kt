@@ -141,6 +141,7 @@ private fun BoxSetContent(
                 onWatchedChanged = { watched -> viewModel.onMovieWatchedChanged(movie.contentId, watched) },
                 onWatchedWriteFailed = { viewModel.onMovieWatchedWriteFailed(movie.contentId) },
                 onWatchedWriteSucceeded = { viewModel.onMovieWatchedWriteSucceeded(movie.contentId) },
+                offersNotInterested = org.siloserver.silo.model.catalog.NotInterested.canMark(movie.type),
             )
         }
     }

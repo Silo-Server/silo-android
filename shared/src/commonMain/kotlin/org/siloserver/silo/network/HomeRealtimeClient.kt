@@ -17,7 +17,7 @@ data class UserStateChange(
     @SerialName("profile_id") val profileId: String,
     @SerialName("content_id") val contentId: String? = null,
     @SerialName("series_id") val seriesId: String? = null,
-    /** progress | favorite | watchlist | history | watched | home_dismissal */
+    /** progress | favorite | watchlist | not_interested | history | watched | home_dismissal */
     val change: String,
 )
 

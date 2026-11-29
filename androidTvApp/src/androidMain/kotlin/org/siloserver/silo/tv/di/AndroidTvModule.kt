@@ -727,6 +727,7 @@ val androidTvModule = module {
 
     // Personal data grids.
     viewModel { FavoritesViewModel(get(), get()) }
+    viewModel { org.siloserver.silo.viewmodel.NotInterestedListViewModel(get(), get<org.siloserver.silo.repository.PersonalDataRepository>().memberships) }
     viewModel { WatchlistViewModel(get(), get()) }
     viewModel { HistoryViewModel(get(), get()) }
     // Sort/filter state for the favorites and watchlist grids, keyed by source.

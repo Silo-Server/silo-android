@@ -79,6 +79,58 @@ class MembershipOutboxTest {
         assertEquals(listOf(HttpMethod.Delete, HttpMethod.Get), methods); assertNull(dao.getById(id))
     }
 
+    @Test fun notInterestedMarkAndClearUseTheirOwnRouteAndCoalesceApart() = runTest {
+        val requests = mutableListOf<Pair<HttpMethod, String>>()
+        val box = outbox(MockEngine { request ->
+            requests += request.method to request.url.encodedPath
+            respond("", HttpStatusCode.NoContent)
+        })
+        val mark = box.enqueue(authority, "movie:heat", MembershipOutbox.ListKind.NOT_INTERESTED, true)
+        // A watchlist command on the same title is its own field, not coalesced with the mark.
+        val watchlist = box.enqueue(authority, "movie:heat", MembershipOutbox.ListKind.WATCHLIST, true)
+        assertEquals("MEMBERSHIP_NOT_INTERESTED", dao.getById(mark)?.opKind)
+        assertNotEquals(dao.getById(mark)?.coalesceKey, dao.getById(watchlist)?.coalesceKey)
+        assertEquals(MembershipOutbox.Resolution.ACKNOWLEDGED, box.send(mark, authority).resolution)
+        val clear = box.enqueue(authority, "movie:heat", MembershipOutbox.ListKind.NOT_INTERESTED, false)
+        assertEquals(MembershipOutbox.Resolution.ACKNOWLEDGED, box.send(clear, authority).resolution)
+        assertEquals(
+            listOf(HttpMethod.Put to "/api/v2/not-interested/movie:heat", HttpMethod.Delete to "/api/v2/not-interested/movie:heat"),
+            requests,
+        )
+        assertNull(dao.getById(mark)); assertNull(dao.getById(clear)); assertNotNull(dao.getById(watchlist))
+    }
+
+    @Test fun uncertainNotInterestedMarkReconcilesFromTheMarkRead() = runTest {
+        val methods = mutableListOf<HttpMethod>()
+        val box = outbox(MockEngine { request ->
+            methods += request.method
+            if (request.method == HttpMethod.Get) {
+                assertEquals("/api/v2/not-interested/series:x", request.url.encodedPath)
+                respond(
+                    """{"item_id":"series:x","marked_at":"2026-11-01T00:00:00.000Z"}""", HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            } else respond("", HttpStatusCode.ServiceUnavailable)
+        })
+        val id = box.enqueue(authority, "series:x", MembershipOutbox.ListKind.NOT_INTERESTED, true)
+        assertEquals(MembershipOutbox.Resolution.NEEDS_RECONCILIATION, box.send(id, authority).resolution)
+        assertEquals(MembershipOutbox.Resolution.RECONCILED, box.reconcile(id, authority).resolution)
+        assertEquals(listOf(HttpMethod.Put, HttpMethod.Get), methods); assertNull(dao.getById(id))
+    }
+
+    @Test fun notInterestedClearThatStillReadsMarkedPauses() = runTest {
+        val box = outbox(MockEngine { request ->
+            if (request.method == HttpMethod.Get) respond(
+                """{"item_id":"movie:heat","marked_at":"2026-11-01T00:00:00.000Z"}""", HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType, "application/json"),
+            ) else respond("", HttpStatusCode.ServiceUnavailable)
+        })
+        val id = box.enqueue(authority, "movie:heat", MembershipOutbox.ListKind.NOT_INTERESTED, false)
+        assertEquals(MembershipOutbox.Resolution.NEEDS_RECONCILIATION, box.send(id, authority).resolution)
+        assertEquals(MembershipOutbox.Resolution.PAUSED, box.reconcile(id, authority).resolution)
+        assertEquals(MembershipOutbox.PAUSED, dao.getById(id)?.state)
+    }
+
     @Test fun abandonedClaimSurvivesRestartAsReconciliationAndMismatchPauses() = runTest {
         val engine = MockEngine { respond("", HttpStatusCode.NotFound) }
         val box = outbox(engine)

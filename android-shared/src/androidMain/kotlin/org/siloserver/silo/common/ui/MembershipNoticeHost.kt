@@ -26,7 +26,7 @@ import org.siloserver.silo.common.R
 import org.siloserver.silo.repository.MembershipActions
 import org.siloserver.silo.repository.port.MembershipPort
 
-/** What a Favorites or Watchlist change that didn't land tells the viewer; each app draws it as its own dialog. */
+/** What a Favorites, Watchlist or Not Interested change that didn't land tells the viewer; each app draws it as its own dialog. */
 data class MembershipNotice(
     val title: String,
     val message: String,
@@ -89,18 +89,20 @@ private fun unconfirmedNotice(
     onDismiss: () -> Unit,
     onAction: () -> Unit,
 ): MembershipNotice {
-    val favorite = action.intent.key.kind == MembershipPort.Kind.FAVORITE
+    val kind = action.intent.key.kind
     val adding = action.intent.present
     val recorded = action.command != null
     if (action.completion?.disposition == MembershipPort.Disposition.PAUSED) {
         return MembershipNotice(
             title = stringResource(R.string.shell_membership_notSaved_title),
             message = stringResource(
-                when {
-                    favorite && adding -> R.string.shell_membership_notSaved_addFavorite
-                    favorite -> R.string.shell_membership_notSaved_removeFavorite
-                    adding -> R.string.shell_membership_notSaved_addWatchlist
-                    else -> R.string.shell_membership_notSaved_removeWatchlist
+                when (kind) {
+                    MembershipPort.Kind.FAVORITE -> if (adding) R.string.shell_membership_notSaved_addFavorite
+                        else R.string.shell_membership_notSaved_removeFavorite
+                    MembershipPort.Kind.WATCHLIST -> if (adding) R.string.shell_membership_notSaved_addWatchlist
+                        else R.string.shell_membership_notSaved_removeWatchlist
+                    MembershipPort.Kind.NOT_INTERESTED -> if (adding) R.string.shell_membership_notSaved_markNotInterested
+                        else R.string.shell_membership_notSaved_clearNotInterested
                 },
             ),
             actionLabel = stringResource(R.string.shell_membership_checkStatus),
@@ -109,11 +111,13 @@ private fun unconfirmedNotice(
         )
     }
     val unconfirmed = stringResource(
-        when {
-            favorite && adding -> R.string.shell_membership_notConfirmed_addFavorite
-            favorite -> R.string.shell_membership_notConfirmed_removeFavorite
-            adding -> R.string.shell_membership_notConfirmed_addWatchlist
-            else -> R.string.shell_membership_notConfirmed_removeWatchlist
+        when (kind) {
+            MembershipPort.Kind.FAVORITE -> if (adding) R.string.shell_membership_notConfirmed_addFavorite
+                else R.string.shell_membership_notConfirmed_removeFavorite
+            MembershipPort.Kind.WATCHLIST -> if (adding) R.string.shell_membership_notConfirmed_addWatchlist
+                else R.string.shell_membership_notConfirmed_removeWatchlist
+            MembershipPort.Kind.NOT_INTERESTED -> if (adding) R.string.shell_membership_notConfirmed_markNotInterested
+                else R.string.shell_membership_notConfirmed_clearNotInterested
         },
     )
     val next = stringResource(

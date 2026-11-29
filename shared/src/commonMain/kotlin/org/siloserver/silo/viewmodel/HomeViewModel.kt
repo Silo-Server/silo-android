@@ -12,7 +12,10 @@ import org.siloserver.silo.model.section.showsWholeList
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
 import org.siloserver.silo.network.IdentityTransitionBarrier
+import org.siloserver.silo.model.catalog.NotInterested
 import org.siloserver.silo.repository.SectionRepository
+import org.siloserver.silo.repository.port.MembershipPort
+import org.siloserver.silo.repository.withMembership
 import org.siloserver.silo.repository.port.HomeCachePort
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.repository.port.NoOpHomeCachePort
@@ -112,9 +115,15 @@ class HomeViewModel(
     val uiState: StateFlow<HomeUiState> = kotlinx.coroutines.flow.combine(_uiState, mediaActions.memberships.actions) { state, actions ->
         var sections = state.sections
         actions.values.filter { it.baseline != null && it.baseline !in state.membershipReadWitnesses && mediaActions.memberships.current(it.intent) }.forEach { action ->
+            val kind = action.intent.key.kind
+            val present = action.baseline!!.present
             sections = sections.mapItem(action.intent.key.itemId) {
-                if (action.intent.key.kind == org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE)
-                    it.withFavorite(action.baseline!!.present) else it.withWatchlist(action.baseline!!.present)
+                it.copy(userState = (it.userState ?: MediaItemUserState()).withMembership(kind, present))
+            }
+            // A title the server marked leaves the rows that suggest it at once;
+            // the refetch that follows already leaves it out.
+            if (kind == MembershipPort.Kind.NOT_INTERESTED && present) {
+                sections = sections.removingNotInterested(action.intent.key.itemId)
             }
         }
         state.copy(sections = sections)
@@ -145,6 +154,21 @@ class HomeViewModel(
         homeRealtime?.let { coordinator ->
             viewModelScope.launch {
                 coordinator.refreshSignals.collect { refreshFromRealtime() }
+            }
+        }
+        viewModelScope.launch {
+            // Re-read Home once the server confirms a Not interested mark or
+            // clear, wherever it was made: a cleared title can return to the
+            // rows that left it out. Changes confirmed before Home existed
+            // are already in its first read.
+            var seen: Set<org.siloserver.silo.repository.MembershipActions.Intent>? = null
+            mediaActions.memberships.actions.collect { actions ->
+                val confirmed = actions.values.filter {
+                    it.intent.key.kind == MembershipPort.Kind.NOT_INTERESTED && it.confirmed
+                }.map { it.intent }.toSet()
+                val previous = seen
+                seen = confirmed
+                if (previous != null && (confirmed - previous).isNotEmpty()) refreshFromRealtime()
             }
         }
     }
@@ -549,6 +573,12 @@ class HomeViewModel(
         viewModelScope.launch { mediaActions.memberships.perform(intent) }
     }
 
+    /** Marks or clears Not interested; Home follows once the server confirms it. */
+    fun toggleNotInterested(itemId: String, notInterested: Boolean) {
+        val intent = mediaActions.memberships.begin(itemId, MembershipPort.Kind.NOT_INTERESTED, notInterested)
+        viewModelScope.launch { mediaActions.memberships.perform(intent) }
+    }
+
     private val pendingDismissals = mutableSetOf<String>()
 
     /** Serializes the cached-Home rewrites, so one dismissal cannot write back a card another removed. */
@@ -643,6 +673,24 @@ internal fun List<ResolvedSection>.removingFromProgressRows(isRemoved: (SectionI
         section.copy(items = kept, totalCount = if (section.showsWholeList) kept.size else section.totalCount)
     }.filter { it.hasCards }
 
+/**
+ * Drops [contentId] from the rows a Not interested title leaves
+ * ([NotInterested.hidingSectionTypes]); a row left empty goes too. A row that
+ * held its whole list still does, so its count follows its cards; a row cut
+ * at its limit keeps a count one lower.
+ */
+internal fun List<ResolvedSection>.removingNotInterested(contentId: String): List<ResolvedSection> =
+    mapNotNull { section ->
+        if (section.sectionType.lowercase() !in NotInterested.hidingSectionTypes) return@mapNotNull section
+        val kept = section.items.filterNot { it.contentId == contentId }
+        val removed = section.items.size - kept.size
+        if (removed == 0) return@mapNotNull section
+        section.copy(
+            items = kept,
+            totalCount = if (section.showsWholeList) kept.size else (section.totalCount - removed).coerceAtLeast(kept.size),
+        ).takeIf { it.hasCards }
+    }
+
 private fun List<ResolvedSection>.duplicateSectionKeyCount(): Int =
     size - distinctBy(ResolvedSection::id).size
 
@@ -661,8 +709,3 @@ private fun List<ResolvedSection>.mapItem(
 private fun SectionItem.withPlayed(played: Boolean): SectionItem =
     copy(userState = (userState ?: MediaItemUserState()).withPlayed(played), positionSeconds = 0.0)
 
-private fun SectionItem.withFavorite(favorite: Boolean): SectionItem =
-    copy(userState = (userState ?: MediaItemUserState()).copy(isFavorite = favorite))
-
-private fun SectionItem.withWatchlist(inWatchlist: Boolean): SectionItem =
-    copy(userState = (userState ?: MediaItemUserState()).copy(inWatchlist = inWatchlist))

@@ -394,6 +394,7 @@ fun MediaGridItem(
             isPlayed = userState.played,
             isFavorite = userState.isFavorite,
             isInWatchlist = userState.inWatchlist,
+            isNotInterested = userState.notInterested,
         )
     }
 }

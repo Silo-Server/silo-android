@@ -1,10 +1,22 @@
 # Android membership v2 adapter
 
-`MembershipV2Api` implements favorite and watchlist GET, PUT, and DELETE operations.
-It is the only membership transport: `PersonalDataApi` carries no favorite or
-watchlist methods, and the outbox dispatches through `MembershipV2Api` directly.
-These profile-scoped operations use the shared API contract gate; the server
-exposes no separate membership capability endpoint.
+`MembershipV2Api` implements favorite, watchlist and Not interested GET, PUT, and
+DELETE operations. It is the only membership transport: `PersonalDataApi` carries no
+favorite or watchlist methods, and the outbox dispatches through `MembershipV2Api`
+directly. These profile-scoped operations use the shared API contract gate; the
+server exposes no separate favorites or watchlist capability endpoint.
+
+Not interested (`/api/v2/not-interested/{item_id}`) is the third membership kind
+(`MembershipPort.Kind.NOT_INTERESTED`, Room op kind `MEMBERSHIP_NOT_INTERESTED`).
+Its GET answers `marked_at` rather than `added_at`; otherwise it follows the same
+204, single-attempt and 404-means-absent rules, so marks and clears share the
+outbox, projection, reconciliation and notice behavior below. Cards and title
+pages offer it only for movies and series whose `user_state.not_interested` the
+server sent. Home drops a confirmed mark from the rows in
+`NotInterested.hidingSectionTypes` (the server's `sections.HidesNotInterested`)
+and reads again. The Settings list reads `GET /api/v2/not-interested` through
+`NotInterestedV2Api`, and shows only while
+`GET /api/v2/capabilities/not-interested` answers `available`.
 
 GET requires the typed `item_id` and `added_at` entry. Only HTTP 404 becomes an
 absent membership; authorization, server, and malformed-response failures remain

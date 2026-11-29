@@ -1,0 +1,101 @@
+package org.siloserver.silo.viewmodel
+
+import androidx.lifecycle.ViewModelStore
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockEngineConfig
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
+import org.siloserver.silo.network.DurableLoginAuthority
+import org.siloserver.silo.network.TokenManager
+import org.siloserver.silo.network.TokenManagerImpl
+import org.siloserver.silo.network.apiv2.ApiV2Gate
+import org.siloserver.silo.network.apiv2.NotInterestedV2Api
+import org.siloserver.silo.repository.MembershipActions
+import org.siloserver.silo.repository.port.MembershipPort
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class NotInterestedListViewModelTest {
+    @Test fun pagesNewestFirstAndRestoredTitleLeavesOnlyOnceConfirmed() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val owner = AuthScopeSnapshot("server", "profile", "https://silo.test", null, identityGeneration = 1)
+        val tokens = object : TokenManager by TokenManagerImpl() { override suspend fun snapshotCurrentScope() = owner }
+        var failNext = false
+        val client = HttpClient(MockEngine(MockEngineConfig().apply {
+            this.dispatcher = dispatcher
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                if (failNext) {
+                    failNext = false
+                    return@addHandler respond("{}", HttpStatusCode.ServiceUnavailable, json)
+                }
+                fun card(id: String, type: String) = """{"content_id":"$id","type":"$type","title":"$id"}"""
+                if (request.url.parameters["cursor"] == null) {
+                    respond("""{"items":[${card("movie:a", "movie")},${card("series:b", "series")}],"page":{"has_more":true,"next_cursor":"c2"}}""", HttpStatusCode.OK, json)
+                } else {
+                    respond("""{"items":[${card("movie:c", "movie")}],"page":{"has_more":false}}""", HttpStatusCode.OK, json)
+                }
+            }
+        }))
+        var confirm = false
+        val port = object : MembershipPort {
+            val authority = DurableLoginAuthority("login", AuthScopeSnapshot("s", "p", "https://example.invalid", null))
+            override suspend fun captureAuthority() = authority
+            override suspend fun record(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind, present: Boolean) =
+                MembershipPort.Command(1, authority, itemId, kind, present)
+            override suspend fun send(command: MembershipPort.Command) = if (confirm) MembershipPort.Completion(MembershipPort.Disposition.ACKNOWLEDGED, true)
+                else MembershipPort.Completion(MembershipPort.Disposition.NEEDS_RECONCILIATION, false)
+            override suspend fun reconcile(command: MembershipPort.Command) = MembershipPort.Completion(MembershipPort.Disposition.RECONCILED, true)
+            override suspend fun read(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): ApiResult<Boolean> = ApiResult.Success(true)
+            override suspend fun pending(authority: DurableLoginAuthority, limit: Int) = emptyList<MembershipPort.Command>()
+            override suspend fun hasLegacyQuarantine() = false
+            override suspend fun dispatch(limit: Int) = emptyList<MembershipPort.Completion>()
+            override suspend fun readyCount() = 0
+            override suspend fun projection(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): MembershipPort.Projection? = null
+        }
+        val memberships = MembershipActions(port, DefaultIdentityTransitionBarrier())
+        val store = ViewModelStore()
+        try {
+            val vm = NotInterestedListViewModel(NotInterestedV2Api(client, tokens, ApiV2Gate.Unrestricted), memberships)
+            store.put("list", vm)
+            runCurrent()
+            assertEquals(listOf("movie:a", "series:b"), vm.uiState.value.items.map { it.contentId })
+            assertTrue(vm.uiState.value.hasMore)
+
+            failNext = true
+            vm.loadMore(); runCurrent()
+            assertTrue(vm.uiState.value.loadMoreFailed)
+            vm.loadMore(); runCurrent()
+            assertEquals(listOf("movie:a", "series:b", "movie:c"), vm.uiState.value.items.map { it.contentId })
+            assertFalse(vm.uiState.value.hasMore)
+
+            // An unconfirmed clear keeps the row and says so.
+            vm.restore("series:b"); runCurrent()
+            assertEquals(3, vm.uiState.value.items.size)
+            assertEquals(setOf("series:b"), vm.uiState.value.restoreFailed)
+
+            confirm = true
+            vm.restore("movie:a"); runCurrent()
+            assertEquals(listOf("series:b", "movie:c"), vm.uiState.value.items.map { it.contentId })
+        } finally {
+            store.clear(); client.close(); Dispatchers.resetMain()
+        }
+    }
+}

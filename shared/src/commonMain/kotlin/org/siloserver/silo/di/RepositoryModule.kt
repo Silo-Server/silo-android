@@ -138,6 +138,7 @@ val repositoryModule = module {
     single { ActiveProfileStore(get()) }
     single { org.siloserver.silo.repository.MetadataAiRepository(get()) }
     single { org.siloserver.silo.model.feature.MetadataAiFeatureStore(get()) }
+    single { org.siloserver.silo.viewmodel.NotInterestedCapability(get(), get()) }
     single { org.siloserver.silo.model.feature.RatingSourcesStore(get()) }
     single { org.siloserver.silo.model.feature.ShuffleFeatureStore(get()) }
     single { org.siloserver.silo.repository.HomeRealtimeCoordinator(get(), get(), getOrNull()) }

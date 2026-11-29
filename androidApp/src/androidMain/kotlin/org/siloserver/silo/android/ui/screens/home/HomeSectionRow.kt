@@ -15,6 +15,7 @@ import org.siloserver.silo.android.ui.components.CardStyle
 import org.siloserver.silo.android.ui.components.MediaCardActions
 import org.siloserver.silo.android.ui.components.MediaRow
 import org.siloserver.silo.common.i18n.sectionTitle
+import org.siloserver.silo.model.catalog.NotInterested
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.model.section.SECTION_ROW_MAX_ITEMS
 import org.siloserver.silo.model.section.cappedForRow
@@ -49,6 +50,8 @@ fun HomeSectionRow(
     onSetWatched: ((String, Boolean) -> Unit)? = null,
     onToggleFavorite: ((String, Boolean) -> Unit)? = null,
     onToggleWatchlist: ((String, Boolean) -> Unit)? = null,
+    /** Marks or clears Not interested on a movie or series card. */
+    onToggleNotInterested: ((String, Boolean) -> Unit)? = null,
     /** Removes a Continue Watching or Next Up card; see [HomeDismissal]. */
     onRemoveFromHome: ((SectionItem) -> Unit)? = null,
     onCenteredContinueWatchingItemChanged: ((SectionItem?) -> Unit)? = null,
@@ -100,6 +103,8 @@ fun HomeSectionRow(
                 onSetWatched = onSetWatched?.let { cb -> { watched -> cb(item.contentId, watched) } },
                 onToggleFavorite = onToggleFavorite?.let { cb -> { fav -> cb(item.contentId, fav) } },
                 onToggleWatchlist = onToggleWatchlist?.let { cb -> { wl -> cb(item.contentId, wl) } },
+                onToggleNotInterested = onToggleNotInterested?.takeIf { NotInterested.canMark(item.type) }
+                    ?.let { cb -> { marked -> cb(item.contentId, marked) } },
                 onRemoveFromHome = dismissal?.let { { onRemoveFromHome?.invoke(item) } },
                 removeFromHomeLabel = dismissal?.menuLabel.orEmpty(),
             )

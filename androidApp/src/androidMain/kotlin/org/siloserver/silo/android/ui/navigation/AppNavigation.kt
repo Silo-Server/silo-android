@@ -1599,6 +1599,7 @@ fun AppNavigation(
                 onNavigateToFavorites = { navController.navigate(Route.Favorites.route) },
                 onNavigateToHistory = { navController.navigate(Route.History.route) },
                 onNavigateToCollections = { navController.navigate(Route.Collections().route) },
+                onNavigateToNotInterested = { navController.navigate(Route.SettingsNotInterested.route) },
                 onNavigateToDiagnostics = {
                     navController.navigate(Route.Diagnostics.route)
                 },
@@ -1645,6 +1646,12 @@ fun AppNavigation(
         }
         composable(Route.SettingsProfileSelection.route) {
             SettingsProfileSelectionScreen(onBackClick = { navController.popBackStack() })
+        }
+        composable(Route.SettingsNotInterested.route) {
+            org.siloserver.silo.android.ui.screens.settings.SettingsNotInterestedScreen(
+                onBackClick = { navController.popBackStack() },
+                onItemClick = { contentId -> navController.navigate(Route.ItemDetail(contentId).route) },
+            )
         }
         composable(Route.Diagnostics.route) {
             DiagnosticsSettingsScreen(

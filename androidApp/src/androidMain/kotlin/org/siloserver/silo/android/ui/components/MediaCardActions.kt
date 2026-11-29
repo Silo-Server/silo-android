@@ -9,6 +9,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -25,6 +27,11 @@ data class MediaCardActions(
     val onSetWatched: ((watched: Boolean) -> Unit)? = null,
     val onToggleFavorite: ((favorite: Boolean) -> Unit)? = null,
     val onToggleWatchlist: ((inWatchlist: Boolean) -> Unit)? = null,
+    /**
+     * Marks or clears Not interested. Movies and series only; the row also
+     * needs the card's `user_state.not_interested`, which older servers omit.
+     */
+    val onToggleNotInterested: ((notInterested: Boolean) -> Unit)? = null,
     /** Removes the card from its Home row; [removeFromHomeLabel] names the list it leaves. */
     val onRemoveFromHome: (() -> Unit)? = null,
     /** Null names Continue Watching. */
@@ -34,6 +41,7 @@ data class MediaCardActions(
         get() = onSetWatched == null &&
             onToggleFavorite == null &&
             onToggleWatchlist == null &&
+            onToggleNotInterested == null &&
             onRemoveFromHome == null
 }
 
@@ -50,6 +58,8 @@ fun MediaCardContextMenu(
     isPlayed: Boolean,
     isFavorite: Boolean,
     isInWatchlist: Boolean,
+    /** Null when the server sent no Not interested state, which hides the row. */
+    isNotInterested: Boolean? = null,
 ) {
     if (actions.isEmpty) return
 
@@ -83,6 +93,18 @@ fun MediaCardContextMenu(
                 icon = if (isInWatchlist) Icons.Default.BookmarkRemove else Icons.Default.BookmarkAdd,
                 onClick = {
                     toggle(!isInWatchlist)
+                    onDismiss()
+                },
+            )
+        }
+        if (isNotInterested != null) actions.onToggleNotInterested?.let { toggle ->
+            MenuRow(
+                text = stringResource(
+                    if (isNotInterested) CommonR.string.cardMenu_showInRecommendations else CommonR.string.cardMenu_notInterested,
+                ),
+                icon = if (isNotInterested) Icons.Default.ThumbUp else Icons.Default.ThumbDown,
+                onClick = {
+                    toggle(!isNotInterested)
                     onDismiss()
                 },
             )

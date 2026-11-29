@@ -112,6 +112,9 @@ fun SeriesDetailContent(
     seriesDownloadState: DetailDownloadState = DetailDownloadState(),
     /** The Watch Party overflow action (host, add, or suggest), when one applies. */
     partyAction: org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction? = null,
+    /** Null hides Not Interested: the server sent no state. */
+    isNotInterested: Boolean? = null,
+    onNotInterestedClick: () -> Unit = {},
     translation: (@Composable () -> Unit)? = null,
     // The season whose translation job, which fills its episodes' descriptions, is running.
     translatingSeasonContentId: String? = null,
@@ -376,7 +379,7 @@ fun SeriesDetailContent(
                     onToggleWatched = onToggleWatched,
                     overflow = if (
                         markableSelectedSeason != null || partyAction != null ||
-                        onShuffleSeries != null || shuffleableSelectedSeason != null
+                        onShuffleSeries != null || shuffleableSelectedSeason != null || isNotInterested != null
                     ) {
                         { dismiss ->
                             if (onShuffleSeries != null) {
@@ -448,6 +451,9 @@ fun SeriesDetailContent(
                                         partyAction.onClick()
                                     },
                                 )
+                            }
+                            if (isNotInterested != null) {
+                                DetailNotInterestedMenuItem(isNotInterested, onNotInterestedClick, dismiss)
                             }
                         }
                     } else {

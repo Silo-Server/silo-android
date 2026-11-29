@@ -44,6 +44,7 @@ import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvObservedFocusResult
 import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
+import org.siloserver.silo.model.catalog.NotInterested
 import org.siloserver.silo.viewmodel.HomeDismissal
 import org.siloserver.silo.viewmodel.HomeViewModel
 import androidx.compose.ui.res.stringResource
@@ -169,6 +170,7 @@ fun TvHomeScreen(
                 onMarqueeTranslated = viewModel::refreshFromRealtime,
                 onToggleFavorite = viewModel::toggleFavorite,
                 onToggleWatchlist = viewModel::toggleWatchlist,
+                onToggleNotInterested = viewModel::toggleNotInterested,
                 onRemoveFromHome = viewModel::dismissFromHome,
             )
         }
@@ -263,6 +265,7 @@ private fun TvHomeContent(
     onSetWatched: (String, Boolean) -> Unit = { _, _ -> },
     onToggleFavorite: (String, Boolean) -> Unit = { _, _ -> },
     onToggleWatchlist: (String, Boolean) -> Unit = { _, _ -> },
+    onToggleNotInterested: (String, Boolean) -> Unit = { _, _ -> },
     onRemoveFromHome: (SectionItem) -> Unit = {},
     sectionsFullyResolved: Boolean = true,
     onMarqueeTranslated: () -> Unit = {},
@@ -339,6 +342,11 @@ private fun TvHomeContent(
                 onSetWatched = { watched -> onSetWatched(item.contentId, watched) },
                 onToggleFavorite = { fav -> onToggleFavorite(item.contentId, fav) },
                 onToggleWatchlist = { wl -> onToggleWatchlist(item.contentId, wl) },
+                onToggleNotInterested = if (NotInterested.canMark(item.type)) {
+                    { marked -> onToggleNotInterested(item.contentId, marked) }
+                } else {
+                    null
+                },
                 onRemoveFromHome = dismissal?.let { { onRemoveFromHome(item) } },
                 removeFromHomeLabel = dismissal?.menuLabel.orEmpty(),
             )

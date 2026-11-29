@@ -24,6 +24,7 @@ import org.siloserver.silo.common.player.video.resolveEpisodeSourceIntent
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.dolbyVisionPolicySnapshot
 import org.siloserver.silo.domain.settings.ProfileSettingsController
+import org.siloserver.silo.model.catalog.NotInterested
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CastMember
 import org.siloserver.silo.model.catalog.withTranslatedDescription
@@ -98,6 +99,12 @@ data class TvItemDetailUiState(
     // User state toggles.
     val isFavorite: Boolean = false,
     val inWatchlist: Boolean = false,
+    /**
+     * The movie's or series' Not interested mark, from the page's
+     * `user_state` with the profile's confirmed changes laid over it. Null
+     * hides the action: another type, or a server that predates the mark.
+     */
+    val isNotInterested: Boolean? = null,
     val isWatched: Boolean = false,
     val isTogglingFavorite: Boolean = false,
     val isTogglingWatchlist: Boolean = false,
@@ -603,15 +610,22 @@ class TvItemDetailViewModel(
         },
     )
     val uiState: StateFlow<TvItemDetailUiState> = kotlinx.coroutines.flow.combine(_uiState, personalDataRepository.memberships.actions) { state, actions ->
-        var projected = state
+        var projected = state.copy(
+            isNotInterested = state.detail?.takeIf { it.contentId == contentId && NotInterested.canMark(it.type) }?.userState?.notInterested,
+        )
         actions.values.filter { personalDataRepository.memberships.current(it.intent) }.forEach { action ->
             val itemId = action.intent.key.itemId
             val favorite = action.intent.key.kind == org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE
             if (itemId == contentId) {
-                projected = if (favorite) projected.copy(isTogglingFavorite = action.busy,
-                    isFavorite = if (action.baseline != null) action.baseline!!.present else projected.isFavorite)
-                else projected.copy(isTogglingWatchlist = action.busy,
-                    inWatchlist = if (action.baseline != null) action.baseline!!.present else projected.inWatchlist)
+                projected = when (action.intent.key.kind) {
+                    org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE -> projected.copy(isTogglingFavorite = action.busy,
+                        isFavorite = if (action.baseline != null) action.baseline!!.present else projected.isFavorite)
+                    org.siloserver.silo.repository.port.MembershipPort.Kind.WATCHLIST -> projected.copy(isTogglingWatchlist = action.busy,
+                        inWatchlist = if (action.baseline != null) action.baseline!!.present else projected.inWatchlist)
+                    org.siloserver.silo.repository.port.MembershipPort.Kind.NOT_INTERESTED ->
+                        if (action.baseline == null || projected.isNotInterested == null) projected
+                        else projected.copy(isNotInterested = action.baseline!!.present)
+                }
             }
             if (favorite && action.baseline != null) projected = projected.copy(
                 episodeFavoriteStates = projected.episodeFavoriteStates + (itemId to action.baseline!!.present))
@@ -1325,6 +1339,13 @@ class TvItemDetailViewModel(
 
     fun onToggleWatchlist() {
         val intent = personalDataRepository.memberships.begin(contentId, org.siloserver.silo.repository.port.MembershipPort.Kind.WATCHLIST, !uiState.value.inWatchlist)
+        viewModelScope.launch { personalDataRepository.memberships.perform(intent) }
+    }
+
+    /** Not Interested, or Show in Recommendations on a marked title. */
+    fun onToggleNotInterested() {
+        val marked = uiState.value.isNotInterested ?: return
+        val intent = personalDataRepository.memberships.begin(contentId, org.siloserver.silo.repository.port.MembershipPort.Kind.NOT_INTERESTED, !marked)
         viewModelScope.launch { personalDataRepository.memberships.perform(intent) }
     }
 

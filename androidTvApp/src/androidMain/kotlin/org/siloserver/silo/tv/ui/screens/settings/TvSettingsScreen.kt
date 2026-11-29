@@ -1040,6 +1040,10 @@ private fun TvGeneralSettingsPane(
     var showPosterSizePicker by remember { mutableStateOf(false) }
     var showProfileLaunchPicker by remember { mutableStateOf(false) }
     var showHomeSectionsEditor by remember { mutableStateOf(false) }
+    var showNotInterested by remember { mutableStateOf(false) }
+    val notInterestedCapability: org.siloserver.silo.viewmodel.NotInterestedCapability = koinInject()
+    val notInterestedAvailable by notInterestedCapability.available.collectAsState(initial = false)
+    LaunchedEffect(notInterestedCapability) { notInterestedCapability.refresh() }
     val titleArtStore: TitleArtStore = koinInject()
     // Opening General is a refresh edge for a title art choice made on another
     // device. Kept out of the LazyColumn item, which re-enters composition on
@@ -1081,6 +1085,22 @@ private fun TvGeneralSettingsPane(
                 SettingsFooterText(
                     text = stringResource(CommonR.string.settings_homeSections_description),
                 )
+            }
+        }
+        if (notInterestedAvailable) {
+            item {
+                // The profile's Not interested titles, each with Show in
+                // Recommendations (web Settings › Personalize).
+                SettingsGroup(title = stringResource(CommonR.string.settings_notInterested_title)) {
+                    SettingsValueRow(
+                        label = stringResource(CommonR.string.settings_notInterested_title),
+                        value = "",
+                        onClick = { showNotInterested = true },
+                    )
+                    SettingsFooterText(
+                        text = stringResource(CommonR.string.settings_notInterested_description),
+                    )
+                }
             }
         }
         item {
@@ -1189,6 +1209,10 @@ private fun TvGeneralSettingsPane(
             onDismiss = { showHomeSectionsEditor = false },
             viewModel = homeSectionsViewModel,
         )
+    }
+
+    if (showNotInterested) {
+        TvNotInterestedList(onDismiss = { showNotInterested = false })
     }
 }
 

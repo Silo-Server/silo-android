@@ -1,0 +1,158 @@
+package org.siloserver.silo.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.siloserver.silo.model.catalog.BrowseItem
+import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.network.IdentityTransitionBarrier
+import org.siloserver.silo.network.apiv2.NotInterestedV2Api
+import org.siloserver.silo.repository.MembershipActions
+import org.siloserver.silo.repository.port.MembershipPort
+
+/**
+ * Whether the server lets the acting profile mark titles Not interested
+ * (`GET /api/v2/capabilities/not-interested`). Settings shows its Not
+ * Interested entry only while this holds for the current identity; a failed
+ * probe keeps the last answer for that identity.
+ */
+class NotInterestedCapability(
+    private val api: NotInterestedV2Api,
+    private val identity: IdentityTransitionBarrier,
+) {
+    private val answer = MutableStateFlow<Pair<Long, Boolean>?>(null)
+
+    val available: Flow<Boolean> = combine(answer, identity.generation) { answer, generation ->
+        answer?.first == generation && answer.second
+    }
+
+    suspend fun refresh() {
+        val generation = identity.generation.value
+        val owner = api.capture() ?: return
+        val result = api.isAvailable(owner)
+        if (result is ApiResult.Success && generation == identity.generation.value) {
+            answer.value = generation to result.data
+        }
+    }
+}
+
+data class NotInterestedListUiState(
+    val items: List<BrowseItem> = emptyList(),
+    /** The first page is loading. */
+    val isLoading: Boolean = true,
+    /** The first page failed; nothing is shown. */
+    val loadFailed: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val loadMoreFailed: Boolean = false,
+    val hasMore: Boolean = false,
+    /** Titles whose Show in Recommendations is on its way to the server. */
+    val restoring: Set<String> = emptySet(),
+    /** Titles whose Show in Recommendations finished without the server confirming it. */
+    val restoreFailed: Set<String> = emptySet(),
+    internal val readWitnesses: Map<String, Set<MembershipActions.Intent>> = emptyMap(),
+) {
+    /** Loaded, and nothing is marked. */
+    val isEmpty: Boolean get() = !isLoading && !loadFailed && items.isEmpty() && !hasMore
+}
+
+/**
+ * Settings → Not Interested: the profile's marked titles, newest mark first,
+ * a cursor page at a time, each with Show in Recommendations to clear its
+ * mark. A cleared title leaves the list once the server confirms it.
+ */
+class NotInterestedListViewModel(
+    private val api: NotInterestedV2Api,
+    private val memberships: MembershipActions,
+    private val pageSize: Int = 50,
+) : ViewModel() {
+    private val state = MutableStateFlow(NotInterestedListUiState())
+
+    val uiState: StateFlow<NotInterestedListUiState> = combine(state, memberships.actions) { state, actions ->
+        val own = actions.values.filter {
+            it.intent.key.kind == MembershipPort.Kind.NOT_INTERESTED && memberships.current(it.intent)
+        }
+        val cleared = own.filter { action ->
+            val baseline = action.baseline
+            baseline != null && !baseline.present && baseline !in state.readWitnesses[action.intent.key.itemId].orEmpty()
+        }.map { it.intent.key.itemId }.toSet()
+        val clearing = own.filter { !it.intent.present && !it.confirmed }
+        state.copy(
+            items = state.items.filterNot { it.contentId in cleared },
+            restoring = clearing.filter { it.busy || it.completion == null }.map { it.intent.key.itemId }.toSet(),
+            restoreFailed = clearing.filter { !it.busy && it.completion != null }.map { it.intent.key.itemId }.toSet(),
+        )
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, NotInterestedListUiState())
+
+    private var owner: AuthScopeSnapshot? = null
+    private var cursor: String? = null
+    private var generation = 0
+
+    init {
+        load(reset = true)
+    }
+
+    fun retry() = load(reset = true)
+
+    /** Reads the list again when it is shown again; the first showing already reads it. */
+    fun reloadIfSettled() {
+        if (!state.value.isLoading) load(reset = true)
+    }
+
+    fun loadMore() {
+        val current = state.value
+        if (current.isLoading || current.isLoadingMore || current.loadFailed || !current.hasMore) return
+        load(reset = false)
+    }
+
+    /** Show in Recommendations: clears the title's mark through the membership outbox. */
+    fun restore(itemId: String) {
+        val intent = memberships.begin(itemId, MembershipPort.Kind.NOT_INTERESTED, false)
+        viewModelScope.launch { memberships.perform(intent) }
+    }
+
+    private fun load(reset: Boolean) {
+        val requestGeneration = if (reset) ++generation else generation
+        val after = if (reset) null else cursor
+        state.update {
+            if (reset) it.copy(isLoading = true, loadFailed = false, loadMoreFailed = false)
+            else it.copy(isLoadingMore = true, loadMoreFailed = false)
+        }
+        viewModelScope.launch {
+            val pageOwner = if (reset) api.capture() else owner
+            val witnesses = memberships.readWitnesses()
+            val result = if (pageOwner == null) null else api.list(pageOwner, after, pageSize)
+            if (requestGeneration != generation) return@launch
+            if (result is ApiResult.Success) {
+                owner = pageOwner
+                cursor = result.data.nextCursor
+                state.update { current ->
+                    val known = if (reset) emptyList() else current.items
+                    val added = result.data.items.filter { item -> known.none { it.contentId == item.contentId } }
+                    current.copy(
+                        items = known + added,
+                        readWitnesses = (if (reset) emptyMap() else current.readWitnesses) +
+                            added.associate { it.contentId to witnesses },
+                        hasMore = result.data.nextCursor != null,
+                        isLoading = false,
+                        isLoadingMore = false,
+                        loadFailed = false,
+                        loadMoreFailed = false,
+                    )
+                }
+            } else {
+                state.update {
+                    if (reset) it.copy(isLoading = false, loadFailed = true, items = emptyList(), hasMore = false)
+                    else it.copy(isLoadingMore = false, loadMoreFailed = true)
+                }
+            }
+        }
+    }
+}

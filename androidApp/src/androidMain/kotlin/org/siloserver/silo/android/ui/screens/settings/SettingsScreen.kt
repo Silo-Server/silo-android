@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.ArrowCircleDown
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CollectionsBookmark
+import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ConnectedTv
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Dns
@@ -100,6 +101,7 @@ fun SettingsScreen(
     onNavigateToFavorites: () -> Unit = {},
     onNavigateToHistory: () -> Unit = {},
     onNavigateToCollections: () -> Unit = {},
+    onNavigateToNotInterested: () -> Unit = {},
     onNavigateToDiagnostics: () -> Unit = {},
     viewModel: SettingsViewModel = koinViewModel(),
     diagnosticsViewModel: DiagnosticsViewModel = koinViewModel(),
@@ -121,6 +123,10 @@ fun SettingsScreen(
     val profileLaunchPreferences: org.siloserver.silo.common.profiles.ProfileLaunchPreferences =
         org.koin.compose.koinInject()
     val profileLaunchState by profileLaunchPreferences.state.collectAsState()
+    val notInterestedCapability: org.siloserver.silo.viewmodel.NotInterestedCapability =
+        org.koin.compose.koinInject()
+    val notInterestedAvailable by notInterestedCapability.available.collectAsState(initial = false)
+    LaunchedEffect(notInterestedCapability) { notInterestedCapability.refresh() }
 
     LaunchedEffect(state.loggedOut) {
         if (state.loggedOut) {
@@ -145,6 +151,9 @@ fun SettingsScreen(
     val matchesFavorites = search.matches(*searchTerms(CommonR.string.settings_search_terms_favorites, "library", "favorites"))
     val matchesHistory = search.matches(*searchTerms(CommonR.string.settings_search_terms_history, "library", "history", "watch history"))
     val matchesCollections = search.matches(*searchTerms(CommonR.string.settings_search_terms_collections, "library", "collections"))
+    val notInterestedTitle = stringResource(CommonR.string.settings_notInterested_title)
+    val matchesNotInterested = notInterestedAvailable &&
+        search.matches("library", "not interested", "recommendations", notInterestedTitle)
     val matchesServer = search.matches(*searchTerms(CommonR.string.settings_search_terms_server, "server", "connection", "accounts"), serverLabel)
     val matchesPairDevice = search.matches(*searchTerms(CommonR.string.settings_search_terms_pairDevice, "connection", "pair", "device", "tv", "link", "sign in"))
     // External sign-in (OIDC/LDAP): shown only on servers that have it.
@@ -156,7 +165,7 @@ fun SettingsScreen(
 
     val hasResults = matchesInterface || matchesNotifications || matchesProfileSelection || matchesPlayback || matchesSubtitles ||
         matchesDownloads || matchesWatchlist || matchesFavorites || matchesHistory || matchesCollections ||
-        showDiagnostics || matchesServer || matchesPairDevice || matchesExperimental ||
+        matchesNotInterested || showDiagnostics || matchesServer || matchesPairDevice || matchesExperimental ||
         matchesAbout || matchesSignOut || matchesSignIn
 
     Scaffold(
@@ -280,7 +289,7 @@ fun SettingsScreen(
                 }
             }
 
-            if (matchesWatchlist || matchesFavorites || matchesHistory || matchesCollections) {
+            if (matchesWatchlist || matchesFavorites || matchesHistory || matchesCollections || matchesNotInterested) {
                 item(key = "library") {
                     SettingsSection(title = stringResource(CommonR.string.settings_overview_library)) {
                         if (matchesWatchlist) {
@@ -309,6 +318,13 @@ fun SettingsScreen(
                                 label = stringResource(CommonR.string.library_collections),
                                 icon = Icons.Filled.CollectionsBookmark,
                                 onClick = onNavigateToCollections,
+                            )
+                        }
+                        if (matchesNotInterested) {
+                            SettingsNavigationRow(
+                                label = notInterestedTitle,
+                                icon = Icons.Filled.ThumbDown,
+                                onClick = onNavigateToNotInterested,
                             )
                         }
                     }
