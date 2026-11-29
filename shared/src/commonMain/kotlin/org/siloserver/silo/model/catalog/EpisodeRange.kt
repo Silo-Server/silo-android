@@ -41,6 +41,16 @@ object EpisodeRange {
         contentId?.let { id -> rows.firstOrNull { row -> row.spannedEpisodes.any { it.contentId == id } } }
 
     /**
+     * The id of the row in [rows] that stands for [contentId]: its own, or
+     * the row whose video it is folded into, so a rail can mark and scroll to
+     * it. [contentId] itself when [rows] has neither.
+     */
+    fun rowIdFor(rows: List<EpisodeListItem>, contentId: String?): String? =
+        contentId?.takeIf { id -> rows.any { it.contentId == id } }
+            ?: anchorOf(rows, contentId)?.contentId
+            ?: contentId
+
+    /**
      * The row [contentId] shows: its own row in [rows], or when it is folded
      * into another row's video, its [foldedRow]. Null when [rows] has neither.
      */

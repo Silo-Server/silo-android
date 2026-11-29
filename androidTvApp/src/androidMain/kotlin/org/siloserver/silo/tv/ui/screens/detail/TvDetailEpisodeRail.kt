@@ -193,8 +193,10 @@ internal fun TvDetailEpisodeRail(
 
     val layoutDirection = LocalLayoutDirection.current
     val listState = rememberLazyListState()
-    val currentIndex = remember(currentContentId, episodes) {
-        episodes.indexOfFirst { it.contentId == currentContentId }.takeIf { it >= 0 }
+    // A folded episode (EpisodeRange) has no card of its own; its row stands in.
+    val currentRowId = remember(currentContentId, episodes) { EpisodeRange.rowIdFor(episodes, currentContentId) }
+    val currentIndex = remember(currentRowId, episodes) {
+        episodes.indexOfFirst { it.contentId == currentRowId }.takeIf { it >= 0 }
     }
     // The first entry uses next-up/current. Once the viewer browses sideways,
     // retain that exact episode for every Up/Down round-trip through the
@@ -202,10 +204,10 @@ internal fun TvDetailEpisodeRail(
     // memory on legacy routes. Series keeps it across prepends and appends.
     val episodeSetKey = if (usesSeriesGeometry) "continuous-series" else episodes.first().contentId
     var rememberedFocusedContentId by remember(episodeSetKey) { mutableStateOf<String?>(null) }
-    val entryIndex = remember(rememberedFocusedContentId, currentContentId, episodes) {
+    val entryIndex = remember(rememberedFocusedContentId, currentRowId, episodes) {
         val targetId = rememberedFocusedContentId
             ?.takeIf { remembered -> episodes.any { it.contentId == remembered } }
-            ?: currentContentId
+            ?: currentRowId
         episodes.indexOfFirst { it.contentId == targetId }.takeIf { it >= 0 }
     }
     // Default focus target: the remembered episode, falling back to current.
@@ -290,7 +292,7 @@ internal fun TvDetailEpisodeRail(
     // "Loading episodes…" card and a couple of episodes), then slides when the
     // earlier season fills in. Capped so a slow season load can't hide it.
     var revealed by remember(episodeSetKey) { mutableStateOf(!usesSeriesGeometry) }
-    val startSettled = (currentContentId == null || currentIndex != null) && !hasPreviousEpisodes
+    val startSettled = (currentRowId == null || currentIndex != null) && !hasPreviousEpisodes
     LaunchedEffect(revealed) {
         if (revealed) return@LaunchedEffect
         delay(InitialRevealTimeoutMillis)
@@ -353,7 +355,7 @@ internal fun TvDetailEpisodeRail(
             key = { _, episode -> episode.contentId },
             contentType = { _, _ -> "episode-card" },
         ) { index, episode ->
-            val isCurrent = episode.contentId == currentContentId
+            val isCurrent = episode.contentId == currentRowId
             val isEntryTarget = index == entryIndex
             TvDetailEpisodeCard(
                 episode = episode,

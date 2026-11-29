@@ -327,7 +327,8 @@ fun SeriesDetailContent(
                 onEpisodePlayClick = onEpisodePlayClick,
                 onEpisodeDetailClick = onEpisodeDetailClick,
                 onEpisodeWatchedChange = onEpisodeWatchedChange,
-                highlightContentId = selectedEpisodeContentId,
+                // A folded episode has no card; its row is the current one.
+                highlightContentId = foldedAnchor?.contentId ?: selectedEpisodeContentId,
                 showsSeasonSelector = false,
                 selectsCenteredEpisode = !showsEpisodeDetails,
                 allowsSeasonPaging = false,
