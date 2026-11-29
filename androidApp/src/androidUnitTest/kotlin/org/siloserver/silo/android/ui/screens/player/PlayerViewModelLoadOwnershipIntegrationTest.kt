@@ -701,11 +701,12 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             runCurrent()
             assertTrue(viewModel.uiState.value.showUpNext)
 
-            // Off's collector is queued ahead of the re-anchor job, so it runs
-            // while the seek is pending: the seek may yet move playback, so it
+            // Off reaches the ViewModel's collector through its stateIn hop, and
+            // the seek starts between the two: the collector then runs ahead of
+            // the re-anchor job, while the seek may yet move playback, so it
             // only dismisses the card.
             nextUpEnabled.value = false
-            viewModel.remoteSeek(30.0)
+            launch { viewModel.remoteSeek(30.0) }
             runCurrent()
 
             // This fake server refuses the re-anchor, so the ended Media3 item never moved.
