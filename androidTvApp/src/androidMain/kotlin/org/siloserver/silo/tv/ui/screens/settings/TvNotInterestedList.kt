@@ -77,6 +77,7 @@ internal fun TvNotInterestedList(
     val doneFocusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
     var listHasFocus by remember { mutableStateOf(false) }
+    var doneHasFocus by remember { mutableStateOf(false) }
     var focusedId by remember { mutableStateOf<String?>(null) }
     /** The row whose Show in Recommendations was chosen, until it leaves. */
     var restoredId by remember { mutableStateOf<String?>(null) }
@@ -116,7 +117,7 @@ internal fun TvNotInterestedList(
             maxAttempts = TvFrameRelocationMaxAttempts,
             awaitAttempt = { withFrameNanos { } },
             requestFocus = requester::requestFocus,
-            isFocused = { nextId == null || focusedId == nextId },
+            isFocused = { if (nextId == null) doneHasFocus else focusedId == nextId },
         )
     }
 
@@ -156,6 +157,7 @@ internal fun TvNotInterestedList(
                         label = stringResource(CommonR.string.common_done),
                         onClick = onDismiss,
                         focusRequester = doneFocusRequester,
+                        onFocusChanged = { doneHasFocus = it },
                     )
                 }
 

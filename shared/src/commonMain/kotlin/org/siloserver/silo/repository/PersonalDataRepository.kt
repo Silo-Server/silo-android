@@ -158,6 +158,18 @@ open class PersonalDataRepository(
     suspend fun isInWatchlist(itemId: String): ApiResult<Boolean> =
         memberships.read(itemId, org.siloserver.silo.repository.port.MembershipPort.Kind.WATCHLIST)
 
+    /**
+     * Reads a Not interested mark again when this session already changed it,
+     * so its retained baseline follows a change made elsewhere instead of
+     * outranking the page's fresh `user_state`. A title the session never
+     * changed has no baseline to correct and costs no request.
+     */
+    suspend fun refreshNotInterested(itemId: String) {
+        val kind = org.siloserver.silo.repository.port.MembershipPort.Kind.NOT_INTERESTED
+        if (memberships.actions.value[MembershipActions.Key(itemId, kind)]?.baseline == null) return
+        memberships.read(itemId, kind)
+    }
+
     // -- History --
 
     /** Lists the user's watch history with pagination. */

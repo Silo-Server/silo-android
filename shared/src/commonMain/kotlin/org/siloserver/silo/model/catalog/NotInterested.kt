@@ -22,3 +22,6 @@ object NotInterested {
         "anniversaries", "short_watches",
     )
 }
+
+/** This page without its Not interested mark, which hides the action until the page is read again. */
+fun ItemDetail.withoutNotInterested(): ItemDetail = copy(userState = userState?.copy(notInterested = null))

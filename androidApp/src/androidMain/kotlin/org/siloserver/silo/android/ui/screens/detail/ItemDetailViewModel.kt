@@ -12,6 +12,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
 import org.siloserver.silo.model.catalog.NotInterested
+import org.siloserver.silo.model.catalog.withoutNotInterested
 import org.siloserver.silo.model.catalog.withEpisodeDescription
 import org.siloserver.silo.model.catalog.withTranslatedDescription
 import org.siloserver.silo.model.catalog.EpisodeListItem
@@ -307,7 +308,9 @@ class ItemDetailViewModel(
             personalDataRepository.memberships.generation.collect { generation ->
                 if (generation != previous) {
                     previous = generation
-                    _uiState.update { it.copy(isFavorite = false, isInWatchlist = false) }
+                    // The page's Not interested mark is the previous profile's;
+                    // hide the action rather than offer the wrong one.
+                    _uiState.update { it.copy(isFavorite = false, isInWatchlist = false, detail = it.detail?.withoutNotInterested()) }
                     loadUserState()
                 }
             }
@@ -796,6 +799,7 @@ class ItemDetailViewModel(
                 _uiState.update { it.copy(isInWatchlist = wlResult.data) }
             }
         }
+        viewModelScope.launch { personalDataRepository.refreshNotInterested(contentId) }
     }
 
     private fun loadSeasons(seriesId: String) {

@@ -120,8 +120,10 @@ class HomeViewModel(
             sections = sections.mapItem(action.intent.key.itemId) {
                 it.copy(userState = (it.userState ?: MediaItemUserState()).withMembership(kind, present))
             }
-            // A title the server marked leaves the rows that suggest it at once;
-            // the refetch that follows already leaves it out.
+            // A title the server marked leaves the rows that suggest it at once.
+            // The server's not_interested user-state event refreshes Home, as
+            // it does for favorites and the watchlist, and that read already
+            // leaves it out (or brings a cleared title back).
             if (kind == MembershipPort.Kind.NOT_INTERESTED && present) {
                 sections = sections.removingNotInterested(action.intent.key.itemId)
             }
@@ -154,21 +156,6 @@ class HomeViewModel(
         homeRealtime?.let { coordinator ->
             viewModelScope.launch {
                 coordinator.refreshSignals.collect { refreshFromRealtime() }
-            }
-        }
-        viewModelScope.launch {
-            // Re-read Home once the server confirms a Not interested mark or
-            // clear, wherever it was made: a cleared title can return to the
-            // rows that left it out. Changes confirmed before Home existed
-            // are already in its first read.
-            var seen: Set<org.siloserver.silo.repository.MembershipActions.Intent>? = null
-            mediaActions.memberships.actions.collect { actions ->
-                val confirmed = actions.values.filter {
-                    it.intent.key.kind == MembershipPort.Kind.NOT_INTERESTED && it.confirmed
-                }.map { it.intent }.toSet()
-                val previous = seen
-                seen = confirmed
-                if (previous != null && (confirmed - previous).isNotEmpty()) refreshFromRealtime()
             }
         }
     }
@@ -573,7 +560,7 @@ class HomeViewModel(
         viewModelScope.launch { mediaActions.memberships.perform(intent) }
     }
 
-    /** Marks or clears Not interested; Home follows once the server confirms it. */
+    /** Marks or clears Not interested; a confirmed mark leaves the rows in [NotInterested.hidingSectionTypes]. */
     fun toggleNotInterested(itemId: String, notInterested: Boolean) {
         val intent = mediaActions.memberships.begin(itemId, MembershipPort.Kind.NOT_INTERESTED, notInterested)
         viewModelScope.launch { mediaActions.memberships.perform(intent) }

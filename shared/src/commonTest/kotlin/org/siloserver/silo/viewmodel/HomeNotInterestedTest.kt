@@ -10,7 +10,6 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -66,30 +65,26 @@ class HomeNotInterestedTest {
         assertEquals(sections, sections.removingNotInterested("absent"))
     }
 
-    @Test fun confirmedMarkDropsTheCardAtOnceThenHomeReadsAgain() = runTest {
+    @Test fun confirmedMarkDropsTheCardAtOnce() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
         val owner = AuthScopeSnapshot("server", "profile", "https://silo.test", "pin", identityGeneration = 1)
         val tokens = object : TokenManager by TokenManagerImpl() { override suspend fun snapshotCurrentScope() = owner }
         var reads = 0
-        var markedOnServer = false
-        val reread = CompletableDeferred<Unit>()
         val client = HttpClient(MockEngine(MockEngineConfig().apply {
             this.dispatcher = dispatcher
             addHandler { request ->
                 assertEquals("/api/v2/home/sections", request.url.encodedPath)
                 reads++
-                if (reads > 1) reread.await()
-                val state = """{"played":false,"is_favorite":false,"in_watchlist":false,"not_interested":$markedOnServer}"""
+                val state = """{"played":false,"is_favorite":false,"in_watchlist":false,"not_interested":false}"""
                 val card = """{"content_id":"movie:a","type":"movie","title":"A","user_state":$state}"""
-                val gems = if (markedOnServer) "" else """,{"id":"gems","section_type":"hidden_gems","title":"Gems","items":[$card]}"""
                 respond(
-                    """{"sections":[{"id":"recent","section_type":"recently_added","title":"Recent","items":[$card]}$gems]}""",
+                    """{"sections":[{"id":"recent","section_type":"recently_added","title":"Recent","items":[$card]},{"id":"gems","section_type":"hidden_gems","title":"Gems","items":[$card]}]}""",
                     HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"),
                 )
             }
         })) { install(ContentNegotiation) { json(SiloJson) } }
-        val port = AcknowledgingPort(onSend = { markedOnServer = true })
+        val port = AcknowledgingPort()
         val store = ViewModelStore()
         try {
             val repository = SectionRepository(SectionApi(client, home = HomeSectionsV2Api(client, tokens, ApiV2Gate.Unrestricted, decodeDispatcher = dispatcher)))
@@ -98,32 +93,25 @@ class HomeNotInterestedTest {
             store.put("home", vm)
             runCurrent()
             assertEquals(listOf("recent", "gems"), vm.uiState.value.sections.map { it.id })
-            assertEquals(1, reads)
 
             vm.toggleNotInterested("movie:a", true)
             runCurrent()
 
             assertEquals(MembershipPort.Kind.NOT_INTERESTED, port.sent.single().kind)
             assertTrue(port.sent.single().present)
-            // Before the re-read answers, Recently Added keeps the title, now
-            // marked, and the discovery row lost it.
-            assertEquals(2, reads)
-            var sections = vm.uiState.value.sections
+            // Without waiting for a new read, Recently Added keeps the title,
+            // now marked, and the discovery row lost it. The server's
+            // realtime event, not this confirmation, reads Home again.
+            val sections = vm.uiState.value.sections
             assertEquals(listOf("recent"), sections.map { it.id })
             assertEquals(true, sections.single().items.single().userState?.notInterested)
-
-            reread.complete(Unit)
-            runCurrent()
-            sections = vm.uiState.value.sections
-            assertEquals(listOf("recent"), sections.map { it.id })
-            assertEquals(true, sections.single().items.single().userState?.notInterested)
-            assertEquals(2, reads)
+            assertEquals(1, reads)
         } finally {
             store.clear(); client.close(); Dispatchers.resetMain()
         }
     }
 
-    private class AcknowledgingPort(private val onSend: () -> Unit) : MembershipPort {
+    private class AcknowledgingPort : MembershipPort {
         private val authority = DurableLoginAuthority("login", AuthScopeSnapshot("s", "p", "https://example.invalid", null))
         val sent = mutableListOf<MembershipPort.Command>()
         override suspend fun captureAuthority() = authority
@@ -131,7 +119,6 @@ class HomeNotInterestedTest {
             MembershipPort.Command(sent.size + 1L, authority, itemId, kind, present)
         override suspend fun send(command: MembershipPort.Command): MembershipPort.Completion {
             sent += command
-            onSend()
             return MembershipPort.Completion(MembershipPort.Disposition.ACKNOWLEDGED, true)
         }
         override suspend fun reconcile(command: MembershipPort.Command) = MembershipPort.Completion(MembershipPort.Disposition.RECONCILED, true)

@@ -1043,7 +1043,7 @@ private fun TvGeneralSettingsPane(
     var showNotInterested by remember { mutableStateOf(false) }
     val notInterestedCapability: org.siloserver.silo.viewmodel.NotInterestedCapability = koinInject()
     val notInterestedAvailable by notInterestedCapability.available.collectAsState(initial = false)
-    LaunchedEffect(notInterestedCapability) { notInterestedCapability.refresh() }
+    LaunchedEffect(notInterestedCapability) { notInterestedCapability.refreshForEachIdentity() }
     val titleArtStore: TitleArtStore = koinInject()
     // Opening General is a refresh edge for a title art choice made on another
     // device. Kept out of the LazyColumn item, which re-enters composition on

@@ -424,10 +424,13 @@ fun TvSkylineSectionFeed(
     LaunchedEffect(rows) {
         val previousContentId = focusedContentId
         val previousReturnItemId = focusedReturnItemId
+        // The focused card's row, by identity; its index moves when a row above leaves.
+        val focusedRow = rows.firstOrNull { it.id == focusedSectionId }
+        val exploreAllRow = if (focusedSectionId != null) focusedRow else rows.getOrNull(focusedRowIndex)
         // The "Explore all" card is still there while its row still offers it.
         val focusedItemWasRemoved = previousContentId != null &&
             if (previousContentId == TvExploreAllItemId) {
-                rows.getOrNull(focusedRowIndex)?.showsExploreAll() != true
+                exploreAllRow?.showsExploreAll() != true
             } else if (isTvCollectionMarqueeId(previousContentId)) {
                 rows.none { row ->
                     row.collections.any { TvCollectionMarqueeIdPrefix + it.rowKey == previousContentId }
@@ -435,7 +438,6 @@ fun TvSkylineSectionFeed(
             } else {
                 // Gone from the row it was focused in, even if another row
                 // still shows the title; a row that left takes its card along.
-                val focusedRow = rows.firstOrNull { it.id == focusedSectionId }
                 when {
                     focusedRow != null -> focusedRow.items.none { it.contentId == previousContentId }
                     focusedSectionId != null -> true

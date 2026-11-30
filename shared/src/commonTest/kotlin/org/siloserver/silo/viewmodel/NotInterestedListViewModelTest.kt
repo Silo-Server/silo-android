@@ -98,4 +98,47 @@ class NotInterestedListViewModelTest {
             store.clear(); client.close(); Dispatchers.resetMain()
         }
     }
+
+    /** Neither app has a row to reach for the next page when a page shows nothing, so the list reads on by itself. */
+    @Test fun aPageThatShowsNothingReadsTheNextOne() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val owner = AuthScopeSnapshot("server", "profile", "https://silo.test", null, identityGeneration = 1)
+        val tokens = object : TokenManager by TokenManagerImpl() { override suspend fun snapshotCurrentScope() = owner }
+        val client = HttpClient(MockEngine(MockEngineConfig().apply {
+            this.dispatcher = dispatcher
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                // The server skips titles it can't show but still moves its cursor on.
+                when (request.url.parameters["cursor"]) {
+                    null -> respond("""{"items":[],"page":{"has_more":true,"next_cursor":"c2"}}""", HttpStatusCode.OK, json)
+                    else -> respond("""{"items":[{"content_id":"movie:c","type":"movie","title":"C"}],"page":{"has_more":false}}""", HttpStatusCode.OK, json)
+                }
+            }
+        }))
+        val port = object : MembershipPort {
+            val authority = DurableLoginAuthority("login", AuthScopeSnapshot("s", "p", "https://example.invalid", null))
+            override suspend fun captureAuthority() = authority
+            override suspend fun record(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind, present: Boolean) =
+                MembershipPort.Command(1, authority, itemId, kind, present)
+            override suspend fun send(command: MembershipPort.Command) = MembershipPort.Completion(MembershipPort.Disposition.ACKNOWLEDGED, true)
+            override suspend fun reconcile(command: MembershipPort.Command) = MembershipPort.Completion(MembershipPort.Disposition.RECONCILED, true)
+            override suspend fun read(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): ApiResult<Boolean> = ApiResult.Success(true)
+            override suspend fun pending(authority: DurableLoginAuthority, limit: Int) = emptyList<MembershipPort.Command>()
+            override suspend fun hasLegacyQuarantine() = false
+            override suspend fun dispatch(limit: Int) = emptyList<MembershipPort.Completion>()
+            override suspend fun readyCount() = 0
+            override suspend fun projection(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): MembershipPort.Projection? = null
+        }
+        val store = ViewModelStore()
+        try {
+            val vm = NotInterestedListViewModel(NotInterestedV2Api(client, tokens, ApiV2Gate.Unrestricted), MembershipActions(port, DefaultIdentityTransitionBarrier()))
+            store.put("list", vm)
+            runCurrent()
+            assertEquals(listOf("movie:c"), vm.uiState.value.items.map { it.contentId })
+            assertFalse(vm.uiState.value.hasMore)
+        } finally {
+            store.clear(); client.close(); Dispatchers.resetMain()
+        }
+    }
 }

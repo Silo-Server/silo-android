@@ -126,7 +126,7 @@ fun SettingsScreen(
     val notInterestedCapability: org.siloserver.silo.viewmodel.NotInterestedCapability =
         org.koin.compose.koinInject()
     val notInterestedAvailable by notInterestedCapability.available.collectAsState(initial = false)
-    LaunchedEffect(notInterestedCapability) { notInterestedCapability.refresh() }
+    LaunchedEffect(notInterestedCapability) { notInterestedCapability.refreshForEachIdentity() }
 
     LaunchedEffect(state.loggedOut) {
         if (state.loggedOut) {

@@ -25,6 +25,7 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.dolbyVisionPolicySnapshot
 import org.siloserver.silo.domain.settings.ProfileSettingsController
 import org.siloserver.silo.model.catalog.NotInterested
+import org.siloserver.silo.model.catalog.withoutNotInterested
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CastMember
 import org.siloserver.silo.model.catalog.withTranslatedDescription
@@ -1012,6 +1013,7 @@ class TvItemDetailViewModel(
                 _uiState.update { it.copy(inWatchlist = watch.data) }
             }
         }
+        viewModelScope.launch { personalDataRepository.refreshNotInterested(contentId) }
     }
 
     /**
@@ -3148,7 +3150,10 @@ class TvItemDetailViewModel(
                     releaseInvalidatedPersonalMutations(transition.generation)
                     pendingNextUpSelectionHandoff = null
                     episodeListGeneration++
-                    _uiState.update { it.copy(isFavorite = false, inWatchlist = false, episodeFavoriteStates = emptyMap()) }
+                    // The page's Not interested mark is the previous profile's;
+                    // hide the action rather than offer the wrong one.
+                    _uiState.update { it.copy(isFavorite = false, inWatchlist = false, episodeFavoriteStates = emptyMap(),
+                        detail = it.detail?.withoutNotInterested()) }
                 } else {
                     loadUserState()
                     refreshEpisodeFavoriteStates(_uiState.value.episodes, revalidate = null)

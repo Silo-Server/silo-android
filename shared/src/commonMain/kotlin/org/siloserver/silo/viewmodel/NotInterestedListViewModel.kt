@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -34,7 +35,12 @@ class NotInterestedCapability(
         answer?.first == generation && answer.second
     }
 
-    suspend fun refresh() {
+    /** Probes for the current identity, and again after each identity change, while the caller runs. */
+    suspend fun refreshForEachIdentity() {
+        identity.generation.collectLatest { refresh() }
+    }
+
+    private suspend fun refresh() {
         val generation = identity.generation.value
         val owner = api.capture() ?: return
         val result = api.isAvailable(owner)
@@ -53,6 +59,8 @@ data class NotInterestedListUiState(
     val isLoadingMore: Boolean = false,
     val loadMoreFailed: Boolean = false,
     val hasMore: Boolean = false,
+    /** The last page added no title not already listed. */
+    internal val lastPageAddedNone: Boolean = false,
     /** Titles whose Show in Recommendations is on its way to the server. */
     val restoring: Set<String> = emptySet(),
     /** Titles whose Show in Recommendations finished without the server confirming it. */
@@ -97,6 +105,27 @@ class NotInterestedListViewModel(
 
     init {
         load(reset = true)
+        viewModelScope.launch {
+            // Another profile's titles must not stay listed, or be put back
+            // for the new one.
+            var previous = memberships.generation.value
+            memberships.generation.collect { generation ->
+                if (generation != previous) {
+                    previous = generation
+                    state.value = NotInterestedListUiState()
+                    load(reset = true)
+                }
+            }
+        }
+        viewModelScope.launch {
+            // Neither app asks for the next page without a row to reach: TV
+            // when a row near the end takes focus, phone when its footer's
+            // count changes. Keep reading while nothing new is shown, as
+            // when every listed title was put back or a page brought none.
+            uiState.collect {
+                if (it.hasMore && !it.loadMoreFailed && (it.items.isEmpty() || it.lastPageAddedNone)) loadMore()
+            }
+        }
     }
 
     fun retry() = load(reset = true)
@@ -141,6 +170,7 @@ class NotInterestedListViewModel(
                         readWitnesses = (if (reset) emptyMap() else current.readWitnesses) +
                             added.associate { it.contentId to witnesses },
                         hasMore = result.data.nextCursor != null,
+                        lastPageAddedNone = !reset && added.isEmpty(),
                         isLoading = false,
                         isLoadingMore = false,
                         loadFailed = false,
