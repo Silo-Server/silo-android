@@ -9,13 +9,6 @@ object NotInterested {
     fun canMark(type: String?): Boolean = type == "movie" || type == "series"
 
     /**
-     * Whether a card or page offers the action: a movie or series whose
-     * server sends `user_state.not_interested`. An older server omits it.
-     */
-    fun offers(type: String?, userState: MediaItemUserState?): Boolean =
-        canMark(type) && userState?.notInterested != null
-
-    /**
      * The Home rows a marked title leaves: the recommendation rows and the
      * discovery rows the server filters (`sections.HidesNotInterested`, and
      * web's `NOT_INTERESTED_HIDING_SECTION_TYPES`). Rows of what is new, in

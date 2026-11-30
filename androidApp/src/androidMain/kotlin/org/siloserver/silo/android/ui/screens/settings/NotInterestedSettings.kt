@@ -31,8 +31,7 @@ import org.siloserver.silo.android.ui.theme.SettingsTextStyles
 import org.siloserver.silo.android.ui.theme.SiloOnSurface
 import org.siloserver.silo.android.ui.theme.SiloSecondaryText
 import org.siloserver.silo.common.R as CommonR
-import org.siloserver.silo.common.i18n.LocaleFormat
-import org.siloserver.silo.common.i18n.currentNumberLocale
+import org.siloserver.silo.common.catalog.notInterestedCaption
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.model.catalog.BrowseItem
@@ -114,10 +113,6 @@ private fun NotInterestedRow(
     onClick: () -> Unit,
     onRestore: () -> Unit,
 ) {
-    val caption = listOfNotNull(
-        item.year.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) },
-        stringResource(if (item.type == "series") CommonR.string.settings_notInterested_series else CommonR.string.settings_notInterested_movie),
-    ).joinToString(" · ")
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -145,7 +140,7 @@ private fun NotInterestedRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(text = caption, style = SettingsTextStyles.rowDescription, color = SiloSecondaryText)
+            Text(text = item.notInterestedCaption(), style = SettingsTextStyles.rowDescription, color = SiloSecondaryText)
             if (restoreFailed) {
                 Text(
                     text = stringResource(CommonR.string.settings_notInterested_restoreFailed),

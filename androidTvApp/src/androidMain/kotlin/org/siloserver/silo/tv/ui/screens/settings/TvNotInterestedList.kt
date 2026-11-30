@@ -23,7 +23,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -50,13 +49,14 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.common.R as CommonR
-import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.catalog.notInterestedCaption
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvFrameRelocationMaxAttempts
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
+import org.siloserver.silo.tv.ui.focus.tvProfileFocusTarget
 import org.siloserver.silo.tv.ui.theme.FocusedContainer
 import org.siloserver.silo.tv.ui.theme.FocusedContent
 import org.siloserver.silo.viewmodel.NotInterestedListViewModel
@@ -75,11 +75,12 @@ internal fun TvNotInterestedList(
 ) {
     val state by viewModel.uiState.collectAsState()
     val doneFocusRequester = remember { FocusRequester() }
-    val retryFocusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
     var listHasFocus by remember { mutableStateOf(false) }
     var focusedId by remember { mutableStateOf<String?>(null) }
-    var focusedIndex by remember { mutableIntStateOf(-1) }
+    /** The row whose Show in Recommendations was chosen, until it leaves. */
+    var restoredId by remember { mutableStateOf<String?>(null) }
+    var previousIds by remember { mutableStateOf(emptyList<String>()) }
     val rowFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
 
     BackHandler(onBack = onDismiss)
@@ -98,18 +99,24 @@ internal fun TvNotInterestedList(
 
     // A restored title leaves the list; the row that takes its place (or the
     // one before it, at the end) gets focus, and Done when the list empties.
+    // The restored row is remembered from the click: by the time the list
+    // changes, Compose has already moved focus off the removed row, to the
+    // row above it.
     LaunchedEffect(state.items) {
-        val gone = focusedId ?: return@LaunchedEffect
-        if (state.items.any { it.contentId == gone }) return@LaunchedEffect
+        val ids = state.items.map { it.contentId }
+        val before = previousIds
+        previousIds = ids
+        val gone = listOfNotNull(restoredId, focusedId).firstOrNull { it !in ids } ?: return@LaunchedEffect
+        if (gone == restoredId) restoredId = null
         focusedId = null
-        val next = state.items.getOrNull(focusedIndex.coerceAtMost(state.items.lastIndex))
-        val requester = next?.let { rowFocusRequesters.getOrPut(it.contentId) { FocusRequester() } } ?: doneFocusRequester
-        if (next != null) listState.scrollToItem(focusedIndex.coerceAtMost(state.items.lastIndex))
+        val nextId = tvProfileFocusTarget(before, ids, gone, hasMaterialized = true)
+        val requester = nextId?.let { rowFocusRequesters.getOrPut(it) { FocusRequester() } } ?: doneFocusRequester
+        if (nextId != null) listState.scrollToItem(ids.indexOf(nextId))
         requestFocusUntilObserved(
             maxAttempts = TvFrameRelocationMaxAttempts,
             awaitAttempt = { withFrameNanos { } },
             requestFocus = requester::requestFocus,
-            isFocused = { next == null || focusedId == next.contentId },
+            isFocused = { nextId == null || focusedId == nextId },
         )
     }
 
@@ -145,7 +152,7 @@ internal fun TvNotInterestedList(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    NotInterestedButton(
+                    HomeSectionsControlButton(
                         label = stringResource(CommonR.string.common_done),
                         onClick = onDismiss,
                         focusRequester = doneFocusRequester,
@@ -156,10 +163,9 @@ internal fun TvNotInterestedList(
                     state.isLoading -> NotInterestedMessage(stringResource(CommonR.string.settings_notInterested_loading))
                     state.loadFailed -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         NotInterestedMessage(stringResource(CommonR.string.settings_notInterested_loadFailed))
-                        NotInterestedButton(
+                        HomeSectionsControlButton(
                             label = stringResource(CommonR.string.common_retry),
                             onClick = viewModel::retry,
-                            focusRequester = retryFocusRequester,
                         )
                     }
                     state.isEmpty -> NotInterestedMessage(stringResource(CommonR.string.settings_notInterested_empty))
@@ -177,11 +183,13 @@ internal fun TvNotInterestedList(
                                 focusRequester = rowFocusRequesters.getOrPut(item.contentId) { FocusRequester() },
                                 onFocused = {
                                     focusedId = item.contentId
-                                    focusedIndex = index
                                     // Fetching the next page early keeps a long list moving under the remote.
                                     if (index >= state.items.size - 5) viewModel.loadMore()
                                 },
-                                onClick = { viewModel.restore(item.contentId) },
+                                onClick = {
+                                    restoredId = item.contentId
+                                    viewModel.restore(item.contentId)
+                                },
                             )
                         }
                         if (state.isLoadingMore) {
@@ -199,7 +207,7 @@ internal fun TvNotInterestedList(
                                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 18.sp),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    NotInterestedButton(
+                                    HomeSectionsControlButton(
                                         label = stringResource(CommonR.string.common_retry),
                                         onClick = viewModel::loadMore,
                                     )
@@ -225,10 +233,6 @@ private fun NotInterestedRow(
 ) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(7.dp)
-    val caption = listOfNotNull(
-        item.year.takeIf { it > 0 }?.let { LocaleFormat.integer(it) },
-        stringResource(if (item.type == "series") CommonR.string.settings_notInterested_series else CommonR.string.settings_notInterested_movie),
-    ).joinToString(" · ")
     Surface(
         onClick = { if (!restoring) onClick() },
         shape = ClickableSurfaceDefaults.shape(shape = shape),
@@ -278,7 +282,7 @@ private fun NotInterestedRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = if (restoreFailed) stringResource(CommonR.string.settings_notInterested_restoreFailed) else caption,
+                    text = if (restoreFailed) stringResource(CommonR.string.settings_notInterested_restoreFailed) else item.notInterestedCaption(),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
                     color = if (focused) FocusedContent.copy(alpha = 0.7f) else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -291,35 +295,6 @@ private fun NotInterestedRow(
                 modifier = Modifier.padding(start = 8.dp),
                 color = (if (focused) FocusedContent else Color.White).copy(alpha = if (restoring) 0.4f else 1f),
             )
-        }
-    }
-}
-
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-private fun NotInterestedButton(label: String, onClick: () -> Unit, focusRequester: FocusRequester? = null) {
-    val shape = RoundedCornerShape(6.dp)
-    Surface(
-        onClick = onClick,
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color.White.copy(alpha = 0.09f),
-            contentColor = Color.White,
-            focusedContainerColor = FocusedContainer,
-            focusedContentColor = FocusedContent,
-            pressedContainerColor = FocusedContainer,
-            pressedContentColor = FocusedContent,
-        ),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)), shape = shape),
-            focusedBorder = Border.None,
-            pressedBorder = Border.None,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
-        modifier = (focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier).height(38.dp).widthIn(min = 68.dp),
-    ) {
-        Box(modifier = Modifier.fillMaxHeight().padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
-            Text(text = label, style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp))
         }
     }
 }
