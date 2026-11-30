@@ -1640,11 +1640,14 @@ class TvPlayerViewModel(
                 lastAdapterMountOwner = snapshot.localMountGeneration
                 subtitleMountGeneration += 1
                 lastAdapterMountGeneration = subtitleMountGeneration
-                subtitleRemountReselection.arm(
-                    identity = localMountIdentity,
-                    generation = subtitleMountGeneration,
-                    priority = nextSubtitleMountPriority,
-                )
+                if (subtitleRemountReselection.arm(
+                        identity = localMountIdentity,
+                        generation = subtitleMountGeneration,
+                        priority = nextSubtitleMountPriority,
+                    )
+                ) {
+                    subtitleMountQueue.invalidate()
+                }
                 nextSubtitleMountPriority = TvSubtitleMountPriority.UserTransaction
                 subtitleSnapshotSettlement.reset()
                 lastAdapterMountIdentity = localMountIdentity
@@ -1658,6 +1661,7 @@ class TvPlayerViewModel(
             } else if (localMountIdentity == null) {
                 lastAdapterMountGeneration?.let { generation ->
                     if (subtitleRemountReselection.cancelOwned(generation)) {
+                        subtitleMountQueue.invalidate()
                         subtitleSnapshotSettlement.reset()
                     }
                 }
@@ -2003,14 +2007,8 @@ class TvPlayerViewModel(
      * detail-pick paths also emitted into without arming an owner, which is how
      * playback and the HUD ended up disagreeing.
      */
-    private val _subtitleMountRequests =
-        // Only the newest owner's request can be applied (canApplySubtitleMount),
-        // so an older one still waiting to be collected gives way to it.
-        MutableSharedFlow<TvSubtitleMountRequest>(
-            extraBufferCapacity = 1,
-            onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
-        )
-    internal val subtitleMountRequests: SharedFlow<TvSubtitleMountRequest> = _subtitleMountRequests
+    private val subtitleMountQueue = TvSubtitleMountQueue()
+    internal val subtitleMountRequests: Flow<TvSubtitleMountRequest> = subtitleMountQueue.requests
 
     // Remote track-selection latches. A remote command can land before the
     // screen's video backend attaches OR before Media3 reports its tracks
@@ -2281,6 +2279,7 @@ class TvPlayerViewModel(
         } else {
             transportMountSequence + 1L
         }
+        subtitleMountQueue.invalidate()
         subtitleServerIndexToRestore
             // Nothing to reselect for a burn-in: the remount carries it.
             ?.takeIf { serverIndex ->
@@ -2315,6 +2314,7 @@ class TvPlayerViewModel(
         } else {
             transportMountSequence + 1L
         }
+        subtitleMountQueue.invalidate()
         subtitleMountGeneration += 1
         if (subtitleRemountReselection.requiresRemount(identity)) {
             subtitleSnapshotSettlement.reset()
@@ -2589,7 +2589,9 @@ class TvPlayerViewModel(
         subtitleMountGeneration += 1
         if (subtitleRemountReselection.requiresRemount(identity)) {
             subtitleSnapshotSettlement.reset()
-            subtitleRemountReselection.arm(identity, subtitleMountGeneration)
+            if (subtitleRemountReselection.arm(identity, subtitleMountGeneration)) {
+                subtitleMountQueue.invalidate()
+            }
         }
         _uiState.value.subtitleTracks
             .takeIf(List<PlayerTrackEntry>::isNotEmpty)
@@ -2640,6 +2642,7 @@ class TvPlayerViewModel(
             // groups; only the new item's onTracksChanged can resolve subtitles.
             _uiState.update { it.copy(subtitleTracks = emptyList()) }
             subtitleSnapshotSettlement.reset()
+            subtitleMountQueue.invalidate()
             // The mounted item was replaced. Facts from the previous
             // transport's window must not be mapped through the new plan's
             // timeline offset — that can overstate the new extent and turn a
@@ -2659,6 +2662,31 @@ class TvPlayerViewModel(
                 executeSeekTarget(targetSeconds)
             }
             publishRoomObservation()
+        } else if (nonce == _uiState.value.transportMountNonce && !transportMountGate.suppressPositionReports) {
+            // A backend swap re-ran backend.mount() for the already-applied
+            // mount nonce. Media3 replaced the item and cleared tracks, so drop
+            // stale track snapshots, invalidate any queued pre-swap dispatch,
+            // and re-arm any unconfirmed owner to resolve fresh by identity.
+            rearmSubtitlesAfterInPlaceRemount()
+        }
+    }
+
+    /**
+     * Called right after `backend.refresh(mediaSpec)` rebuilds the MediaItem
+     * with an updated sidecar list on the same transport mount nonce.
+     */
+    internal fun onSubtitleMediaRefreshed() {
+        rearmSubtitlesAfterInPlaceRemount()
+    }
+
+    private fun rearmSubtitlesAfterInPlaceRemount() {
+        _uiState.update { it.copy(subtitleTracks = emptyList()) }
+        subtitleSnapshotSettlement.reset()
+        subtitleMountQueue.invalidate()
+        if (subtitleRemountReselection.rearmResolved() &&
+            subtitleRemountReselection.pendingIdentity == SubtitleIdentity.Off
+        ) {
+            resolveSubtitleRemountReselection(emptyList())
         }
     }
 
@@ -6277,10 +6305,21 @@ class TvPlayerViewModel(
 
     internal fun canApplySubtitleMount(request: TvSubtitleMountRequest): Boolean =
         !transportMountGate.suppressPositionReports &&
-            subtitleRemountReselection.ownsResolved(request.owner.generation)
+            subtitleRemountReselection.ownsResolved(request.owner.generation) &&
+            subtitleMountQueue.isCurrent(request, _uiState.value.transportMountNonce)
+
+    internal fun resolveCurrentSubtitleTrack(request: TvSubtitleMountRequest): PlayerTrackEntry? {
+        val state = _uiState.value
+        val resolvedIndex = resolveTvMountedSubtitleTrackIndex(
+            identity = request.owner.identity,
+            subtitleTracks = state.subtitleTracks,
+            subtitleRows = state.subtitleUrls,
+        ) ?: return null
+        return state.subtitleTracks.firstOrNull { it.index == resolvedIndex }
+    }
 
     internal fun onSubtitleSelectionApplied(request: TvSubtitleMountRequest) {
-        if (!subtitleRemountReselection.ownsResolved(request.owner.generation)) return
+        if (!canApplySubtitleMount(request)) return
         // MediaController accepted the override, but its player may not have
         // selected that group yet. A synchronous callback may already have
         // published it; otherwise onTracksChanged will confirm it later.
@@ -6513,8 +6552,10 @@ class TvPlayerViewModel(
     }
 
     internal fun onSubtitleSelectionFailed(request: TvSubtitleMountRequest) {
+        if (!subtitleMountQueue.isCurrent(request, _uiState.value.transportMountNonce)) return
         val owner = request.owner
         if (!subtitleRemountReselection.acknowledgeResolved(owner.generation)) return
+        subtitleMountQueue.invalidate()
         Log.w(
             TV_SUBTITLE_LOG_TAG,
             "Subtitle mount rejected by the player: track=${request.trackIndex} " +
@@ -6536,6 +6577,7 @@ class TvPlayerViewModel(
     fun cancelPendingCatalogSubtitle() {
         subtitleRemountReselection.clear()
         subtitleRemountReselection.releaseResolved()
+        subtitleMountQueue.invalidate()
         subtitleSnapshotSettlement.reset()
     }
 
@@ -6552,21 +6594,29 @@ class TvPlayerViewModel(
                 transportMounted = !transportMountGate.suppressPositionReports,
             )
         ) {
-            is TvSubtitleRemountEvent.Select -> _subtitleMountRequests.tryEmit(
-                TvSubtitleMountRequest(owner = event.owner, trackIndex = event.trackIndex),
+            is TvSubtitleRemountEvent.Select -> subtitleMountQueue.enqueue(
+                owner = event.owner,
+                trackIndex = event.trackIndex,
+                transportMountNonce = _uiState.value.transportMountNonce,
             )
-            is TvSubtitleRemountEvent.Confirmed -> subtitleTransactions.reportMountedSelection(
-                identity = event.owner.identity,
-                selected = true,
-                snapshotKey = snapshotKey ?: "tv-subtitles-off:${event.owner.generation}",
-                settled = true,
-            )
-            is TvSubtitleRemountEvent.Failed -> subtitleTransactions.reportMountedSelection(
-                identity = event.owner.identity,
-                selected = false,
-                snapshotKey = snapshotKey,
-                settled = true,
-            )
+            is TvSubtitleRemountEvent.Confirmed -> {
+                subtitleMountQueue.invalidate()
+                subtitleTransactions.reportMountedSelection(
+                    identity = event.owner.identity,
+                    selected = true,
+                    snapshotKey = snapshotKey ?: "tv-subtitles-off:${event.owner.generation}",
+                    settled = true,
+                )
+            }
+            is TvSubtitleRemountEvent.Failed -> {
+                subtitleMountQueue.invalidate()
+                subtitleTransactions.reportMountedSelection(
+                    identity = event.owner.identity,
+                    selected = false,
+                    snapshotKey = snapshotKey,
+                    settled = true,
+                )
+            }
             null -> Unit
         }
     }

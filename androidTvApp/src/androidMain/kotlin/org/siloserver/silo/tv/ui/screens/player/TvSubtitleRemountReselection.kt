@@ -1,5 +1,8 @@
 package org.siloserver.silo.tv.ui.screens.player
 
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import org.siloserver.silo.common.player.SubDiag
 import org.siloserver.silo.common.player.MountedSubtitleTrack
 import org.siloserver.silo.common.player.trackIdDenotes
@@ -48,9 +51,65 @@ internal data class TvSubtitleRemountOwner(
  */
 internal data class TvSubtitleMountRequest(
     val owner: TvSubtitleRemountOwner,
-    /** Media3 flat text-track ordinal, or -1 to disable text entirely. */
+    /** Media3 flat text-track ordinal resolved when dispatched, or -1 to disable text entirely. */
     val trackIndex: Int,
+    /** Transport mount nonce this dispatch was resolved against. */
+    val transportMountNonce: Long = 0L,
+    /** Unique monotonic id distinguishing re-arms of the same owner generation. */
+    val requestId: Long = 0L,
 )
+
+/**
+ * Conflated single-delivery queue for TV subtitle mount requests.
+ *
+ * Uses [Channel.CONFLATED] (matching [TvPlayerViewModel.seekRequests]) so a
+ * mount emitted before the screen's `videoBackend` collector attaches or across
+ * a backend swap is buffered rather than dropped on the floor, while keeping
+ * only the newest dispatch. Each dispatch carries the active
+ * `transportMountNonce` and a monotonic `requestId` so re-arms that reuse an
+ * adapter generation (such as `reopenSameRoute`) or backend remounts never
+ * accept or falsely fail a request from an earlier mount.
+ */
+internal class TvSubtitleMountQueue {
+    private val channel = Channel<TvSubtitleMountRequest>(capacity = Channel.CONFLATED)
+    val requests: Flow<TvSubtitleMountRequest> = channel.receiveAsFlow()
+
+    private var requestSequence = 0L
+    private var activeRequestId: Long? = null
+    private var activeTransportMountNonce: Long? = null
+
+    fun enqueue(
+        owner: TvSubtitleRemountOwner,
+        trackIndex: Int,
+        transportMountNonce: Long,
+    ): TvSubtitleMountRequest {
+        requestSequence = if (requestSequence == Long.MAX_VALUE) 1L else requestSequence + 1L
+        val request = TvSubtitleMountRequest(
+            owner = owner,
+            trackIndex = trackIndex,
+            transportMountNonce = transportMountNonce,
+            requestId = requestSequence,
+        )
+        activeRequestId = request.requestId
+        activeTransportMountNonce = transportMountNonce
+        channel.trySend(request)
+        return request
+    }
+
+    fun invalidate() {
+        activeRequestId = null
+        activeTransportMountNonce = null
+        channel.tryReceive()
+    }
+
+    fun isCurrent(
+        request: TvSubtitleMountRequest,
+        currentTransportMountNonce: Long,
+    ): Boolean =
+        activeRequestId == request.requestId &&
+            activeTransportMountNonce == currentTransportMountNonce &&
+            request.transportMountNonce == currentTransportMountNonce
+}
 
 internal class TvSubtitleSnapshotSettlementTracker {
     private var previousKey: String? = null
@@ -132,6 +191,9 @@ internal class SubtitleRemountReselection(
     val pendingPriority: TvSubtitleMountPriority?
         get() = pendingOwner?.priority ?: resolvedOwner?.priority
 
+    val pendingIdentity: SubtitleIdentity?
+        get() = pendingOwner?.identity
+
     fun ownsResolved(generation: Long): Boolean =
         pendingOwner == null && resolvedOwner?.generation == generation
 
@@ -143,12 +205,21 @@ internal class SubtitleRemountReselection(
     }
 
     /**
+     * Moves an unconfirmed resolved owner back to pending so a backend remount
+     * resolves the subtitle identity fresh against the new mount's track list
+     * instead of replaying an earlier mount's flat ordinal.
+     */
+    fun rearmResolved(): Boolean {
+        val owner = resolvedOwner ?: return false
+        if (pendingOwner != null) return false
+        resolvedOwner = null
+        pendingOwner = owner
+        meaningfulSnapshotKeys.clear()
+        return true
+    }
+
+    /**
      * Drops the resolved claim when its acknowledgement can no longer arrive.
-     *
-     * The acknowledgement travels over a replay-0 shared flow collected inside
-     * a backend-scoped effect, so a backend swap — an auto-advance or version
-     * switch — tears the collector down and the emission is lost. Without this
-     * release the claim would defend a mount that can never be confirmed.
      */
     fun releaseResolved() {
         resolvedOwner = null
@@ -167,7 +238,7 @@ internal class SubtitleRemountReselection(
         identity: SubtitleIdentity,
         generation: Long,
         priority: TvSubtitleMountPriority = TvSubtitleMountPriority.UserTransaction,
-    ) {
+    ): Boolean {
         // A lower-authority source must not evict a mount the user asked for.
         // That collision is what turned an applied subtitle back off: a rollback
         // armed the pre-transaction identity (typically Off) over the selection
@@ -181,7 +252,7 @@ internal class SubtitleRemountReselection(
         val blocked = holder != null && holder.priority > priority
         if (blocked) {
             SubDiag.log("REMOUNT arm IGNORED $identity prio=$priority held=${holder?.priority}")
-            return
+            return false
         }
         SubDiag.log("REMOUNT arm $identity gen=$generation prio=$priority")
         resolvedOwner = null
@@ -191,6 +262,7 @@ internal class SubtitleRemountReselection(
             null
         }
         meaningfulSnapshotKeys.clear()
+        return true
     }
 
     /**
@@ -231,30 +303,11 @@ internal class SubtitleRemountReselection(
 
         val mounted = subtitleTracks.map(PlayerTrackEntry::toMountedTvSubtitleTrack)
         val exactTrackId = owner.identity.exactTvMountTrackId()
-        val matchIndex = exactTrackId?.let { expected ->
-            // Authored sidecars may be merged more than once; choose the first
-            // copy. A native container identity must resolve to one track.
-            val matches = mounted.filter { trackIdDenotes(it.trackId, expected) }
-            if (owner.identity is SubtitleIdentity.Embedded && owner.identity.containerTrackId != null) {
-                matches.singleOrNull()?.index
-            } else {
-                matches.minByOrNull { it.index }?.index
-            }
-        } ?: when {
-            // An identity carrying a REAL Media3 id stays exact-only: falling
-            // back to metadata could mount a different track that merely looks
-            // alike. A sidecar's id is authored by us, not by the stream, and a
-            // v3 row describing a track muxed into a direct-play stream is
-            // typed as a sidecar all the same — so that id matches nothing and
-            // the mount hung until the deadline. Only that case may resolve
-            // through the row (see tvResolveMountedSubtitleTrack).
-            exactTrackId != null && owner.identity !is SubtitleIdentity.ServerSidecar -> null
-            else -> tvResolveMountedSubtitleTrack(
-                identity = owner.identity,
-                subtitleRows = subtitleRows,
-                mounted = mounted,
-            )?.index
-        }
+        val matchIndex = resolveTvMountedSubtitleTrackIndex(
+            identity = owner.identity,
+            subtitleTracks = subtitleTracks,
+            subtitleRows = subtitleRows,
+        )
         SubDiag.log("REMOUNT consume id=${owner.identity} exact=$exactTrackId mounted=${mounted.map { it.trackId }} settled=$settled match=$matchIndex")
         if (matchIndex != null) {
             if (awaitingConfirmation) {
@@ -294,6 +347,40 @@ internal class SubtitleRemountReselection(
     fun clear() {
         pendingOwner = null
         meaningfulSnapshotKeys.clear()
+    }
+}
+
+internal fun resolveTvMountedSubtitleTrackIndex(
+    identity: SubtitleIdentity,
+    subtitleTracks: List<PlayerTrackEntry>,
+    subtitleRows: List<PlayerSubtitleInfo>,
+): Int? {
+    if (identity == SubtitleIdentity.Off) return -1
+    val mounted = subtitleTracks.map(PlayerTrackEntry::toMountedTvSubtitleTrack)
+    val exactTrackId = identity.exactTvMountTrackId()
+    return exactTrackId?.let { expected ->
+        // Authored sidecars may be merged more than once; choose the first
+        // copy. A native container identity must resolve to one track.
+        val matches = mounted.filter { trackIdDenotes(it.trackId, expected) }
+        if (identity is SubtitleIdentity.Embedded && identity.containerTrackId != null) {
+            matches.singleOrNull()?.index
+        } else {
+            matches.minByOrNull { it.index }?.index
+        }
+    } ?: when {
+        // An identity carrying a REAL Media3 id stays exact-only: falling
+        // back to metadata could mount a different track that merely looks
+        // alike. A sidecar's id is authored by us, not by the stream, and a
+        // v3 row describing a track muxed into a direct-play stream is
+        // typed as a sidecar all the same — so that id matches nothing and
+        // the mount hung until the deadline. Only that case may resolve
+        // through the row (see tvResolveMountedSubtitleTrack).
+        exactTrackId != null && identity !is SubtitleIdentity.ServerSidecar -> null
+        else -> tvResolveMountedSubtitleTrack(
+            identity = identity,
+            subtitleRows = subtitleRows,
+            mounted = mounted,
+        )?.index
     }
 }
 
