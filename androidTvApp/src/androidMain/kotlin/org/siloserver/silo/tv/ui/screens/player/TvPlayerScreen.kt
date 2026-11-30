@@ -53,6 +53,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
@@ -155,6 +157,7 @@ import org.siloserver.silo.common.player.plannedProgressiveBitrateBps
 import org.siloserver.silo.common.player.subtitlesForVideoMediaMount
 import org.siloserver.silo.common.player.mediaMountKey
 import org.siloserver.silo.common.player.mountedPlaybackKey
+import org.siloserver.silo.common.player.updatedVideoDecoderCounters
 import org.siloserver.silo.common.player.videoMountToken
 import org.siloserver.silo.common.player.backend.VideoPlaybackBackend
 import org.siloserver.silo.common.player.backend.VideoPlaybackBackendFactory
@@ -459,6 +462,7 @@ fun TvPlayerScreen(
     // the inflated subtitleView after the AndroidView factory runs. Mirrors
     // the phone PlayerScreen's `playerViewRef` pattern.
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+    var surfaceRecoveryGeneration by remember { mutableIntStateOf(0) }
     // Latched on the first rendered frame and kept for this screen's life, so
     // remounts (subtitle changes, recovery) don't repaint the bars.
     var pictureShown by remember { mutableStateOf(false) }
@@ -1700,10 +1704,20 @@ fun TvPlayerScreen(
                     }
                 },
                 onError = { error ->
+                    val live = viewModel.uiState.value
+                    val mountKey = live.sessionId?.let { sessionId ->
+                        mountedPlaybackKey(sessionId, live.streamUrl, live.playbackPlan, live.transportMountNonce)
+                    }
+                    val stuckAtStartup = mountKey != null &&
+                        startupStallDetector.hasClientTransformStartupStuckEvidence(
+                            sessionKey = mountKey,
+                            nowMs = SystemClock.elapsedRealtime(),
+                        )
                     viewModel.onPlayerError(
                         error,
                         servicePlayer = latestServicePlayerForErrors.value,
                         transportMountNonce = mountedTransportNonce,
+                        videoTransformStuckAtStartup = stuckAtStartup,
                     )
                 },
                 forceHdrPassthrough = { viewModel.forceHdrPassthrough.value },
@@ -1777,7 +1791,17 @@ fun TvPlayerScreen(
             onDispose { }
         } else {
             val listener = object : Player.Listener {
+                private fun currentMountKey(): String? {
+                    val live = viewModel.uiState.value
+                    return live.sessionId?.let { sessionId ->
+                        mountedPlaybackKey(sessionId, live.streamUrl, live.playbackPlan, live.transportMountNonce)
+                    }
+                }
+
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    if (!playWhenReady) {
+                        currentMountKey()?.let(postResumeStallDetector::onPauseOrSuppression)
+                    }
                     val provenance = playWhenReadyReconciliationGate
                         .onPlayWhenReadyChanged(playWhenReady, reason)
                     provenance.followUpProgrammaticValue?.let { controller.playWhenReady = it }
@@ -1810,6 +1834,9 @@ fun TvPlayerScreen(
                 }
 
                 override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                    if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                        currentMountKey()?.let(postResumeStallDetector::onPauseOrSuppression)
+                    }
                     watchParty?.sample(controller)
                 }
 
@@ -1835,19 +1862,13 @@ fun TvPlayerScreen(
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     watchParty?.sample(controller)
                     viewModel.onPlayingChanged(isPlaying)
-                    val live = viewModel.uiState.value
-                    val key = live.sessionId?.let { sessionId ->
-                        mountedPlaybackKey(sessionId, live.streamUrl, live.playbackPlan, live.transportMountNonce)
-                    }
-                    if (key != null) {
-                        val rendered = (activePlayerHolder.player.value as? androidx.media3.exoplayer.ExoPlayer)
-                            ?.videoDecoderCounters?.renderedOutputBufferCount
+                    currentMountKey()?.let { key ->
                         postResumeStallDetector.onIsPlayingChanged(
                             sessionKey = key,
                             isPlaying = isPlaying,
-                            nowMs = SystemClock.elapsedRealtime(),
-                            currentPositionMs = controller.currentPosition.coerceAtLeast(0L),
-                            renderedOutputBufferCount = rendered,
+                            playWhenReady = controller.playWhenReady,
+                            isSuppressed = controller.playbackSuppressionReason !=
+                                Player.PLAYBACK_SUPPRESSION_REASON_NONE,
                         )
                     }
                 }
@@ -1932,8 +1953,10 @@ fun TvPlayerScreen(
         val streamUrl = state.streamUrl ?: return@LaunchedEffect
         val sessionKey = mountedPlaybackKey(sessionId, streamUrl, state.playbackPlan, state.transportMountNonce)
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            postResumeStallDetector.onSamplingStarted(sessionKey)
             while (isActive) {
-                val decoderCounters = (sessionPlayer as? androidx.media3.exoplayer.ExoPlayer)?.videoDecoderCounters
+                val decoderCounters = (sessionPlayer as? androidx.media3.exoplayer.ExoPlayer)
+                    ?.updatedVideoDecoderCounters()
                 // Buffered-position growth is the adapter's evidence that data
                 // is still arriving.
                 viewModel.bufferingQualityAdapter.sampleBuffer(
@@ -1997,6 +2020,7 @@ fun TvPlayerScreen(
                     currentPositionMs = controller.currentPosition.coerceAtLeast(0L),
                     durationMs = controller.duration.coerceAtLeast(0L),
                     renderedOutputBufferCount = decoderCounters?.renderedOutputBufferCount,
+                    decoderCountersToken = decoderCounters,
                 )) {
                     PostResumeVideoStallDetector.Signal.SeekBack -> {
                         val target = (controller.currentPosition - PostResumeVideoStallDetector.SEEK_BACK_MS)
@@ -2014,9 +2038,11 @@ fun TvPlayerScreen(
                         val position = controller.currentPosition.coerceAtLeast(0L)
                         val resume = controller.playWhenReady
                         controller.stop()
-                        controller.prepare()
+                        playerViewRef?.player = null
+                        surfaceRecoveryGeneration++
                         watchParty?.recordIssuedSeek(position)
                         controller.seekTo(position)
+                        controller.prepare()
                         if (resume) controller.play()
                         viewModel.onRuntimeCorrection(
                             "runtime_correction_applied",
@@ -2378,57 +2404,63 @@ fun TvPlayerScreen(
             state.streamUrl != null -> {
                 val controller = mediaController
                 if (controller != null) {
-                    AndroidView(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .videoPlayerViewport(
-                                nextUpVideoBounds.takeIf { state.showNextUp && !isInPictureInPictureMode },
-                                playerRootBounds,
-                            )
-                            .onGloballyPositioned { coordinates ->
-                                val bounds = coordinates.boundsInWindow()
-                                val next = Rect(
-                                    bounds.left.roundToInt(),
-                                    bounds.top.roundToInt(),
-                                    bounds.right.roundToInt(),
-                                    bounds.bottom.roundToInt(),
+                    key(surfaceRecoveryGeneration) {
+                        AndroidView(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .videoPlayerViewport(
+                                    nextUpVideoBounds.takeIf { state.showNextUp && !isInPictureInPictureMode },
+                                    playerRootBounds,
                                 )
-                                if (pictureInPictureSourceRect != next) {
-                                    pictureInPictureSourceRect = next
+                                .onGloballyPositioned { coordinates ->
+                                    val bounds = coordinates.boundsInWindow()
+                                    val next = Rect(
+                                        bounds.left.roundToInt(),
+                                        bounds.top.roundToInt(),
+                                        bounds.right.roundToInt(),
+                                        bounds.bottom.roundToInt(),
+                                    )
+                                    if (pictureInPictureSourceRect != next) {
+                                        pictureInPictureSourceRect = next
+                                    }
+                                },
+                            factory = { ctx ->
+                                val parent = FrameLayout(ctx)
+                                (LayoutInflater.from(ctx).inflate(
+                                    R.layout.tv_player_view,
+                                    parent,
+                                    false,
+                                ) as PlayerView).apply {
+                                    useController = false
+                                    // Cover Media3's item reset with the outgoing
+                                    // frame until the in-place successor renders.
+                                    setKeepContentOnPlayerReset(true)
+                                    isFocusable = false
+                                    isFocusableInTouchMode = false
+                                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                                    // Buffering is surfaced by our own "Buffering"
+                                    // capsule, not PlayerView's centered spinner.
+                                    // Enabling both draws two indicators at once.
+                                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                                    // Capture the inflated view so the subtitle
+                                    // appearance LaunchedEffect can target it.
+                                    playerViewRef = this
                                 }
                             },
-                        factory = { ctx ->
-                            val parent = FrameLayout(ctx)
-                            (LayoutInflater.from(ctx).inflate(
-                                R.layout.tv_player_view,
-                                parent,
-                                false,
-                            ) as PlayerView).apply {
-                                useController = false
-                                // Cover Media3's item reset with the outgoing
-                                // frame until the in-place successor renders.
-                                setKeepContentOnPlayerReset(true)
-                                isFocusable = false
-                                isFocusableInTouchMode = false
-                                descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                                // Buffering is surfaced by our own "Buffering"
-                                // capsule, not PlayerView's centered spinner.
-                                // Enabling both draws two indicators at once.
-                                setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                                // Capture the inflated view so the subtitle
-                                // appearance LaunchedEffect can target it.
-                                playerViewRef = this
-                            }
-                        },
-                        update = { view ->
-                            // Bind the surface to the real session player (re-binds
-                            // when sessionPlayer changes on engine swap); transport
-                            // still flows through the MediaController.
-                            view.player = sessionPlayer
-                            applyPlayerViewVideoFillMode(view, if (state.showNextUp) VideoFillMode.Fit else state.videoFillMode)
-                            subtitleManager.syncSubtitleVideoBounds(view)
-                        },
-                    )
+                            update = { view ->
+                                // Bind the surface to the real session player (re-binds
+                                // when sessionPlayer changes on engine swap); transport
+                                // still flows through the MediaController.
+                                view.player = sessionPlayer
+                                applyPlayerViewVideoFillMode(view, if (state.showNextUp) VideoFillMode.Fit else state.videoFillMode)
+                                subtitleManager.syncSubtitleVideoBounds(view)
+                            },
+                            onRelease = { view ->
+                                view.player = null
+                                if (playerViewRef === view) playerViewRef = null
+                            },
+                        )
+                    }
                 }
 
                 // The first load shows only the spinner; the controls arrive

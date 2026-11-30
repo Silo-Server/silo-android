@@ -2434,6 +2434,8 @@ open class PlaybackSessionManager(
         message: String? = null,
         decoderName: String? = null,
         diagnostics: Map<String, String> = emptyMap(),
+        capabilities: ClientCodecCapabilities? = null,
+        clientPlaybackContext: ClientPlaybackContext? = null,
     ): ApiResult<VideoSessionStartV3> = withSettledVideoAttempt {
         if (contentResetInProgress) {
             return@withSettledVideoAttempt ApiResult.Error(
@@ -2478,8 +2480,10 @@ open class PlaybackSessionManager(
         ).distinct()
         val nextAttemptCount = requestAttemptCount + 1
         val nextAttemptId = UUID.randomUUID().toString()
+        val effectiveCapabilities = capabilities ?: active.capabilities
+        val effectiveContext = clientPlaybackContext ?: active.context
         val request = PlaybackReplanRequestV3(
-            clientFeatures = playbackClientFeaturesV3(active.context, active.pausedTimeout),
+            clientFeatures = playbackClientFeaturesV3(effectiveContext, active.pausedTimeout),
             operation = SEEK_FAILURE_RECOVERY_V3_OPERATION,
             playbackAttemptId = active.playbackAttemptId,
             replanRequestId = UUID.randomUUID().toString(),
@@ -2498,8 +2502,8 @@ open class PlaybackSessionManager(
                 message = message,
                 decoderName = decoderName,
             ),
-            capabilities = active.capabilities,
-            clientPlaybackContext = active.context,
+            capabilities = effectiveCapabilities,
+            clientPlaybackContext = effectiveContext,
         ).withStepDownEstimate(bufferingQuality = null)
         emitRouteEvent(
             PlaybackRouteEventV3(
@@ -2512,7 +2516,7 @@ open class PlaybackSessionManager(
                 failureClassification = classification,
                 appliedQuirkIds = active.plan.appliedQuirks.map { it.id },
                 quirkRegistryRevision = active.plan.appliedQuirks.firstOrNull()?.registryRevision,
-                outputContextId = active.context.output.outputContextId,
+                outputContextId = effectiveContext.output.outputContextId,
                 diagnostics = diagnostics + mapOfNotNull("decoder_name" to decoderName) +
                     network.asRouteDiagnostics() +
                     ("seek_recovery_position_seconds" to positionSeconds.toString()),
@@ -2578,6 +2582,8 @@ open class PlaybackSessionManager(
                             planAttemptKey = nextKey,
                             attemptedPlanKeys = attemptedKeys,
                             attemptCount = nextAttemptCount,
+                            capabilities = effectiveCapabilities,
+                            context = effectiveContext,
                         )
                         if (next == null) {
                             return@withSettledVideoAttempt ApiResult.Error(
@@ -2675,6 +2681,8 @@ open class PlaybackSessionManager(
         planAttemptKey: String,
         attemptedPlanKeys: List<String>,
         attemptCount: Int,
+        capabilities: ClientCodecCapabilities = expected.capabilities,
+        context: ClientPlaybackContext = expected.context,
     ): ActiveVideoAttempt? {
         val current = activeVideoAttempt.get() ?: return null
         if (current.playbackAttemptId != expected.playbackAttemptId ||
@@ -2685,6 +2693,8 @@ open class PlaybackSessionManager(
         }
         val next = current.copy(
             plan = plan,
+            capabilities = capabilities,
+            context = context,
             // The server accepted and now holds this plan, so rendered and
             // server plans are back in step and the cursor is spent. Leaving a
             // stale one here re-opens the 409-forever bug via the seek path.
