@@ -23,6 +23,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.ui.platform.LocalContext
+import org.siloserver.silo.common.plugins.PluginAppsActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -132,6 +134,7 @@ private sealed class TvTopMenuFocus {
     data class Tab(val type: TvLibraryTabType) : TvTopMenuFocus()
     data object ForYou : TvTopMenuFocus()
     data object Calendar : TvTopMenuFocus()
+    data object LiveTv : TvTopMenuFocus()
     data object Search : TvTopMenuFocus()
     data object Profile : TvTopMenuFocus()
 }
@@ -206,6 +209,8 @@ fun TvTopMenuBar(
 ) {
     val homeFocusRequester = remember { FocusRequester() }
     val calendarFocusRequester = remember { FocusRequester() }
+    val liveTvFocusRequester = remember { FocusRequester() }
+    val liveTvContext = LocalContext.current
     val forYouFocusRequester = remember { FocusRequester() }
     val searchFocusRequester = remember { FocusRequester() }
     val profileFocusRequester = remember { FocusRequester() }
@@ -261,6 +266,7 @@ fun TvTopMenuBar(
         is TvTopMenuFocus.Tab -> tabFocusRequesters[focus.type] ?: homeFocusRequester
         TvTopMenuFocus.ForYou -> forYouFocusRequester
         TvTopMenuFocus.Calendar -> calendarFocusRequester
+        TvTopMenuFocus.LiveTv -> liveTvFocusRequester
         TvTopMenuFocus.Search -> searchFocusRequester
         TvTopMenuFocus.Profile -> profileFocusRequester
     }
@@ -634,6 +640,23 @@ fun TvTopMenuBar(
                     )
                 }
             }
+
+            // Silo+: Live TV opens the Xtream IPTV plugin's page full screen.
+            TvTopMenuTab(
+                label = "Live TV",
+                isSelected = false,
+                isFocused = focusedButton == TvTopMenuFocus.LiveTv,
+                canFocus = canFocusButton(TvTopMenuFocus.LiveTv),
+                focusRequester = liveTvFocusRequester,
+                onFocusChanged = { hasFocus ->
+                    focusedButton = if (hasFocus) {
+                        TvTopMenuFocus.LiveTv
+                    } else {
+                        focusedButton.takeUnless { it == TvTopMenuFocus.LiveTv }
+                    }
+                },
+                onClick = { PluginAppsActivity.startLiveTv(liveTvContext) },
+            )
 
             // Invisible twin of the search button so the tab group stays
             // centered on screen with search sitting to its left.

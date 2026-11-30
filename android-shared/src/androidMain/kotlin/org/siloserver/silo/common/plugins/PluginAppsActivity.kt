@@ -80,6 +80,10 @@ class PluginAppsActivity : Activity() {
     private var fullscreenView: View? = null
     private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
     private var apps: List<PluginApp> = emptyList()
+
+    /** Set when opened for one plugin (Live TV): Back then leaves straight away. */
+    private val target: String? by lazy { intent.getStringExtra(EXTRA_TARGET) }
+    private var direct = false
     private var origin: String = ""
     private val isTv by lazy {
         packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
@@ -135,7 +139,7 @@ class PluginAppsActivity : Activity() {
             setPadding(pad, pad, pad, pad)
         }
         val title = TextView(this).apply {
-            text = "Apps"
+            text = if (intent.getStringExtra(EXTRA_TARGET) != null) "Live TV" else "Apps"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isTv) 32f else 26f)
             typeface = Typeface.DEFAULT_BOLD
@@ -214,10 +218,26 @@ class PluginAppsActivity : Activity() {
                 list.isEmpty() -> showStatus("Your Silo server has no plugin pages to show. Plugins that add a page to Silo's menu appear here.", false)
                 else -> {
                     apps = list
-                    showStatus(if (list.size == 1) "" else "Pick an app", false)
-                    renderApps()
-                    // A lone app opens straight away; Back then leaves the screen.
-                    if (list.size == 1) open(list[0])
+                    val wanted = target
+                    val match = wanted?.let { t -> list.firstOrNull { it.path.endsWith(t) } }
+                    when {
+                        match != null -> {
+                            direct = true
+                            showStatus("", false)
+                            renderApps()
+                            open(match)
+                        }
+                        wanted != null -> {
+                            showStatus("Live TV needs the Xtream IPTV plugin on your Silo server. Install it in Silo under Admin → Plugins. Other apps:", false)
+                            renderApps()
+                        }
+                        else -> {
+                            showStatus(if (list.size == 1) "" else "Pick an app", false)
+                            renderApps()
+                            // A lone app opens straight away; Back then leaves the screen.
+                            if (list.size == 1) open(list[0])
+                        }
+                    }
                 }
             }
         }
@@ -391,7 +411,7 @@ class PluginAppsActivity : Activity() {
         when {
             fullscreenView != null -> exitFullscreen()
             wv != null && wv.visibility == View.VISIBLE && wv.canGoBack() -> wv.goBack()
-            wv != null && wv.visibility == View.VISIBLE && apps.size > 1 -> closeWeb()
+            wv != null && wv.visibility == View.VISIBLE && apps.size > 1 && !direct -> closeWeb()
             else -> finish()
         }
     }
@@ -417,8 +437,18 @@ class PluginAppsActivity : Activity() {
         private val ACCENT = Color.rgb(124, 92, 255)
         private val MUTED = Color.rgb(154, 160, 192)
 
+        private const val EXTRA_TARGET = "org.siloserver.silo.plugins.TARGET"
+
+        /** The Xtream IPTV plugin's page route. */
+        private const val LIVE_TV_ROUTE = "/xtream"
+
         fun start(context: Context) {
             context.startActivity(Intent(context, PluginAppsActivity::class.java))
+        }
+
+        /** Opens the Xtream IPTV plugin's page directly (the Live TV tab). */
+        fun startLiveTv(context: Context) {
+            context.startActivity(Intent(context, PluginAppsActivity::class.java).putExtra(EXTRA_TARGET, LIVE_TV_ROUTE))
         }
     }
 }
