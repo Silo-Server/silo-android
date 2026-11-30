@@ -188,7 +188,7 @@ class TvHomeSectionsTest {
         val source = File(
             "src/androidMain/kotlin/org/siloserver/silo/tv/ui/screens/settings/TvHomeSectionsEditor.kt",
         ).readText()
-        val control = source.substringAfter("private fun HomeSectionsControlButton(")
+        val control = source.substringAfter("internal fun HomeSectionsControlButton(")
         val labelControl = control.substringAfter("} else {")
 
         assertTrue(control.contains(".fillMaxHeight()"))
