@@ -1,6 +1,8 @@
 package org.siloserver.silo.tv.ui.shell
 
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.filled.Apps
+import org.siloserver.silo.common.plugins.PluginAppsActivity
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.UiText
@@ -2203,6 +2205,16 @@ private fun TvProfileDropdown(
                 onClick = onWatchParty,
             )
         }
+        // The server's plugin pages (Apps), shown in a WebView.
+        val appsContext = LocalContext.current
+        ProfileDropdownRow(
+            label = "Apps",
+            icon = Icons.Filled.Apps,
+            onClick = {
+                onDismiss()
+                PluginAppsActivity.start(appsContext)
+            },
+        )
 
         ProfileDropdownDivider()
 

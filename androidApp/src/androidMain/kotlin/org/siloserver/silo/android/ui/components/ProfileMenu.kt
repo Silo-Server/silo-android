@@ -7,6 +7,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.People
@@ -15,12 +16,14 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SwitchAccount
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.produceState
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.koin.compose.koinInject
 import org.siloserver.silo.android.ui.navigation.LocalAddProfile
 import org.siloserver.silo.android.ui.screens.profiles.ProfileAvatar
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.plugins.PluginAppsActivity
 import org.siloserver.silo.common.ui.components.avatarRef
 import org.siloserver.silo.common.ui.marquee.ServerBranding
 import org.siloserver.silo.model.profile.Profile
@@ -98,7 +101,9 @@ fun ProfileMenu(
     // jobs and the feature/account split would stop reading as a split. The
     // old menu drew its divider unconditionally, so a server with requests
     // disabled opened onto a stray rule above its first item.
-    val hasFeatureGroup = onRequestsClick != null || onWatchPartyClick != null
+    // Apps (the server's plugin pages) is always listed, so the group always has a row.
+    val hasFeatureGroup = true
+    val context = LocalContext.current
 
     SiloDropdownMenu(
         expanded = expanded,
@@ -138,6 +143,14 @@ fun ProfileMenu(
                 },
             )
         }
+        SiloMenuItem(
+            label = "Apps",
+            icon = Icons.Rounded.Apps,
+            onClick = {
+                onDismissRequest()
+                PluginAppsActivity.start(context)
+            },
+        )
         SiloMenuItem(
             label = stringResource(CommonR.string.menu_settings),
             icon = Icons.Rounded.Settings,

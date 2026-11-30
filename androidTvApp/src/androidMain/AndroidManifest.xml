@@ -53,6 +53,14 @@
         android:theme="@style/Theme.SiloTv"
         android:usesCleartextTraffic="true">
 
+        <!-- The server's plugin pages (Apps), in a WebView. -->
+        <activity
+            android:name="org.siloserver.silo.common.plugins.PluginAppsActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|locale|layoutDirection"
+            android:label="Apps"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
         <!-- singleTask: warm launcher clicks (Watch Next tiles, pairing links)
              re-deliver their Uri to the live Activity via onNewIntent instead
              of stacking a second MainTvActivity on the task. -->

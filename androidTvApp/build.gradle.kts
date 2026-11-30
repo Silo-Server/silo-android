@@ -182,7 +182,10 @@ android {
         // phone app requires android.hardware.touchscreen). The `namespace`
         // above stays distinct so the generated R/BuildConfig classes don't
         // collide with the phone module.
-        applicationId = "org.siloserver.silo"
+        // Silo Plus: a separate app ID so this build installs next to the
+        // official Silo app instead of replacing it.
+        applicationId = "org.siloserver.silo.plus"
+        resValue("string", "app_name", "Silo Plus")
         minSdk = 24
         targetSdk = 36
         // Two artifacts under one listing need distinct versionCodes: phone =
