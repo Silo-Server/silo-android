@@ -13,7 +13,9 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.TestScope
+import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.CommittedSubtitle
+import org.siloserver.silo.model.playback.PlaybackOutputContext
 import org.siloserver.silo.model.playback.PlaybackSubtitleModeV3
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.playback.SubtitleHlsRendition
@@ -2038,6 +2040,44 @@ class TvSubtitleTransactionAdapterTest {
         assertEquals(listOf(7L, 7L), harness.port.requests.map { it.outputRouteGeneration })
         assertEquals(listOf(3, 4), harness.port.requests.map { it.subtitleTrackIndex })
         assertEquals(listOf("route-only"), harness.port.discarded)
+    }
+
+    @Test
+    fun `syncing an unchanged output route generation avoids stale context errors on later picks`() = runTest {
+        val harness = harness(backgroundScope)
+
+        val updatedContext = context(outputRouteGeneration = 7L).copy(
+            clientPlaybackContext = ClientPlaybackContext(
+                formFactor = "tv",
+                appVersion = "test",
+                output = PlaybackOutputContext(outputContextId = "7"),
+            ),
+        )
+        harness.adapter.updatePlaybackContext(updatedContext)
+        harness.adapter.syncUnchangedOutputRouteGeneration(7L)
+        assertFalse(harness.adapter.hasPendingOutputRouteChange)
+        assertEquals(7L, harness.adapter.snapshot.committedOutputRouteGeneration)
+        assertTrue(harness.port.requests.isEmpty())
+
+        harness.adapter.select(sidecar(4))
+        runCurrent()
+
+        val request = harness.port.requests.single()
+        assertEquals("subtitle_track_changed", request.classification)
+        assertEquals(7L, request.outputRouteGeneration)
+        assertTrue(request.toManagerStageInput() is ApiResult.Success)
+    }
+
+    @Test
+    fun `syncUnchangedOutputRouteGeneration is ignored while a route change is pending`() = runTest {
+        val harness = harness(backgroundScope)
+
+        harness.adapter.updateOutputRouteGeneration(7L)
+        assertTrue(harness.adapter.hasPendingOutputRouteChange)
+        harness.adapter.syncUnchangedOutputRouteGeneration(9L)
+
+        assertTrue(harness.adapter.hasPendingOutputRouteChange)
+        assertEquals(0L, harness.adapter.snapshot.committedOutputRouteGeneration)
     }
 
     @Test

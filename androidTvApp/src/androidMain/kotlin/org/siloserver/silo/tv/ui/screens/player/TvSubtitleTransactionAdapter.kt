@@ -827,6 +827,17 @@ internal class TvSubtitleTransactionAdapter(
         onBufferingQualityReplanFailed()
     }
 
+    val hasPendingOutputRouteChange: Boolean
+        get() = desiredOutputRouteGeneration != committedOutputRouteGeneration
+
+    fun syncUnchangedOutputRouteGeneration(generation: Long) {
+        if (hasActiveTransaction || desiredOutputRouteGeneration != committedOutputRouteGeneration) return
+        if (committedOutputRouteGeneration == generation) return
+        committedOutputRouteGeneration = generation
+        desiredOutputRouteGeneration = generation
+        publish()
+    }
+
     fun updateOutputRouteGeneration(generation: Long) {
         if (generation == desiredOutputRouteGeneration) return
         desiredOutputRouteGeneration = generation

@@ -237,6 +237,8 @@ open class PlaybackSessionManager(
         val fallbackReason: String,
         /** The estimate the staging request carried, for `plan_summary`. */
         val bandwidthEstimateKbps: Int?,
+        /** Reused the active plan without issuing a server replan request. */
+        val noOpRouteAdoption: Boolean = false,
     )
 
     private data class PendingVideoPublication(
@@ -308,6 +310,7 @@ open class PlaybackSessionManager(
      * exactly one coroutine can be inside the lock at a time.
      */
     private var currentReleaseClaim = 0L
+    @Volatile
     private var pendingVideoPublication: PendingVideoPublication? = null
     private var contentResetInProgress = false
 
@@ -369,6 +372,9 @@ open class PlaybackSessionManager(
      * would otherwise send its summary under this one's ids.
      */
     fun forgetPlanIdentity(planId: String, planAttemptId: String) {
+        if (activeVideoAttempt.get()?.let { it.plan.planId == planId && it.planAttemptId == planAttemptId } == true) {
+            return
+        }
         synchronized(recentPlans) {
             val identities = recentPlans[planId] ?: return
             identities.removeAll { it.planAttemptId == planAttemptId }
@@ -978,6 +984,23 @@ open class PlaybackSessionManager(
         PlaybackQualityPair(it.qualityPreference, it.bandwidthCapKbps)
     }
 
+    /**
+     * Whether the settled active video attempt for [sessionId] (or any active
+     * attempt when [sessionId] is null) already matches [output]'s
+     * planning-relevant capabilities. Returns false while a deferred
+     * publication is unsettled so callers never suppress a route change based
+     * on a replacement that may still roll back.
+     */
+    open fun activeVideoAttemptMatchesOutputRoute(
+        output: PlaybackOutputContext,
+        sessionId: String? = null,
+    ): Boolean {
+        if (pendingVideoPublication != null) return false
+        val active = activeVideoAttempt.get() ?: return false
+        if (sessionId != null && active.sessionId != sessionId) return false
+        return active.context.output.hasSamePlanningRouteAs(output)
+    }
+
     internal suspend fun orphanedSessionIdsForTest(): Set<String> =
         videoAttemptMutex.withLock { orphanedSessionIds.toSet() }
 
@@ -1146,6 +1169,14 @@ open class PlaybackSessionManager(
         }
         val currentCapabilities = capabilities ?: active.capabilities
         val currentContext = clientPlaybackContext ?: active.context
+        val effectiveBandwidthCapKbps = if (qualityPair != null) {
+            qualityPair.bandwidthCapKbps?.takeIf { it > 0 }
+        } else {
+            active.bandwidthCapKbps
+        }
+        val requestedAudio = selectedTrackIdentity(active, "audio", audioTrackIndex, active.plan.selectedTracks.audio)
+        val requestedSubtitle = subtitleTrackIndex?.takeIf { it >= 0 }
+            ?.let { selectedTrackIdentity(active, "subtitle", it, active.plan.selectedTracks.subtitle) }
         val network = networkEvidenceProvider.snapshot()
         // A rollback can leave the player rendering its predecessor after the
         // server has committed the candidate. In that state the cursor is one
@@ -1164,6 +1195,55 @@ open class PlaybackSessionManager(
         // endless direct/remux/transcode cycle.
         val materiallyChangedOutputRoute = classification == "output_route_changed" &&
             !active.context.output.hasSamePlanningRouteAs(currentContext.output)
+        // A pure route-only callback on an identical planning route cannot
+        // produce a different server recipe, and sending it as failure_recovery
+        // would add the healthy plan key to attempted_plan_keys (forcing a
+        // downgrade or replan_loop_detected) and reset PassthroughSuppressionRegistry.
+        // Adopt the active plan in place with the updated context instead.
+        val audioUnchangedForRouteNoOp = audioTrackIndex == null || requestedAudio == active.plan.selectedTracks.audio
+        val pureNonMaterialOutputRouteChange = classification == "output_route_changed" &&
+            !materiallyChangedOutputRoute &&
+            bufferingQuality == null &&
+            cursor == null &&
+            effectiveQuality == active.qualityPreference &&
+            effectiveBandwidthCapKbps == active.bandwidthCapKbps &&
+            audioUnchangedForRouteNoOp &&
+            requestedSubtitle == active.plan.selectedTracks.subtitle
+        if (pureNonMaterialOutputRouteChange) {
+            val ready = VideoSessionStartV3.Ready(
+                session = active.plan.toSessionResponse(
+                    active.sessionId,
+                    active.profileId,
+                    active.fileId,
+                ),
+                plan = active.plan,
+                playbackAttemptId = active.playbackAttemptId,
+                planAttemptId = active.planAttemptId,
+                planAttemptKey = active.planAttemptKey,
+                capabilities = currentCapabilities,
+                clientPlaybackContext = currentContext,
+                inPlace = true,
+            )
+            val next = active.copy(
+                capabilities = currentCapabilities,
+                context = currentContext,
+            )
+            val staged = StagedVideoReplan(
+                basePlaybackAttemptId = active.playbackAttemptId,
+                baseSessionId = active.sessionId,
+                basePlanAttemptId = active.planAttemptId,
+                candidate = ready,
+                candidateSessionId = active.sessionId,
+                outputContextId = next.context.output.outputContextId,
+            )
+            stagedVideoReplans[staged] = PreparedStagedVideoReplan(
+                nextAttempt = next,
+                fallbackReason = classification,
+                bandwidthEstimateKbps = null,
+                noOpRouteAdoption = true,
+            )
+            return@withSettledVideoAttempt ApiResult.Success(PreparedVideoReplan.Staged(staged))
+        }
         val invalidation = intent || (
             classification in USER_INVALIDATION_CLASSIFICATIONS &&
                 (classification != "output_route_changed" || materiallyChangedOutputRoute)
@@ -1225,20 +1305,15 @@ open class PlaybackSessionManager(
             // The cap is a per-request delivery ceiling: omitting it on a
             // replan would silently lift the user's bandwidth limit for the
             // rest of the session. A new pair replaces it from here on.
-            bandwidthCapKbps = if (qualityPair != null) {
-                qualityPair.bandwidthCapKbps?.takeIf { it > 0 }
-            } else {
-                active.bandwidthCapKbps
-            },
+            bandwidthCapKbps = effectiveBandwidthCapKbps,
             bandwidthEstimateKbps = bufferingQuality?.bandwidthEstimateKbps,
             bandwidthEstimateSource = estimateSource,
             // A lowering also reports what the plan it leaves actually received.
             observedThroughputKbps = observedThroughput,
             learnedLimit = bufferingQuality?.learnedLimit,
             selectedTracks = SelectedPlaybackTracksV3(
-                audio = selectedTrackIdentity(active, "audio", audioTrackIndex, active.plan.selectedTracks.audio),
-                subtitle = subtitleTrackIndex?.takeIf { it >= 0 }
-                    ?.let { selectedTrackIdentity(active, "subtitle", it, active.plan.selectedTracks.subtitle) },
+                audio = requestedAudio,
+                subtitle = requestedSubtitle,
             ),
             // Intent operations describe a user's choice, so they carry no
             // failure block at all.
@@ -1346,6 +1421,12 @@ open class PlaybackSessionManager(
                         firstFrameReported = false,
                     )
                     val subtitlePickOnly = classification == "subtitle_track_changed" && bufferingQuality == null
+                    val nonMaterialRouteSubtitleOnly = classification == "output_route_changed" &&
+                        !materiallyChangedOutputRoute &&
+                        bufferingQuality == null &&
+                        effectiveQuality == active.qualityPreference &&
+                        effectiveBandwidthCapKbps == active.bandwidthCapKbps &&
+                        audioUnchangedForRouteNoOp
                     val inPlaceMismatch = validated.plan.inPlaceMismatch(
                         current = active.plan.withPlayerSwitchedAudio(request.selectedTracks.audio, validated.plan),
                         sessionId = validated.sessionId,
@@ -1367,13 +1448,15 @@ open class PlaybackSessionManager(
                         planAttemptKey = nextKey,
                         capabilities = currentCapabilities,
                         clientPlaybackContext = currentContext,
-                        // Only a subtitle pick: a quality or output change the
-                        // server happens to answer on the same transport still
-                        // goes through the adoption its own bookkeeping expects.
-                        // Compared against the plan the player renders: that is
-                        // the media a same-transport answer must match, including
-                        // audio the player switched on its own.
-                        inPlace = subtitlePickOnly && inPlaceMismatch == null,
+                        // Only a subtitle pick (or one merged with a non-material
+                        // route callback whose planning route did not change): a
+                        // quality or material output change the server happens to
+                        // answer on the same transport still goes through the
+                        // adoption its own bookkeeping expects. Compared against
+                        // the plan the player renders: that is the media a
+                        // same-transport answer must match, including audio the
+                        // player switched on its own.
+                        inPlace = (subtitlePickOnly || nonMaterialRouteSubtitleOnly) && inPlaceMismatch == null,
                     )
                     val staged = StagedVideoReplan(
                         basePlaybackAttemptId = active.playbackAttemptId,
@@ -1544,7 +1627,9 @@ open class PlaybackSessionManager(
         // reaches here has queued no release, so the caller's drain finds
         // nothing of its own and returns without waiting.
         activeVideoAttempt.set(next)
-        rememberPlan(next, prepared.bandwidthEstimateKbps)
+        if (!prepared.noOpRouteAdoption) {
+            rememberPlan(next, prepared.bandwidthEstimateKbps)
+        }
         if (deferPublication) {
             pendingVideoPublication = PendingVideoPublication(
                 replacement = next,
@@ -1552,7 +1637,9 @@ open class PlaybackSessionManager(
                 inPlace = staged.candidate.inPlace,
             )
         }
-        runCatching { emitRouteEvent(routeEvent) }
+        if (!prepared.noOpRouteAdoption) {
+            runCatching { emitRouteEvent(routeEvent) }
+        }
         if (!deferPublication) {
             scheduleCommittedSessionCleanup(
                 oldSessionId = active.sessionId,
