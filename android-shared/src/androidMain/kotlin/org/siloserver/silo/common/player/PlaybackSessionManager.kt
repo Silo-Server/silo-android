@@ -1350,6 +1350,7 @@ open class PlaybackSessionManager(
                         current = active.plan.withPlayerSwitchedAudio(request.selectedTracks.audio, validated.plan),
                         sessionId = validated.sessionId,
                         currentSessionId = active.sessionId,
+                        nowEpochMillis = System.currentTimeMillis(),
                     )
                     // Why a subtitle pick's answer is adopted with a remount.
                     if (subtitlePickOnly && inPlaceMismatch != null) {
