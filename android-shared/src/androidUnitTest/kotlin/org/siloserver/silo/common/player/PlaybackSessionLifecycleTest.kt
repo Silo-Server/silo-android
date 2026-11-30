@@ -93,6 +93,48 @@ class PlaybackSessionLifecycleTest {
         assertEquals(false, manager.lastStopFinalIsPaused)
     }
 
+    @Test fun `sequenced 404 not_found triggers renewal without legacy syncProgress`() = runTest {
+        val manager = object : FakeSessionManager() {
+            override fun isSequenced(sessionId: String) = true
+        }.apply {
+            progressDefault = ApiResult.Error(404, "not_found", "Session no longer exists")
+        }
+        val personal = RecordingPersonalDataRepository()
+        val lifecycle = newLifecycle(manager, personalRepo = personal)
+        val renewals = mutableListOf<MissingSessionRenewal>()
+        val collector = backgroundScope.launch { lifecycle.missingSessionEvents.collect { renewals += it } }
+
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("seq-404"))
+        lifecycle.reportOwnedPosition(42.5, 200.0, true)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+
+        assertEquals(1, renewals.size)
+        assertEquals("seq-404", renewals.single().staleSessionId)
+        assertEquals(42.5, renewals.single().positionSeconds)
+        assertTrue(personal.syncCalls.isEmpty(), "sequenced renewal must not write legacy syncProgress")
+        assertNull(lifecycle.notice.value)
+        collector.cancel()
+    }
+
+    @Test fun `sequenced proxy empty-code 404 does not trigger renewal`() = runTest {
+        val manager = object : FakeSessionManager() {
+            override fun isSequenced(sessionId: String) = true
+        }.apply {
+            progressDefault = ApiResult.Error(404, "", "Not Found")
+        }
+        val lifecycle = newLifecycle(manager)
+        val renewals = mutableListOf<MissingSessionRenewal>()
+        val collector = backgroundScope.launch { lifecycle.missingSessionEvents.collect { renewals += it } }
+
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("seq-proxy-404"))
+        lifecycle.reportOwnedPosition(12.0, 200.0, false)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS * 3 + 100)
+
+        assertTrue(renewals.isEmpty())
+        assertNotNull(lifecycle.notice.value)
+        collector.cancel()
+    }
+
     @Test fun `a session the server ended is handed to the owner to leave, not renewed`() = runTest {
         // Both are checked before the sequenced branch, which would otherwise
         // count them as failed ticks and show "progress pending".

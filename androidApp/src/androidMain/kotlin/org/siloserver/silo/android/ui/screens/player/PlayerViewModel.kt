@@ -1604,6 +1604,7 @@ class PlayerViewModel(
                         preserveRouteIntent = true,
                         recoveryStartParams = params,
                         room = roomRestartContext(renewal.positionSeconds),
+                        preservePaused = state.isPaused,
                     )
                 }
             }
@@ -1626,6 +1627,7 @@ class PlayerViewModel(
         // sufficient to halt playback without going through onPlayPause()
         // (which is a *toggle* and would inadvertently resume a paused player).
         sleepTimer.configure {
+            playIntentRevision++
             _uiState.update { it.copy(isPaused = true) }
             // In a Watch Party the timer pauses only this device; the room
             // keeps playing and hears nothing until the viewer resumes.
@@ -1712,6 +1714,10 @@ class PlayerViewModel(
         // current room context so every in-place restart keeps the room's
         // file, never plays a download, and starts paused.
         room: WatchPartyPlaybackContext? = currentRoomContext,
+        // Preserves pre-load pause state (for example across 404 session
+        // renewal) unless the viewer explicitly changes play/pause intent
+        // while the load is in flight or a Watch Party controls playback.
+        preservePaused: Boolean? = null,
     ) {
         if (room != null &&
             (contentId != room.contentId || preferredFileId != room.fileId || libraryId != room.libraryId)
@@ -1731,6 +1737,7 @@ class PlayerViewModel(
                 libraryId = room.libraryId,
                 recoveryStartParams = recoveryStartParams,
                 room = room,
+                preservePaused = preservePaused,
             )
             return
         }
@@ -1829,6 +1836,7 @@ class PlayerViewModel(
         finalPositionScope = null
         localPlaybackRunStartedAtMs = null
         localEndCreditsStartSeconds = null
+        val loadStartPlayIntentRevision = playIntentRevision
         val newLoadJob = viewModelScope.launch {
             finalPositionScope = finalPlaybackPositionWriter.captureScope()
             var unpublishedReadySessionId: String? = null
@@ -1844,6 +1852,8 @@ class PlayerViewModel(
                     preferredFileId = preferredFileId,
                     resumePositionOverride = resumePositionOverride,
                     loadOwner = loadOwner,
+                    preservePaused = preservePaused,
+                    loadStartPlayIntentRevision = loadStartPlayIntentRevision,
                 )
                 if (!ownsLoad(loadOwner)) return@launch
                 if (localPlaybackStarted) {
@@ -1903,6 +1913,8 @@ class PlayerViewModel(
                             watchOwner = readyWatchOwner,
                             room = room,
                             carriedTrackChoices = loadTrackChoices,
+                            preservePaused = preservePaused,
+                            loadStartPlayIntentRevision = loadStartPlayIntentRevision,
                         )
                         unpublishedReadySessionId = null
                     }
@@ -2029,6 +2041,18 @@ class PlayerViewModel(
         }
     }
 
+    private fun resolvePausedForLoad(
+        inWatchParty: Boolean,
+        preservePaused: Boolean?,
+        loadStartPlayIntentRevision: Long,
+        currentPaused: Boolean,
+    ): Boolean = when {
+        inWatchParty -> true // A Watch Party prepares paused; only an accepted room command plays.
+        playIntentRevision != loadStartPlayIntentRevision -> currentPaused
+        preservePaused != null -> preservePaused
+        else -> false
+    }
+
     private suspend fun applyCoordinatorStateToUi(
         playbackState: VideoPlayerUiState.Ready,
         preferredFileId: Int?,
@@ -2039,6 +2063,8 @@ class PlayerViewModel(
         watchOwner: org.siloserver.silo.network.AuthScopeSnapshot?,
         room: WatchPartyPlaybackContext? = null,
         carriedTrackChoices: org.siloserver.silo.model.playback.CarriedSeriesTrackChoices? = null,
+        preservePaused: Boolean? = null,
+        loadStartPlayIntentRevision: Long = playIntentRevision,
     ) {
         val watchMetadata = ReadyWatchMetadata(
             catalogRepository, watchOwner, playbackState.contentId, playbackState.serverUrl, browseLibraryId,
@@ -2225,6 +2251,12 @@ class PlayerViewModel(
                 mountToken = mountGeneration,
             )
             _uiState.update {
+                val resolvedPaused = resolvePausedForLoad(
+                    inWatchParty = room != null,
+                    preservePaused = preservePaused,
+                    loadStartPlayIntentRevision = loadStartPlayIntentRevision,
+                    currentPaused = it.isPaused,
+                )
                 it.copy(
                 isLoading = false,
                 error = null,
@@ -2255,8 +2287,10 @@ class PlayerViewModel(
                 duration = playbackState.durationSeconds?.takeIf { it > 0.0 } ?: 0.0,
                 serverDuration = playbackState.durationSeconds?.takeIf { it > 0.0 } ?: 0.0,
                 // A Watch Party prepares paused; only an accepted room command plays.
-                isPlaying = room == null,
-                isPaused = room != null,
+                // Session renewals preserve pre-load pause intent unless the viewer
+                // changed play/pause state while the renewal was in flight.
+                isPlaying = !resolvedPaused,
+                isPaused = resolvedPaused,
                 subtitleTracks = mountedSubtitles,
                 audioTracks = version?.audioTracks ?: emptyList(),
                 selectedAudioIndex = selectedAudioOrdinal,
@@ -3527,6 +3561,7 @@ class PlayerViewModel(
         // dismiss remain available (the card is non-modal, so transport input
         // reaches the player underneath it).
         if (!_uiState.value.isPaused) cancelUpNextCountdown()
+        playIntentRevision++
         _uiState.update { it.copy(isPaused = !it.isPaused) }
         // Re-arm the auto-hide timer so controls don't linger after resuming playback.
         if (_uiState.value.showControls) {
@@ -4763,8 +4798,14 @@ class PlayerViewModel(
         )
     }
 
-    fun remotePause() { _uiState.update { it.copy(isPaused = true) } }
-    fun remoteUnpause() { _uiState.update { it.copy(isPaused = false) } }
+    fun remotePause() {
+        playIntentRevision++
+        _uiState.update { it.copy(isPaused = true) }
+    }
+    fun remoteUnpause() {
+        playIntentRevision++
+        _uiState.update { it.copy(isPaused = false) }
+    }
     fun remoteTogglePlayPause() { onPlayPause() }
     fun remoteSeek(positionSeconds: Double) { seekImmediate(positionSeconds) }
     fun remoteStop(notice: String? = null) { _remoteStopRequests.tryEmit(notice?.let(UiText::Raw)) }
@@ -6030,6 +6071,7 @@ class PlayerViewModel(
      * for completion instead of showing live cues (SubtitleTranslateRequest doc).
      */
     private var aiPlaybackGeneration = 0L
+    private var playIntentRevision = 0L
     private var aiCreationInFlight = false
     private var aiCancelOwner: Pair<Long, org.siloserver.silo.network.AuthScopeSnapshot>? = null
 
@@ -7073,6 +7115,8 @@ class PlayerViewModel(
         preferredFileId: Int?,
         resumePositionOverride: Double?,
         loadOwner: MobilePlayerLoadOwner,
+        preservePaused: Boolean? = null,
+        loadStartPlayIntentRevision: Long = playIntentRevision,
     ): Boolean {
         val watchOwner = catalogRepository.captureWatchAuthority()
         if (!ownsLoad(loadOwner)) return false
@@ -7185,6 +7229,12 @@ class PlayerViewModel(
                 mountToken = mountGeneration,
             )
             _uiState.update {
+                val resolvedPaused = resolvePausedForLoad(
+                    inWatchParty = false,
+                    preservePaused = preservePaused,
+                    loadStartPlayIntentRevision = loadStartPlayIntentRevision,
+                    currentPaused = it.isPaused,
+                )
                 it.copy(
                 isLoading = false,
                 error = null,
@@ -7218,8 +7268,8 @@ class PlayerViewModel(
                 serverDuration = watchDetail?.versions?.firstOrNull { v -> v.fileId == fileId }?.duration
                     ?: sidecar.durationSeconds
                     ?: 0.0,
-                isPlaying = true,
-                isPaused = false,
+                isPlaying = !resolvedPaused,
+                isPaused = resolvedPaused,
                 isBuffering = false,
                 versions = localVersions,
                 selectedVersionIndex = selectedIndex,

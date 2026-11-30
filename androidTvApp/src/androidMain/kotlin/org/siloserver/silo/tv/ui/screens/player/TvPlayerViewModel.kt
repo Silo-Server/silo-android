@@ -1164,6 +1164,7 @@ class TvPlayerViewModel(
      * once its coordinator round-trip returns.
      */
     private var contentLoadGeneration = 0L
+    private var playIntentRevision = 0L
     private val loadOwners = TvPlayerLoadOwnerRegistry()
 
     /**
@@ -2209,6 +2210,7 @@ class TvPlayerViewModel(
                         preferredFileIdOverride = renewal.startParams.fileId,
                         recoveryStartParams = renewal.startParams,
                         suppressResumeRewind = true,
+                        preservePaused = state.isPaused,
                     )
                 }
             }
@@ -2233,6 +2235,7 @@ class TvPlayerViewModel(
             if (roomId != null) {
                 holdRoomPlayback(TvRoomHold.SleepTimer)
             } else {
+                playIntentRevision++
                 _uiState.update { it.copy(isPaused = true) }
             }
         }
@@ -2707,6 +2710,10 @@ class TvPlayerViewModel(
         // Version replacement is transactional: keep the mounted version
         // visible until the replacement has won ownership and is ready.
         preserveCurrentPlaybackOnFailure: Boolean = false,
+        // Preserves pre-load pause state (for example across 404 session
+        // renewal) unless the viewer explicitly changes play/pause intent
+        // while the load is in flight or a Watch Party controls playback.
+        preservePaused: Boolean? = null,
     ) {
         // A Watch Party only ever starts the room's exact file and position.
         // Retry, the reachability retries and the 404 renewal all come through
@@ -2776,6 +2783,7 @@ class TvPlayerViewModel(
             else it.copy(isLoading = true, error = null, serverUnreachable = false)
         }
         finalPositionScope = null
+        val loadStartPlayIntentRevision = playIntentRevision
         viewModelScope.launch {
             finalPositionScope = finalPlaybackPositionWriter.captureScope()
             val unpublishedReadySession =
@@ -3088,7 +3096,12 @@ class TvPlayerViewModel(
                                 position = result.sourceStartPositionSeconds,
                                 duration = result.durationSeconds ?: 0.0,
                                 serverDuration = result.durationSeconds ?: 0.0,
-                                isPaused = tvPausedWhenReady(inWatchParty = requestRoom != null),
+                                isPaused = tvPausedWhenReady(
+                                    inWatchParty = requestRoom != null,
+                                    preservePaused = preservePaused,
+                                    playIntentChangedDuringLoad = playIntentRevision != loadStartPlayIntentRevision,
+                                    currentPaused = it.isPaused,
+                                ),
                                 subtitleUrls = hydratedSubtitleUrls,
                                 preferredAudioLanguage = result.preferredAudioLanguage,
                                 preferredTextLanguage = result.preferredTextLanguage,
@@ -4349,6 +4362,7 @@ class TvPlayerViewModel(
         // here would fork this viewer from everyone else.
         if (roomId != null) return
         resetPassOutStreak()
+        playIntentRevision++
         _uiState.update { it.copy(isPaused = !it.isPaused) }
     }
 
@@ -4390,6 +4404,7 @@ class TvPlayerViewModel(
     /** Explicit play or pause from a viewer: a cast phone or a remote control command. */
     fun setPausedByViewer(paused: Boolean) {
         resetPassOutStreak()
+        playIntentRevision++
         setPaused(paused)
     }
 

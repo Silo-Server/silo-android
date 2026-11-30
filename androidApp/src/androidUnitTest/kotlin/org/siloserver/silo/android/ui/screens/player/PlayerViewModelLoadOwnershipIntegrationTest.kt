@@ -196,6 +196,101 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     }
 
     @Test
+    fun sequencedSessionRenewalPreservesPausedStateAndRespectsViewerToggleDuringLoad() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        fixture.manager.sequenced = true
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            fun sessionResponse(id: String) = PlaybackSessionResponse(
+                sessionId = id,
+                userId = 1,
+                profileId = PROFILE_ID,
+                mediaFileId = 1,
+                playMethod = PlayMethod.DIRECT,
+                streamUrl = "https://example.invalid/stream/$id",
+            )
+            val viewModel = fixture.viewModel
+            viewModel.loadContent(contentId = "movie", preferredFileId = 1)
+            starter.awaitRequestCount(1)
+            val firstReady = ready(starter.request(0), "session-1")
+            fixture.lifecycle.adoptActiveSession(
+                StartParams(
+                    contentId = "movie",
+                    fileId = 1,
+                    capabilities = ClientCodecCapabilities(),
+                    clientPlaybackContext = ClientPlaybackContext(formFactor = "mobile", appVersion = "test"),
+                    audioTrackIndex = null,
+                    qualityPreference = null,
+                ),
+                sessionResponse("session-1"),
+            )
+            starter.complete(0, firstReady)
+            viewModel.awaitState { it.sessionId == "session-1" && !it.isLoading }
+            assertFalse(viewModel.uiState.value.isPaused)
+
+            // Viewer pauses, then the server evicts the sequenced session (404 not_found).
+            viewModel.onPlayPause()
+            assertTrue(viewModel.uiState.value.isPaused)
+            fixture.lifecycle.reportPosition(45.0, 200.0, isPaused = true, expectedSessionId = "session-1")
+            fixture.manager.progressResult = ApiResult.Error(404, "not_found", "Session expired")
+
+            runCurrent()
+            testScheduler.advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+            runCurrent()
+            starter.awaitRequestCount(2)
+            // Keep session-2 healthy while it mounts in the UI, then evict it below.
+            fixture.manager.progressResult = ApiResult.Success(Unit)
+            val secondReady = ready(starter.request(1), "session-2")
+            fixture.lifecycle.adoptActiveSession(
+                StartParams(
+                    contentId = "movie",
+                    fileId = 1,
+                    capabilities = ClientCodecCapabilities(),
+                    clientPlaybackContext = ClientPlaybackContext(formFactor = "mobile", appVersion = "test"),
+                    audioTrackIndex = null,
+                    qualityPreference = null,
+                ),
+                sessionResponse("session-2"),
+            )
+            starter.complete(1, secondReady)
+            viewModel.awaitState { it.sessionId == "session-2" && !it.isLoading }
+            assertTrue(viewModel.uiState.value.isPaused, "paused renewal must stay paused")
+            assertFalse(viewModel.uiState.value.isPlaying, "paused renewal must not report isPlaying")
+
+            // Trigger another renewal while paused, and have the viewer press Play mid-load:
+            // explicit viewer intent during load must win over the initial paused state.
+            fixture.lifecycle.reportPosition(45.0, 200.0, isPaused = true, expectedSessionId = "session-2")
+            fixture.manager.progressResult = ApiResult.Error(404, "not_found", "Session expired")
+            runCurrent()
+            testScheduler.advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+            runCurrent()
+            starter.awaitRequestCount(3)
+            fixture.manager.progressResult = ApiResult.Success(Unit)
+            viewModel.onPlayPause() // viewer unpauses while renewal is in flight
+            assertFalse(viewModel.uiState.value.isPaused)
+            val thirdReady = ready(starter.request(2), "session-3")
+            fixture.lifecycle.adoptActiveSession(
+                StartParams(
+                    contentId = "movie",
+                    fileId = 1,
+                    capabilities = ClientCodecCapabilities(),
+                    clientPlaybackContext = ClientPlaybackContext(formFactor = "mobile", appVersion = "test"),
+                    audioTrackIndex = null,
+                    qualityPreference = null,
+                ),
+                sessionResponse("session-3"),
+            )
+            starter.complete(2, thirdReady)
+            viewModel.awaitState { it.sessionId == "session-3" && !it.isLoading }
+            assertFalse(viewModel.uiState.value.isPaused, "viewer unpause during load must win")
+            assertTrue(viewModel.uiState.value.isPlaying)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
     fun differentContentLoadsCompletingOutOfOrderKeepNewestAndStopStaleReady() =
         runTest(dispatcher) {
             val starter = DeferredNonCooperativeStarter()
@@ -1978,10 +2073,17 @@ private class RecordingPlaybackSessionManager(
     tokenManager,
 ) {
     var sequenced = false
+    var progressResult: ApiResult<Unit> = ApiResult.Success(Unit)
     var stopResult: ApiResult<Unit> = ApiResult.Success(Unit)
     /** Holds every stop until completed, to model a slow stop request. */
     var stopGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     override fun isSequenced(sessionId: String): Boolean = sequenced
+
+    override suspend fun reportProgress(
+        sessionId: String,
+        position: Double,
+        isPaused: Boolean,
+    ): ApiResult<Unit> = progressResult
 
     private val stopped = mutableListOf<String>()
     private val stopActiveContexts = mutableListOf<Boolean>()
