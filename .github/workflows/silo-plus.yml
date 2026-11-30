@@ -52,8 +52,12 @@ jobs:
           PLUS_KEY_PASSWORD: ${{ secrets.PLUS_KEY_PASSWORD }}
         run: |
           if [[ -z "$PLUS_KEYSTORE_B64" || -z "$PLUS_KEYSTORE_PASSWORD" || -z "$PLUS_KEY_ALIAS" ]]; then
-            echo "::error::Add the PLUS_KEYSTORE_B64, PLUS_KEYSTORE_PASSWORD and PLUS_KEY_ALIAS secrets first (see the top of this workflow)."
-            exit 1
+            # Still build, so code problems show up, but with a throwaway key:
+            # these APKs can't update a properly signed install and are never published.
+            echo "::warning::Signing secrets are missing; building a test-signed copy that won't be published."
+            echo "ALLOW_DEBUG_RELEASE_SIGNING=true" >> "$GITHUB_ENV"
+            echo "TEST_SIGNED=1" >> "$GITHUB_ENV"
+            exit 0
           fi
           printf '%s' "$PLUS_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/plus.jks"
           {
@@ -94,11 +98,11 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: silo-plus-apks
+          name: ${{ env.TEST_SIGNED == '1' && 'silo-plus-apks-TEST-SIGNED' || 'silo-plus-apks' }}
           path: apks/*.apk
 
       - name: Publish release
-        if: github.event_name == 'workflow_dispatch' && inputs.release != ''
+        if: github.event_name == 'workflow_dispatch' && inputs.release != '' && env.TEST_SIGNED != '1'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: plus-v${{ env.VERSION }}
