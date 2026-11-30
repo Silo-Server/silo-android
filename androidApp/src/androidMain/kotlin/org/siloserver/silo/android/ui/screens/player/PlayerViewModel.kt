@@ -4654,8 +4654,7 @@ class PlayerViewModel(
         if (bufferingQualityLocalPlayback) return
         val plan = state.playbackPlan ?: return
         if (reload && bufferingQualityController.hasPlan) {
-            bufferingQualityAdapter.reset(plan.delivery)
-            bufferingQualityAdapter.markReload()
+            bufferingQualityAdapter.reload(plan.delivery)
             return
         }
         // Any other applied mount is a new adoption, even of a repeated plan_id.
