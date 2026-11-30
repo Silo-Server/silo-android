@@ -1,5 +1,7 @@
 package org.siloserver.silo.common.images
 
+import android.app.ActivityManager
+import android.content.Context
 import coil3.ImageLoader
 import coil3.EventListener
 import coil3.PlatformContext
@@ -7,6 +9,7 @@ import coil3.decode.DataSource
 import coil3.decode.Decoder
 import coil3.disk.DiskCache
 import coil3.fetch.Fetcher
+import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.ErrorResult
 import coil3.request.ImageRequest
@@ -33,7 +36,11 @@ import java.io.File
  *   service-loader-built default client.
  * - Concurrent requests for the same URL share one download
  *   ([SharedDownloadFetcherFactory]).
- * - Memory cache stays at Coil's heap-proportional default.
+ * - Memory cache matches Coil's standard-heap fraction (20% of
+ *   [ActivityManager.getMemoryClass], or 15% on low-RAM devices) even when the
+ *   app opts into `android:largeHeap`, avoiding 2–3x bitmap cache growth and
+ *   extra physical-RAM / LMK pressure on TV (and Java-heap pressure on API
+ *   24–25) when `largeHeap` is enabled for playback.
  *
  * API decoding resolves artwork against its supplying response origin before
  * it reaches Coil. This covers direct requests and media-session loading, and
@@ -47,6 +54,11 @@ fun buildSiloImageLoader(context: PlatformContext, cacheDir: File): ImageLoader 
         .components {
             add(SharedDownloadFetcherFactory(OkHttpNetworkFetcherFactory(callFactory = { SiloOkHttp.imageClient })))
         }
+        .memoryCache {
+            MemoryCache.Builder()
+                .maxSizeBytes(siloImageMemoryCacheBytes(context))
+                .build()
+        }
         .diskCache {
             DiskCache.Builder()
                 .directory(cacheDir.resolve("image_cache").toOkioPath())
@@ -54,6 +66,27 @@ fun buildSiloImageLoader(context: PlatformContext, cacheDir: File): ImageLoader 
                 .build()
         }
         .build()
+
+private fun siloImageMemoryCacheBytes(context: PlatformContext): Long {
+    val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    return computeSiloImageMemoryCacheBytes(
+        memoryClassMb = activityManager?.memoryClass ?: 0,
+        isLowRamDevice = activityManager?.isLowRamDevice == true,
+    )
+}
+
+internal fun computeSiloImageMemoryCacheBytes(
+    memoryClassMb: Int,
+    isLowRamDevice: Boolean,
+): Long {
+    val baseMemoryClassMb = memoryClassMb.takeIf { it > 0 } ?: DEFAULT_IMAGE_MEMORY_CLASS_MB
+    val percent = if (isLowRamDevice) LOW_RAM_IMAGE_CACHE_PERCENT else DEFAULT_IMAGE_CACHE_PERCENT
+    return (baseMemoryClassMb.toLong() * 1024L * 1024L * percent).toLong()
+}
+
+private const val DEFAULT_IMAGE_MEMORY_CLASS_MB = 256
+private const val DEFAULT_IMAGE_CACHE_PERCENT = 0.20
+private const val LOW_RAM_IMAGE_CACHE_PERCENT = 0.15
 
 private class DiagnosticsImageEventListener : EventListener() {
     private var stage = DiagnosticsImageStage.UNKNOWN

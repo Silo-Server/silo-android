@@ -33,6 +33,7 @@ fun mountVideoMedia(
         runtimeCorrections = spec.runtimeCorrections,
         activeClaims = spec.activeClaims,
         allowsLocalRoute = spec.allowsLocalRoute,
+        plannedBitrateBps = spec.plannedBitrateBps,
     )
     player.setMediaItem(mediaItem, startPositionMs.coerceAtLeast(0L))
     player.prepare()
@@ -68,6 +69,7 @@ fun refreshMountedVideoMedia(
         runtimeCorrections = spec.runtimeCorrections,
         activeClaims = spec.activeClaims,
         allowsLocalRoute = spec.allowsLocalRoute,
+        plannedBitrateBps = spec.plannedBitrateBps,
     )
     player.setMediaItem(mediaItem, resumePositionMs)
     player.prepare()
