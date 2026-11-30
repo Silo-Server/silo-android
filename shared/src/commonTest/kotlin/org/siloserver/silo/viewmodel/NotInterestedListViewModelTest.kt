@@ -70,10 +70,11 @@ class NotInterestedListViewModelTest {
             override suspend fun readyCount() = 0
             override suspend fun projection(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): MembershipPort.Projection? = null
         }
-        val memberships = MembershipActions(port, DefaultIdentityTransitionBarrier())
+        val identity = DefaultIdentityTransitionBarrier()
+        val memberships = MembershipActions(port, identity)
         val store = ViewModelStore()
         try {
-            val vm = NotInterestedListViewModel(NotInterestedV2Api(client, tokens, ApiV2Gate.Unrestricted), memberships)
+            val vm = NotInterestedListViewModel(NotInterestedV2Api(client, tokens, ApiV2Gate.Unrestricted), memberships, identity)
             store.put("list", vm)
             runCurrent()
             assertEquals(listOf("movie:a", "series:b"), vm.uiState.value.items.map { it.contentId })
@@ -132,7 +133,8 @@ class NotInterestedListViewModelTest {
         }
         val store = ViewModelStore()
         try {
-            val vm = NotInterestedListViewModel(NotInterestedV2Api(client, tokens, ApiV2Gate.Unrestricted), MembershipActions(port, DefaultIdentityTransitionBarrier()))
+            val identity = DefaultIdentityTransitionBarrier()
+            val vm = NotInterestedListViewModel(NotInterestedV2Api(client, tokens, ApiV2Gate.Unrestricted), MembershipActions(port, identity), identity)
             store.put("list", vm)
             runCurrent()
             assertEquals(listOf("movie:c"), vm.uiState.value.items.map { it.contentId })

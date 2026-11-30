@@ -6,15 +6,16 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.IdentityTransitionBarrier
+import org.siloserver.silo.network.IdentityTransitionPhase
 import org.siloserver.silo.network.apiv2.NotInterestedV2Api
 import org.siloserver.silo.repository.MembershipActions
 import org.siloserver.silo.repository.port.MembershipPort
@@ -35,9 +36,16 @@ class NotInterestedCapability(
         answer?.first == generation && answer.second
     }
 
-    /** Probes for the current identity, and again after each identity change, while the caller runs. */
+    /**
+     * Probes for the current identity, and again once each identity change
+     * finishes, while the caller runs. The generation moves before the new
+     * identity is installed, so a probe on it alone could ask as the old one.
+     */
     suspend fun refreshForEachIdentity() {
-        identity.generation.collectLatest { refresh() }
+        coroutineScope {
+            launch { identity.transitions.collect { if (it.phase == IdentityTransitionPhase.DID_CHANGE) refresh() } }
+            refresh()
+        }
     }
 
     private suspend fun refresh() {
@@ -79,6 +87,7 @@ data class NotInterestedListUiState(
 class NotInterestedListViewModel(
     private val api: NotInterestedV2Api,
     private val memberships: MembershipActions,
+    private val identity: IdentityTransitionBarrier,
     private val pageSize: Int = 50,
 ) : ViewModel() {
     private val state = MutableStateFlow(NotInterestedListUiState())
@@ -107,13 +116,15 @@ class NotInterestedListViewModel(
         load(reset = true)
         viewModelScope.launch {
             // Another profile's titles must not stay listed, or be put back
-            // for the new one.
-            var previous = memberships.generation.value
-            memberships.generation.collect { generation ->
-                if (generation != previous) {
-                    previous = generation
-                    state.value = NotInterestedListUiState()
-                    load(reset = true)
+            // for the new one. Clear them as the change starts (which also
+            // drops any page in flight) and read once the new identity is in.
+            identity.transitions.collect { transition ->
+                when (transition.phase) {
+                    IdentityTransitionPhase.WILL_CHANGE -> {
+                        generation++
+                        state.value = NotInterestedListUiState()
+                    }
+                    IdentityTransitionPhase.DID_CHANGE -> load(reset = true)
                 }
             }
         }
@@ -169,7 +180,8 @@ class NotInterestedListViewModel(
                         items = known + added,
                         readWitnesses = (if (reset) emptyMap() else current.readWitnesses) +
                             added.associate { it.contentId to witnesses },
-                        hasMore = result.data.nextCursor != null,
+                        // A cursor that doesn't move would read the same page forever.
+                        hasMore = result.data.nextCursor != null && result.data.nextCursor != after,
                         lastPageAddedNone = !reset && added.isEmpty(),
                         isLoading = false,
                         isLoadingMore = false,
