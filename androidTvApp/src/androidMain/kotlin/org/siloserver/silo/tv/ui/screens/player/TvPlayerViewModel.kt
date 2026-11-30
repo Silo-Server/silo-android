@@ -1917,6 +1917,8 @@ class TvPlayerViewModel(
     // Off dismissed the finished overlay only because a seek from it was still
     // pending. If that seek rolls back, playback never left the end: close.
     private var closeAtEndIfSeekRollsBack = false
+    // This end already asked the screen to close; cleared with [mediaEnded].
+    private var closeAtEndRequested = false
     // The running shuffle this player plays picks from; null outside a shuffle.
     private var shufflePlayback: org.siloserver.silo.playback.ShufflePlayback? =
         launchArgs.shuffleId?.takeIf { it.isNotBlank() }?.let { id -> shuffleFeatureStore?.playback(id) }
@@ -2064,12 +2066,17 @@ class TvPlayerViewModel(
         // Next Up turned off while an automatic overlay shows: one before the
         // end goes away as Keep Watching would, and one at the end closes the
         // player as Off would have. An overlay the viewer opened stays theirs.
+        // Playback still at the end closes even when its overlay is already gone.
         viewModelScope.launch {
             nextUpEnabled.collect { enabled ->
                 val state = _uiState.value
-                if (enabled || roomId != null || shufflePlayback != null || nextUpOpenedByViewer) return@collect
-                if (!state.showNextUp || state.isNextUpTransitioning) return@collect
-                applyNextUpOffToOverlay(state)
+                if (enabled || roomId != null || shufflePlayback != null) return@collect
+                if (state.isNextUpTransitioning) return@collect
+                if (state.showNextUp) {
+                    if (!nextUpOpenedByViewer) applyNextUpOffToOverlay(state)
+                } else if (!closeAtEndRequested && state.isAtEndOfPlayback()) {
+                    closeAtEndWithNextUpOff()
+                }
             }
         }
     }
@@ -4380,6 +4387,7 @@ class TvPlayerViewModel(
         endedSinceSeek = false
         mediaEnded = false
         closeAtEndIfSeekRollsBack = false
+        closeAtEndRequested = false
     }
 
     /** A deliberate interaction shows someone is still watching. */
@@ -5026,6 +5034,7 @@ class TvPlayerViewModel(
         endedSinceSeek = false
         mediaEnded = false
         closeAtEndIfSeekRollsBack = false
+        closeAtEndRequested = false
         episodeSelectionHandoffSlot.invalidate()
         _uiState.update { it.copy(contentId = newContentId, nextEpisode = null) }
     }
@@ -5841,6 +5850,7 @@ class TvPlayerViewModel(
             endedSinceSeek = false
             mediaEnded = false
             closeAtEndIfSeekRollsBack = false
+            closeAtEndRequested = false
             shuffleNextPartFileId = null
             shuffleRefreshedForPostRoll = false
             episodeSelectionHandoffSlot.replace(handoff)
@@ -6081,6 +6091,7 @@ class TvPlayerViewModel(
         // A later end sets it again; a stale one must not close resumed playback.
         pendingApproachingEndVideoEnded = null
         _uiState.update { it.copy(showNextUp = false, nextUpCountdownSeconds = null) }
+        closeAtEndRequested = true
         _closeAtEndRequests.tryEmit(Unit)
     }
 

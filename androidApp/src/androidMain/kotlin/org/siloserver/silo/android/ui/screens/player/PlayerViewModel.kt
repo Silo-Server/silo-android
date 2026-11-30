@@ -1129,6 +1129,8 @@ class PlayerViewModel(
     // Off dismissed the finished card only because a seek from it was still
     // pending. If that seek rolls back, playback never left the end: close.
     private var closeAtEndIfSeekRollsBack = false
+    // This end already asked the screen to close; cleared with [mediaEnded].
+    private var closeAtEndRequested = false
     private var upNextCountdownJob: Job? = null
     private val nextUpTransitionGate = NextUpTransitionGate()
     // The running shuffle this player plays picks from; null outside a shuffle.
@@ -1137,13 +1139,18 @@ class PlayerViewModel(
     init {
         // Next Up turned off while a card shows: one before the end goes
         // away as Keep Watching would, and one at the end was all that held
-        // the player open, so close as Off would have at the end.
+        // the player open, so close as Off would have at the end. Playback
+        // still at the end closes even when its finished card is already gone.
         viewModelScope.launch {
             nextUpEnabled.collect { enabled ->
                 val state = _uiState.value
                 if (enabled || shufflePlayback != null || remoteTransportSuppressed) return@collect
-                if (!state.showUpNext || state.isNextUpTransitioning) return@collect
-                applyNextUpOffToCard(state)
+                if (state.isNextUpTransitioning) return@collect
+                if (state.showUpNext) {
+                    applyNextUpOffToCard(state)
+                } else if (!closeAtEndRequested && isAtEndOfPlayback(state)) {
+                    closeAtEndWithNextUpOff()
+                }
             }
         }
     }
@@ -1844,6 +1851,7 @@ class PlayerViewModel(
         endedSinceSeek = false
         mediaEnded = false
         closeAtEndIfSeekRollsBack = false
+        closeAtEndRequested = false
         shuffleNextPartFileId = null
         shuffleRefreshedForPostRoll = false
         resetPlaybackRecoveryState()
@@ -3566,6 +3574,7 @@ class PlayerViewModel(
         endedSinceSeek = false
         mediaEnded = false
         closeAtEndIfSeekRollsBack = false
+        closeAtEndRequested = false
     }
 
     /** Toggle play/pause — tracks user intent; PlayerScreen mirrors this to playWhenReady. */
@@ -6417,6 +6426,7 @@ class PlayerViewModel(
         // A later end sets it again; a stale one must not close resumed playback.
         pendingApproachingEndVideoEnded = null
         _uiState.update { it.copy(showUpNext = false, upNextCountdownSeconds = null) }
+        closeAtEndRequested = true
         _closeAtEndRequests.tryEmit(Unit)
     }
 

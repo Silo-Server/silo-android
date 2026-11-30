@@ -107,6 +107,41 @@ class TvPlayerNextUpOffResolverTest {
         }
     }
 
+    @Test
+    fun offAtTheEndClosesAfterTheFinishedOverlayWasDismissed() = runTest(dispatcher) {
+        val lookupGate = CompletableDeferred<Unit>()
+        val settings = FakePlayerSettingsStore()
+        val viewModel = tvPlayerViewModel(backgroundScope, settings, catalogClient(lookupGate))
+        val store = ViewModelStore().also { it.put("player", viewModel) }
+        try {
+            var closes = 0
+            backgroundScope.launch { viewModel.closeAtEndRequests.collect { closes++ } }
+            viewModel.mutableUiState().update {
+                it.copy(
+                    isLoading = false, contentId = "s1e1", seriesId = "show",
+                    seasonNumber = 1, episodeNumber = 1, duration = 0.0, position = 1200.0,
+                )
+            }
+            viewModel.invokePrivate("resolveNextEpisode")
+            runCurrent()
+            viewModel.onApproachingEnd(videoEnded = true)
+            runCurrent()
+            assertTrue(viewModel.uiState.value.showNextUp)
+
+            // The finished overlay is gone but playback never left the end (a
+            // seek from it rolled back, or the viewer dismissed it): Off still closes.
+            viewModel.dismissNextUp()
+            runCurrent()
+            assertEquals(0, closes)
+            settings.nextUpEnabledFlow.value = false
+            runCurrent()
+            assertEquals(1, closes)
+        } finally {
+            lookupGate.complete(Unit)
+            store.clear()
+        }
+    }
+
     private suspend fun TestScope.offWhileTheLookupWaits(
         leaveTheEnd: (TvPlayerViewModel.() -> Unit)?,
         offCollectorFirst: Boolean,
