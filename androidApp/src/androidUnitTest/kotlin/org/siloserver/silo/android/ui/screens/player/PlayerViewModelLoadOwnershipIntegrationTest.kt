@@ -1993,7 +1993,11 @@ private class RecordingPlaybackSessionManager(
     val stopContextsActive: List<Boolean>
         get() = synchronized(stopActiveContexts) { stopActiveContexts.toList() }
 
-    override suspend fun stopSession(sessionId: String): ApiResult<Unit> {
+    override suspend fun stopSession(
+        sessionId: String,
+        finalPosition: Double?,
+        finalIsPaused: Boolean?,
+    ): ApiResult<Unit> {
         val contextActive = currentCoroutineContext().isActive
         synchronized(stopped) {
             stopped += sessionId

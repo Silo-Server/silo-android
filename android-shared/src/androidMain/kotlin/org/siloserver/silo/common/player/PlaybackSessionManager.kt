@@ -3604,8 +3604,15 @@ open class PlaybackSessionManager(
     /**
      * Stops an active playback session.
      * Must be called when exiting the player or when playback completes.
+     * When [finalPosition] and [finalIsPaused] are supplied for a sequenced
+     * session, that final sample is journaled into `PlaybackStopV2` before any
+     * candidate cleanup or stop network I/O.
      */
-    open suspend fun stopSession(sessionId: String): ApiResult<Unit> {
+    open suspend fun stopSession(
+        sessionId: String,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): ApiResult<Unit> {
         beginDefinitiveStopFence(sessionId)
         val pendingPublicationStop: Triple<String, List<String>, CompletableDeferred<Unit>>?
         val candidateSessionIds: List<String>
@@ -3672,6 +3679,8 @@ open class PlaybackSessionManager(
                 stopSessionAfterOwnershipCleared(
                     sessionId = pendingPublicationStop.first,
                     candidateSessionIds = pendingPublicationStop.second,
+                    finalPosition = finalPosition,
+                    finalIsPaused = finalIsPaused,
                 )
             } finally {
                 pendingPublicationStop.third.complete(Unit)
@@ -3680,6 +3689,8 @@ open class PlaybackSessionManager(
         return stopSessionAfterOwnershipCleared(
             sessionId = sessionId,
             candidateSessionIds = candidateSessionIds,
+            finalPosition = finalPosition,
+            finalIsPaused = finalIsPaused,
         )
     }
 
@@ -3691,19 +3702,41 @@ open class PlaybackSessionManager(
     private suspend fun stopSessionAfterOwnershipCleared(
         sessionId: String?,
         candidateSessionIds: List<String>,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
     ): ApiResult<Unit> {
         val callerContext = currentCoroutineContext()
         var result: ApiResult<Unit>? = null
         var requestedFailure: Throwable? = null
         withContext(NonCancellable) {
             try {
+                // Persist the retiring session's final stop sample BEFORE any
+                // candidate cleanup network I/O so process death during
+                // candidate teardown never drops the viewer's exit position.
+                if (sessionId != null &&
+                    finalPosition != null &&
+                    finalIsPaused != null &&
+                    playbackRepository.isSequenced(sessionId)
+                ) {
+                    runCatching {
+                        playbackRepository.journalStopPlayback(
+                            sessionId = sessionId,
+                            finalPosition = finalPosition,
+                            finalIsPaused = finalIsPaused,
+                        )
+                    }
+                }
                 stopSessionsRetainingFailures(candidateSessionIds)
                 if (sessionId != null) {
                     videoAttemptMutex.withLock {
                         rememberOrphanedSessionLocked(sessionId)
                     }
                     try {
-                        result = playbackRepository.stopPlayback(sessionId)
+                        result = playbackRepository.stopPlayback(
+                            sessionId = sessionId,
+                            finalPosition = finalPosition,
+                            finalIsPaused = finalIsPaused,
+                        )
                         if (result.isStopDischarged()) {
                             videoAttemptMutex.withLock {
                                 orphanedSessionIds -= sessionId

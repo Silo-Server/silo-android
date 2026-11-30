@@ -721,18 +721,100 @@ class SequencedPlayback(
             is ApiResult.NetworkError -> result
         }
     }
-    suspend fun stop(sessionId: String): ApiResult<Unit>? = mutex.withLock {
+    /**
+     * Durably persists the stop record for [sessionId] (including an optional
+     * final [finalPosition] / [finalIsPaused] sample at `sequence + 1`) without
+     * performing network I/O. Idempotent once a stop is already journaled.
+     */
+    suspend fun journalStop(
+        sessionId: String,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): ApiResult<Unit>? = mutex.withLock {
         val entry = load().find { it.sessionId == sessionId } ?: return@withLock null
-        stopEntry(entry)
+        ensureStopJournaledLocked(entry, finalPosition, finalIsPaused)
+        ApiResult.Success(Unit)
     }
-    private suspend fun stopEntry(original: PlaybackJournalEntry, attempts: Int = 3): ApiResult<Unit> {
-        if (original.terminal) return ApiResult.Success(Unit)
-        var entry = original
-        if (entry.stop == null) {
-            val sample = entry.progress
-            entry = entry.copy(stop = PlaybackStopV2(entry.installationId, newId(), sample?.sequence, sample?.position, sample?.isPaused))
-            save(entry)
+
+    suspend fun stop(
+        sessionId: String,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): ApiResult<Unit>? = mutex.withLock {
+        val entry = load().find { it.sessionId == sessionId } ?: return@withLock null
+        stopEntry(entry, finalPosition = finalPosition, finalIsPaused = finalIsPaused)
+    }
+
+    private suspend fun ensureStopJournaledLocked(
+        original: PlaybackJournalEntry,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): PlaybackJournalEntry {
+        if (original.terminal || original.stop != null) return original
+        val validFinal = finalPosition != null &&
+            finalPosition.isFinite() &&
+            finalPosition >= 0.0 &&
+            finalIsPaused != null
+        val entry = if (validFinal) {
+            val pending = original.progress
+            when {
+                pending != null && pending.position == finalPosition && pending.isPaused == finalIsPaused ->
+                    original.copy(
+                        stop = PlaybackStopV2(
+                            original.installationId,
+                            newId(),
+                            pending.sequence,
+                            pending.position,
+                            pending.isPaused,
+                        ),
+                    )
+                original.sequence < Long.MAX_VALUE -> {
+                    val nextSequence = original.sequence + 1
+                    original.copy(
+                        sequence = nextSequence,
+                        stop = PlaybackStopV2(
+                            original.installationId,
+                            newId(),
+                            nextSequence,
+                            finalPosition,
+                            finalIsPaused,
+                        ),
+                    )
+                }
+                else -> original.copy(
+                    stop = PlaybackStopV2(
+                        original.installationId,
+                        newId(),
+                        pending?.sequence,
+                        pending?.position,
+                        pending?.isPaused,
+                    ),
+                )
+            }
+        } else {
+            val sample = original.progress
+            original.copy(
+                stop = PlaybackStopV2(
+                    original.installationId,
+                    newId(),
+                    sample?.sequence,
+                    sample?.position,
+                    sample?.isPaused,
+                ),
+            )
         }
+        save(entry)
+        return entry
+    }
+
+    private suspend fun stopEntry(
+        original: PlaybackJournalEntry,
+        attempts: Int = 3,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): ApiResult<Unit> {
+        if (original.terminal) return ApiResult.Success(Unit)
+        val entry = ensureStopJournaledLocked(original, finalPosition, finalIsPaused)
         fun stopPending() = failure("identity_changed", "Playback authority changed; stop remains pending.")
         val captured = scope(entry) ?: return stopPending()
         repeat(attempts) { attempt ->

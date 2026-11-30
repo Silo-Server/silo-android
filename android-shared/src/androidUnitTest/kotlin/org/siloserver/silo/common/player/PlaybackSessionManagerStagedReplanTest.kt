@@ -2131,6 +2131,44 @@ class PlaybackSessionManagerStagedReplanTest {
         assertEquals("plan-s2", harness.replanBodies[1]["failed_plan_id"]?.jsonPrimitive?.content)
     }
 
+    @Test
+    fun `stopSession journals final exit position before stopping pending replacement candidates`() = runTest {
+        var predecessorStopDuringCandidateTeardown: org.siloserver.silo.network.apiv2.PlaybackStopV2? = null
+        lateinit var harness: Harness
+        harness = Harness(
+            startResponses = listOf(
+                response(basePlan(sessionId = "s1", fileId = 42)),
+                response(basePlan(sessionId = "s3", fileId = 84)),
+            ),
+            replanResponse = { _, _ -> response(replanPlan(planId = "s2")) },
+            stopBehavior = { sessionId ->
+                if (sessionId == "s3") {
+                    predecessorStopDuringCandidateTeardown = harness.journalStopFor("s1")
+                }
+            },
+        )
+        harness.start(fileId = 42)
+        harness.start(fileId = 84, deferPublication = true)
+
+        assertIs<ApiResult.Success<Unit>>(
+            harness.manager.stopSession(
+                sessionId = "s1",
+                finalPosition = 77.5,
+                finalIsPaused = true,
+            ),
+        )
+        // Candidate s3 was still stopped before s1 on the wire, AND s1's final stop
+        // was already durably persisted in the journal before s3's DELETE began.
+        assertEquals(listOf("s3", "s1"), harness.stoppedSessions)
+        val journaled = kotlin.test.assertNotNull(predecessorStopDuringCandidateTeardown)
+        assertEquals(1L, journaled.sequence)
+        assertEquals(77.5, journaled.position)
+        assertEquals(true, journaled.isPaused)
+        val wireStopForS1 = harness.stopBodies.last()
+        assertEquals("77.5", wireStopForS1["position"]?.jsonPrimitive?.content)
+        assertEquals("true", wireStopForS1["is_paused"]?.jsonPrimitive?.content)
+    }
+
     private class Harness(
         startResponses: List<PlaybackDecisionResponseV3> = listOf(response(basePlan())),
         private val startResponseOverride: (suspend (Int) -> PlaybackDecisionResponseV3)? = null,
@@ -2163,6 +2201,7 @@ class PlaybackSessionManagerStagedReplanTest {
             }
         }
         val stopBodies: MutableList<JsonObject> = Collections.synchronizedList(mutableListOf())
+        fun journalStopFor(sessionId: String) = journal.entries.find { it.sessionId == sessionId }?.stop
         private val client = HttpClient(
             MockEngine { request ->
                 val path = request.url.encodedPath

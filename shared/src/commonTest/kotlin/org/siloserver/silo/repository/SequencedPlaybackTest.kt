@@ -970,4 +970,81 @@ class SequencedPlaybackTest {
         } finally { c.close() }
     }
 
+    @Test fun exitStopJournalsFinalSampleAtNextSequenceAcrossOutageAndReplaysOnNextStart() = runTest {
+        val identity = Identity()
+        val store = Store()
+        var stopOnline = false
+        val stopBodies = mutableListOf<PlaybackStopV2>()
+        val c = client { req -> when (req.url.encodedPath) {
+            "/api/v2/playback/capabilities" -> reply(caps())
+            "/api/v2/account/me" -> reply(account)
+            "/api/v2/playback/start" -> {
+                val attempt = SiloJson.parseToJsonElement(req.body.toByteArray().decodeToString())
+                    .jsonObject["playback_attempt_id"]!!.jsonPrimitive.content
+                reply(decision(if (attempt == "attempt-1") "session-1" else "session-2"), HttpStatusCode.Created)
+            }
+            "/api/v2/playback/session-1/progress" -> throw IllegalStateException("offline during progress")
+            "/api/v2/playback/session-1" -> {
+                val body = SiloJson.decodeFromString<PlaybackStopV2>(req.body.toByteArray().decodeToString())
+                stopBodies += body
+                if (!stopOnline) throw IllegalStateException("offline during stop")
+                reply("""{"outcome":"stopped","stop_id":"${body.stopId}"}""")
+            }
+            else -> error("Unexpected request ${req.url}")
+        } }
+        try {
+            val runtime = SequencedPlayback(PlaybackV2Api(c, ApiV2Gate.Unrestricted), identity, identity, store) { stopId }
+            assertIs<ApiResult.Success<*>>(runtime.start(request()))
+            // Earlier periodic progress fails during outage, leaving seq 1 (position 12.0) pending.
+            assertIs<ApiResult.NetworkError>(runtime.progress("session-1", 12.0, false))
+            assertEquals(1L, store.entries.single().sequence)
+
+            // User exits at 95.5 (paused) while still offline. Stop allocates seq 2 directly
+            // into PlaybackStopV2 and journals it before network I/O.
+            val stopped = runtime.stop("session-1", finalPosition = 95.5, finalIsPaused = true)
+            assertEquals("stop_pending", assertIs<ApiResult.Error>(stopped).error)
+            val journaledStop = assertNotNull(store.entries.single().stop)
+            assertEquals(2L, journaledStop.sequence)
+            assertEquals(95.5, journaledStop.position)
+            assertEquals(true, journaledStop.isPaused)
+            assertEquals(2L, store.entries.single().sequence)
+
+            // When network returns on next start, recovery replays that exact seq-2 exit stop.
+            stopOnline = true
+            assertIs<ApiResult.Success<*>>(runtime.start(request().copy(playbackAttemptId = "attempt-2")))
+            val replayed = stopBodies.last()
+            assertEquals(journaledStop, replayed)
+            assertTrue(store.entries.single { it.sessionId == "session-1" }.terminal)
+        } finally { c.close() }
+    }
+
+    @Test fun exitStopReusesMatchingPendingSampleWithoutBumpingSequence() = runTest {
+        val identity = Identity()
+        val store = Store()
+        val stopBodies = mutableListOf<PlaybackStopV2>()
+        val c = client { req -> when (req.url.encodedPath) {
+            "/api/v2/playback/capabilities" -> reply(caps())
+            "/api/v2/account/me" -> reply(account)
+            "/api/v2/playback/start" -> reply(adoptedDecision, HttpStatusCode.Created)
+            "/api/v2/playback/session-1/progress" -> throw IllegalStateException("lost reply")
+            "/api/v2/playback/session-1" -> {
+                val body = SiloJson.decodeFromString<PlaybackStopV2>(req.body.toByteArray().decodeToString())
+                stopBodies += body
+                reply("""{"outcome":"stopped","stop_id":"${body.stopId}"}""")
+            }
+            else -> error("Unexpected request ${req.url}")
+        } }
+        try {
+            val runtime = SequencedPlayback(PlaybackV2Api(c, ApiV2Gate.Unrestricted), identity, identity, store) { stopId }
+            assertIs<ApiResult.Success<*>>(runtime.start(request()))
+            assertIs<ApiResult.NetworkError>(runtime.progress("session-1", 44.0, true))
+
+            assertIs<ApiResult.Success<Unit>>(runtime.stop("session-1", finalPosition = 44.0, finalIsPaused = true))
+            val sent = stopBodies.single()
+            assertEquals(1L, sent.sequence)
+            assertEquals(44.0, sent.position)
+            assertEquals(true, sent.isPaused)
+        } finally { c.close() }
+    }
+
 }

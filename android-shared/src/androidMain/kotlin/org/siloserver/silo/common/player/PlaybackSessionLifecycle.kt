@@ -573,31 +573,40 @@ class PlaybackSessionLifecycle(
             // away from.
             val sessionId = (_state.value as? SessionState.Active)?.session?.sessionId
                 ?: lastAdoptedSessionId
-            // Fence any in-flight replan on the retiring session BEFORE flushing
-            // final progress so a blocked replan POST cannot hold
-            // SequencedPlayback.mutex ahead of teardown.
-            val fenceStopSessionId = sessionId?.takeIf { stopActiveSessionOnStop }
-            fenceStopSessionId?.let(sessionManager::beginDefinitiveStopFence)
-            try {
-                // Fire the final snapshot regardless — even during Reconnecting we
-                // want to durably record where the user was so a fresh login resumes
-                // there.
-                if (!unpublished && flushProgressOnStop) {
-                    flushFinalProgress()
-                }
+            val sequencedStopWithFinalSample =
+                sessionId != null &&
+                    stopActiveSessionOnStop &&
+                    !unpublished &&
+                    flushProgressOnStop &&
+                    sessionManager.isSequenced(sessionId)
+            // Sequenced exits journal the final (position, isPaused) directly
+            // into PlaybackStopV2 before any network I/O instead of sending a
+            // separate POST /progress that can fail behind an older pending
+            // sample during a transient outage. Non-sequenced sessions (and
+            // flush-only stops that leave the server session open) keep
+            // flushFinalProgress().
+            if (!unpublished && flushProgressOnStop && !sequencedStopWithFinalSample) {
+                flushFinalProgress()
+            }
 
-                // A failed stop stays in the playback journal, which retries it before the next
-                // start; the server expires the session if that never comes.
-                if (sessionId != null && stopActiveSessionOnStop) {
-                    when (val r = sessionManager.stopSession(sessionId)) {
-                        is ApiResult.Error -> Log.w(TAG, "stopSession error: ${r.code} ${r.message}")
-                        is ApiResult.NetworkError ->
-                            Log.w(TAG, "stopSession network error: ${r.exception}")
-                        else -> {}
-                    }
+            // A failed stop stays in the playback journal, which retries it before the next
+            // start; the server expires the session if that never comes.
+            if (sessionId != null && stopActiveSessionOnStop) {
+                val stopResult = if (sequencedStopWithFinalSample) {
+                    sessionManager.stopSession(
+                        sessionId = sessionId,
+                        finalPosition = lastReportedPosition,
+                        finalIsPaused = lastIsPaused,
+                    )
+                } else {
+                    sessionManager.stopSession(sessionId)
                 }
-            } finally {
-                fenceStopSessionId?.let(sessionManager::endDefinitiveStopFence)
+                when (stopResult) {
+                    is ApiResult.Error -> Log.w(TAG, "stopSession error: ${stopResult.code} ${stopResult.message}")
+                    is ApiResult.NetworkError ->
+                        Log.w(TAG, "stopSession network error: ${stopResult.exception}")
+                    else -> {}
+                }
             }
             lastStartParams = null
             lastReportedPosition = null

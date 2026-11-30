@@ -68,7 +68,19 @@ class PlaybackRepository(private val sequenced: SequencedPlayback) {
     ): ApiResult<Unit> =
         guarded { sequenced.progress(sessionId, position, isPaused) ?: unknownSession() }
 
-    /** Stops an active playback session. */
-    suspend fun stopPlayback(sessionId: String): ApiResult<Unit> =
-        guarded { sequenced.stop(sessionId) ?: unknownSession() }
+    /** Persists a sequenced stop (with optional final sample) without issuing network I/O. */
+    suspend fun journalStopPlayback(
+        sessionId: String,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): ApiResult<Unit> =
+        guarded { sequenced.journalStop(sessionId, finalPosition, finalIsPaused) ?: unknownSession() }
+
+    /** Stops an active playback session, optionally embedding its final sample. */
+    suspend fun stopPlayback(
+        sessionId: String,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): ApiResult<Unit> =
+        guarded { sequenced.stop(sessionId, finalPosition, finalIsPaused) ?: unknownSession() }
 }
