@@ -573,22 +573,31 @@ class PlaybackSessionLifecycle(
             // away from.
             val sessionId = (_state.value as? SessionState.Active)?.session?.sessionId
                 ?: lastAdoptedSessionId
-            // Fire the final snapshot regardless — even during Reconnecting we
-            // want to durably record where the user was so a fresh login resumes
-            // there.
-            if (!unpublished && flushProgressOnStop) {
-                flushFinalProgress()
-            }
-
-            // A failed stop stays in the playback journal, which retries it before the next
-            // start; the server expires the session if that never comes.
-            if (sessionId != null && stopActiveSessionOnStop) {
-                when (val r = sessionManager.stopSession(sessionId)) {
-                    is ApiResult.Error -> Log.w(TAG, "stopSession error: ${r.code} ${r.message}")
-                    is ApiResult.NetworkError ->
-                        Log.w(TAG, "stopSession network error: ${r.exception}")
-                    else -> {}
+            // Fence any in-flight replan on the retiring session BEFORE flushing
+            // final progress so a blocked replan POST cannot hold
+            // SequencedPlayback.mutex ahead of teardown.
+            val fenceStopSessionId = sessionId?.takeIf { stopActiveSessionOnStop }
+            fenceStopSessionId?.let(sessionManager::beginDefinitiveStopFence)
+            try {
+                // Fire the final snapshot regardless — even during Reconnecting we
+                // want to durably record where the user was so a fresh login resumes
+                // there.
+                if (!unpublished && flushProgressOnStop) {
+                    flushFinalProgress()
                 }
+
+                // A failed stop stays in the playback journal, which retries it before the next
+                // start; the server expires the session if that never comes.
+                if (sessionId != null && stopActiveSessionOnStop) {
+                    when (val r = sessionManager.stopSession(sessionId)) {
+                        is ApiResult.Error -> Log.w(TAG, "stopSession error: ${r.code} ${r.message}")
+                        is ApiResult.NetworkError ->
+                            Log.w(TAG, "stopSession network error: ${r.exception}")
+                        else -> {}
+                    }
+                }
+            } finally {
+                fenceStopSessionId?.let(sessionManager::endDefinitiveStopFence)
             }
             lastStartParams = null
             lastReportedPosition = null

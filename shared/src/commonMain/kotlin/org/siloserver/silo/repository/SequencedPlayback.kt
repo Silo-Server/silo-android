@@ -1,13 +1,16 @@
 package org.siloserver.silo.repository
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import org.siloserver.silo.model.playback.BUFFERING_QUALITY_V1_FEATURE
 import org.siloserver.silo.model.playback.PlaybackDecisionResponseV3
+import org.siloserver.silo.model.playback.PlaybackPlanV3
 import org.siloserver.silo.model.playback.PlaybackStartRequestV3
 import org.siloserver.silo.model.playback.PlaybackReplanRequestV3
 import org.siloserver.silo.model.playback.PlaybackRouteEventV3
@@ -30,6 +33,12 @@ data class PlaybackReplanIntent(
     val response: JsonObject? = null,
     val rejectedCode: Int? = null,
     val rejectedMessage: String? = null,
+)
+
+/** Latest server-acknowledged replan decision recorded in memory for an active session. */
+data class AcknowledgedReplanV3(
+    val replanRequestId: String,
+    val plan: PlaybackPlanV3?,
 )
 
 @Serializable
@@ -101,7 +110,11 @@ class SequencedPlayback(
     private val auxiliaryHeaders = mutableMapOf<String, ProxyAuxiliaryRequestHeaders>()
     private val scopes = mutableMapOf<String, AuthScopeSnapshot>()
     @kotlin.concurrent.Volatile private var sessions: Set<String> = emptySet()
+    @kotlin.concurrent.Volatile private var sessionsWithPendingReplan: Set<String> = emptySet()
+    @kotlin.concurrent.Volatile private var latestAcknowledgedReplans: Map<String, AcknowledgedReplanV3> = emptyMap()
     fun owns(sessionId: String): Boolean = sessionId in sessions
+    fun hasPendingReplan(sessionId: String): Boolean = sessionId in sessionsWithPendingReplan
+    fun latestAcknowledgedReplan(sessionId: String): AcknowledgedReplanV3? = latestAcknowledgedReplans[sessionId]
 
     // Read without the mutex by [serverFeatures]; written only under the mutex as whole replacements.
     @kotlin.concurrent.Volatile private var attemptFeatures: Map<String, Set<String>> = emptyMap()
@@ -123,12 +136,28 @@ class SequencedPlayback(
         if (entries == null) { entries = store.read(); publish() }
         return requireNotNull(entries)
     }
+    private fun PlaybackJournalEntry.hasPendingReplan(): Boolean =
+        replans.any { it.response == null && it.rejectedCode == null }
+
+    // A currently adopted in-process player is still owned by this process and
+    // must not be stopped by a concurrent deferred start's recovery pass even
+    // while it has an unresolved replan intent.
     private fun PlaybackJournalEntry.needsRecovery(): Boolean = !terminal &&
-        (stop != null || attemptId !in adopted || replans.any { it.response == null && it.rejectedCode == null })
+        (stop != null || attemptId !in adopted)
 
     private fun publish() {
-        liveAttempts = entries.orEmpty().filter { !it.terminal && it.stop == null }.map { it.attemptId }.toSet()
-        sessions = entries.orEmpty().mapNotNull { it.sessionId }.toSet()
+        val current = entries.orEmpty()
+        val liveEntries = current.filter { !it.terminal && it.stop == null }
+        liveAttempts = liveEntries.map { it.attemptId }.toSet()
+        sessions = current.mapNotNull { it.sessionId }.toSet()
+        val liveSessionIds = liveEntries.mapNotNull { it.sessionId }.toSet()
+        sessionsWithPendingReplan = liveEntries
+            .filter { it.hasPendingReplan() }
+            .mapNotNull { it.sessionId }
+            .toSet()
+        if (latestAcknowledgedReplans.keys.any { it !in liveSessionIds }) {
+            latestAcknowledgedReplans = latestAcknowledgedReplans.filterKeys { it in liveSessionIds }
+        }
     }
     private suspend fun save(entry: PlaybackJournalEntry) {
         val (temporary, durable) = (load().filterNot { it.attemptId == entry.attemptId } + entry).partition { it.isTemporary }
@@ -475,16 +504,47 @@ class SequencedPlayback(
             save(entry) // A crash or lost response leaves this exact intent pending; never rebase it.
         }
         if (scope(entry) == null) return@withLock authorityChanged()
+        dispatchReplan(entry, sessionId, intent, captured)
+    }
+
+    /**
+     * Re-dispatches the exact journaled body of an unresolved replan for
+     * [sessionId], or returns null when no replan is pending. Unlike [replan],
+     * this never rebuilds the request body, so settings or owed-clear changes
+     * cannot trigger `replan_conflict`.
+     */
+    suspend fun settlePendingReplan(sessionId: String): ApiResult<PlaybackDecisionResponseV3>? = mutex.withLock {
+        val entry = load().find { it.sessionId == sessionId } ?: return@withLock null
+        val captured = scope(entry) ?: return@withLock authorityChanged()
+        if (entry.terminal || entry.stop != null) return@withLock failure("playback_stopping", "Playback is stopping.")
+        val intent = entry.replans.lastOrNull()?.takeIf { it.response == null && it.rejectedCode == null }
+            ?: return@withLock null
+        dispatchReplan(entry, sessionId, intent, captured)
+    }
+
+    private suspend fun dispatchReplan(
+        entry: PlaybackJournalEntry,
+        sessionId: String,
+        intent: PlaybackReplanIntent,
+        captured: AuthScopeSnapshot,
+    ): ApiResult<PlaybackDecisionResponseV3> {
         var sentHeaders: Map<String, String> = emptyMap()
-        when (val result = api.replan(captured, sessionId, body) { sentHeaders = it }) {
+        return when (val result = api.replan(captured, sessionId, intent.body) { sentHeaders = it }) {
             is ApiResult.Success -> {
                 val decision = decodePlaybackDecisionV2(result.data)
                 // A terminal decision names no session; only one that names another is foreign.
                 if (listOfNotNull(decision.sessionId, decision.playbackPlan?.sessionId).any { it != sessionId })
-                    return@withLock failure("invalid_decision", "The replacement plan belongs to another session.")
-                save(entry.copy(replans = entry.replans.dropLast(1) + intent.copy(response = result.data)))
-                recordFeatures(entry.attemptId, decision.serverFeatures)
-                if (scope(entry) == null) return@withLock authorityChanged()
+                    return failure("invalid_decision", "The replacement plan belongs to another session.")
+                val replanRequestId = intent.body["replan_request_id"]?.jsonPrimitive?.contentOrNull
+                withContext(NonCancellable) {
+                    save(entry.copy(replans = entry.replans.dropLast(1) + intent.copy(response = result.data)))
+                    recordFeatures(entry.attemptId, decision.serverFeatures)
+                    if (replanRequestId != null) {
+                        latestAcknowledgedReplans = latestAcknowledgedReplans +
+                            (sessionId to AcknowledgedReplanV3(replanRequestId, decision.playbackPlan))
+                    }
+                }
+                if (scope(entry) == null) return authorityChanged()
                 ApiResult.Success(withAuxiliaryAuthority(decision, entry, captured, sentHeaders))
             }
             is ApiResult.Error -> {

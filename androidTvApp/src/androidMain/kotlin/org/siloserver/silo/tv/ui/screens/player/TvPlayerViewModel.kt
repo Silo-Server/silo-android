@@ -2782,6 +2782,7 @@ class TvPlayerViewModel(
                 TvUnpublishedLoadSessionOwnership(::rollbackUnpublishedTvLoadSession)
             var episodeSelectionHandoffLease: TvEpisodeSelectionHandoffLease? = null
             try {
+                exitSessionId?.let(playbackSessionManager::interruptReplanRetriesForSession)
                 if (!subtitleTransactions.invalidateAndAwaitSettlement()) return@launch
                 runCatching { playerSettingsStore.refreshFromServer() }
                 if (!loadOwners.owns(loadOwner)) return@launch
@@ -5748,6 +5749,7 @@ class TvPlayerViewModel(
 
     /** Finalizes the outgoing episode without clearing the mounted video UI. */
     private suspend fun finishCurrentEpisodeForNextUp(expectedSessionId: String?): Boolean {
+        (expectedSessionId ?: exitSessionId)?.let(playbackSessionManager::interruptReplanRetriesForSession)
         if (!subtitleTransactions.invalidateAndAwaitSettlement()) return false
         playbackMutationFence.invalidateAll()
         contentLoadGeneration++
@@ -8108,6 +8110,7 @@ class TvPlayerViewModel(
         episodeSelectionHandoffSlot.invalidate()
         val subtitlePersistenceReservation =
             subtitleTransactions.reserveDurableFinalPersistence()
+        exitSessionId?.let(playbackSessionManager::interruptReplanRetriesForSession)
         subtitleTransactions.invalidateAndSettleAsync(restoreUi = false) {
             subtitlePersistenceReservation?.let(
                 subtitleTransactions::requestDurableFinalPersistence,

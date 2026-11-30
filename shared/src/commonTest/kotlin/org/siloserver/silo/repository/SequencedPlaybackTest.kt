@@ -916,4 +916,58 @@ class SequencedPlaybackTest {
         } finally { c.close() }
     }
 
+    @Test fun adoptedAttemptWithPendingReplanSurvivesDeferredReplacementStartAndSettlesVerbatim() = runTest {
+        val identity = Identity()
+        val store = Store()
+        var replanCalls = 0
+        val stopped = mutableListOf<String>()
+        val settledDecision = adoptedDecision.replace("plan-0001", "plan-0002")
+        val c = client { req -> when (req.url.encodedPath) {
+            "/api/v2/playback/capabilities" -> reply(caps())
+            "/api/v2/account/me" -> reply(account)
+            "/api/v2/playback/start" -> {
+                val attempt = SiloJson.parseToJsonElement(req.body.toByteArray().decodeToString())
+                    .jsonObject["playback_attempt_id"]!!.jsonPrimitive.content
+                reply(decision(if (attempt == "attempt-1") "session-1" else "session-2"), HttpStatusCode.Created)
+            }
+            "/api/v2/playback/session-1/replan" -> {
+                replanCalls++
+                assertEquals(
+                    store.entries.single { it.sessionId == "session-1" }.replans.single().body.toString(),
+                    req.body.toByteArray().decodeToString(),
+                )
+                if (replanCalls == 1) throw IllegalStateException("lost response")
+                reply(settledDecision)
+            }
+            "/api/v2/playback/session-1", "/api/v2/playback/session-2" -> {
+                stopped += req.url.encodedPath.substringAfterLast('/')
+                reply("""{"outcome":"stopped","stop_id":"$stopId"}""")
+            }
+            else -> error("Unexpected request ${req.url}")
+        } }
+        try {
+            val runtime = SequencedPlayback(PlaybackV2Api(c, ApiV2Gate.Unrestricted), identity, identity, store) { stopId }
+            assertIs<ApiResult.Success<*>>(runtime.start(request()))
+            assertIs<ApiResult.NetworkError>(runtime.replan("session-1", replanRequest()))
+            assertTrue(runtime.hasPendingReplan("session-1"))
+
+            // Starting a replacement attempt must not recover/stop the live in-process
+            // adopted predecessor just because it has an unresolved replan.
+            assertIs<ApiResult.Success<*>>(runtime.start(request().copy(playbackAttemptId = "attempt-2")))
+            assertEquals(emptyList(), stopped)
+            assertTrue(runtime.hasPendingReplan("session-1"))
+
+            // Settling the pending replan replays the exact stored body verbatim and
+            // records the acknowledged plan in memory.
+            val settled = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(
+                runtime.settlePendingReplan("session-1"),
+            )
+            assertEquals("plan-0002", settled.data.playbackPlan?.planId)
+            assertFalse(runtime.hasPendingReplan("session-1"))
+            assertEquals("replan-0001", runtime.latestAcknowledgedReplan("session-1")?.replanRequestId)
+            assertEquals("plan-0002", runtime.latestAcknowledgedReplan("session-1")?.plan?.planId)
+            assertEquals(2, replanCalls)
+        } finally { c.close() }
+    }
+
 }
