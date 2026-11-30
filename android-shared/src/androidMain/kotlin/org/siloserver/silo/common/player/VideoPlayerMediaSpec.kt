@@ -162,6 +162,13 @@ data class VideoPlayerMediaSpec(
      * remount from.
      */
     val allowsLocalRoute: Boolean = false,
+    /**
+     * Whole-stream bitrate hint from the playback plan, in bits per second, for
+     * progressive original-file streams whose container (such as Matroska) does
+     * not expose per-track bitrates to Media3. Null for adaptive/HLS and local
+     * routes so Media3's own track and fallback sizing stay in control.
+     */
+    val plannedBitrateBps: Long? = null,
 ) {
     val startPositionMs: Long
         get() {
@@ -174,6 +181,22 @@ data class VideoPlayerMediaSpec(
             val seconds = durationSeconds.takeIf { it.isFinite() && it > 0.0 } ?: return null
             return (seconds * 1000.0).toLong().coerceAtLeast(1L)
         }
+}
+
+/**
+ * Returns the server-reported whole-stream bitrate in bps when the active plan
+ * delivers the untouched original file progressively, or null for adaptive/HLS,
+ * transcoded, remuxed, or planless routes.
+ */
+fun plannedProgressiveBitrateBps(
+    plan: PlaybackExecutionPlan?,
+    delivery: PlaybackDelivery?,
+): Long? {
+    if (plan == null || delivery != PlaybackDelivery.ORIGINAL_HTTP) return null
+    val bitrateKbps = plan.effectiveRecipe?.bitrateKbps?.takeIf { it > 0 }
+        ?: plan.sourceFile.bitrateKbps.takeIf { it > 0 }
+        ?: return null
+    return bitrateKbps.toLong() * 1_000L
 }
 
 /** Returns the mount identity carried by the media item that produced this event. */

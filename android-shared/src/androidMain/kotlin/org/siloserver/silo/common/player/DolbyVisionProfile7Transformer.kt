@@ -32,6 +32,11 @@ internal data class SiloMediaTransformTag(
      * assuming PQ, and [expectedDynamicRange] names the promised base range.
      */
     val dolbyVisionBaseLayerRoute: Boolean = false,
+    /**
+     * Whole-stream bitrate hint from the playback plan, in bps, for progressive
+     * original-file routes where container tracks do not expose bitrates.
+     */
+    val plannedBitrateBps: Long? = null,
 )
 
 internal class DolbyVisionTransformException(

@@ -5,11 +5,15 @@ import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.upstream.DefaultAllocator
+import org.siloserver.silo.common.diagnostics.SiloLog
+import org.siloserver.silo.model.diagnostics.DiagnosticsLogCategory
 import org.siloserver.silo.player.DolbyVisionDetection
 
 /**
@@ -44,6 +48,15 @@ class SiloLoadControl(
     @Volatile private var isPlaying: Boolean = false
 
     private val stalledStartGuard = StalledStartLoadGuard()
+    private val timelinePeriod = Timeline.Period()
+    private val timelineWindow = Timeline.Window()
+    private var lastLoggedBufferSizingKey: Pair<Any?, String>? = null
+
+    override fun onPrepared(playerId: PlayerId) {
+        super.onPrepared(playerId)
+        stalledStartGuard.reset()
+        lastLoggedBufferSizingKey = null
+    }
 
     /**
      * Mirrors [Player.isPlaying] onto the playback thread. Paused, buffering
@@ -77,9 +90,9 @@ class SiloLoadControl(
      * full budget, crossed the threshold and played.
      *
      * The override only applies while the time rule still wants more media,
-     * and stops at [stalledStartCeilingBytes], well inside the heap headroom
-     * the Dolby Vision halving protects. Once the position moves, the ordinary
-     * target applies again and the buffer drains back below it.
+     * and stops at [stalledStartCeilingBytes], halfway from the byte target to
+     * the ordinary device budget. Once the position moves, the ordinary target
+     * applies again and the buffer drains back below it.
      */
     override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
         if (super.shouldContinueLoading(parameters)) {
@@ -90,6 +103,7 @@ class SiloLoadControl(
             nowMs = SystemClock.elapsedRealtime(),
             isPlaying = isPlaying,
             playbackPositionUs = parameters.playbackPositionUs,
+            periodUid = parameters.mediaPeriodId?.periodUid,
         )
         if (!stalled || parameters.bufferedDurationUs >= policy.minBufferMs * 1_000L) return false
         val ceilingBytes = stalledStartCeilingBytes(targetBytes, policy.targetBufferBytes)
@@ -128,17 +142,27 @@ class SiloLoadControl(
                 }
             }
         }
-        val selectedBitrateBps = selectBufferSizingBitrateBps(sizingTracks)
+        val plannedBitrateBps = plannedBitrateBpsForPeriod(
+            timeline = parameters.timeline,
+            periodUid = parameters.mediaPeriodId?.periodUid,
+            period = timelinePeriod,
+            window = timelineWindow,
+        )
+        val bitrateDecision = resolveBufferSizingBitrate(
+            tracks = sizingTracks,
+            plannedBitrateBps = plannedBitrateBps,
+        )
         val hasDolbyVision = sizingTracks.any(BufferSizingTrackBitrates::isDolbyVision)
         val budgetBytes = playbackBufferBudgetBytes(
             baseBudgetBytes = policy.targetBufferBytes,
             hasDolbyVision = hasDolbyVision,
             minimumBytes = MIN_TARGET_BUFFER_BYTES,
+            heapLimitBytes = policy.heapLimitBytes,
         )
         val fallback = super.calculateTargetBufferBytes(parameters, trackSelections)
         val result =
             computeBufferSizing(
-                selectedBitrateBps = selectedBitrateBps,
+                selectedBitrateBps = bitrateDecision.bitrateBps,
                 desiredDepthMs = policy.minBufferMs,
                 minimumDepthMs = PlaybackBufferPolicy.MIN_DEPTH_MS,
                 budgetBytes = budgetBytes,
@@ -147,11 +171,26 @@ class SiloLoadControl(
             )
         depthMs = result.depth.ms
         targetBytes = result.target.bytes
+        val estimatedDepthMs = if (bitrateDecision.bitrateBps != null) result.depth.ms else null
         Log.d(
             TAG,
             "target_bytes=${result.target.bytes} budget_bytes=$budgetBytes " +
-                "depth_ms=${result.depth.ms} dolby_vision=$hasDolbyVision",
+                "depth_ms=${estimatedDepthMs ?: "unknown"} dolby_vision=$hasDolbyVision " +
+                "source=${bitrateDecision.source.logName}",
         )
+        val sizingMessage = formatBufferSizingLogMessage(
+            targetBytes = result.target.bytes,
+            budgetBytes = budgetBytes,
+            heapLimitBytes = policy.heapLimitBytes,
+            estimatedDepthMs = estimatedDepthMs,
+            hasDolbyVision = hasDolbyVision,
+            bitrateSource = bitrateDecision.source,
+        )
+        val sizingKey = parameters.mediaPeriodId?.periodUid to sizingMessage
+        if (sizingKey != lastLoggedBufferSizingKey) {
+            lastLoggedBufferSizingKey = sizingKey
+            SiloLog.i(DiagnosticsLogCategory.PLAYBACK, TAG, sizingMessage)
+        }
         return result.target.bytes
     }
 
@@ -168,18 +207,26 @@ class SiloLoadControl(
 internal class StalledStartLoadGuard(
     private val stallMs: Long = STALLED_START_LOAD_AFTER_MS,
 ) {
+    private var lastPeriodUid: Any? = null
     private var lastPositionUs: Long = C.TIME_UNSET
     private var stalledSinceMs: Long? = null
     private var logged = false
 
     fun reset() {
+        lastPeriodUid = null
         lastPositionUs = C.TIME_UNSET
         stalledSinceMs = null
         logged = false
     }
 
-    fun isStalled(nowMs: Long, isPlaying: Boolean, playbackPositionUs: Long): Boolean {
-        if (!isPlaying || playbackPositionUs != lastPositionUs) {
+    fun isStalled(
+        nowMs: Long,
+        isPlaying: Boolean,
+        playbackPositionUs: Long,
+        periodUid: Any? = null,
+    ): Boolean {
+        if (!isPlaying || playbackPositionUs != lastPositionUs || periodUid != lastPeriodUid) {
+            lastPeriodUid = periodUid
             lastPositionUs = playbackPositionUs
             stalledSinceMs = if (isPlaying) nowMs else null
             logged = false
@@ -202,11 +249,13 @@ internal const val STALLED_START_LOAD_AFTER_MS = 1_000L
 
 /**
  * How far a stalled start may load: halfway from the byte target to the
- * undivided device budget. On a Shield that lets a Dolby Vision start grow
- * from 48 to 72 MiB, short of the 96 MiB that exhausted its heap. A route
- * whose target is already the full budget gets no extension. Media3 only
- * consults this before starting a load, so one chunk may land past it:
- * about 1 MiB for progressive streams, a whole segment for HLS.
+ * ordinary device budget. On a legacy 192 MiB heap (where Dolby Vision is
+ * capped at 48 MiB by the 144 MiB heap reserve), that lets a stalled start
+ * grow from 48 to 72 MiB, short of the 96 MiB that exhausted its heap. On a
+ * larger heap (384–512 MiB) where Dolby Vision already uses the full device
+ * budget, or any route whose target is already the full budget, no extension
+ * applies. Media3 only consults this before starting a load, so one chunk may
+ * land past it: about 1 MiB for progressive streams, a whole segment for HLS.
  */
 internal fun stalledStartCeilingBytes(targetBytes: Int, budgetBytes: Int): Int =
     targetBytes + (budgetBytes - targetBytes).coerceAtLeast(0) / 2
@@ -224,41 +273,134 @@ internal data class BufferSizingTrackBitrates(
     val isDolbyVision: Boolean = false,
 )
 
+internal enum class BufferSizingBitrateSource(val logName: String) {
+    TRACKS("tracks"),
+    PLAN("plan"),
+    ESTIMATE("estimate"),
+    FALLBACK("fallback"),
+}
+
+internal data class BufferSizingBitrateDecision(
+    val bitrateBps: Long?,
+    val source: BufferSizingBitrateSource,
+)
+
+internal fun plannedBitrateBpsForPeriod(
+    timeline: Timeline,
+    periodUid: Any?,
+    period: Timeline.Period = Timeline.Period(),
+    window: Timeline.Window = Timeline.Window(),
+): Long? {
+    if (periodUid == null || timeline.isEmpty) return null
+    val periodIndex = timeline.getIndexOfPeriod(periodUid)
+    if (periodIndex == C.INDEX_UNSET) return null
+    val windowIndex = timeline.getPeriod(periodIndex, period).windowIndex
+    if (windowIndex < 0 || windowIndex >= timeline.windowCount) return null
+    val mediaItem = timeline.getWindow(windowIndex, window).mediaItem
+    return (mediaItem.localConfiguration?.tag as? SiloMediaTransformTag)
+        ?.plannedBitrateBps
+        ?.takeIf { it > 0L }
+}
+
+/**
+ * Formats an identifier-free buffer-sizing summary for hosted and self-hosted
+ * playback diagnostics. Integer MiB and millisecond fields avoid decimal or
+ * 7+ digit tokens that hosted log sanitization could classify as network data.
+ */
+internal fun formatBufferSizingLogMessage(
+    targetBytes: Int,
+    budgetBytes: Int,
+    heapLimitBytes: Long,
+    estimatedDepthMs: Int?,
+    hasDolbyVision: Boolean,
+    bitrateSource: BufferSizingBitrateSource,
+): String {
+    val targetMib = bytesToRoundedMib(targetBytes.toLong())
+    val budgetMib = bytesToRoundedMib(budgetBytes.toLong())
+    val heapValue = if (heapLimitBytes > 0L) bytesToRoundedMib(heapLimitBytes).toString() else "unknown"
+    val depthValue = estimatedDepthMs?.toString() ?: "unknown"
+    return "buffer sizing target_mib=$targetMib budget_mib=$budgetMib heap_mib=$heapValue " +
+        "depth_ms=$depthValue dv=$hasDolbyVision source=${bitrateSource.logName}"
+}
+
+private fun bytesToRoundedMib(bytes: Long): Long =
+    (bytes.coerceAtLeast(0L) + (512L * 1024L)) / (1024L * 1024L)
+
 /**
  * Leaves extra Java-heap headroom while decoding Dolby Vision.
  *
  * Media3's allocator target is not the process's complete playback cost. The
- * extractor, codec bridge and OkHttp all need live Java allocations beside
+ * extractor, codec bridge, and OkHttp all need live Java allocations beside
  * that target. A real Shield with a 192 MiB growth limit reached 192/192 MiB
  * and crashed while the ordinary half-heap policy allowed a 96 MiB target for
- * a DV profile-5 stream. Halving only the Dolby Vision target keeps the
- * established buffer policy for every other route while leaving the decoder
- * path enough room to keep reading and reporting playback.
+ * a DV profile-5 stream, showing roughly 144 MiB of non-buffer Java heap
+ * headroom is needed beside the allocator.
+ *
+ * When the process's heap limit is known, subtract [DOLBY_VISION_HEAP_RESERVE_BYTES]
+ * instead of halving the budget across the board, while never dropping below
+ * the legacy halved budget on small-heap devices (< 192 MiB): a 128 MiB heap
+ * keeps 32 MiB, a 192 MiB heap keeps its 48 MiB ceiling, and a 384–512 MiB
+ * heap (Google TV Streamer, or Shield TV with largeHeap) keeps the full
+ * 192 MiB cap while still leaving 192–320 MiB of Java heap outside the buffer.
+ * When the heap limit is unknown, fall back to halving the ordinary budget.
  */
 internal fun playbackBufferBudgetBytes(
     baseBudgetBytes: Int,
     hasDolbyVision: Boolean,
     minimumBytes: Int,
+    heapLimitBytes: Long = 0L,
 ): Int {
     require(baseBudgetBytes > 0)
     require(minimumBytes > 0)
     if (!hasDolbyVision) return baseBudgetBytes
-    return (baseBudgetBytes / DOLBY_VISION_BUDGET_DIVISOR)
-        .coerceAtLeast(minimumBytes.coerceAtMost(baseBudgetBytes))
+    val floorBytes = minimumBytes.coerceAtMost(baseBudgetBytes)
+    val legacyHalvedBytes = (baseBudgetBytes / DOLBY_VISION_BUDGET_DIVISOR)
+        .coerceAtLeast(floorBytes)
+    if (heapLimitBytes > 0L) {
+        val availableAfterReserve = (heapLimitBytes - DOLBY_VISION_HEAP_RESERVE_BYTES)
+            .coerceIn(floorBytes.toLong(), baseBudgetBytes.toLong())
+            .toInt()
+        return maxOf(legacyHalvedBytes, availableAfterReserve)
+    }
+    return legacyHalvedBytes
 }
 
 private const val DOLBY_VISION_BUDGET_DIVISOR = 2
+internal const val DOLBY_VISION_HEAP_RESERVE_BYTES = 144L * 1024L * 1024L
 
-internal fun selectBufferSizingBitrateBps(
+internal fun resolveBufferSizingBitrate(
     tracks: List<BufferSizingTrackBitrates>,
-): Long? {
-    if (tracks.isEmpty()) return null
+    plannedBitrateBps: Long? = null,
+): BufferSizingBitrateDecision {
+    if (tracks.isEmpty()) {
+        return BufferSizingBitrateDecision(
+            bitrateBps = null,
+            source = BufferSizingBitrateSource.FALLBACK,
+        )
+    }
     val mediaBitrates = tracks.map { track ->
         track.averageBitrateBps.takeIf { it > 0 }?.toLong()
             ?: track.peakBitrateBps.takeIf { it > 0 }?.toLong()
     }
     val knownMediaBitrate = mediaBitrates.filterNotNull().sum()
-    if (mediaBitrates.all { it != null }) return knownMediaBitrate
+    if (mediaBitrates.all { it != null }) {
+        return BufferSizingBitrateDecision(
+            bitrateBps = knownMediaBitrate,
+            source = BufferSizingBitrateSource.TRACKS,
+        )
+    }
+
+    val validPlannedBitrate = plannedBitrateBps?.takeIf { it > 0L }
+    if (validPlannedBitrate != null) {
+        // Progressive containers such as Matroska rarely expose per-track video
+        // bitrates to Media3. The playback plan already reports the file's
+        // whole-stream bitrate (video + audio + container), so use it directly
+        // without adding partial audio bitrates on top.
+        return BufferSizingBitrateDecision(
+            bitrateBps = validPlannedBitrate,
+            source = BufferSizingBitrateSource.PLAN,
+        )
+    }
 
     // A partial sum is not the stream bitrate. Single-rendition HLS commonly
     // carries no video BANDWIDTH metadata while its AAC track does expose a
@@ -273,8 +415,14 @@ internal fun selectBufferSizingBitrateBps(
         .filterIndexed { index, _ -> mediaBitrates[index] == null }
         .maxOfOrNull { it.latestNetworkEstimateBps }
         ?.takeIf { it > 0L }
-        ?: return null
-    return saturatingAdd(knownMediaBitrate, unknownMediaEstimate)
+        ?: return BufferSizingBitrateDecision(
+            bitrateBps = null,
+            source = BufferSizingBitrateSource.FALLBACK,
+        )
+    return BufferSizingBitrateDecision(
+        bitrateBps = saturatingAdd(knownMediaBitrate, unknownMediaEstimate),
+        source = BufferSizingBitrateSource.ESTIMATE,
+    )
 }
 
 private fun saturatingAdd(left: Long, right: Long): Long =

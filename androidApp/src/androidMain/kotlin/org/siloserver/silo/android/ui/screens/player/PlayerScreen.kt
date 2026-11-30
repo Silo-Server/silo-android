@@ -91,6 +91,7 @@ import org.siloserver.silo.common.player.SessionState
 import org.siloserver.silo.common.player.SubtitleManager
 import org.siloserver.silo.common.player.videoPlayerViewport
 import org.siloserver.silo.common.player.VideoPlayerMediaSpec
+import org.siloserver.silo.common.player.plannedProgressiveBitrateBps
 import org.siloserver.silo.common.player.subtitlesForVideoMediaMount
 import org.siloserver.silo.common.player.mountedPlaybackKey
 import org.siloserver.silo.common.player.videoMountToken
@@ -1068,6 +1069,7 @@ fun PlayerScreen(
             activeClaims = plan?.activeOriginalHttpClaims().orEmpty(),
             // Watch Party playback stays on the saved address.
             allowsLocalRoute = !inRoom,
+            plannedBitrateBps = if (!isLocalMedia) plannedProgressiveBitrateBps(plan, delivery) else null,
         )
         if (!isLocalMedia && uiState.sessionId != null) {
             PlaybackRuntimeCorrectionMetrics.reset()
@@ -1153,6 +1155,7 @@ fun PlayerScreen(
             activeClaims = plan?.activeOriginalHttpClaims().orEmpty(),
             // Watch Party playback stays on the saved address.
             allowsLocalRoute = !inRoom,
+            plannedBitrateBps = if (!isLocalMedia) plannedProgressiveBitrateBps(plan, delivery) else null,
         )
         viewModel.onSubtitleMediaMountChanging()
         // The same plan, remounted: its coming wait is a reload, not a stall.

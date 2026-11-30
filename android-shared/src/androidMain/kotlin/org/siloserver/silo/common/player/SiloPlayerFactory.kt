@@ -448,9 +448,16 @@ class SiloPlayerFactory(
 
     private fun playbackBufferDeviceProfile(): PlaybackBufferDeviceProfile {
         val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        return PlaybackBufferDeviceProfile(
+        val totalRamBytes = activityManager?.let { manager ->
+            runCatching {
+                ActivityManager.MemoryInfo().also(manager::getMemoryInfo).totalMem
+            }.getOrDefault(0L)
+        } ?: 0L
+        return resolvePlaybackBufferDeviceProfile(
+            runtimeMaxMemoryBytes = Runtime.getRuntime().maxMemory(),
             memoryClassMb = activityManager?.memoryClass ?: 0,
             isLowRamDevice = activityManager?.isLowRamDevice == true,
+            totalRamBytes = totalRamBytes,
         )
     }
 
@@ -545,6 +552,7 @@ class SiloPlayerFactory(
         runtimeCorrections: List<String> = emptyList(),
         activeClaims: List<String> = emptyList(),
         allowsLocalRoute: Boolean = false,
+        plannedBitrateBps: Long? = null,
     ): MediaItem {
         this.serverUrl = serverUrl
         // Runtime corrections and plan-scoped claims share one activation
@@ -589,6 +597,7 @@ class SiloPlayerFactory(
                     expectedColorRange = expectedColorRange,
                     dolbyVisionBaseLayerRoute =
                         org.siloserver.silo.model.playback.CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM in activeClaims,
+                    plannedBitrateBps = plannedBitrateBps?.takeIf { it > 0L },
                 ),
             )
 
