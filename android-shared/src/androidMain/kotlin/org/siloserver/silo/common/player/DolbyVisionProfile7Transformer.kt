@@ -23,6 +23,7 @@ internal enum class DolbyVisionTransformMode {
 
 internal data class SiloMediaTransformTag(
     val dolbyVisionMode: DolbyVisionTransformMode,
+    val mountInstanceId: Long = 0L,
     val mountToken: Long? = null,
     val expectedDynamicRange: String? = null,
     val expectedColorRange: String? = null,
@@ -37,6 +38,12 @@ internal data class SiloMediaTransformTag(
      * original-file routes where container tracks do not expose bitrates.
      */
     val plannedBitrateBps: Long? = null,
+    /**
+     * Immutable per-mount runtime corrections and plan-scoped claims read by
+     * [org.siloserver.silo.common.player.video.SiloMediaCodecVideoRenderer]
+     * from the active timeline period's [androidx.media3.common.MediaItem].
+     */
+    val runtimeCorrections: Set<String> = emptySet(),
 )
 
 internal class DolbyVisionTransformException(
