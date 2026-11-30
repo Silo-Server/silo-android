@@ -440,10 +440,10 @@ class SiloPlayerFactory(
         }
     }
 
-    /** Releases the player and the libass handler/font graph adopted for it. */
+    /** Releases the player first so render/loader threads stop before native libass teardown. */
     fun releasePlayer(player: Player) {
-        (player as? ExoPlayer)?.let(libassBridge::releasePlayer)
         player.release()
+        (player as? ExoPlayer)?.let(libassBridge::releasePlayer)
     }
 
     private fun playbackBufferDeviceProfile(): PlaybackBufferDeviceProfile {
