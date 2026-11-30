@@ -393,13 +393,20 @@ public final class LibassBridge {
     ) {
         ManagedHandler current = this.managed;
         if (current == null || current.isRetired()) return extractors;
+        long generation = current.fontSession.currentMediaGeneration();
         for (int index = 0; index < extractors.length; index++) {
             Extractor extractor = extractors[index];
             if (extractor instanceof MatroskaExtractor
                     && !(extractor instanceof AssMatroskaExtractor)) {
                 // Flags 0 is what the two-argument constructor passed before
                 // ass-media 0.5 made them a Kotlin default Java cannot omit.
-                extractors[index] = new AssMatroskaExtractor(combinedParserFactory, current.handler, 0);
+                extractors[index] = new SafeAssMatroskaExtractor(
+                        combinedParserFactory,
+                        current.handler,
+                        current.fontSession,
+                        generation,
+                        0
+                );
             }
         }
         return extractors;
