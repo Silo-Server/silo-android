@@ -106,7 +106,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: plus-v${{ env.VERSION }}
-          name: Silo Plus ${{ env.VERSION }}
+          name: Silo+ ${{ env.VERSION }}
           target_commitish: ${{ github.sha }}
           body: |
             Silo with an **Apps** section (profile menu) that opens your server's plugin pages, such as Xtream IPTV, inside the app.
