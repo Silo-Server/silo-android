@@ -103,6 +103,16 @@ public final class LibassBridge {
         return embeddedFontsSupported;
     }
 
+    /**
+     * Whether libass is actively rendering the currently selected ASS/SSA track.
+     * When true, subtitle sync adjustments take effect on the next rendered frame
+     * without repreparing the MediaItem.
+     */
+    public boolean isRenderingSelectedTrack() {
+        AssHandler current = handler;
+        return renderingSupported && current != null && current.getTrack() != null;
+    }
+
     public SubtitleParser.Factory getParserFactory() {
         return parserFactory;
     }
