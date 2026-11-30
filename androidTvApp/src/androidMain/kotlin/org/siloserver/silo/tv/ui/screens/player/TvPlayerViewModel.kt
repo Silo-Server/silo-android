@@ -2069,12 +2069,7 @@ class TvPlayerViewModel(
                 val state = _uiState.value
                 if (enabled || roomId != null || shufflePlayback != null || nextUpOpenedByViewer) return@collect
                 if (!state.showNextUp || state.isNextUpTransitioning) return@collect
-                if (state.isAtEndOfPlayback()) {
-                    closeAtEndWithNextUpOff()
-                } else {
-                    closeAtEndIfSeekRollsBack = state.nextUpVideoEnded && mediaEnded
-                    dismissNextUp()
-                }
+                applyNextUpOffToOverlay(state)
             }
         }
     }
@@ -5728,7 +5723,7 @@ class TvPlayerViewModel(
                 // keeps playing, as Keep Watching would.
                 if (shufflePlayback == null && !nextUpEnabled.value) {
                     nextUpCountdownJob = null
-                    if (_uiState.value.isAtEndOfPlayback()) closeAtEndWithNextUpOff() else dismissNextUp()
+                    applyNextUpOffToOverlay(_uiState.value)
                     return@launch
                 }
                 // Automatic countdown-expiry advance: increment the pass-out streak
@@ -6059,6 +6054,22 @@ class TvPlayerViewModel(
      * ends.
      */
     private fun UiState.isAtEndOfPlayback(): Boolean = nextUpVideoEnded && endedSinceSeek
+
+    /**
+     * Next Up is off while an automatic overlay shows. At the end, close.
+     * Before it, dismiss as Keep Watching would; when a seek from the finished
+     * overlay is still pending, the rollback closes if that seek fails. The
+     * settings collector and the countdown both land here, whichever sees Off
+     * first.
+     */
+    private fun applyNextUpOffToOverlay(state: UiState) {
+        if (state.isAtEndOfPlayback()) {
+            closeAtEndWithNextUpOff()
+        } else {
+            closeAtEndIfSeekRollsBack = state.nextUpVideoEnded && mediaEnded
+            dismissNextUp()
+        }
+    }
 
     /**
      * Next Up off at the end: drop any overlay or countdown left from before

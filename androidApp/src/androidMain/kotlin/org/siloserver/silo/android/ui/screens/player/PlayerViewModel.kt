@@ -1143,12 +1143,7 @@ class PlayerViewModel(
                 val state = _uiState.value
                 if (enabled || shufflePlayback != null || remoteTransportSuppressed) return@collect
                 if (!state.showUpNext || state.isNextUpTransitioning) return@collect
-                if (isAtEndOfPlayback(state)) {
-                    closeAtEndWithNextUpOff()
-                } else {
-                    closeAtEndIfSeekRollsBack = state.upNextVideoEnded && mediaEnded
-                    dismissUpNext()
-                }
+                applyNextUpOffToCard(state)
             }
         }
     }
@@ -6434,6 +6429,21 @@ class PlayerViewModel(
      */
     private fun isAtEndOfPlayback(state: PlayerUiState): Boolean = state.upNextVideoEnded && endedSinceSeek
 
+    /**
+     * Next Up is off while an automatic card shows. At the end, close. Before
+     * it, dismiss as Keep Watching would; when a seek from the finished card
+     * is still pending, the rollback closes if that seek fails. The settings
+     * collector and the countdown both land here, whichever sees Off first.
+     */
+    private fun applyNextUpOffToCard(state: PlayerUiState) {
+        if (isAtEndOfPlayback(state)) {
+            closeAtEndWithNextUpOff()
+        } else {
+            closeAtEndIfSeekRollsBack = state.upNextVideoEnded && mediaEnded
+            dismissUpNext()
+        }
+    }
+
     private fun commitApproachingEnd(next: NextEpisodeInfo, videoEnded: Boolean) {
         autoAdvanceHandled = true
         pendingApproachingEndVideoEnded = null
@@ -6500,7 +6510,7 @@ class PlayerViewModel(
                 // keeps playing, as Keep Watching would.
                 if (shufflePlayback == null && !nextUpEnabled.value) {
                     upNextCountdownJob = null
-                    if (isAtEndOfPlayback(_uiState.value)) closeAtEndWithNextUpOff() else dismissUpNext()
+                    applyNextUpOffToCard(_uiState.value)
                     return@launch
                 }
                 // Unattended countdown-expiry advance: increment the pass-out streak
