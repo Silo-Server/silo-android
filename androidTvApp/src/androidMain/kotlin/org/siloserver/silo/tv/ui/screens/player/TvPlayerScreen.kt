@@ -2355,22 +2355,25 @@ fun TvPlayerScreen(
 
     // While the controls are up the cue rises above them (they reach ~207dp
     // up the screen) instead of landing on the title and scrubber; while the
-    // options panel is open the cue is hidden, so nothing reads through it.
+    // options panel or the subtitle picker is open the cue is hidden, so
+    // nothing reads through it or peeks past the picker's edge.
     val subtitleDensity = androidx.compose.ui.platform.LocalDensity.current
     val controlsCoverCues = state.showControls && !state.hudOpen && !state.showNextUp
     val cueReachPx = if (controlsCoverCues) with(subtitleDensity) { 216.dp.roundToPx() } else 0
     val latestCueReachPx by rememberUpdatedState(cueReachPx)
-    LaunchedEffect(playerViewRef, cueReachPx, state.hudOpen) {
+    val hideCues = state.hudOpen || showQuickSubtitlePicker
+    LaunchedEffect(playerViewRef, cueReachPx, hideCues) {
         val subtitleView = playerViewRef?.subtitleView ?: return@LaunchedEffect
-        subtitleView.visibility = if (state.hudOpen) android.view.View.INVISIBLE else android.view.View.VISIBLE
-        liftSubtitlesClearOfControls(subtitleView, cueReachPx)
+        subtitleView.visibility = if (hideCues) android.view.View.INVISIBLE else android.view.View.VISIBLE
+        liftSubtitlesClearOfControls(subtitleManager, subtitleView, cueReachPx)
     }
     // The subtitle manager resizes and moves the canvas on its own (video
-    // size, aspect, letterbox), so re-lift after each layout too.
+    // size, aspect, letterbox), and attaches a new ASS overlay for a new
+    // player, so re-lift after each layout too.
     DisposableEffect(playerViewRef) {
         val subtitleView = playerViewRef?.subtitleView ?: return@DisposableEffect onDispose { }
-        val listener = android.view.View.OnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-            view.post { liftSubtitlesClearOfControls(view, latestCueReachPx) }
+        val listener = android.view.View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            subtitleView.post { liftSubtitlesClearOfControls(subtitleManager, subtitleView, latestCueReachPx) }
         }
         subtitleView.addOnLayoutChangeListener(listener)
         onDispose { subtitleView.removeOnLayoutChangeListener(listener) }
@@ -4856,10 +4859,15 @@ private fun tvOnDeckSubtitle(item: TvOnDeckItem): String? {
 }
 
 /**
- * Pads the cue canvas's bottom so cues sit at least [reachPx] above the
- * bottom of the screen, clear of the controls; 0 clears the lift.
+ * Lifts text cues so they sit at least [reachPx] above the bottom of the
+ * screen, clear of the controls; 0 clears the lift. ASS shrinks to fit
+ * above them (see [SubtitleManager.liftTextCues]).
  */
-private fun liftSubtitlesClearOfControls(subtitleView: android.view.View, reachPx: Int) {
+private fun liftSubtitlesClearOfControls(
+    subtitleManager: SubtitleManager,
+    subtitleView: androidx.media3.ui.SubtitleView,
+    reachPx: Int,
+) {
     val liftPx = if (reachPx > 0) {
         val location = IntArray(2)
         subtitleView.getLocationInWindow(location)
@@ -4868,7 +4876,5 @@ private fun liftSubtitlesClearOfControls(subtitleView: android.view.View, reachP
     } else {
         0
     }
-    if (subtitleView.paddingBottom != liftPx) {
-        subtitleView.setPadding(subtitleView.paddingLeft, subtitleView.paddingTop, subtitleView.paddingRight, liftPx)
-    }
+    subtitleManager.liftTextCues(subtitleView, liftPx)
 }
