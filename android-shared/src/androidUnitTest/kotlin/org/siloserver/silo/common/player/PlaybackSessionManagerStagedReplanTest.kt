@@ -2000,12 +2000,410 @@ class PlaybackSessionManagerStagedReplanTest {
         assertEquals(null, harness.manager.activeSessionIdForTest())
     }
 
+    @Test
+    fun `stopSession interrupts offline replan retry loop without waiting for backoff`() = runTest {
+        val offlineUpdates = kotlinx.coroutines.flow.MutableStateFlow(
+            PlaybackNetworkSnapshot(transport = "none", metered = false, validated = false, connected = false),
+        )
+        val replanEntered = CompletableDeferred<Unit>()
+        val harness = Harness(
+            networkEvidenceProvider = object : PlaybackNetworkEvidenceProvider {
+                override fun snapshot() = offlineUpdates.value
+                override val updates = offlineUpdates
+            },
+            replanResponse = { _, _ ->
+                replanEntered.complete(Unit)
+                throw java.io.IOException("offline")
+            },
+        )
+        harness.start()
+
+        val replanJob = async {
+            harness.manager.stageActiveVideoSessionReplan(
+                classification = "decoder_failure",
+                positionSeconds = 12.0,
+                audioTrackIndex = 0,
+                subtitleTrackIndex = null,
+            )
+        }
+        replanEntered.await()
+        yield()
+
+        val stopResult = harness.manager.stopSession("s1")
+        assertIs<ApiResult.Success<Unit>>(stopResult)
+        assertIs<ApiResult.NetworkError>(replanJob.await())
+        assertEquals(listOf("s1"), harness.stoppedSessions)
+        assertEquals(null, harness.manager.activeSessionIdForTest())
+    }
+
+    @Test
+    fun `stopSession cancels in-flight replan HTTP call before tearing down`() = runTest {
+        val httpEntered = CompletableDeferred<Unit>()
+        val httpCancelled = CompletableDeferred<Unit>()
+        val harness = Harness(
+            replanResponse = { _, _ ->
+                httpEntered.complete(Unit)
+                try {
+                    kotlinx.coroutines.awaitCancellation()
+                } finally {
+                    httpCancelled.complete(Unit)
+                }
+            },
+        )
+        harness.start()
+
+        val replanJob = async {
+            harness.manager.stageActiveVideoSessionReplan(
+                classification = "decoder_failure",
+                positionSeconds = 12.0,
+                audioTrackIndex = 0,
+                subtitleTrackIndex = null,
+            )
+        }
+        httpEntered.await()
+
+        val stopResult = harness.manager.stopSession("s1")
+        httpCancelled.await()
+        assertIs<ApiResult.Success<Unit>>(stopResult)
+        assertIs<ApiResult.NetworkError>(replanJob.await())
+        assertEquals(listOf("s1"), harness.stoppedSessions)
+        assertEquals(null, harness.manager.activeSessionIdForTest())
+    }
+
+    @Test
+    fun `content reset interrupts offline retry preserves predecessor and reconciles verbatim on rollback`() = runTest {
+        val offlineUpdates = kotlinx.coroutines.flow.MutableStateFlow(
+            PlaybackNetworkSnapshot(transport = "none", metered = false, validated = false, connected = false),
+        )
+        val firstReplanFailed = CompletableDeferred<Unit>()
+        var qualityMode = org.siloserver.silo.domain.player.BufferingQualityMode.ALWAYS
+        val harness = Harness(
+            startResponses = listOf(
+                response(basePlan(sessionId = "s1", fileId = 42)),
+                response(basePlan(sessionId = "s3", fileId = 84)),
+            ),
+            networkEvidenceProvider = object : PlaybackNetworkEvidenceProvider {
+                override fun snapshot() = offlineUpdates.value
+                override val updates = offlineUpdates
+            },
+            bufferingQualityMode = { qualityMode },
+            replanResponse = { index, _ ->
+                when (index) {
+                    0 -> {
+                        firstReplanFailed.complete(Unit)
+                        throw java.io.IOException("lost response")
+                    }
+                    1 -> response(replanPlan(planId = "s2"))
+                    else -> response(replanPlan(planId = "s4"))
+                }
+            },
+        )
+        harness.start(fileId = 42)
+
+        val offlineReplan = async {
+            harness.manager.stageActiveVideoSessionReplan(
+                classification = "decoder_failure",
+                positionSeconds = 10.0,
+                audioTrackIndex = 0,
+                subtitleTrackIndex = null,
+            )
+        }
+        firstReplanFailed.await()
+        yield()
+        // Queue a second replan ahead of the replacement start to exercise FIFO lock handoff.
+        val queuedReplan = async {
+            harness.manager.stageActiveVideoSessionReplan(
+                classification = "decoder_failure",
+                positionSeconds = 11.0,
+                audioTrackIndex = 0,
+                subtitleTrackIndex = null,
+            )
+        }
+        yield()
+
+        // Deferred replacement start interrupts the offline retry without stopping s1.
+        harness.start(fileId = 84, deferPublication = true)
+        assertIs<ApiResult.NetworkError>(offlineReplan.await())
+        assertEquals("content_reset_in_progress", assertIs<ApiResult.Error>(queuedReplan.await()).error)
+        assertEquals(emptyList(), harness.stoppedSessions)
+
+        // Rollback restores s1; changing buffering quality mode must NOT cause replan_conflict
+        // when reconciling the stored pending replan body before issuing the next replan.
+        assertTrue(harness.manager.rollbackUnpublishedVideoSession("s3"))
+        assertEquals("s1", harness.manager.activeSessionIdForTest())
+        qualityMode = org.siloserver.silo.domain.player.BufferingQualityMode.NEVER
+
+        val next = assertIs<ApiResult.Success<StagedVideoReplan>>(
+            harness.manager.stageActiveVideoSessionReplan(
+                classification = "subtitle_track_changed",
+                positionSeconds = 25.0,
+                audioTrackIndex = 0,
+                subtitleTrackIndex = 4,
+            ),
+        ).data
+        assertEquals("plan-s4", next.candidate.plan.planId)
+        // Index 0 = initial failed POST, index 1 = verbatim reconciliation POST (same body),
+        // index 2 = new replan addressing the reconciled server plan (plan-s2).
+        assertEquals(3, harness.replanBodies.size)
+        assertEquals(harness.replanBodies[0], harness.replanBodies[1])
+        assertEquals("plan-s2", harness.replanBodies[2]["failed_plan_id"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `abandonActiveVideoPlanIfCurrent for retired plan does not interrupt live replan for current plan`() = runTest {
+        val secondReplanEntered = CompletableDeferred<Unit>()
+        val releaseSecondReplan = CompletableDeferred<Unit>()
+        val harness = Harness(
+            replanResponse = { index, _ ->
+                if (index == 0) {
+                    response(replanPlan(planId = "s2"))
+                } else {
+                    secondReplanEntered.complete(Unit)
+                    releaseSecondReplan.await()
+                    response(replanPlan(planId = "s3"))
+                }
+            },
+        )
+        harness.start()
+        assertIs<ApiResult.Success<VideoSessionStartV3>>(
+            harness.manager.replanActiveVideoSession(
+                classification = "subtitle_track_changed",
+                positionSeconds = 20.0,
+                audioTrackIndex = 0,
+                subtitleTrackIndex = 4,
+            ),
+        )
+
+        val liveReplan = async {
+            harness.manager.stageActiveVideoSessionReplan(
+                classification = "subtitle_track_changed",
+                positionSeconds = 25.0,
+                audioTrackIndex = 0,
+                subtitleTrackIndex = 4,
+            )
+        }
+        secondReplanEntered.await()
+
+        val staleAbandon = async {
+            harness.manager.abandonActiveVideoPlanIfCurrent(sessionId = "s1", planId = "plan-s1")
+        }
+        yield()
+        assertFalse(liveReplan.isCompleted)
+        releaseSecondReplan.complete(Unit)
+
+        assertIs<ApiResult.Success<StagedVideoReplan>>(liveReplan.await())
+        assertFalse(staleAbandon.await())
+        assertEquals("s1", harness.manager.activeSessionIdForTest())
+        assertEquals(emptyList(), harness.stoppedSessions)
+    }
+
+    @Test
+    fun `committing superseded or pending-fenced staged replan returns 409 and preserves serverPlanCursor`() = runTest {
+        val harness = Harness(
+            replanResponse = { index, _ ->
+                when (index) {
+                    0 -> response(replanPlan(planId = "s2"))
+                    1 -> response(replanPlan(planId = "s3"))
+                    else -> response(replanPlan(planId = "s4"))
+                }
+            },
+        )
+        harness.start()
+        val p2 = harness.stageSidecar()
+        val p3 = harness.stageSidecar()
+
+        // Committing the older P2 handle must fail with 409 instead of clobbering
+        // the serverPlanCursor pointing at P3.
+        val staleCommit = harness.manager.commitStagedVideoReplan(p2)
+        assertEquals(409, assertIs<ApiResult.Error>(staleCommit).code)
+        assertEquals("staged_video_replan_unavailable", staleCommit.error)
+
+        // The newer P3 handle still commits cleanly.
+        val currentCommit = harness.manager.commitStagedVideoReplan(p3)
+        assertEquals("plan-s3", assertIs<ApiResult.Success<VideoSessionStartV3.Ready>>(currentCommit).data.plan.planId)
+
+        // And a subsequent replan addresses plan-s3, never the retired plan-s2.
+        harness.stageSidecar()
+        assertEquals("plan-s3", harness.replanBodies[2]["failed_plan_id"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `committing staged replan is rejected while a newer journaled replan is pending`() = runTest {
+        val offlineUpdates = kotlinx.coroutines.flow.MutableStateFlow(
+            PlaybackNetworkSnapshot(transport = "none", metered = false, validated = false, connected = false),
+        )
+        val pendingEntered = CompletableDeferred<Unit>()
+        val harness = Harness(
+            networkEvidenceProvider = object : PlaybackNetworkEvidenceProvider {
+                override fun snapshot() = offlineUpdates.value
+                override val updates = offlineUpdates
+            },
+            replanResponse = { index, _ ->
+                if (index == 0) {
+                    response(replanPlan(planId = "s2"))
+                } else {
+                    pendingEntered.complete(Unit)
+                    throw java.io.IOException("lost response")
+                }
+            },
+        )
+        harness.start()
+        val p2 = harness.stageSidecar()
+
+        val p3Job = async {
+            harness.manager.stageActiveVideoSessionReplan(
+                classification = "subtitle_track_changed",
+                positionSeconds = 50.0,
+                audioTrackIndex = 0,
+                subtitleTrackIndex = 4,
+            )
+        }
+        pendingEntered.await()
+        yield()
+        harness.manager.interruptReplanRetriesForSession("s1")
+        assertIs<ApiResult.NetworkError>(p3Job.await())
+
+        val staleCommit = harness.manager.commitStagedVideoReplan(p2)
+        assertEquals(409, assertIs<ApiResult.Error>(staleCommit).code)
+        assertEquals("staged_video_replan_unavailable", staleCommit.error)
+    }
+
+    @Test
+    fun `concurrent reportFirstVideoFrame does not drop serverPlanCursor update`() = runTest {
+        lateinit var harness: Harness
+        harness = Harness(
+            replanResponse = { index, _ ->
+                if (index == 0) {
+                    // Mutate activeVideoAttempt concurrently from playback thread while replan succeeds.
+                    harness.manager.reportFirstVideoFrame(PlayerStatsSnapshot())
+                    response(replanPlan(planId = "s2"))
+                } else {
+                    response(replanPlan(planId = "s3"))
+                }
+            },
+        )
+        harness.start()
+        val p2 = harness.stageSidecar()
+        assertEquals("plan-s2", p2.candidate.plan.planId)
+
+        // Next replan must address plan-s2 (proving serverPlanCursor was not lost to CAS race).
+        val p3 = harness.stageSidecar()
+        assertEquals("plan-s3", p3.candidate.plan.planId)
+        assertEquals("plan-s2", harness.replanBodies[1]["failed_plan_id"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `stopSession journals final exit position before stopping pending replacement candidates`() = runTest {
+        var predecessorStopDuringCandidateTeardown: org.siloserver.silo.network.apiv2.PlaybackStopV2? = null
+        lateinit var harness: Harness
+        harness = Harness(
+            startResponses = listOf(
+                response(basePlan(sessionId = "s1", fileId = 42)),
+                response(basePlan(sessionId = "s3", fileId = 84)),
+            ),
+            replanResponse = { _, _ -> response(replanPlan(planId = "s2")) },
+            stopBehavior = { sessionId ->
+                if (sessionId == "s3") {
+                    predecessorStopDuringCandidateTeardown = harness.journalStopFor("s1")
+                }
+            },
+        )
+        harness.start(fileId = 42)
+        harness.start(fileId = 84, deferPublication = true)
+
+        assertIs<ApiResult.Success<Unit>>(
+            harness.manager.stopSession(
+                sessionId = "s1",
+                finalPosition = 77.5,
+                finalIsPaused = true,
+            ),
+        )
+        // Candidate s3 was still stopped before s1 on the wire, AND s1's final stop
+        // was already durably persisted in the journal before s3's DELETE began.
+        assertEquals(listOf("s3", "s1"), harness.stoppedSessions)
+        val journaled = kotlin.test.assertNotNull(predecessorStopDuringCandidateTeardown)
+        assertEquals(1L, journaled.sequence)
+        assertEquals(77.5, journaled.position)
+        assertEquals(true, journaled.isPaused)
+        val wireStopForS1 = harness.stopBodies.last()
+        assertEquals("77.5", wireStopForS1["position"]?.jsonPrimitive?.content)
+        assertEquals("true", wireStopForS1["is_paused"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `canceled replan restores consumed owed learned-limit clear`() = runTest {
+        val replanEntered = CompletableDeferred<Unit>()
+        val releaseReplan = CompletableDeferred<Unit>()
+        val harness = Harness(
+            replanResponse = { _, _ ->
+                replanEntered.complete(Unit)
+                releaseReplan.await()
+                response(replanPlan(planId = "s2"))
+            },
+        )
+        harness.start()
+        harness.manager.oweLearnedLimitClear()
+        assertTrue(harness.manager.learnedLimitClearOwed)
+
+        val replanJob = async {
+            harness.manager.stageActiveVideoSessionReplan(
+                classification = "subtitle_track_changed",
+                positionSeconds = 30.0,
+                audioTrackIndex = 0,
+                subtitleTrackIndex = 3,
+            )
+        }
+        replanEntered.await()
+        // The replan consumed the owed clear before suspending on HTTP.
+        assertFalse(harness.manager.learnedLimitClearOwed)
+
+        // Cancel the replan coroutine directly while HTTP is in flight; cancellation
+        // must restore the consumed clear obligation without losing it.
+        replanJob.cancel()
+        runCatching { replanJob.await() }
+        assertTrue(harness.manager.learnedLimitClearOwed)
+    }
+
+    @Test
+    fun `consecutive in-place publication rollbacks preserve latest serverPlanCursor`() = runTest {
+        val harness = Harness(
+            replanResponse = { index, _ ->
+                when (index) {
+                    0 -> response(replanPlan(planId = "s2"))
+                    1 -> response(replanPlan(planId = "s3"))
+                    else -> response(replanPlan(planId = "s4"))
+                }
+            },
+        )
+        harness.start()
+        val p2 = harness.stageSidecar()
+        assertIs<ApiResult.Success<VideoSessionStartV3.Ready>>(
+            harness.manager.commitStagedVideoReplan(p2, deferPublication = true),
+        )
+        assertTrue(harness.manager.rollbackUnpublishedVideoSession("s1"))
+
+        val p3 = harness.stageSidecar()
+        assertEquals("plan-s2", harness.replanBodies[1]["failed_plan_id"]?.jsonPrimitive?.content)
+        assertIs<ApiResult.Success<VideoSessionStartV3.Ready>>(
+            harness.manager.commitStagedVideoReplan(p3, deferPublication = true),
+        )
+        assertTrue(harness.manager.rollbackUnpublishedVideoSession("s1"))
+
+        // Next replan must address plan-s3, never the retired plan-s2.
+        harness.stageSidecar()
+        assertEquals("plan-s3", harness.replanBodies[2]["failed_plan_id"]?.jsonPrimitive?.content)
+    }
+
     private class Harness(
         startResponses: List<PlaybackDecisionResponseV3> = listOf(response(basePlan())),
         private val startResponseOverride: (suspend (Int) -> PlaybackDecisionResponseV3)? = null,
         pendingPublicationSettleTimeoutMs: Long? = PlaybackSessionManager.NEVER_SELF_HEAL,
         committedSessionCleanupScope: CoroutineScope? = null,
         passthroughSuppression: PassthroughSuppressionScope = PassthroughSuppressionRegistry,
+        networkEvidenceProvider: PlaybackNetworkEvidenceProvider = PlaybackNetworkEvidenceProvider.None,
+        bufferingQualityMode: suspend () -> org.siloserver.silo.domain.player.BufferingQualityMode = {
+            org.siloserver.silo.domain.player.BufferingQualityMode.Default
+        },
         private val replanResponse: suspend (Int, JsonObject) -> PlaybackDecisionResponseV3,
         private val stopBehavior: suspend (String) -> Unit = {},
     ) {
@@ -2029,6 +2427,7 @@ class PlaybackSessionManagerStagedReplanTest {
             }
         }
         val stopBodies: MutableList<JsonObject> = Collections.synchronizedList(mutableListOf())
+        fun journalStopFor(sessionId: String) = journal.entries.find { it.sessionId == sessionId }?.stop
         private val client = HttpClient(
             MockEngine { request ->
                 val path = request.url.encodedPath
@@ -2082,10 +2481,12 @@ class PlaybackSessionManagerStagedReplanTest {
         val manager = PlaybackSessionManager(
             playbackRepository = PlaybackRepository(sequenced),
             tokenManager = identity,
+            networkEvidenceProvider = networkEvidenceProvider,
             // Unresolved publication tests settle explicitly instead of using virtual-time self healing.
             pendingPublicationSettleTimeoutMs = pendingPublicationSettleTimeoutMs,
             committedSessionCleanupScope = committedSessionCleanupScope,
             passthroughSuppression = passthroughSuppression,
+            bufferingQualityMode = bufferingQualityMode,
         )
 
         suspend fun start(

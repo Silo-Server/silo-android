@@ -66,7 +66,9 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import org.siloserver.silo.common.player.PlayWhenReadyReconciliationGate
 import org.siloserver.silo.android.ui.components.rememberVideoSeekIntervals
 import org.siloserver.silo.android.cast.GOOGLE_CAST_LEGACY_SEEK_INTERVALS
@@ -87,6 +89,8 @@ import org.siloserver.silo.common.player.playbackDisplayId
 import org.siloserver.silo.common.player.plannedVideoRouteFor
 import org.siloserver.silo.common.player.PlaybackCapabilityDetector
 import org.siloserver.silo.common.player.PlaybackPreflightListener
+import org.siloserver.silo.common.player.PlayerErrorMountAttribution
+import org.siloserver.silo.common.player.playerErrorMountAttribution
 import org.siloserver.silo.common.player.RefreshRateMatcher
 import org.siloserver.silo.common.player.rememberPlayerSpinnerVisible
 import org.siloserver.silo.common.player.SessionState
@@ -1191,44 +1195,22 @@ fun PlayerScreen(
         }
     }
 
-    // Preflight listener: evaluates the resolved Tracks and triggers the
-    // transcode fallback when the selected track combo can't actually be
-    // played on this device.
-    // The preflight listener is keyed on the controller and outlives engine
-    // swaps; read the service player at error time, not at registration.
-    val latestServicePlayerForErrors = rememberUpdatedState(sessionPlayer)
-    DisposableEffect(mediaController) {
-        val controller = mediaController
-        if (controller == null) {
+    // MediaController's callbacks have no media identity and arrive over async
+    // Binder IPC after mount switches. Route first-frame, track preflight, and
+    // player errors through the in-process ExoPlayer AnalyticsListener so each
+    // callback carries the immutable mount token of the item that produced it.
+    DisposableEffect(sessionPlayer) {
+        val player = sessionPlayer as? ExoPlayer
+        if (player == null) {
             onDispose { }
         } else {
             val preflight = PlaybackPreflightListener(
                 detector = capabilityDetector,
-                onUnsupported = { verdict ->
-                    viewModel.mountedSubtitleMount.value?.generation?.let { generation ->
-                        viewModel.onUnsupportedPlayback(verdict, generation)
-                    }
+                isCurrentMount = { mountToken ->
+                    mountToken == viewModel.uiState.value.mediaMountGeneration
                 },
-                // Runtime errors (decoder init, source, mid-stream IO) walk the
-                // same recovery ladder as preflight failures — previously the
-                // mobile player dropped these on the floor and the screen sat
-                // on a stale frame.
-                onError = { error ->
-                    val live = viewModel.uiState.value
-                    val mountKey = live.sessionId?.let { sessionId ->
-                        mountedPlaybackKey(sessionId, live.streamUrl, live.playbackPlan, live.mediaMountGeneration)
-                    }
-                    val stuckAtStartup = mountKey != null &&
-                        startupStallDetector.hasClientTransformStartupStuckEvidence(
-                            sessionKey = mountKey,
-                            nowMs = SystemClock.elapsedRealtime(),
-                        )
-                    viewModel.onPlayerError(
-                        error,
-                        servicePlayer = latestServicePlayerForErrors.value,
-                        mediaMountGeneration = viewModel.mountedSubtitleMount.value?.generation,
-                        videoTransformStuckAtStartup = stuckAtStartup,
-                    )
+                onUnsupportedForMount = { verdict, mountToken ->
+                    viewModel.onUnsupportedPlayback(verdict, mountToken)
                 },
                 plannedRoute = {
                     val plan = viewModel.uiState.value.playbackPlan
@@ -1239,20 +1221,60 @@ fun PlayerScreen(
                     )
                 },
             )
-            controller.addListener(preflight)
-            onDispose { controller.removeListener(preflight) }
-        }
-    }
-
-    // MediaController's first-frame callback has no media identity. Read the
-    // immutable mount token from the ExoPlayer analytics event instead so a
-    // queued predecessor callback cannot complete the successor transition.
-    DisposableEffect(sessionPlayer) {
-        val player = sessionPlayer as? ExoPlayer
-        if (player == null) {
-            onDispose { }
-        } else {
             val listener = object : AnalyticsListener {
+                override fun onTracksChanged(
+                    eventTime: AnalyticsListener.EventTime,
+                    tracks: Tracks,
+                ) {
+                    val mountToken = eventTime.videoMountToken() ?: return
+                    preflight.onTracksForMount(mountToken, tracks)
+                }
+
+                // Runtime errors (decoder init, source, mid-stream IO) walk the
+                // same recovery ladder as preflight failures — attributed to the
+                // immutable mount token of the MediaItem/period that failed.
+                override fun onPlayerError(
+                    eventTime: AnalyticsListener.EventTime,
+                    error: PlaybackException,
+                ) {
+                    fun hasStartupTransformStuckEvidence(mountGeneration: Long): Boolean {
+                        val live = viewModel.uiState.value
+                        val mountKey = live.sessionId?.let { sessionId ->
+                            mountedPlaybackKey(sessionId, live.streamUrl, live.playbackPlan, mountGeneration)
+                        }
+                        return mountKey != null &&
+                            startupStallDetector.hasClientTransformStartupStuckEvidence(
+                                sessionKey = mountKey,
+                                nowMs = SystemClock.elapsedRealtime(),
+                            )
+                    }
+                    when (val attribution = eventTime.playerErrorMountAttribution(error)) {
+                        is PlayerErrorMountAttribution.Attributed -> {
+                            viewModel.onPlayerError(
+                                error,
+                                servicePlayer = player,
+                                mediaMountGeneration = attribution.mountToken,
+                                videoTransformStuckAtStartup = hasStartupTransformStuckEvidence(attribution.mountToken),
+                            )
+                        }
+                        PlayerErrorMountAttribution.Unattributed -> {
+                            if (!exitRequested && viewModel.mountedSubtitleMount.value != null) {
+                                viewModel.onPlayerError(
+                                    error,
+                                    servicePlayer = player,
+                                    mediaMountGeneration = null,
+                                    videoTransformStuckAtStartup = hasStartupTransformStuckEvidence(
+                                        viewModel.uiState.value.mediaMountGeneration,
+                                    ),
+                                )
+                            }
+                        }
+                        PlayerErrorMountAttribution.StaleEvictedPeriod,
+                        PlayerErrorMountAttribution.ForeignMediaItem,
+                        -> Unit
+                    }
+                }
+
                 override fun onRenderedFirstFrame(
                     eventTime: AnalyticsListener.EventTime,
                     output: Any,

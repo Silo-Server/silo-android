@@ -101,6 +101,51 @@ class ForceHdrPassthroughTest {
     }
 
     @Test
+    fun mountScopedPreflightDropsStaleMountBeforeReadingRouteAndResetsDedupePerMount() {
+        var currentMount = 1L
+        var forced = true
+        var plannedRouteReads = 0
+        val signaled = mutableListOf<Pair<Long, Playability>>()
+        val listener = PlaybackPreflightListener(
+            detector = detector,
+            isCurrentMount = { it == currentMount },
+            onUnsupportedForMount = { verdict, token -> signaled += token to verdict },
+            plannedRoute = {
+                plannedRouteReads++
+                PlannedVideoRoute.NativeDolbyVision
+            },
+            forceHdrPassthrough = { forced },
+        )
+
+        // Stale mount callbacks must be dropped BEFORE reading plannedRoute().
+        listener.onTracksForMount(mountToken = 99L, tracks = dolbyVisionTracks())
+        assertEquals(0, plannedRouteReads)
+        assertTrue(signaled.isEmpty())
+
+        // Live mount honors forceHdrPassthrough = true, then fails when disabled.
+        listener.onTracksForMount(mountToken = 1L, tracks = dolbyVisionTracks())
+        assertEquals(1, plannedRouteReads)
+        assertTrue(signaled.isEmpty())
+
+        forced = false
+        listener.onTracksForMount(mountToken = 1L, tracks = dolbyVisionTracks())
+        // Same mount deduplicates repeat verdicts.
+        listener.onTracksForMount(mountToken = 1L, tracks = dolbyVisionTracks())
+        assertEquals(listOf<Pair<Long, Playability>>(1L to Playability.UnsupportedDvProfile(5)), signaled)
+
+        // Advancing to a new mount resets deduplication so the same verdict fires for mount 2.
+        currentMount = 2L
+        listener.onTracksForMount(mountToken = 2L, tracks = dolbyVisionTracks())
+        assertEquals(
+            listOf<Pair<Long, Playability>>(
+                1L to Playability.UnsupportedDvProfile(5),
+                2L to Playability.UnsupportedDvProfile(5),
+            ),
+            signaled,
+        )
+    }
+
+    @Test
     fun profile8HlgBaseLayerUsesTheOverrideInPreflight() {
         val tracks = dolbyVisionTracks(profile = 8)
         val route = PlannedVideoRoute.DolbyVisionProfile8BaseLayer("hlg")
