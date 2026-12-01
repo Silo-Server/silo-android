@@ -43,13 +43,19 @@
     <!-- supportsRtl="false": the TV layout stays left to right in right-to-left languages,
          as on tvOS, until the TV mirroring pass. Text still follows its own direction
          (TextDirection.Content in the TV typography), and title isolates follow the
-         interface language, not the layout (isRightToLeftText). -->
+         interface language, not the layout (isRightToLeftText).
+         largeHeap="true": Android TV boxes such as the NVIDIA Shield cap the standard
+         ART heap at 192 MiB, leaving too little room for high-bitrate 4K / Dolby Vision
+         direct-play buffers alongside codec/extractor allocations. Coil's memory cache
+         stays pinned to the standard memoryClass so artwork memory does not scale up
+         with largeHeap. -->
     <application
         android:name=".SiloTvApplication"
         android:allowBackup="false"
         android:banner="@drawable/tv_banner"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:largeHeap="true"
         android:supportsRtl="false"
         android:theme="@style/Theme.SiloTv"
         android:usesCleartextTraffic="true">

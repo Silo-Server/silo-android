@@ -7,6 +7,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 
+import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.Format;
@@ -31,7 +32,9 @@ import java.lang.ref.WeakReference;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 import io.github.peerless2012.ass.Ass;
 import io.github.peerless2012.ass.AssRender;
@@ -61,15 +64,15 @@ public final class LibassBridge {
     private final boolean renderingSupported;
     private final boolean embeddedFontsSupported;
     /**
-     * Recycled per player so embedded Matroska font attachments do not remain
-     * reachable for the lifetime of the process after their player is gone.
+     * Recycled per player so native libass state and embedded Matroska font
+     * attachments are explicitly released when their player is gone.
      */
-    private final AssRenderType renderType;
-    private volatile AssHandler handler;
-    private volatile AssSubtitleParserFactory assFactory;
+    private final HandlerSlot<ManagedHandler> handlerSlot;
     private final SubtitleParser.Factory parserFactory;
     private WeakReference<AssSubtitleView> overlayRef = new WeakReference<>(null);
     private ExoPlayer initializedPlayer;
+    private Player.Listener activeMediaLifecycleListener;
+    private AssHandler activeAssListener;
 
     private final Player.Listener frameSizeSyncListener = new Player.Listener() {
         @Override
@@ -82,15 +85,16 @@ public final class LibassBridge {
         renderingSupported = probeNativeRuntime();
         embeddedFontsSupported = renderingSupported && probeMatroskaIntegration();
         if (renderingSupported) {
-            renderType = preferOpenGl
+            AssRenderType renderType = preferOpenGl
                     ? AssRenderType.OVERLAY_OPEN_GL
                     : AssRenderType.OVERLAY_CANVAS;
-            newHandler();
+            handlerSlot = new HandlerSlot<>(
+                    () -> new ManagedHandler(renderType),
+                    ManagedHandler::retire
+            );
             parserFactory = buildParserFactory();
         } else {
-            renderType = null;
-            handler = null;
-            assFactory = null;
+            handlerSlot = null;
             parserFactory = new DefaultSubtitleParserFactory();
         }
     }
@@ -103,13 +107,42 @@ public final class LibassBridge {
         return embeddedFontsSupported;
     }
 
+    /**
+     * Whether libass is actively rendering the currently selected ASS/SSA track.
+     * When true, subtitle sync adjustments take effect on the next rendered frame
+     * without repreparing the MediaItem.
+     */
+    public boolean isRenderingSelectedTrack() {
+        ManagedHandler current = currentHandler();
+        return renderingSupported
+                && current != null
+                && !current.isRetired()
+                && current.handler.getTrack() != null;
+    }
+
     public SubtitleParser.Factory getParserFactory() {
         return parserFactory;
     }
 
-    private void newHandler() {
-        handler = new AssHandler(renderType, new AssHandlerConfig());
-        assFactory = new AssSubtitleParserFactory(handler);
+    private ManagedHandler currentHandler() {
+        return handlerSlot != null ? handlerSlot.current() : null;
+    }
+
+    private void detachInitializedPlayer() {
+        ExoPlayer player = initializedPlayer;
+        initializedPlayer = null;
+        if (player != null) {
+            if (activeMediaLifecycleListener != null) {
+                player.removeListener(activeMediaLifecycleListener);
+            }
+            if (activeAssListener != null) {
+                player.removeListener(activeAssListener);
+            }
+            player.removeListener(frameSizeSyncListener);
+        }
+        activeMediaLifecycleListener = null;
+        activeAssListener = null;
+        retireOverlay();
     }
 
     /**
@@ -118,20 +151,38 @@ public final class LibassBridge {
      * retired handler and its embedded fonts.
      */
     private SubtitleParser.Factory buildParserFactory() {
+        DefaultSubtitleParserFactory media3Factory = new DefaultSubtitleParserFactory();
         SubtitleParser.Factory currentAssFactory = new SubtitleParser.Factory() {
             @Override
             public boolean supportsFormat(Format format) {
-                return LibassBridge.this.assFactory.supportsFormat(format);
+                ManagedHandler current = currentHandler();
+                return current != null && !current.isRetired()
+                        ? current.assFactory.supportsFormat(format)
+                        : media3Factory.supportsFormat(format);
             }
 
             @Override
             public int getCueReplacementBehavior(Format format) {
-                return LibassBridge.this.assFactory.getCueReplacementBehavior(format);
+                ManagedHandler current = currentHandler();
+                return current != null && !current.isRetired()
+                        ? current.assFactory.getCueReplacementBehavior(format)
+                        : media3Factory.getCueReplacementBehavior(format);
             }
 
             @Override
             public SubtitleParser create(Format format) {
-                return LibassBridge.this.assFactory.create(format);
+                ManagedHandler current = currentHandler();
+                if (current == null || current.isRetired()) {
+                    return media3Factory.create(format);
+                }
+                try {
+                    return current.assFactory.create(format);
+                } catch (IllegalStateException retiredRace) {
+                    if (current.isRetired()) {
+                        return media3Factory.create(format);
+                    }
+                    throw retiredRace;
+                }
             }
         };
         if (embeddedFontsSupported) return currentAssFactory;
@@ -141,7 +192,6 @@ public final class LibassBridge {
         // hand embedded MKV ASS to its no-op overlay parser or subtitles would
         // disappear. Preserve Media3's plain-text fallback while retaining
         // native libass rendering for independent sidecar ASS files.
-        DefaultSubtitleParserFactory media3Factory = new DefaultSubtitleParserFactory();
         return new SubtitleParser.Factory() {
             @Override
             public boolean supportsFormat(Format format) {
@@ -216,7 +266,10 @@ public final class LibassBridge {
                         metadataOutput
                 );
                 Renderer[] result = Arrays.copyOf(base, base.length + 1);
-                result[base.length] = new SiloLibassRenderer(handler, subtitleOffsetUs);
+                result[base.length] = new SiloLibassRenderer(
+                        handlerSlot.acquireForRenderer(),
+                        subtitleOffsetUs
+                );
                 return result;
             }
 
@@ -244,44 +297,49 @@ public final class LibassBridge {
     public void initialize(ExoPlayer player) {
         if (!renderingSupported || initializedPlayer == player) return;
         if (initializedPlayer != null) {
-            initializedPlayer.removeListener(handler);
-            initializedPlayer.removeListener(frameSizeSyncListener);
-            retireOverlay();
-            newHandler();
+            detachInitializedPlayer();
         }
+        ManagedHandler current = handlerSlot.adoptForPlayer();
         initializedPlayer = player;
-        handler.init(player);
+        // Registered before AssHandler.init(player) so onPlaylistReplaced
+        // observes hasTracks()/getRender() before AssHandler clears them and
+        // clears native fonts only when libass was actually initialized.
+        Player.Listener lifecycleListener = new Player.Listener() {
+            @Override
+            public void onMediaItemTransition(MediaItem mediaItem, int reason) {
+                if (mediaItem == null
+                        || reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                    current.fontSession.onPlaylistReplaced();
+                }
+            }
+        };
+        activeMediaLifecycleListener = lifecycleListener;
+        activeAssListener = current.handler;
+        player.addListener(lifecycleListener);
+        current.handler.init(player);
         // Registered after AssHandler so its track update creates the render
         // before we correct the frame size to Silo's visible-video subtitle box.
         player.addListener(frameSizeSyncListener);
     }
 
     /**
-     * Releases bridge-owned state for the adopted player. Safe for an unknown
-     * player or repeated calls.
+     * Releases bridge-owned state and native libass resources for the adopted
+     * player. Call after {@code player.release()} so render and loader threads
+     * have stopped. Safe for an unknown player or repeated calls.
      */
     public void releasePlayer(ExoPlayer player) {
         if (!renderingSupported || initializedPlayer == null || initializedPlayer != player) return;
-        initializedPlayer.removeListener(handler);
-        initializedPlayer.removeListener(frameSizeSyncListener);
-        initializedPlayer = null;
-        retireOverlay();
-        newHandler();
+        detachInitializedPlayer();
+        handlerSlot.releaseActivePlayer();
     }
 
     /** Adds one libass overlay beneath Media3's normal text cue layer. */
     public void attachTo(SubtitleView host) {
-        if (!renderingSupported) return;
-        AssSubtitleView overlay = null;
-        for (int index = 0; index < host.getChildCount(); index++) {
-            View child = host.getChildAt(index);
-            if (child instanceof AssSubtitleView) {
-                overlay = (AssSubtitleView) child;
-                break;
-            }
-        }
+        ManagedHandler current = currentHandler();
+        if (!renderingSupported || current == null || current.isRetired()) return;
+        AssSubtitleView overlay = findOverlay(host);
         if (overlay == null) {
-            overlay = new AssSubtitleView(host.getContext(), handler);
+            overlay = new AssSubtitleView(host.getContext(), current.handler);
             FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -289,11 +347,76 @@ public final class LibassBridge {
             // Index zero keeps Media3 text cues above libass if a malformed
             // stream exposes both representations at once.
             host.addView(overlay, 0, params);
+            AssSubtitleView added = overlay;
             overlay.addOnLayoutChangeListener((view, left, top, right, bottom,
-                    oldLeft, oldTop, oldRight, oldBottom) -> syncOverlayFrameSize());
+                    oldLeft, oldTop, oldRight, oldBottom) -> {
+                syncOverlayFrameSize();
+                fitOverlayAboveHostPadding(host, added);
+            });
         }
         overlayRef = new WeakReference<>(overlay);
+        fitOverlayAboveHostPadding(host, overlay);
         syncOverlayFrameSizeLater();
+    }
+
+    /**
+     * Fits the libass overlay into the part of {@code host} above its bottom
+     * padding by scaling it evenly, instead of letting the padding resize or
+     * clip it.
+     *
+     * The TV pads the caption canvas's bottom while its playback controls are
+     * up, so Media3's text cues rise above them. The overlay is a child of
+     * the same canvas. Left alone, the padding clipped a fixed-height overlay
+     * ({@link #constrainOverlayHeight}), cutting the script's bottom dialogue
+     * away while signs higher up stayed, and shrank a MATCH_PARENT overlay so
+     * libass squashed the whole script into the shorter frame. Instead a
+     * negative bottom margin cancels the padding, so the overlay and the
+     * libass frame keep their size, and the overlay is scaled down about its
+     * top centre until it ends where the padding starts: the script keeps its
+     * proportions and every line stays readable above the controls.
+     *
+     * Reads the padding from {@code host} itself, so call it after changing
+     * that padding. Writes only what changed, so calling it from the host's
+     * layout listener settles.
+     */
+    public void fitOverlayAboveHostPadding(SubtitleView host) {
+        if (!renderingSupported) return;
+        AssSubtitleView overlay = findOverlay(host);
+        if (overlay != null) fitOverlayAboveHostPadding(host, overlay);
+    }
+
+    private static void fitOverlayAboveHostPadding(SubtitleView host, AssSubtitleView overlay) {
+        int padding = Math.max(0, host.getPaddingBottom());
+        if (overlay.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams params =
+                    (ViewGroup.MarginLayoutParams) overlay.getLayoutParams();
+            if (params.bottomMargin != -padding) {
+                params.bottomMargin = -padding;
+                overlay.setLayoutParams(params);
+            }
+        }
+        // The margin keeps the overlay's laid-out height independent of the
+        // padding, so its current bounds are the ones being scaled. Before
+        // the first layout they are empty; the overlay's layout listener
+        // fits it again once they exist.
+        float scale = 1f;
+        int height = overlay.getHeight();
+        if (padding > 0 && height > 0) {
+            int available = host.getHeight() - padding - overlay.getTop();
+            scale = Math.max(0f, Math.min(1f, available / (float) height));
+        }
+        overlay.setPivotX(overlay.getWidth() / 2f);
+        overlay.setPivotY(0f);
+        if (overlay.getScaleX() != scale) overlay.setScaleX(scale);
+        if (overlay.getScaleY() != scale) overlay.setScaleY(scale);
+    }
+
+    private static AssSubtitleView findOverlay(SubtitleView host) {
+        for (int index = 0; index < host.getChildCount(); index++) {
+            View child = host.getChildAt(index);
+            if (child instanceof AssSubtitleView) return (AssSubtitleView) child;
+        }
+        return null;
     }
 
     /**
@@ -340,13 +463,22 @@ public final class LibassBridge {
             Extractor[] extractors,
             SubtitleParser.Factory combinedParserFactory
     ) {
+        ManagedHandler current = currentHandler();
+        if (current == null || current.isRetired()) return extractors;
+        long generation = current.fontSession.currentMediaGeneration();
         for (int index = 0; index < extractors.length; index++) {
             Extractor extractor = extractors[index];
             if (extractor instanceof MatroskaExtractor
                     && !(extractor instanceof AssMatroskaExtractor)) {
                 // Flags 0 is what the two-argument constructor passed before
                 // ass-media 0.5 made them a Kotlin default Java cannot omit.
-                extractors[index] = new AssMatroskaExtractor(combinedParserFactory, handler, 0);
+                extractors[index] = new SafeAssMatroskaExtractor(
+                        combinedParserFactory,
+                        current.handler,
+                        current.fontSession,
+                        generation,
+                        0
+                );
             }
         }
         return extractors;
@@ -359,7 +491,10 @@ public final class LibassBridge {
 
     private void syncOverlayFrameSize() {
         AssSubtitleView overlay = overlayRef.get();
-        AssRender render = handler == null ? null : handler.getRender();
+        ManagedHandler current = currentHandler();
+        AssRender render = (current == null || current.isRetired())
+                ? null
+                : current.handler.getRender();
         if (overlay != null && render != null && overlay.getWidth() > 0 && overlay.getHeight() > 0) {
             render.setFrameSize(overlay.getWidth(), overlay.getHeight());
         }
@@ -400,12 +535,123 @@ public final class LibassBridge {
         }
     }
 
+    /**
+     * Tracks the live handler and any pending handler pre-allocated when a
+     * replacement player builds its renderers before the previous player is
+     * released.
+     */
+    static final class HandlerSlot<T> {
+        private final Supplier<T> factory;
+        private final Consumer<T> retire;
+        private volatile T active;
+        private T pending;
+        private boolean activeInitialized;
+
+        HandlerSlot(Supplier<T> factory, Consumer<T> retire) {
+            this.factory = factory;
+            this.retire = retire;
+            this.active = factory.get();
+        }
+
+        T current() {
+            return active;
+        }
+
+        T acquireForRenderer() {
+            T discarded = null;
+            T selected;
+            synchronized (this) {
+                if (!activeInitialized) {
+                    return active;
+                }
+                discarded = pending;
+                selected = factory.get();
+                pending = selected;
+            }
+            if (discarded != null) {
+                retire.accept(discarded);
+            }
+            return selected;
+        }
+
+        T adoptForPlayer() {
+            T previous = null;
+            T adopted;
+            synchronized (this) {
+                if (activeInitialized) {
+                    previous = active;
+                    active = pending != null ? pending : factory.get();
+                    pending = null;
+                }
+                activeInitialized = true;
+                adopted = active;
+            }
+            if (previous != null) {
+                retire.accept(previous);
+            }
+            return adopted;
+        }
+
+        void releaseActivePlayer() {
+            T previous;
+            synchronized (this) {
+                activeInitialized = false;
+                previous = active;
+                active = pending != null ? pending : factory.get();
+                pending = null;
+            }
+            if (previous != null) {
+                retire.accept(previous);
+            }
+        }
+    }
+
+    private static final class ManagedHandler {
+        final AssHandler handler;
+        final AssSubtitleParserFactory assFactory;
+        final AssFontSession fontSession;
+
+        private ManagedHandler(AssRenderType renderType) {
+            this.handler = new AssHandler(renderType, new AssHandlerConfig());
+            this.assFactory = new AssSubtitleParserFactory(handler);
+            this.fontSession = new AssFontSession(new AssFontSession.NativeSink() {
+                @Override
+                public void addFont(String name, byte[] data) {
+                    handler.addFont(name, data);
+                }
+
+                @Override
+                public boolean isNativeAssInitialized() {
+                    return handler.hasTracks() || handler.getRender() != null;
+                }
+
+                @Override
+                public void clearNativeFonts() {
+                    handler.getAss().clearFont();
+                }
+
+                @Override
+                public void release() {
+                    handler.release();
+                }
+            });
+        }
+
+        boolean isRetired() {
+            return fontSession.isRetired();
+        }
+
+        void retire() {
+            fontSession.retire();
+        }
+    }
+
     private static final class SiloLibassRenderer extends NoSampleRenderer {
-        private final AssHandler handler;
+        private final ManagedHandler managed;
         private final LongSupplier subtitleOffsetUs;
 
-        private SiloLibassRenderer(AssHandler handler, LongSupplier subtitleOffsetUs) {
-            this.handler = handler;
+        private SiloLibassRenderer(ManagedHandler managed, LongSupplier subtitleOffsetUs) {
+            this.managed = managed;
             this.subtitleOffsetUs = subtitleOffsetUs;
         }
 
@@ -416,11 +662,12 @@ public final class LibassBridge {
 
         @Override
         public void render(long positionUs, long elapsedRealtimeUs) {
+            if (managed == null || managed.isRetired()) return;
             // Positive Silo offset means "show later", so render libass at an
             // earlier media time. Ordinary Media3 cues receive the same offset
             // by shifting their start timestamps in OffsetSubtitleParserFactory.
             try {
-                handler.setVideoTime(
+                managed.handler.setVideoTime(
                         adjustedPositionUs(positionUs, subtitleOffsetUs.getAsLong())
                 );
             } catch (RuntimeException error) {
@@ -432,11 +679,14 @@ public final class LibassBridge {
                 // playback outright. Dropping the frame during that startup
                 // race is harmless — subtitles begin one frame later. Checked
                 // by name because this Java module has no compile-time Kotlin
-                // stdlib dependency; anything else still propagates.
-                if (!"UninitializedPropertyAccessException"
-                        .equals(error.getClass().getSimpleName())) {
-                    throw error;
+                // stdlib dependency; anything else still propagates unless the
+                // handler was concurrently retired.
+                if (managed.isRetired()
+                        || "UninitializedPropertyAccessException"
+                                .equals(error.getClass().getSimpleName())) {
+                    return;
                 }
+                throw error;
             }
         }
     }

@@ -59,10 +59,12 @@ class PlaybackSessionLifecycleTest {
         val lifecycle = newLifecycle(manager)
         lifecycle.adoptActiveSession(defaultStartParams(), makeSession("part"))
         lifecycle.reportPosition(30.0, 400.0, true, "part", 630.0, 1000.0)
-        // The journal keeps the stop and retries it before the next start.
+        // The journal keeps the stop (with part-local final sample) and retries it before the next start.
         assertTrue(lifecycle.stop("part"))
         assertEquals(1, manager.stopCallCount)
-        assertEquals(30.0, manager.lastProgressPosition)
+        assertEquals(0, manager.progressCallCount)
+        assertEquals(30.0, manager.lastStopFinalPosition)
+        assertEquals(true, manager.lastStopFinalIsPaused)
         assertTrue(lifecycle.state.value is SessionState.Idle)
     }
 
@@ -85,7 +87,52 @@ class PlaybackSessionLifecycleTest {
         assertTrue(lifecycle.state.value is SessionState.Idle)
         assertTrue(personal.syncCalls.isEmpty())
         assertEquals(1, manager.stopCallCount)
-        assertEquals(2, manager.progressCallCount)
+        // Only the periodic tick ran; exit journals the final sample directly in stopSession.
+        assertEquals(1, manager.progressCallCount)
+        assertEquals(90.0, manager.lastStopFinalPosition)
+        assertEquals(false, manager.lastStopFinalIsPaused)
+    }
+
+    @Test fun `sequenced 404 not_found triggers renewal without legacy syncProgress`() = runTest {
+        val manager = object : FakeSessionManager() {
+            override fun isSequenced(sessionId: String) = true
+        }.apply {
+            progressDefault = ApiResult.Error(404, "not_found", "Session no longer exists")
+        }
+        val personal = RecordingPersonalDataRepository()
+        val lifecycle = newLifecycle(manager, personalRepo = personal)
+        val renewals = mutableListOf<MissingSessionRenewal>()
+        val collector = backgroundScope.launch { lifecycle.missingSessionEvents.collect { renewals += it } }
+
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("seq-404"))
+        lifecycle.reportOwnedPosition(42.5, 200.0, true)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+
+        assertEquals(1, renewals.size)
+        assertEquals("seq-404", renewals.single().staleSessionId)
+        assertEquals(42.5, renewals.single().positionSeconds)
+        assertTrue(personal.syncCalls.isEmpty(), "sequenced renewal must not write legacy syncProgress")
+        assertNull(lifecycle.notice.value)
+        collector.cancel()
+    }
+
+    @Test fun `sequenced proxy empty-code 404 does not trigger renewal`() = runTest {
+        val manager = object : FakeSessionManager() {
+            override fun isSequenced(sessionId: String) = true
+        }.apply {
+            progressDefault = ApiResult.Error(404, "", "Not Found")
+        }
+        val lifecycle = newLifecycle(manager)
+        val renewals = mutableListOf<MissingSessionRenewal>()
+        val collector = backgroundScope.launch { lifecycle.missingSessionEvents.collect { renewals += it } }
+
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("seq-proxy-404"))
+        lifecycle.reportOwnedPosition(12.0, 200.0, false)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS * 3 + 100)
+
+        assertTrue(renewals.isEmpty())
+        assertNotNull(lifecycle.notice.value)
+        collector.cancel()
     }
 
     @Test fun `a session the server ended is handed to the owner to leave, not renewed`() = runTest {
@@ -318,7 +365,11 @@ class PlaybackSessionLifecycleTest {
         val releaseOldStop = CompletableDeferred<Unit>()
         val stopped = mutableListOf<String>()
         val sessionMgr = object : FakeSessionManager() {
-            override suspend fun stopSession(sessionId: String): ApiResult<Unit> {
+            override suspend fun stopSession(
+                sessionId: String,
+                finalPosition: Double?,
+                finalIsPaused: Boolean?,
+            ): ApiResult<Unit> {
                 stopped += sessionId
                 if (sessionId == "sess-old") {
                     oldStopEntered.complete(Unit)
@@ -354,7 +405,11 @@ class PlaybackSessionLifecycleTest {
         val releaseOldStop = CompletableDeferred<Unit>()
         val candidateStopped = CompletableDeferred<Unit>()
         val sessionMgr = object : FakeSessionManager() {
-            override suspend fun stopSession(sessionId: String): ApiResult<Unit> {
+            override suspend fun stopSession(
+                sessionId: String,
+                finalPosition: Double?,
+                finalIsPaused: Boolean?,
+            ): ApiResult<Unit> {
                 when (sessionId) {
                     "sess-old" -> {
                         oldStopEntered.complete(Unit)
@@ -816,14 +871,18 @@ class PlaybackSessionLifecycleTest {
         val releaseFirstStop = CompletableDeferred<Unit>()
         val sessionMgr = object : FakeSessionManager() {
             var attempts = 0
-            override suspend fun stopSession(sessionId: String): ApiResult<Unit> {
+            override suspend fun stopSession(
+                sessionId: String,
+                finalPosition: Double?,
+                finalIsPaused: Boolean?,
+            ): ApiResult<Unit> {
                 attempts++
                 if (attempts == 1) {
                     firstStopReached.complete(Unit)
                     releaseFirstStop.await()
                     throw IllegalStateException("stop failed")
                 }
-                return super.stopSession(sessionId)
+                return super.stopSession(sessionId, finalPosition, finalIsPaused)
             }
         }
         val lifecycle = newLifecycle(sessionMgr, scope = backgroundScope)
@@ -863,7 +922,11 @@ class PlaybackSessionLifecycleTest {
     @Test
     fun `a failing async stop does not escape as an uncaught exception`() = runTest {
         val sessionMgr = object : FakeSessionManager() {
-            override suspend fun stopSession(sessionId: String): ApiResult<Unit> =
+            override suspend fun stopSession(
+                sessionId: String,
+                finalPosition: Double?,
+                finalIsPaused: Boolean?,
+            ): ApiResult<Unit> =
                 throw IllegalStateException("stop failed")
         }
         val lifecycle = newLifecycle(sessionMgr, scope = backgroundScope)
@@ -955,6 +1018,8 @@ private open class FakeSessionManager : PlaybackSessionManager(
     var progressCallCount = 0
     var stopCallCount = 0
     var lastStoppedSessionId: String? = null
+    var lastStopFinalPosition: Double? = null
+    var lastStopFinalIsPaused: Boolean? = null
     var lastProgressSessionId: String? = null
     var lastProgressPosition: Double? = null
 
@@ -969,9 +1034,15 @@ private open class FakeSessionManager : PlaybackSessionManager(
         return progressResults?.takeIf { it.isNotEmpty() }?.removeFirst() ?: progressDefault
     }
 
-    override suspend fun stopSession(sessionId: String): ApiResult<Unit> {
+    override suspend fun stopSession(
+        sessionId: String,
+        finalPosition: Double?,
+        finalIsPaused: Boolean?,
+    ): ApiResult<Unit> {
         stopCallCount++
         lastStoppedSessionId = sessionId
+        lastStopFinalPosition = finalPosition
+        lastStopFinalIsPaused = finalIsPaused
         return stopResult
     }
 }
