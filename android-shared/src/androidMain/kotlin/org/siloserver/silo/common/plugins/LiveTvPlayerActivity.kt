@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Build
@@ -23,23 +24,32 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.AbsListView
+import android.widget.AdapterView
+import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.window.OnBackInvokedDispatcher
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -53,16 +63,25 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import org.siloserver.silo.common.player.HdrDisplayController
+import org.siloserver.silo.common.player.RefreshRateMatcher
 import java.net.CookieHandler
 import java.net.URLEncoder
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
 
 /**
- * Silo+'s native player for the Xtream IPTV plugin: live channels with
- * zapping, and movies/episodes. Media3 plays the stream, which lets the
- * viewer choose hardware or software video decoding, set the volume, use
- * picture-in-picture, and overlay Sports Hub live scores.
+ * Silo+'s native player for the Xtream IPTV plugin: live channels and
+ * movies/episodes, played by Media3.
+ *
+ * Live TV: channel zapping (D-pad, channel keys, number entry, last channel),
+ * a TV guide (Back or the Guide key) with the channel carrying on in a small
+ * window, now/next from the plugin's EPG, auto frame rate (Silo's display
+ * mode matchers), hardware/software decoding, audio and subtitle tracks,
+ * volume, aspect, stream info, a sleep timer, picture-in-picture, automatic
+ * reconnects and a Sports Hub live-score ticker.
  *
  * Started from the plugin page through the `SiloPlus` JavaScript bridge with
  * the plugin's base URL and the list to play. Stream URLs come from the
@@ -74,6 +93,7 @@ import java.util.Date
 class LiveTvPlayerActivity : Activity() {
 
     private data class Entry(val type: String, val id: String, val name: String, val num: Long, val ext: String)
+    private data class Prog(val title: String, val desc: String, val start: Long, val stop: Long)
 
     private val scope = MainScope()
     private val ui = Handler(Looper.getMainLooper())
@@ -87,15 +107,32 @@ class LiveTvPlayerActivity : Activity() {
     private var sportsBase: String = ""
     private var entries: List<Entry> = emptyList()
     private var index = 0
+    private var lastIndex = -1
     private val live get() = entries.getOrNull(index)?.type == "live"
+    private val hasLive get() = entries.any { it.type == "live" }
 
     private var player: ExoPlayer? = null
     private var currentUrl: String? = null
     private var currentUa: String? = null
-    private var retried = false
+    private var retries = 0
     private var loadJob: Job? = null
     private var tickerJob: Job? = null
+    private var sleepJob: Job? = null
+    private var sleepMinutes = 0
     private var previousCookieHandler: CookieHandler? = null
+    private var decoderName: String = ""
+
+    // Auto frame rate
+    private val rateMatcher = RefreshRateMatcher()
+    private val modeMatcher = HdrDisplayController()
+    private val frameTimes = LongArray(48)
+    @Volatile private var frameCount = 0
+    @Volatile private var measuredFps = 0f
+    private var afrApplied = ""
+
+    // EPG cache for the guide and info bar
+    private val epg = HashMap<String, List<Prog>>()
+    private val epgLoading = HashSet<String>()
 
     private lateinit var root: FrameLayout
     private lateinit var playerView: PlayerView
@@ -103,15 +140,25 @@ class LiveTvPlayerActivity : Activity() {
     private lateinit var infoTitle: TextView
     private lateinit var infoSub: TextView
     private lateinit var status: TextView
+    private lateinit var statsView: TextView
     private lateinit var ticker: TextView
     private lateinit var tickerScroll: HorizontalScrollView
     private lateinit var controls: LinearLayout
     private lateinit var decoderBtn: Button
+    private lateinit var afrBtn: Button
     private lateinit var scoresBtn: Button
     private lateinit var formatBtn: Button
     private lateinit var aspectBtn: Button
+    private lateinit var audioBtn: Button
+    private lateinit var subsBtn: Button
+    private lateinit var sleepBtn: Button
     private lateinit var volumeBar: SeekBar
     private lateinit var volumeLabel: TextView
+    private lateinit var guide: LinearLayout
+    private lateinit var guideList: ListView
+    private lateinit var guideClock: TextView
+    private lateinit var guideDetail: TextView
+    private var guideAdapter: GuideAdapter? = null
     private var digits = ""
 
     // ---------- settings ----------
@@ -119,6 +166,9 @@ class LiveTvPlayerActivity : Activity() {
     private var decoder: String
         get() = prefs.getString("decoder", "auto") ?: "auto"
         set(v) = prefs.edit().putString("decoder", v).apply()
+    private var afrMode: String
+        get() = prefs.getString("afr", if (isTv) "rate" else "off") ?: "off"
+        set(v) = prefs.edit().putString("afr", v).apply()
     private var scoresOn: Boolean
         get() = prefs.getBoolean("scores", false)
         set(v) = prefs.edit().putBoolean("scores", v).apply()
@@ -156,6 +206,8 @@ class LiveTvPlayerActivity : Activity() {
         window.decorView.setBackgroundColor(Color.BLACK)
         previousCookieHandler = CookieHandler.getDefault()
         CookieHandler.setDefault(PluginSession.CookieBridge())
+        rateMatcher.attach(this)
+        modeMatcher.attach(this)
         buildUi()
         setContentView(root)
         if (Build.VERSION.SDK_INT >= 33) {
@@ -164,12 +216,14 @@ class LiveTvPlayerActivity : Activity() {
         hideSystemBars()
         playCurrent()
         restartTicker()
+        startClock()
     }
 
     override fun onDestroy() {
         scope.cancel()
         ui.removeCallbacksAndMessages(null)
-        releasePlayer()
+        if (::playerView.isInitialized) releasePlayer()
+        restoreDisplayMode()
         if (CookieHandler.getDefault() is PluginSession.CookieBridge) CookieHandler.setDefault(previousCookieHandler)
         super.onDestroy()
     }
@@ -177,12 +231,19 @@ class LiveTvPlayerActivity : Activity() {
     override fun onStop() {
         super.onStop()
         // Leaving (not PiP): stop so the stream doesn't hold a provider connection.
-        if (!isInPip()) player?.pause()
+        if (!isInPip()) {
+            player?.pause()
+            restoreDisplayMode()
+        }
     }
 
     override fun onStart() {
         super.onStart()
-        player?.let { if (!it.isPlaying && it.playbackState != Player.STATE_ENDED) it.play() }
+        player?.let {
+            if (!it.isPlaying && it.playbackState != Player.STATE_ENDED) it.play()
+        }
+        afrApplied = ""
+        if (measuredFps > 0f) applyFrameRate(measuredFps)
     }
 
     override fun onUserLeaveHint() {
@@ -194,8 +255,10 @@ class LiveTvPlayerActivity : Activity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (isInPictureInPictureMode) {
+            if (guide.visibility == View.VISIBLE) closeGuide()
             controls.visibility = View.GONE
             info.visibility = View.GONE
+            statsView.visibility = View.GONE
             tickerScroll.visibility = View.GONE
             playerView.useController = false
         } else {
@@ -221,8 +284,8 @@ class LiveTvPlayerActivity : Activity() {
 
     private fun dp(v: Int): Int = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 
-    private fun pill(fill: Int, stroke: Int) = GradientDrawable().apply {
-        cornerRadius = dp(22).toFloat()
+    private fun pill(fill: Int, stroke: Int, radius: Int = 22) = GradientDrawable().apply {
+        cornerRadius = dp(radius).toFloat()
         setColor(fill)
         setStroke(dp(2), stroke)
     }
@@ -250,6 +313,12 @@ class LiveTvPlayerActivity : Activity() {
         }
     }
 
+    private fun label(sizeSp: Float, color: Int = Color.WHITE, bold: Boolean = false): TextView = TextView(this).apply {
+        setTextColor(color)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+        if (bold) typeface = Typeface.DEFAULT_BOLD
+    }
+
     @SuppressLint("SetTextI18n")
     private fun buildUi() {
         root = FrameLayout(this)
@@ -260,7 +329,6 @@ class LiveTvPlayerActivity : Activity() {
             resizeMode = aspect
             useController = false
             controllerAutoShow = false
-            // No lingering play button: it only reappears while the controls are up.
             controllerShowTimeoutMs = 3000
             setShowPlayButtonIfPlaybackIsSuppressed(false)
             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
@@ -268,23 +336,20 @@ class LiveTvPlayerActivity : Activity() {
         }
         root.addView(playerView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        // Channel info (top-left).
+        buildGuide()
+
+        // Channel info (top).
         info = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.argb(210, 0, 0, 0), Color.TRANSPARENT))
             setPadding(dp(if (isTv) 48 else 18), dp(if (isTv) 28 else 14), dp(24), dp(40))
             visibility = View.GONE
         }
-        infoTitle = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isTv) 26f else 19f)
-            typeface = Typeface.DEFAULT_BOLD
+        infoTitle = label(if (isTv) 26f else 19f, bold = true).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        infoSub = TextView(this).apply {
-            setTextColor(Color.rgb(210, 214, 235))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isTv) 17f else 14f)
+        infoSub = label(if (isTv) 17f else 14f, Color.rgb(210, 214, 235)).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -292,10 +357,20 @@ class LiveTvPlayerActivity : Activity() {
         info.addView(infoSub)
         root.addView(info, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
+        // Stream info (top-right).
+        statsView = label(if (isTv) 14f else 12f).apply {
+            typeface = Typeface.MONOSPACE
+            background = pill(Color.argb(200, 0, 0, 0), Color.argb(60, 255, 255, 255), 10)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            visibility = View.GONE
+        }
+        root.addView(statsView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+            topMargin = dp(if (isTv) 96 else 72)
+            rightMargin = dp(if (isTv) 48 else 16)
+        })
+
         // Centre status (tuning, errors, number entry).
-        status = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isTv) 20f else 16f)
+        status = label(if (isTv) 20f else 16f).apply {
             gravity = Gravity.CENTER
             background = pill(Color.argb(210, 10, 12, 26), Color.argb(60, 255, 255, 255))
             setPadding(dp(22), dp(14), dp(22), dp(14))
@@ -307,9 +382,7 @@ class LiveTvPlayerActivity : Activity() {
         })
 
         // Sports Hub score ticker.
-        ticker = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isTv) 18f else 14f)
+        ticker = label(if (isTv) 18f else 14f).apply {
             isSingleLine = true
             setPadding(dp(16), dp(6), dp(16), dp(6))
         }
@@ -322,23 +395,34 @@ class LiveTvPlayerActivity : Activity() {
         }
         root.addView(tickerScroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
 
-        // Controls (bottom): channel, volume, decoder, scores, format, aspect, PiP.
+        // Controls (bottom).
         controls = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(Color.argb(230, 0, 0, 0), Color.TRANSPARENT))
             setPadding(dp(if (isTv) 48 else 12), dp(36), dp(if (isTv) 48 else 12), dp(if (isTv) 28 else 14))
             visibility = View.GONE
         }
-        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val row1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         fun add(row: LinearLayout, v: View, weight: Float = 0f) {
             val lp = LinearLayout.LayoutParams(if (weight > 0f) 0 else ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, weight)
             lp.rightMargin = dp(8)
             row.addView(v, lp)
         }
-        if (entries.any { it.type == "live" } || entries.size > 1) {
-            add(row1, button(if (entries.any { it.type == "live" }) "▲ Ch" else "◀ Prev") { step(-1) })
-            add(row1, button(if (entries.any { it.type == "live" }) "▼ Ch" else "Next ▶") { step(1) })
+        if (hasLive) {
+            add(row1, button("☰ Guide") { openGuide() })
+            add(row1, button("▲ Ch") { step(-1) })
+            add(row1, button("▼ Ch") { step(1) })
+            add(row1, button("↺ Last") { lastChannel() })
+        } else if (entries.size > 1) {
+            add(row1, button("◀ Prev") { step(-1) })
+            add(row1, button("Next ▶") { step(1) })
         }
         add(row1, button("−") { changeVolume(volume - 10) })
         volumeBar = SeekBar(this).apply {
@@ -355,22 +439,32 @@ class LiveTvPlayerActivity : Activity() {
         }
         add(row1, volumeBar, 1f)
         add(row1, button("+") { changeVolume(volume + 10) })
-        volumeLabel = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isTv) 15f else 13f)
-            minWidth = dp(48)
-        }
+        volumeLabel = label(if (isTv) 15f else 13f).apply { minWidth = dp(48) }
         add(row1, volumeLabel)
 
+        audioBtn = button("") { cycleAudio() }
+        subsBtn = button("") { cycleSubtitles() }
         decoderBtn = button("") { cycleDecoder() }
+        afrBtn = button("") { cycleAfr() }
         scoresBtn = button("") { toggleScores() }
         formatBtn = button("") { cycleFormat() }
         aspectBtn = button("") { cycleAspect() }
+        sleepBtn = button("") { cycleSleep() }
+        add(row2, audioBtn)
+        add(row2, subsBtn)
         add(row2, decoderBtn)
+        add(row2, afrBtn)
         add(row2, scoresBtn)
-        if (sportsBase.isNotEmpty()) add(row2, button("Scores top/bottom") { scoresTop = !scoresTop; applyTickerVisibility() })
-        if (entries.any { it.type == "live" }) add(row2, formatBtn)
+        if (sportsBase.isNotEmpty()) {
+            add(row2, button("Scores top/bottom") {
+                scoresTop = !scoresTop
+                applyTickerVisibility()
+            })
+        }
+        if (hasLive) add(row2, formatBtn)
         add(row2, aspectBtn)
+        add(row2, sleepBtn)
+        add(row2, button("Stream info") { toggleStats() })
         if (Build.VERSION.SDK_INT >= 26 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
             add(row2, button("Picture-in-picture") { enterPip() })
         }
@@ -382,7 +476,13 @@ class LiveTvPlayerActivity : Activity() {
         controls.addView(scroll2)
         root.addView(controls, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
 
-        root.setOnClickListener { if (controls.visibility == View.VISIBLE) hideControls() else showControls() }
+        root.setOnClickListener {
+            when {
+                guide.visibility == View.VISIBLE -> Unit
+                controls.visibility == View.VISIBLE -> hideControls()
+                else -> showControls()
+            }
+        }
         refreshLabels()
     }
 
@@ -392,6 +492,11 @@ class LiveTvPlayerActivity : Activity() {
             "hw" -> "Hardware"
             "sw" -> "Software"
             else -> "Auto"
+        }
+        afrBtn.text = "Auto frame rate: " + when (afrMode) {
+            "rate" -> "On"
+            "rate_res" -> "On + resolution"
+            else -> "Off"
         }
         scoresBtn.text = when {
             sportsBase.isEmpty() -> "Scores: Sports Hub not installed"
@@ -405,6 +510,9 @@ class LiveTvPlayerActivity : Activity() {
             AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Stretch"
             else -> "Fit"
         }
+        sleepBtn.text = if (sleepMinutes > 0) "Sleep: $sleepMinutes min" else "Sleep: Off"
+        audioBtn.text = "Audio: " + (currentTrackLabel(C.TRACK_TYPE_AUDIO) ?: "Default")
+        subsBtn.text = "Subtitles: " + (currentTrackLabel(C.TRACK_TYPE_TEXT) ?: "Off")
         volumeLabel.text = "$volume%"
         if (volumeBar.progress != volume) volumeBar.progress = volume
     }
@@ -414,9 +522,10 @@ class LiveTvPlayerActivity : Activity() {
     private val hideStatusRunnable = Runnable { status.visibility = View.GONE }
 
     private fun showControls() {
-        if (isInPip()) return
+        if (isInPip() || guide.visibility == View.VISIBLE) return
         controls.visibility = View.VISIBLE
         info.visibility = View.VISIBLE
+        refreshLabels()
         if (!live) {
             playerView.useController = true
             playerView.showController()
@@ -443,22 +552,284 @@ class LiveTvPlayerActivity : Activity() {
     }
 
     private fun flashInfo() {
+        if (guide.visibility == View.VISIBLE) return
         info.visibility = View.VISIBLE
         ui.removeCallbacks(hideInfoRunnable)
         ui.postDelayed(hideInfoRunnable, 5000)
     }
 
-    private fun showStatus(text: String, hideAfterMs: Long = 0) {
-        status.text = text
-        status.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+    private fun showStatus(msg: String, hideAfterMs: Long = 0) {
+        status.text = msg
+        status.visibility = if (msg.isEmpty()) View.GONE else View.VISIBLE
         ui.removeCallbacks(hideStatusRunnable)
         if (hideAfterMs > 0) ui.postDelayed(hideStatusRunnable, hideAfterMs)
     }
 
     @Suppress("DEPRECATION")
     private fun hideSystemBars() {
-        window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            )
+    }
+
+    // ---------- TV guide ----------
+
+    private inner class GuideAdapter : BaseAdapter() {
+        override fun getCount(): Int = entries.size
+        override fun getItem(position: Int): Any = entries[position]
+        override fun getItemId(position: Int): Long = position.toLong()
+
+        @SuppressLint("SetTextI18n")
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val row = (convertView as? LinearLayout) ?: LinearLayout(this@LiveTvPlayerActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(10), dp(16), dp(10))
+                addView(label(if (isTv) 19f else 16f, bold = true).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                addView(label(if (isTv) 15f else 13f, Color.rgb(190, 196, 224)).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                addView(
+                    View(this@LiveTvPlayerActivity).apply { setBackgroundColor(Color.rgb(124, 92, 255)) },
+                    LinearLayout.LayoutParams(0, dp(3)).apply { topMargin = dp(5) },
+                )
+            }
+            val e = entries[position]
+            val title = row.getChildAt(0) as TextView
+            val sub = row.getChildAt(1) as TextView
+            val bar = row.getChildAt(2)
+            title.text = (if (e.num > 0) "${e.num}   " else "") + e.name + if (position == index) "   ●" else ""
+            title.setTextColor(if (position == index) Color.rgb(255, 204, 77) else Color.WHITE)
+            val now = nowProg(e.id)
+            val next = nextProg(e.id)
+            sub.text = when {
+                now != null -> now.title + (next?.let { "   ·   ${hm(it.start)} ${it.title}" } ?: "")
+                epgLoading.contains(e.id) || !epg.containsKey(e.id) -> "…"
+                else -> "No guide information"
+            }
+            // Progress through the current programme.
+            val total = ((parent?.width ?: 0) - dp(32)).coerceAtLeast(0)
+            val frac = now?.let { if (it.stop > it.start) ((nowSec() - it.start).toFloat() / (it.stop - it.start)).coerceIn(0f, 1f) else 0f } ?: 0f
+            val lp = bar.layoutParams as LinearLayout.LayoutParams
+            lp.width = (total * frac).toInt()
+            bar.layoutParams = lp
+            bar.visibility = if (now != null) View.VISIBLE else View.INVISIBLE
+            return row
+        }
+    }
+
+    @SuppressLint("SetTextI18n")
+    private fun buildGuide() {
+        guide = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.argb(250, 7, 9, 18))
+            visibility = View.GONE
+            setPadding(dp(if (isTv) 40 else 12), dp(if (isTv) 28 else 12), dp(if (isTv) 24 else 12), dp(if (isTv) 24 else 12))
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(label(if (isTv) 28f else 20f, bold = true).apply { text = "TV Guide" }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        guideClock = label(if (isTv) 20f else 15f, Color.rgb(190, 196, 224))
+        header.addView(guideClock)
+        guide.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
+        guide.addView(
+            label(if (isTv) 14f else 12f, Color.rgb(150, 156, 190)).apply {
+                text = if (isTv) "OK: watch   ·   Back: close Live TV   ·   the channel keeps playing in the corner" else "Tap a channel to watch it"
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) },
+        )
+        guideList = ListView(this).apply {
+            divider = ColorDrawable(Color.argb(40, 255, 255, 255))
+            dividerHeight = 1
+            selector = pill(Color.argb(200, 44, 36, 96), Color.rgb(124, 92, 255), 12)
+            isFocusable = true
+            itemsCanFocus = false
+            choiceMode = AbsListView.CHOICE_MODE_NONE
+            onItemClickListener = AdapterView.OnItemClickListener { _, _, position, _ ->
+                if (position != index) {
+                    lastIndex = index
+                    index = position
+                    playCurrent()
+                }
+                closeGuide()
+            }
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    showGuideDetail(position)
+                    loadGuideEpg(position)
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+            setOnScrollListener(object : AbsListView.OnScrollListener {
+                override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {
+                    if (scrollState == AbsListView.OnScrollListener.SCROLL_STATE_IDLE) loadGuideEpg(firstVisiblePosition)
+                }
+                override fun onScroll(view: AbsListView?, firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int) = Unit
+            })
+        }
+        guide.addView(guideList, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(guide, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        // Programme details, shown under the small video window.
+        guideDetail = label(if (isTv) 16f else 13f, Color.rgb(220, 224, 240)).apply {
+            visibility = View.GONE
+            setPadding(dp(4), dp(10), dp(4), dp(4))
+            maxLines = if (isTv) 9 else 4
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        root.addView(guideDetail, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
+    /** Back (or the Guide key) from full screen: guide on the left, the channel carries on in a small window. */
+    private fun openGuide() {
+        if (!hasLive || isInPip()) return
+        hideControls()
+        info.visibility = View.GONE
+        statsView.visibility = View.GONE
+        val w = root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val h = root.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val gap = dp(if (isTv) 32 else 12)
+        val videoLp: FrameLayout.LayoutParams
+        val guideLp: FrameLayout.LayoutParams
+        val detailLp: FrameLayout.LayoutParams
+        if (w >= h) {
+            val videoW = (w * 0.40f).toInt()
+            val videoH = videoW * 9 / 16
+            videoLp = FrameLayout.LayoutParams(videoW, videoH, Gravity.TOP or Gravity.END).apply {
+                topMargin = gap
+                rightMargin = gap
+            }
+            guideLp = FrameLayout.LayoutParams(w - videoW - gap * 2, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START)
+            detailLp = FrameLayout.LayoutParams(videoW, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+                topMargin = gap + videoH
+                rightMargin = gap
+            }
+        } else {
+            val videoH = w * 9 / 16
+            videoLp = FrameLayout.LayoutParams(w, videoH, Gravity.TOP)
+            detailLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
+                topMargin = videoH
+                leftMargin = dp(8)
+                rightMargin = dp(8)
+            }
+            guideLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (h - videoH - dp(96)).coerceAtLeast(dp(200)), Gravity.BOTTOM)
+        }
+        guide.layoutParams = guideLp
+        guideDetail.layoutParams = detailLp
+        guide.visibility = View.VISIBLE
+        guideDetail.visibility = View.VISIBLE
+        tickerScroll.visibility = View.GONE
+        // The video sits in its window above the guide's background.
+        playerView.layoutParams = videoLp
+        playerView.bringToFront()
+        guideDetail.bringToFront()
+        status.bringToFront()
+        if (guideAdapter == null) {
+            guideAdapter = GuideAdapter()
+            guideList.adapter = guideAdapter
+        } else {
+            guideAdapter?.notifyDataSetChanged()
+        }
+        guideList.requestFocus()
+        guideList.setSelection(index)
+        showGuideDetail(index)
+        loadGuideEpg(index)
+    }
+
+    private fun closeGuide() {
+        guide.visibility = View.GONE
+        guideDetail.visibility = View.GONE
+        // Full screen again. Raise the overlays above the video rather than
+        // re-adding the video view, which would recreate its surface.
+        playerView.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        info.bringToFront()
+        statsView.bringToFront()
+        tickerScroll.bringToFront()
+        controls.bringToFront()
+        status.bringToFront()
+        applyTickerVisibility()
+        root.requestFocus()
+        flashInfo()
+    }
+
+    private fun showGuideDetail(position: Int) {
+        val e = entries.getOrNull(position) ?: return
+        val list = epg[e.id].orEmpty().filter { it.stop == 0L || it.stop > nowSec() }
+        val sb = StringBuilder()
+        sb.append(if (e.num > 0) "${e.num}  " else "").append(e.name)
+        if (list.isEmpty()) {
+            sb.append(if (epg.containsKey(e.id)) "\nNo guide information" else "\nLoading guide…")
+        } else {
+            list.take(4).forEachIndexed { i, p ->
+                sb.append("\n\n")
+                sb.append(if (i == 0 && p.start <= nowSec()) "Now  " else "${hm(p.start)}  ")
+                sb.append(p.title)
+                if (i == 0 && p.desc.isNotBlank()) sb.append("\n").append(p.desc)
+            }
+        }
+        guideDetail.text = sb.toString()
+    }
+
+    private fun loadGuideEpg(position: Int) {
+        val from = (position - 10).coerceAtLeast(0)
+        val to = (position + 30).coerceAtMost(entries.size)
+        if (from >= to) return
+        val ids = (from until to).map { entries[it].id }.filter { !epg.containsKey(it) && !epgLoading.contains(it) }.take(60)
+        if (ids.isEmpty()) return
+        epgLoading.addAll(ids)
+        scope.launch {
+            val r = runCatching { PluginSession.getJson("$base/api/epg?ids=${enc(ids.joinToString(","))}") }.getOrNull()
+            val map = r?.optJSONObject("epg")
+            for (id in ids) {
+                epg[id] = parseProgs(map?.optJSONArray(id))
+                epgLoading.remove(id)
+            }
+            guideAdapter?.notifyDataSetChanged()
+            if (guide.visibility == View.VISIBLE) {
+                val sel = guideList.selectedItemPosition
+                showGuideDetail(if (sel >= 0) sel else index)
+            }
+            entries.getOrNull(index)?.let { if (it.id in ids) updateInfoSub(it) }
+        }
+    }
+
+    private fun parseProgs(arr: JSONArray?): List<Prog> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<Prog>()
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            out += Prog(p.optString("title"), p.optString("desc"), p.optLong("start"), p.optLong("stop"))
+        }
+        return out.sortedBy { it.start }
+    }
+
+    private fun nowSec(): Long = System.currentTimeMillis() / 1000
+    private fun nowProg(id: String): Prog? {
+        val t = nowSec()
+        return epg[id]?.firstOrNull { it.start <= t && (it.stop == 0L || it.stop > t) }
+    }
+    private fun nextProg(id: String): Prog? {
+        val t = nowSec()
+        return epg[id]?.firstOrNull { it.start > t }
+    }
+    private fun hm(sec: Long): String = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(sec * 1000))
+
+    private fun startClock() {
+        scope.launch {
+            while (isActive) {
+                guideClock.text = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
+                if (guide.visibility == View.VISIBLE) guideAdapter?.notifyDataSetChanged()
+                val statsOn = statsView.visibility == View.VISIBLE
+                if (statsOn) updateStats()
+                delay(if (statsOn) 1000L else 30_000L)
+            }
+        }
     }
 
     // ---------- settings actions ----------
@@ -480,7 +851,19 @@ class LiveTvPlayerActivity : Activity() {
         // The decoder is picked when the player is built, so rebuild it.
         val pos = player?.currentPosition ?: 0L
         releasePlayer()
+        resetFrameRate()
         currentUrl?.let { startStream(it, currentUa, if (live) 0L else pos) }
+    }
+
+    private fun cycleAfr() {
+        afrMode = when (afrMode) {
+            "off" -> "rate"
+            "rate" -> "rate_res"
+            else -> "off"
+        }
+        refreshLabels()
+        restoreDisplayMode()
+        if (afrMode != "off" && measuredFps > 0f) applyFrameRate(measuredFps)
     }
 
     private fun toggleScores() {
@@ -506,8 +889,63 @@ class LiveTvPlayerActivity : Activity() {
         refreshLabels()
     }
 
+    private fun cycleSleep() {
+        sleepMinutes = when (sleepMinutes) {
+            0 -> 30
+            30 -> 60
+            60 -> 90
+            90 -> 120
+            else -> 0
+        }
+        refreshLabels()
+        sleepJob?.cancel()
+        if (sleepMinutes > 0) {
+            val minutes = sleepMinutes
+            sleepJob = scope.launch {
+                delay(minutes * 60_000L - 60_000L)
+                showStatus("Live TV turns off in 1 minute (sleep timer)", 10_000)
+                delay(60_000L)
+                finish()
+            }
+        }
+    }
+
+    private fun toggleStats() {
+        statsView.visibility = if (statsView.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        updateStats()
+    }
+
+    private fun updateStats() {
+        val p = player ?: return
+        val v = p.videoFormat
+        val a = p.audioFormat
+        val fps = when {
+            v != null && v.frameRate > 0f -> v.frameRate
+            measuredFps > 0f -> measuredFps
+            else -> 0f
+        }
+        val lines = ArrayList<String>()
+        if (v != null) {
+            lines += "Video   ${v.width}×${v.height}" + (if (fps > 0f) "  ${String.format(Locale.US, "%.2f", fps)} fps" else "")
+            lines += "Codec   ${v.codecs ?: v.sampleMimeType ?: "?"}"
+        }
+        if (decoderName.isNotEmpty()) {
+            val sw = decoderName.startsWith("c2.android.") || decoderName.startsWith("OMX.google.")
+            lines += "Decoder $decoderName (${if (sw) "software" else "hardware"})"
+        }
+        if (a != null) lines += "Audio   ${a.codecs ?: a.sampleMimeType ?: "?"}  ${a.channelCount}ch  ${a.sampleRate} Hz"
+        val br = v?.let { if (it.bitrate > 0) it.bitrate else it.peakBitrate }?.takeIf { it > 0 }
+        if (br != null) lines += "Bitrate ${br / 1000} kb/s"
+        if (Build.VERSION.SDK_INT >= 30) {
+            display?.mode?.let { lines += "Display ${it.physicalWidth}×${it.physicalHeight} @ ${String.format(Locale.US, "%.2f", it.refreshRate)} Hz" }
+        }
+        lines += "Buffer  ${(p.bufferedPosition - p.currentPosition).coerceAtLeast(0) / 1000} s"
+        statsView.text = lines.joinToString("\n")
+    }
+
     private fun enterPip() {
         if (Build.VERSION.SDK_INT < 26) return
+        if (guide.visibility == View.VISIBLE) closeGuide()
         val size = player?.videoSize
         val ratio = if (size != null && size.width > 0 && size.height > 0) {
             val r = size.width.toFloat() / size.height
@@ -520,28 +958,176 @@ class LiveTvPlayerActivity : Activity() {
         }
     }
 
+    // ---------- tracks ----------
+
+    private fun trackLabel(f: Format): String {
+        val lang = f.language?.takeIf { it.isNotBlank() && it != "und" }?.let { code ->
+            Locale(code).displayLanguage.ifBlank { code }
+        }
+        val parts = listOfNotNull(f.label?.takeIf { it.isNotBlank() }, lang).distinct()
+        return if (parts.isNotEmpty()) parts.joinToString(" · ") else if (f.channelCount > 0) "${f.channelCount}ch" else "Track"
+    }
+
+    private fun currentTrackLabel(type: Int): String? {
+        val p = player ?: return null
+        if (type == C.TRACK_TYPE_TEXT && p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) return null
+        for (g in p.currentTracks.groups) {
+            if (g.type != type) continue
+            for (i in 0 until g.length) if (g.isTrackSelected(i)) return trackLabel(g.getTrackFormat(i))
+        }
+        return null
+    }
+
+    private fun tracksOf(type: Int): List<Pair<Tracks.Group, Int>> {
+        val p = player ?: return emptyList()
+        val out = ArrayList<Pair<Tracks.Group, Int>>()
+        for (g in p.currentTracks.groups) {
+            if (g.type != type) continue
+            for (i in 0 until g.length) if (g.isTrackSupported(i)) out += Pair(g, i)
+        }
+        return out
+    }
+
+    private fun cycleAudio() {
+        val p = player ?: return
+        val list = tracksOf(C.TRACK_TYPE_AUDIO)
+        if (list.size < 2) {
+            showStatus("Only one audio track on this stream", 1500)
+            return
+        }
+        val cur = list.indexOfFirst { it.first.isTrackSelected(it.second) }
+        val pick = list[(cur + 1) % list.size]
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setOverrideForType(TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second))
+            .build()
+        ui.postDelayed({ refreshLabels() }, 300)
+    }
+
+    private fun cycleSubtitles() {
+        val p = player ?: return
+        val list = tracksOf(C.TRACK_TYPE_TEXT)
+        if (list.isEmpty()) {
+            showStatus("No subtitles on this stream", 1500)
+            return
+        }
+        val textOff = p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+        val cur = if (textOff) -1 else list.indexOfFirst { it.first.isTrackSelected(it.second) }
+        val next = cur + 1
+        val builder = p.trackSelectionParameters.buildUpon()
+        if (next >= list.size) {
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        } else {
+            val pick = list[next]
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            builder.setOverrideForType(TrackSelectionOverride(pick.first.mediaTrackGroup, pick.second))
+        }
+        p.trackSelectionParameters = builder.build()
+        ui.postDelayed({ refreshLabels() }, 300)
+    }
+
+    // ---------- auto frame rate ----------
+
+    private fun resetFrameRate() {
+        frameCount = 0
+        measuredFps = 0f
+    }
+
+    /** Runs on the playback thread for each video frame: estimate fps from frame timestamps. */
+    private fun onFrame(presentationTimeUs: Long) {
+        if (measuredFps > 0f) return
+        val n = frameCount
+        if (n < frameTimes.size) {
+            frameTimes[n] = presentationTimeUs
+            frameCount = n + 1
+            return
+        }
+        val deltas = ArrayList<Long>(frameTimes.size)
+        for (i in 1 until frameTimes.size) {
+            val d = frameTimes[i] - frameTimes[i - 1]
+            if (d in 5_000L..100_000L) deltas += d
+        }
+        if (deltas.size < 20) {
+            frameCount = 0
+            return
+        }
+        deltas.sort()
+        val median = deltas[deltas.size / 2]
+        val fps = snapFps(1_000_000f / median)
+        measuredFps = fps
+        ui.post { applyFrameRate(fps) }
+    }
+
+    private fun snapFps(raw: Float): Float {
+        val common = floatArrayOf(23.976f, 24f, 25f, 29.97f, 30f, 50f, 59.94f, 60f)
+        var best = raw
+        var bestDiff = Float.MAX_VALUE
+        for (c in common) {
+            val d = abs(c - raw)
+            if (d < bestDiff) {
+                bestDiff = d
+                best = c
+            }
+        }
+        return if (bestDiff < 0.6f) best else raw
+    }
+
+    private fun applyFrameRate(fps: Float) {
+        if (fps <= 0f || afrMode == "off" || isInPip()) return
+        val size = player?.videoSize
+        val key = "$afrMode:${(fps * 1000).toInt()}:${size?.width}x${size?.height}"
+        if (key == afrApplied) return
+        afrApplied = key
+        if (afrMode == "rate_res" && size != null && size.width > 0 && size.height > 0) {
+            modeMatcher.applyForMedia(size.width, size.height, fps)
+        } else {
+            rateMatcher.applyForFrameRate(fps)
+        }
+    }
+
+    private fun restoreDisplayMode() {
+        afrApplied = ""
+        runCatching { rateMatcher.restore() }
+        runCatching { modeMatcher.restore() }
+    }
+
     // ---------- playback ----------
 
     private fun step(delta: Int) {
         if (entries.size < 2) return
+        lastIndex = index
         index = (index + delta + entries.size) % entries.size
+        playCurrent()
+    }
+
+    private fun lastChannel() {
+        if (lastIndex < 0 || lastIndex >= entries.size || lastIndex == index) {
+            showStatus("No previous channel yet", 1500)
+            return
+        }
+        val back = lastIndex
+        lastIndex = index
+        index = back
         playCurrent()
     }
 
     private fun jumpToNumber(n: Long) {
         val i = entries.indexOfFirst { it.num == n }
         if (i >= 0) {
-            index = i
-            playCurrent()
+            if (i != index) {
+                lastIndex = index
+                index = i
+                playCurrent()
+            }
         } else {
             showStatus("No channel $n in this list", 2000)
         }
     }
 
-    @SuppressLint("SetTextI18n")
     private fun playCurrent() {
         val e = entries.getOrNull(index) ?: return
-        retried = false
+        retries = 0
+        decoderName = ""
+        resetFrameRate()
         infoTitle.text = (if (e.num > 0 && e.type == "live") "${e.num} · " else "") + e.name
         infoSub.text = ""
         flashInfo()
@@ -561,7 +1147,7 @@ class LiveTvPlayerActivity : Activity() {
             val ua = r.optString("user_agent").ifBlank { null }
             val url = when {
                 direct.isNotBlank() -> direct
-                e.type == "live" -> r.optString("hls").let { absolute(it) }
+                e.type == "live" -> absolute(r.optString("hls"))
                 else -> null
             }
             if (url.isNullOrBlank()) {
@@ -569,14 +1155,22 @@ class LiveTvPlayerActivity : Activity() {
                 return@launch
             }
             startStream(url, if (direct.isNotBlank()) ua else null, 0L)
-            if (e.type == "live") loadEpg(e)
+            if (e.type == "live") {
+                if (epg.containsKey(e.id)) updateInfoSub(e) else loadGuideEpg(index)
+            }
         }
+    }
+
+    private fun updateInfoSub(e: Entry) {
+        val now = nowProg(e.id)
+        val next = nextProg(e.id)
+        infoSub.text = listOfNotNull(now?.let { "Now: ${it.title}" }, next?.let { "Next ${hm(it.start)}: ${it.title}" }).joinToString("   ·   ")
     }
 
     private fun absolute(path: String): String =
         if (path.startsWith("http://") || path.startsWith("https://")) path else "$base/${path.trimStart('/')}"
 
-    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+    private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
     private fun buildPlayer(): ExoPlayer {
         val mode = decoder
@@ -600,44 +1194,70 @@ class LiveTvPlayerActivity : Activity() {
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(30_000)
             .setUserAgent(currentUa ?: DEFAULT_UA)
-        return ExoPlayer.Builder(this, renderers)
+        val p = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(http))
-            .build().also { p ->
-                p.volume = volume / 100f
-                p.playWhenReady = true
-                p.addListener(object : Player.Listener {
-                    override fun onPlaybackStateChanged(state: Int) {
-                        when (state) {
-                            Player.STATE_BUFFERING -> if (status.visibility != View.VISIBLE) showStatus("Buffering…")
-                            Player.STATE_READY -> {
-                                showStatus("")
-                                if (controls.visibility != View.VISIBLE) {
-                                    playerView.hideController()
-                                    playerView.useController = false
-                                }
-                            }
-                            Player.STATE_ENDED -> if (!live && index < entries.size - 1) step(1) else if (live) restartStream()
-                            else -> Unit
-                        }
-                    }
-
-                    override fun onPlayerError(error: PlaybackException) {
-                        if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
-                            p.seekToDefaultPosition()
-                            p.prepare()
-                            return
-                        }
-                        if (!retried) {
-                            retried = true
-                            showStatus("Reconnecting…")
-                            ui.postDelayed({ restartStream() }, 2000)
-                            return
-                        }
-                        val decoderHint = if (error.errorCode in 4001..4005) " Try a different decoding mode." else ""
-                        showStatus("This stream won't play (${error.errorCodeName}).$decoderHint")
-                    }
-                })
+            .build()
+        p.volume = volume / 100f
+        p.playWhenReady = true
+        p.setVideoFrameMetadataListener { presentationTimeUs, _, _, _ -> onFrame(presentationTimeUs) }
+        p.addAnalyticsListener(object : AnalyticsListener {
+            override fun onVideoDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long,
+            ) {
+                this@LiveTvPlayerActivity.decoderName = decoderName
             }
+        })
+        p.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                when (state) {
+                    Player.STATE_BUFFERING -> if (status.visibility != View.VISIBLE) showStatus("Buffering…")
+                    Player.STATE_READY -> {
+                        retries = 0
+                        showStatus("")
+                        if (controls.visibility != View.VISIBLE) {
+                            playerView.hideController()
+                            playerView.useController = false
+                        }
+                    }
+                    Player.STATE_ENDED -> if (!live && index < entries.size - 1) step(1) else if (live) restartStream()
+                    else -> Unit
+                }
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                // A format that states its frame rate needs no measuring.
+                val stated = p.videoFormat?.frameRate ?: 0f
+                if (stated > 0f && measuredFps == 0f) measuredFps = snapFps(stated)
+                if (measuredFps > 0f) applyFrameRate(measuredFps)
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                if (controls.visibility == View.VISIBLE) refreshLabels()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+                    p.seekToDefaultPosition()
+                    p.prepare()
+                    return
+                }
+                // Live streams drop now and then: keep reconnecting, backing off.
+                val maxRetries = if (live) 6 else 2
+                if (retries < maxRetries) {
+                    val wait = RETRY_WAITS_MS[retries.coerceAtMost(RETRY_WAITS_MS.size - 1)]
+                    retries++
+                    showStatus("Reconnecting… ($retries)")
+                    ui.postDelayed({ restartStream() }, wait)
+                    return
+                }
+                val decoderHint = if (error.errorCode in 4001..4005) " Try a different decoding mode." else ""
+                showStatus("This stream won't play (${error.errorCodeName}).$decoderHint")
+            }
+        })
+        return p
     }
 
     private fun startStream(url: String, ua: String?, positionMs: Long) {
@@ -650,10 +1270,9 @@ class LiveTvPlayerActivity : Activity() {
             player = it
             playerView.player = it
         }
-        val item = MediaItem.Builder().setUri(url).apply {
-            if (url.substringBefore('?').endsWith(".m3u8")) setMimeType(MimeTypes.APPLICATION_M3U8)
-        }.build()
-        p.setMediaItem(item, if (positionMs > 0) positionMs else C.TIME_UNSET)
+        val builder = MediaItem.Builder().setUri(url)
+        if (url.substringBefore('?').endsWith(".m3u8")) builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        p.setMediaItem(builder.build(), if (positionMs > 0) positionMs else C.TIME_UNSET)
         p.prepare()
         p.play()
     }
@@ -664,6 +1283,7 @@ class LiveTvPlayerActivity : Activity() {
             it.stop()
             it.clearMediaItems()
         }
+        resetFrameRate()
         startStream(url, currentUa, 0L)
     }
 
@@ -673,36 +1293,14 @@ class LiveTvPlayerActivity : Activity() {
         player = null
     }
 
-    private fun loadEpg(e: Entry) {
-        scope.launch {
-            val r = runCatching { PluginSession.getJson("$base/api/epg?ids=${enc(e.id)}") }.getOrNull() ?: return@launch
-            if (entries.getOrNull(index)?.id != e.id) return@launch
-            val list = r.optJSONObject("epg")?.optJSONArray(e.id) ?: return@launch
-            val now = System.currentTimeMillis() / 1000
-            val fmt = DateFormat.getTimeInstance(DateFormat.SHORT)
-            val parts = ArrayList<String>()
-            for (i in 0 until list.length()) {
-                val p = list.optJSONObject(i) ?: continue
-                val start = p.optLong("start")
-                val stop = p.optLong("stop")
-                val title = p.optString("title")
-                if (start <= now && (stop == 0L || stop > now)) {
-                    parts.add(0, "Now: $title")
-                } else if (start > now && parts.size < 2) {
-                    parts += "Next ${fmt.format(Date(start * 1000))}: $title"
-                }
-            }
-            infoSub.text = parts.take(2).joinToString("   ·   ")
-        }
-    }
-
     // ---------- sports ticker ----------
 
     private fun applyTickerVisibility() {
-        val show = scoresOn && sportsBase.isNotEmpty() && !isInPip() && ticker.text.isNotEmpty()
+        val show = scoresOn && sportsBase.isNotEmpty() && !isInPip() && ticker.text.isNotEmpty() && guide.visibility != View.VISIBLE
         tickerScroll.visibility = if (show) View.VISIBLE else View.GONE
-        (tickerScroll.layoutParams as FrameLayout.LayoutParams).gravity = if (scoresTop) Gravity.TOP else Gravity.BOTTOM
-        tickerScroll.requestLayout()
+        val lp = tickerScroll.layoutParams as FrameLayout.LayoutParams
+        lp.gravity = if (scoresTop) Gravity.TOP else Gravity.BOTTOM
+        tickerScroll.layoutParams = lp
     }
 
     private fun restartTicker() {
@@ -723,11 +1321,11 @@ class LiveTvPlayerActivity : Activity() {
                     if (items != null) {
                         val parts = ArrayList<String>()
                         for (i in 0 until items.length()) {
-                            val it = items.optJSONObject(i) ?: continue
-                            val league = it.optString("league")
-                            val text = it.optString("text")
-                            val live = it.optString("state") == "live"
-                            if (text.isNotBlank()) parts += (if (live) "● " else "") + (if (league.isNotBlank()) "$league  " else "") + text
+                            val item = items.optJSONObject(i) ?: continue
+                            val league = item.optString("league")
+                            val txt = item.optString("text")
+                            val isLive = item.optString("state") == "live"
+                            if (txt.isNotBlank()) parts += (if (isLive) "● " else "") + (if (league.isNotBlank()) "$league  " else "") + txt
                         }
                         ticker.text = if (parts.isEmpty()) "No live scores right now" else parts.joinToString("      ")
                         applyTickerVisibility()
@@ -761,11 +1359,21 @@ class LiveTvPlayerActivity : Activity() {
             handleBack()
             return true
         }
+        if (code == KeyEvent.KEYCODE_GUIDE) {
+            if (guide.visibility == View.VISIBLE) closeGuide() else openGuide()
+            return true
+        }
+        if (code == KeyEvent.KEYCODE_LAST_CHANNEL) {
+            lastChannel()
+            return true
+        }
+        // The guide list handles its own D-pad.
+        if (guide.visibility == View.VISIBLE) return super.dispatchKeyEvent(event)
         if (controls.visibility == View.VISIBLE) {
             pokeControls()
             return super.dispatchKeyEvent(event)
         }
-        if (code in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 && live) {
+        if (code >= KeyEvent.KEYCODE_0 && code <= KeyEvent.KEYCODE_9 && live) {
             digits = (digits + (code - KeyEvent.KEYCODE_0)).takeLast(5)
             showStatus(digits)
             ui.removeCallbacks(digitsRunnable)
@@ -773,20 +1381,29 @@ class LiveTvPlayerActivity : Activity() {
             return true
         }
         when (code) {
-            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP ->
-                if (live || entries.size > 1) { step(-1); return true }
-            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN ->
-                if (live || entries.size > 1) { step(1); return true }
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> if (entries.size > 1) {
+                step(-1)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> if (entries.size > 1) {
+                step(1)
+                return true
+            }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                if (live) changeVolume(volume - 5) else player?.let { it.seekTo((it.currentPosition - 10_000).coerceAtLeast(0)) }
+                val p = player
+                if (live) changeVolume(volume - 5) else if (p != null) p.seekTo((p.currentPosition - 10_000).coerceAtLeast(0))
                 return true
             }
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                if (live) changeVolume(volume + 5) else player?.let { it.seekTo(it.currentPosition + 30_000) }
+                val p = player
+                if (live) changeVolume(volume + 5) else if (p != null) p.seekTo(p.currentPosition + 30_000)
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                player?.let { if (it.isPlaying) it.pause() else it.play() }
+                val p = player
+                if (p != null) {
+                    if (p.isPlaying) p.pause() else p.play()
+                }
                 return true
             }
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
@@ -797,9 +1414,16 @@ class LiveTvPlayerActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
 
+    /**
+     * Back: closes the controls if open; on live TV, full screen goes to the
+     * TV guide (the channel keeps playing in a small window), and Back from
+     * the guide leaves Live TV.
+     */
     private fun handleBack() {
         when {
             controls.visibility == View.VISIBLE -> hideControls()
+            guide.visibility == View.VISIBLE -> finish()
+            hasLive && !isInPip() -> openGuide()
             else -> finish()
         }
     }
@@ -812,6 +1436,7 @@ class LiveTvPlayerActivity : Activity() {
     companion object {
         private const val EXTRA_SPEC = "org.siloserver.silo.plugins.PLAYER_SPEC"
         private const val DEFAULT_UA = "VLC/3.0.21 LibVLC/3.0.21"
+        private val RETRY_WAITS_MS = longArrayOf(1500, 3000, 5000, 8000, 15_000, 30_000)
 
         /** Starts the player with the JSON spec the plugin page sends. */
         fun start(context: Context, spec: String) {
