@@ -5,10 +5,10 @@ import org.siloserver.silo.common.settings.overlayPendingChoice
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsSeekEvent
 import org.siloserver.silo.common.player.AudioOutputPath
-import org.siloserver.silo.common.player.dolbyVisionTransformClassification
 import org.siloserver.silo.common.player.failedRendererTrackType
 import org.siloserver.silo.common.player.failureDiagnostics
 import org.siloserver.silo.common.player.failureClassification
+import org.siloserver.silo.common.player.resolveInProcessError
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.StringRes
@@ -1163,12 +1163,16 @@ class PlayerViewModel(
         val classification: String? = null,
         val notice: String? = null,
         val diagnostics: Map<String, String> = emptyMap(),
+        val failedTrackType: Int? = null,
+        val allowStuckPlaybackQuarantine: Boolean = false,
     )
 
     private data class PinnedSeekRecoveryRequest(
         val classification: String,
         val notice: String,
         val diagnostics: Map<String, String>,
+        val failedTrackType: Int? = null,
+        val allowStuckPlaybackQuarantine: Boolean = false,
     )
 
     // Seek recovery is deliberately serialized separately from generic player
@@ -2533,6 +2537,7 @@ class PlayerViewModel(
         error: androidx.media3.common.PlaybackException,
         servicePlayer: androidx.media3.common.Player? = null,
         mediaMountGeneration: Long? = null,
+        videoTransformStuckAtStartup: Boolean = false,
     ) {
         val state = _uiState.value
         if (mediaMountGeneration != null && mediaMountGeneration != state.mediaMountGeneration) {
@@ -2631,27 +2636,32 @@ class PlayerViewModel(
             return
         }
         if (state.sessionId != null) {
+            val resolvedError = error.resolveInProcessError(servicePlayer)
+            val classification = error.failureClassification(servicePlayer)
             val diagnostics = mapOf(
                 "error_code" to error.errorCode.toString(),
                 "error_code_name" to error.errorCodeName,
-                "error_cause" to (error.cause?.javaClass?.simpleName ?: "unknown"),
+                "error_cause" to (resolvedError.cause?.javaClass?.simpleName ?: "unknown"),
             )
             val failedTrackType = error.failedRendererTrackType(servicePlayer)
             fun recover() {
                 if (pendingSeekTarget != null) {
                     startSeekFailureRecovery(
                         targetSourceSec = pendingSeekTarget,
-                        classification = error.failureClassification(),
+                        classification = classification,
                         notice = message,
                         diagnostics = diagnostics,
+                        failedTrackType = failedTrackType,
+                        allowStuckPlaybackQuarantine = videoTransformStuckAtStartup,
                     )
                 } else {
                     startProtocolV3Replan(
-                        error.failureClassification(),
-                        message,
-                        _uiState.value,
+                        classification = classification,
+                        notice = message,
+                        state = _uiState.value,
                         diagnostics = diagnostics,
                         failedTrackType = failedTrackType,
+                        allowStuckPlaybackQuarantine = videoTransformStuckAtStartup,
                     )
                 }
             }
@@ -2757,6 +2767,7 @@ class PlayerViewModel(
         state: PlayerUiState,
         diagnostics: Map<String, String> = emptyMap(),
         failedTrackType: Int? = null,
+        allowStuckPlaybackQuarantine: Boolean = false,
         audioTrackIndexOverride: Int? = null,
         subtitleTrackIndexOverride: Int? = null,
         /** A new quality pair for the network; see [replanForNetworkQuality]. */
@@ -2810,6 +2821,7 @@ class PlayerViewModel(
                     ?.executableMedia3ClientTransformations()
                     .orEmpty(),
                 failedTrackType = failedTrackType,
+                allowStuckPlaybackQuarantine = allowStuckPlaybackQuarantine,
             )
             val capabilities = capabilityDetector.detect(dolbyVision = dolbyVision)
             val playbackContext = capabilityDetector.detectPlaybackContext(
@@ -2818,6 +2830,14 @@ class PlayerViewModel(
                 dolbyVision = dolbyVision,
                 capabilities = capabilities,
             )
+            if (classification == "output_route_changed" &&
+                playbackSessionManager.activeVideoAttemptMatchesOutputRoute(
+                    output = playbackContext.output,
+                    sessionId = state.sessionId,
+                )
+            ) {
+                return@launch
+            }
             val result = playbackSessionManager.replanActiveVideoSession(
                 classification = classification,
                 message = notice,
@@ -2979,6 +2999,37 @@ class PlayerViewModel(
                         bufferingPickedQuality?.let(::noteQualityCommitted)
                         currentCoroutineContext().ensureActive()
                         if (recoveryGeneration != playbackRecoveryGeneration) return@launch
+                        val before = _uiState.value
+                        val mountedPlan = before.playbackPlan
+                        val adoptedPlan = decision.session.playbackPlan
+                        val subtitleUnchanged = returnedSubtitleIdentity == before.committedSubtitleIdentity || (
+                            returnedSubtitleIdentity == SubtitleIdentity.Off && (
+                                before.committedSubtitleIdentity is SubtitleIdentity.Downloaded ||
+                                    before.committedSubtitleIdentity is SubtitleIdentity.LocalMedia3
+                            )
+                        )
+                        if (decision.inPlace &&
+                            effectiveFileId == before.mediaFileId &&
+                            decision.session.sessionId == before.sessionId &&
+                            subtitleUnchanged &&
+                            mountedPlan != null &&
+                            adoptedPlan != null
+                        ) {
+                            _uiState.update { current ->
+                                current.copy(
+                                    error = null,
+                                    playbackPlan = (current.playbackPlan ?: mountedPlan)
+                                        .withInPlaceAdoption(adoptedPlan),
+                                    delivery = decision.plan.delivery,
+                                    versions = effectiveVersions,
+                                    selectedVersionIndex = effectiveVersionIndex,
+                                    subtitleTracks = recoveredSubtitles,
+                                )
+                            }
+                            bufferingPlanPublished = true
+                            Log.i(TAG, "replan_in_place plan_id=${decision.plan.planId}")
+                            return@launch
+                        }
                         val mountGeneration = expectNextMediaMount()
                         nextUpTransitionGate.expectMount(
                             contentId = _uiState.value.contentId,
@@ -3209,21 +3260,6 @@ class PlayerViewModel(
             }
         }
     }
-
-    private fun androidx.media3.common.PlaybackException.failureClassification(): String =
-        dolbyVisionTransformClassification()?.let { return it }
-            ?: when (errorCode) {
-        androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED,
-        androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
-        androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
-        -> "decoder_failure"
-        androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-        androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
-        -> "transport_stall"
-        androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "http_failure"
-        androidx.media3.common.PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "source_unavailable"
-                else -> "player_failure"
-            }
 
     private fun String?.toAudioMimeType(): String? = when (this?.trim()?.lowercase()) {
         "aac" -> androidx.media3.common.MimeTypes.AUDIO_AAC
@@ -3780,6 +3816,8 @@ class PlayerViewModel(
         classification: String,
         notice: String,
         diagnostics: Map<String, String> = emptyMap(),
+        failedTrackType: Int? = null,
+        allowStuckPlaybackQuarantine: Boolean = false,
     ) {
         val seekId = activeSeekId ?: return
         enqueueServerSeekRecovery(
@@ -3791,6 +3829,8 @@ class PlayerViewModel(
                 classification = classification,
                 notice = notice,
                 diagnostics = diagnostics,
+                failedTrackType = failedTrackType,
+                allowStuckPlaybackQuarantine = allowStuckPlaybackQuarantine,
             ),
         )
     }
@@ -3869,6 +3909,8 @@ class PlayerViewModel(
                         classification = request.classification ?: "seek_failure",
                         notice = request.notice ?: "Playback failed while seeking.",
                         diagnostics = operationDiagnostics,
+                        failedTrackType = request.failedTrackType,
+                        allowStuckPlaybackQuarantine = request.allowStuckPlaybackQuarantine,
                     )
                 } else {
                     null
@@ -3952,11 +3994,35 @@ class PlayerViewModel(
                 }
 
                 val fallback = pinnedRequest ?: return
+                val withdrawn = capabilityDetector.transformQuarantine.noteFailure(
+                    classification = fallback.classification,
+                    activeTransformations = before.playbackPlan
+                        ?.executableMedia3ClientTransformations()
+                        .orEmpty(),
+                    failedTrackType = fallback.failedTrackType,
+                    allowStuckPlaybackQuarantine = fallback.allowStuckPlaybackQuarantine,
+                )
+                var refreshedCapabilities: org.siloserver.silo.model.playback.ClientCodecCapabilities? = null
+                var refreshedContext: org.siloserver.silo.model.playback.ClientPlaybackContext? = null
+                if (withdrawn.isNotEmpty()) {
+                    val dolbyVision = playerSettingsStore.dolbyVisionPolicySnapshot()
+                    if (recoveryGeneration != playbackRecoveryGeneration) return
+                    val capabilities = capabilityDetector.detect(dolbyVision = dolbyVision)
+                    refreshedCapabilities = capabilities
+                    refreshedContext = capabilityDetector.detectPlaybackContext(
+                        formFactor = "mobile",
+                        appVersion = BuildConfig.VERSION_NAME,
+                        dolbyVision = dolbyVision,
+                        capabilities = capabilities,
+                    )
+                }
                 val fallbackResult = playbackSessionManager.recoverActiveVideoSessionAfterSeek(
                     positionSeconds = request.targetSourceSec,
                     classification = fallback.classification,
                     message = fallback.notice,
                     diagnostics = fallback.diagnostics,
+                    capabilities = refreshedCapabilities,
+                    clientPlaybackContext = refreshedContext,
                 )
                 if (recoveryGeneration != playbackRecoveryGeneration) return
                 val latestAfterFallback = queuedServerSeek
@@ -4687,8 +4753,7 @@ class PlayerViewModel(
         if (bufferingQualityLocalPlayback) return
         val plan = state.playbackPlan ?: return
         if (reload && bufferingQualityController.hasPlan) {
-            bufferingQualityAdapter.reset(plan.delivery)
-            bufferingQualityAdapter.markReload()
+            bufferingQualityAdapter.reload(plan.delivery)
             return
         }
         // Any other applied mount is a new adoption, even of a repeated plan_id.

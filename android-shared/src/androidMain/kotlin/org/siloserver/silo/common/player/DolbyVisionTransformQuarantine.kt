@@ -78,9 +78,10 @@ class DolbyVisionTransformQuarantine internal constructor(
         classification: String,
         activeTransformations: Collection<String>,
         failedTrackType: Int? = null,
+        allowStuckPlaybackQuarantine: Boolean = false,
     ): List<String> {
         if (activeTransformations.isEmpty()) return emptyList()
-        if (!isDeviceFault(classification, failedTrackType)) return emptyList()
+        if (!isDeviceFault(classification, failedTrackType, allowStuckPlaybackQuarantine)) return emptyList()
         val withdrawn = activeTransformations.filter { it in KNOWN_TRANSFORMATIONS }
         withdrawn.forEach { name ->
             Log.w(TAG, "Quarantining client transformation $name after $classification")
@@ -96,6 +97,7 @@ class DolbyVisionTransformQuarantine internal constructor(
         private const val PREFS_NAME = "silo_dv_transform_quarantine"
         internal const val TTL_MS: Long = 14L * 24 * 60 * 60 * 1000
         internal val KNOWN_TRANSFORMATIONS: Set<String> = setOf(CLIENT_DV7_TO_DV81, CLIENT_DV7_TO_HDR10)
+        const val STUCK_PLAYBACK_CLASSIFICATION: String = "playback_stuck"
 
         /**
          * Classifications raised by the transformation itself, which name the
@@ -130,14 +132,96 @@ class DolbyVisionTransformQuarantine internal constructor(
         /** Media3's `C.TRACK_TYPE_VIDEO`, restated so this file stays free of Media3 types. */
         internal const val TRACK_TYPE_VIDEO = 2
 
-        internal fun isDeviceFault(classification: String, failedTrackType: Int? = null): Boolean = when {
+        internal fun isDeviceFault(
+            classification: String,
+            failedTrackType: Int? = null,
+            allowStuckPlaybackQuarantine: Boolean = false,
+        ): Boolean = when {
             TRANSFORM_FAULT_PREFIXES.any(classification::startsWith) -> true
             classification in VIDEO_STALL_CLASSIFICATIONS -> true
             classification in RENDERER_DECODER_CLASSIFICATIONS -> failedTrackType == TRACK_TYPE_VIDEO
+            classification == STUCK_PLAYBACK_CLASSIFICATION -> allowStuckPlaybackQuarantine
             else -> false
         }
     }
 }
+
+/**
+ * Resolves the typed in-process [androidx.media3.common.PlaybackException]
+ * when this exception arrived across a bundled controller boundary. Matched by
+ * error code and timestamp so a stale service error is never reused.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+fun androidx.media3.common.PlaybackException.resolveInProcessError(
+    servicePlayer: androidx.media3.common.Player? = null,
+): androidx.media3.common.PlaybackException =
+    (this as? androidx.media3.exoplayer.ExoPlaybackException)
+        ?: (servicePlayer as? androidx.media3.exoplayer.ExoPlayer)?.playerError
+            ?.takeIf { it.errorCode == errorCode && it.timestampMs == timestampMs }
+        ?: this
+
+/**
+ * Walks the cause chain for Media3's [androidx.media3.common.util.StuckPlayerException],
+ * consulting [servicePlayer] when this exception arrived as a bundled copy.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+fun androidx.media3.common.PlaybackException.stuckPlayerException(
+    servicePlayer: androidx.media3.common.Player? = null,
+): androidx.media3.common.util.StuckPlayerException? {
+    var current: Throwable? = resolveInProcessError(servicePlayer)
+    repeat(12) {
+        val stuck = current as? androidx.media3.common.util.StuckPlayerException
+        if (stuck != null) return stuck
+        current = current?.cause
+    }
+    return null
+}
+
+/**
+ * Server-facing failure classification for a Media3 [androidx.media3.common.PlaybackException].
+ *
+ * Shared by the TV and phone ViewModels. Consults [servicePlayer] so typed causes
+ * (`DolbyVisionTransformException`, `StuckPlayerException`) survive even when a
+ * controller delivers a bundled copy.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+fun androidx.media3.common.PlaybackException.failureClassification(
+    servicePlayer: androidx.media3.common.Player? = null,
+): String {
+    val resolved = resolveInProcessError(servicePlayer)
+    resolved.dolbyVisionTransformClassification()?.let { return it }
+    resolved.stuckPlayerException()?.let { stuck ->
+        return when (stuck.stuckType) {
+            androidx.media3.common.util.StuckPlayerException.STUCK_PLAYING_NO_PROGRESS ->
+                DolbyVisionTransformQuarantine.STUCK_PLAYBACK_CLASSIFICATION
+            androidx.media3.common.util.StuckPlayerException.STUCK_BUFFERING_NO_PROGRESS ->
+                "transport_stall"
+            else -> "player_failure"
+        }
+    }
+    return when (resolved.errorCode) {
+        androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED,
+        androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+        androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+        -> "decoder_failure"
+        androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        -> "transport_stall"
+        androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "http_failure"
+        androidx.media3.common.PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "source_unavailable"
+        else -> "player_failure"
+    }
+}
+
+/**
+ * Returns the player's video [androidx.media3.exoplayer.DecoderCounters] after
+ * calling [androidx.media3.exoplayer.DecoderCounters.ensureUpdated] so reads on
+ * the main thread establish a happens-before edge with ExoPlayer's playback thread.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+fun androidx.media3.exoplayer.ExoPlayer.updatedVideoDecoderCounters():
+    androidx.media3.exoplayer.DecoderCounters? =
+    videoDecoderCounters?.also(androidx.media3.exoplayer.DecoderCounters::ensureUpdated)
 
 /**
  * The track type of the renderer that raised this exception, or null when
@@ -155,9 +239,7 @@ class DolbyVisionTransformQuarantine internal constructor(
 fun androidx.media3.common.PlaybackException.failedRendererTrackType(
     servicePlayer: androidx.media3.common.Player? = null,
 ): Int? {
-    val exo = this as? androidx.media3.exoplayer.ExoPlaybackException
-        ?: (servicePlayer as? androidx.media3.exoplayer.ExoPlayer)?.playerError
-            ?.takeIf { it.errorCode == errorCode && it.timestampMs == timestampMs }
+    val exo = resolveInProcessError(servicePlayer) as? androidx.media3.exoplayer.ExoPlaybackException
         ?: return null
     if (exo.type != androidx.media3.exoplayer.ExoPlaybackException.TYPE_RENDERER) return null
     val mime = exo.rendererFormat?.sampleMimeType ?: return null
