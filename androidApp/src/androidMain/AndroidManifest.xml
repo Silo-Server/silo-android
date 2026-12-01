@@ -55,6 +55,13 @@
         <receiver
             android:name=".cast.SiloCastMediaIntentReceiver"
             android:exported="false" />
+        <!-- Silo+ themes and custom CSS (phone only). -->
+        <activity
+            android:name=".ui.screens.settings.ThemeSettingsActivity"
+            android:exported="false"
+            android:label="Themes &amp; CSS"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Silo+ native player for the Xtream IPTV plugin. -->
         <activity
             android:name="org.siloserver.silo.common.plugins.LiveTvPlayerActivity"

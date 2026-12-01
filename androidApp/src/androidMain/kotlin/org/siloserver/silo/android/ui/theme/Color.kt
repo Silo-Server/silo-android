@@ -5,7 +5,7 @@ import androidx.compose.ui.graphics.Color
 // Plezy OLED Dark palette — mirrors iosApp/iosApp/Theme/Colors.swift exactly.
 // Pure-black backgrounds, EDEDED primary text, white-at-opacity for everything else.
 
-val SiloBackground = Color(0xFF000000)
+val SiloBackground: Color get() = SiloPlusThemes.p.background
 
 /**
  * The signed-in page canvas. iOS paints `ContinuumPageBackdrop` (#111111) under
@@ -13,17 +13,17 @@ val SiloBackground = Color(0xFF000000)
  * `SiloBackground` stays black for the ink and player roles that mirror
  * `continuumBackground`. Settings keeps `SiloSettingsBackground`.
  */
-val SiloPageBackground = Color(0xFF111111)
-val SiloSurface = Color(0xFF0A0A0A)
-val SiloSurfaceVariant = Color(0xFF0E0F12)
-val SiloSurfaceElevated = Color(0xFF15171C)
-val SiloPrimary = Color(0xFFEDEDED)
-val SiloOnSurface = Color(0xFFEDEDED)
-val SiloSecondaryText = Color(0xFFEDEDED).copy(alpha = 0.60f)
+val SiloPageBackground: Color get() = SiloPlusThemes.p.page
+val SiloSurface: Color get() = SiloPlusThemes.p.surface
+val SiloSurfaceVariant: Color get() = SiloPlusThemes.p.surfaceVariant
+val SiloSurfaceElevated: Color get() = SiloPlusThemes.p.surfaceElevated
+val SiloPrimary: Color get() = SiloPlusThemes.p.primary
+val SiloOnSurface: Color get() = SiloPlusThemes.p.text
+val SiloSecondaryText: Color get() = SiloPlusThemes.p.secondaryText
 val SiloDisabled = Color(0xFF4B5563)
 
-val SiloOutline = Color.White.copy(alpha = 0.12f)
-val SiloDivider = Color.White.copy(alpha = 0.12f)
+val SiloOutline: Color get() = SiloPlusThemes.p.outline
+val SiloDivider: Color get() = SiloPlusThemes.p.outline
 val SiloOverlay = Color.Black.copy(alpha = 0.60f)
 
 // Restrained Android substitute for iOS Liquid Glass. These shared washes keep
@@ -55,7 +55,7 @@ val SiloOpaqueControlBorder = Color.White.copy(alpha = 0.46f)
  * Settings page ground. Pure black, like the Apple apps' Settings backdrop
  * (`siloBackground`), so the grouped cells read as an inset list.
  */
-val SiloSettingsBackground = Color(0xFF000000)
+val SiloSettingsBackground: Color get() = SiloPlusThemes.p.background
 
 // --- Settings grouped list (Apple Settings parity) ---
 //
@@ -66,38 +66,38 @@ val SiloSettingsBackground = Color(0xFF000000)
 // already Apple's `siloOnSurface` / `siloSecondaryText`.
 
 /** Grouped row background. Apple `siloGroupedCell`. */
-val SiloGroupedCell = Color(0xFF1C1C1E)
+val SiloGroupedCell: Color get() = SiloPlusThemes.p.groupedCell
 
 /** Graphite tile behind an overview row's glyph. Apple `siloIconTile`. */
-val SiloIconTile = Color(0xFF3A3A3C)
+val SiloIconTile: Color get() = SiloPlusThemes.p.iconTile
 
 /** Switch track while on. Apple `siloSwitchOn`, the system dark-mode green. */
-val SiloSwitchOn = Color(0xFF30D158)
+val SiloSwitchOn: Color get() = SiloPlusThemes.p.switchOn
 
 /** Switch track while off, Apple's dark grouped-cell switch fill. */
 val SiloSwitchOff = Color(0xFF39393D)
 
 /** Hairline between grouped rows, Apple's dark-mode separator. */
-val SiloGroupedSeparator = Color(0xFF38383A)
+val SiloGroupedSeparator: Color get() = SiloPlusThemes.p.separator
 
 /** Grouped card surface. Web `--card`. */
-val SiloSurfaceContainer = Color(0xFF1C1C20)
+val SiloSurfaceContainer: Color get() = SiloPlusThemes.p.container
 
-val SiloSurfaceContainerLowest = Color(0xFF060608)
-val SiloSurfaceContainerLow = Color(0xFF141417)
-val SiloSurfaceContainerHigh = Color(0xFF24242A)
-val SiloSurfaceContainerHighest = Color(0xFF2C2C33)
-val SiloSurfaceDim = Color(0xFF000000)
-val SiloSurfaceBright = Color(0xFF2C2C33)
+val SiloSurfaceContainerLowest: Color get() = SiloPlusThemes.p.containerLowest
+val SiloSurfaceContainerLow: Color get() = SiloPlusThemes.p.containerLow
+val SiloSurfaceContainerHigh: Color get() = SiloPlusThemes.p.containerHigh
+val SiloSurfaceContainerHighest: Color get() = SiloPlusThemes.p.containerHighest
+val SiloSurfaceDim: Color get() = SiloPlusThemes.p.background
+val SiloSurfaceBright: Color get() = SiloPlusThemes.p.containerHighest
 
 /** Hairline between rows and around inset controls. Web `--border`. */
-val SiloBorder = Color(0xFF28282E)
+val SiloBorder: Color get() = SiloPlusThemes.p.border
 
 /** Secondary copy on a grouped surface. Web `--muted-foreground`. */
-val SiloMutedText = Color(0xFF9696A0)
+val SiloMutedText: Color get() = SiloPlusThemes.p.muted
 
 /** Primary copy on a grouped surface. Web `--foreground`. */
-val SiloForeground = Color(0xFFE8E8EC)
+val SiloForeground: Color get() = SiloPlusThemes.p.text
 
 /**
  * The single destructive tint.
@@ -116,20 +116,20 @@ val SiloWarning = Color(0xFFFFC107)
 
 // Backwards-compatible aliases preserved so downstream code keeps compiling.
 // They now resolve to the iOS Plezy values rather than the legacy cream palette.
-val SiloWhite = SiloOnSurface
-val SiloWhiteSoft = SiloOnSurface
-val SiloWhiteMuted = SiloSecondaryText
-val SiloBlack = SiloBackground
+val SiloWhite: Color get() = SiloOnSurface
+val SiloWhiteSoft: Color get() = SiloOnSurface
+val SiloWhiteMuted: Color get() = SiloSecondaryText
+val SiloBlack: Color get() = SiloBackground
 
-val DarkBackground = SiloPageBackground
-val DarkSurface = SiloSurface
-val DarkSurfaceVariant = SiloSurfaceVariant
-val DarkSurfaceHigh = SiloSurfaceElevated
+val DarkBackground: Color get() = SiloPageBackground
+val DarkSurface: Color get() = SiloSurface
+val DarkSurfaceVariant: Color get() = SiloSurfaceVariant
+val DarkSurfaceHigh: Color get() = SiloSurfaceElevated
 
-val DarkOnBackground = SiloOnSurface
-val DarkOnSurface = SiloOnSurface
-val DarkOnSurfaceVariant = SiloSecondaryText
-val DarkOnPrimary = SiloBackground
+val DarkOnBackground: Color get() = SiloOnSurface
+val DarkOnSurface: Color get() = SiloOnSurface
+val DarkOnSurfaceVariant: Color get() = SiloSecondaryText
+val DarkOnPrimary: Color get() = SiloBackground
 
 val ErrorRed = SiloError
 val ErrorRedDark = Color(0xFF93000A)
@@ -138,12 +138,12 @@ val OnErrorContainer = Color(0xFFFFDAD6)
 val SuccessGreen = SiloSuccess
 val WarningAmber = SiloWarning
 
-val DarkOutline = SiloOutline
-val DarkOutlineVariant = SiloOutline
+val DarkOutline: Color get() = SiloOutline
+val DarkOutlineVariant: Color get() = SiloOutline
 
-val DarkInverseSurface = SiloOnSurface
-val DarkInverseOnSurface = SiloBackground
-val DarkInversePrimary = SiloBackground
+val DarkInverseSurface: Color get() = SiloOnSurface
+val DarkInverseOnSurface: Color get() = SiloBackground
+val DarkInversePrimary: Color get() = SiloBackground
 
 val Scrim = SiloOverlay
 
@@ -152,9 +152,9 @@ val Scrim = SiloOverlay
 // reproduced by tinting alone. The previous 30%-white fill just lightened
 // whatever poster art scrolled underneath and swallowed the labels over bright
 // covers. The selected tab inverts to a light chip instead of a brighter wash.
-val SiloNavPillSurface = Color(0xFF15191F)
+val SiloNavPillSurface: Color get() = SiloPlusThemes.p.navPill
 val SiloNavPillBorder = Color.White.copy(alpha = 0.10f)
-val SiloNavPillSelected = Color(0xFFEDEDED)
+val SiloNavPillSelected: Color get() = SiloPlusThemes.p.primary
 val SiloNavPillSelectedContent = Color(0xFF0B0B0C)
 val SiloNavPillContent = Color.White.copy(alpha = 0.58f)
 
@@ -163,4 +163,4 @@ val SiloNavPillContent = Color.White.copy(alpha = 0.58f)
  * translucent: hero artwork still reads through, but a dark disc holds a white
  * glyph over a pale poster, which the old white-on-white wash did not.
  */
-val SiloOverlayPillSurface = SiloNavPillSurface.copy(alpha = 0.62f)
+val SiloOverlayPillSurface: Color get() = SiloNavPillSurface.copy(alpha = 0.62f)

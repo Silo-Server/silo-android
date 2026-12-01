@@ -4,15 +4,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 
 // iOS pins .preferredColorScheme(.dark) in ContentView.swift, so Android matches by
 // always emitting the Plezy OLED scheme regardless of system or preference toggles.
-private val SiloDarkColorScheme = darkColorScheme(
+// Silo+: built from the active theme (SiloPlusThemes), so a theme recolours
+// everything that reads the Material scheme as well as the Silo constants.
+private fun siloDarkColorScheme(palette: SiloPlusThemes.Palette) = darkColorScheme(
     primary = SiloPrimary,
-    onPrimary = SiloBackground,
+    onPrimary = palette.onPrimary,
     primaryContainer = SiloSurfaceElevated,
     onPrimaryContainer = SiloOnSurface,
     secondary = SiloOnSurface,
@@ -66,8 +70,11 @@ fun SiloTheme(
         }
     }
 
+    SiloPlusThemes.ensureLoaded(LocalContext.current)
+    val palette = SiloPlusThemes.p
+    val colorScheme = remember(palette) { siloDarkColorScheme(palette) }
     MaterialTheme(
-        colorScheme = SiloDarkColorScheme,
+        colorScheme = colorScheme,
         typography = SiloTypography,
         shapes = SiloShapes,
         content = content,

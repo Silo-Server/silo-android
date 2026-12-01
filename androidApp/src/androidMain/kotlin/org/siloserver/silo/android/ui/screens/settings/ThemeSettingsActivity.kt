@@ -1,0 +1,291 @@
+package org.siloserver.silo.android.ui.screens.settings
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.siloserver.silo.android.ui.theme.SiloPlusThemes
+import org.siloserver.silo.android.ui.theme.SiloTheme
+
+/**
+ * Silo+ (phone only): pick a colour theme and edit custom CSS. A theme
+ * recolours the whole app at once; CSS colour variables override it, and the
+ * stylesheet is also added to plugin pages.
+ */
+class ThemeSettingsActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            SiloTheme {
+                ThemeSettingsScreen(onBack = { finish() })
+            }
+        }
+    }
+
+    companion object {
+        fun start(context: Context) {
+            context.startActivity(Intent(context, ThemeSettingsActivity::class.java))
+        }
+    }
+}
+
+private const val CSS_EXAMPLE = """/* Colours for the Silo+ app */
+:root {
+  --page: #0b0a1e;
+  --card: #1b1840;
+  --accent: #b7a4ff;
+  --text: #f1efff;
+}
+
+/* Anything else styles plugin pages (Live TV, Apps) */
+.chan { border-radius: 18px; }
+"""
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ThemeSettingsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val p = SiloPlusThemes.p
+    var css by remember { mutableStateOf(SiloPlusThemes.customCss) }
+    val saved = css == SiloPlusThemes.customCss
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(p.page)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = p.text)
+            }
+            Text("Themes & CSS", color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            SectionTitle("Theme", p.secondaryText)
+            Text(
+                "Recolours the whole app: Home, Movies, Libraries, Settings and the rest.",
+                color = p.secondaryText,
+                fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(12.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                SiloPlusThemes.all.forEach { theme ->
+                    ThemeCard(
+                        theme = theme,
+                        selected = theme.id == SiloPlusThemes.themeId,
+                        textColor = p.text,
+                        onClick = { SiloPlusThemes.select(context, theme.id) },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(28.dp))
+            SectionTitle("Custom CSS", p.secondaryText)
+            Text(
+                "Colour variables in :root change the app's colours on top of the theme. " +
+                    "Everything in the box is also applied to plugin pages such as Live TV.",
+                color = p.secondaryText,
+                fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = css,
+                onValueChange = { css = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 220.dp),
+                textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = p.text),
+                placeholder = { Text(":root { --accent: #ff9ec7; }", fontFamily = FontFamily.Monospace, color = p.muted) },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = p.primary,
+                    unfocusedBorderColor = p.border,
+                    cursorColor = p.primary,
+                    focusedContainerColor = p.surfaceElevated,
+                    unfocusedContainerColor = p.surfaceElevated,
+                ),
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = {
+                        SiloPlusThemes.saveCss(context, css)
+                        Toast.makeText(context, "CSS saved", Toast.LENGTH_SHORT).show()
+                    },
+                    enabled = !saved,
+                    colors = ButtonDefaults.buttonColors(containerColor = p.primary, contentColor = p.onPrimary),
+                ) { Text("Save") }
+                OutlinedButton(onClick = { css = CSS_EXAMPLE }) { Text("Example", color = p.text) }
+                OutlinedButton(
+                    onClick = {
+                        css = ""
+                        SiloPlusThemes.saveCss(context, "")
+                    },
+                ) { Text("Reset", color = p.text) }
+            }
+
+            Spacer(Modifier.height(20.dp))
+            SectionTitle("Colour variables", p.secondaryText)
+            SiloPlusThemes.variables.forEach { (name, what) ->
+                Row(modifier = Modifier.padding(vertical = 3.dp)) {
+                    Text(name, color = p.primary, fontFamily = FontFamily.Monospace, fontSize = 13.sp, modifier = Modifier.width(132.dp))
+                    Text(what, color = p.secondaryText, fontSize = 13.sp)
+                }
+            }
+            Text(
+                "Colours can be #rgb, #rrggbb, #rrggbbaa, rgb() or rgba(). This is only on the phone app.",
+                color = p.muted,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 10.dp, bottom = 32.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String, color: Color) {
+    Text(
+        text.uppercase(),
+        color = color,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(bottom = 6.dp),
+    )
+}
+
+@Composable
+private fun ThemeCard(theme: SiloPlusThemes.Palette, selected: Boolean, textColor: Color, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = Modifier
+            .width(104.dp)
+            .clip(shape)
+            .clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(120.dp)
+                .clip(shape)
+                .background(theme.page)
+                .border(if (selected) 3.dp else 1.dp, if (selected) theme.primary else Color.White.copy(alpha = 0.18f), shape),
+        ) {
+            Column(modifier = Modifier.padding(10.dp)) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(theme.surfaceElevated),
+                )
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    Modifier
+                        .width(54.dp)
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(theme.text.copy(alpha = 0.8f)),
+                )
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    Modifier
+                        .width(38.dp)
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(theme.secondaryText),
+                )
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    Modifier
+                        .width(44.dp)
+                        .height(16.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(theme.primary),
+                )
+            }
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(theme.primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.Check, contentDescription = "Selected", tint = theme.onPrimary, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+        Text(theme.name, color = textColor, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+    }
+}

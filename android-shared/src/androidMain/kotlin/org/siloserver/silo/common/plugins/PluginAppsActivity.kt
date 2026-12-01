@@ -353,6 +353,11 @@ class PluginAppsActivity : Activity() {
         wv.isFocusable = true
         wv.isFocusableInTouchMode = true
         wv.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String?) {
+                super.onPageFinished(view, url)
+                injectCustomCss(view)
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url
                 val scheme = url.scheme.orEmpty()
@@ -381,6 +386,16 @@ class PluginAppsActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         root.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         return wv
+    }
+
+    /** Silo+ (phone): the chosen theme's colours and the custom CSS from Settings → Themes & CSS. */
+    private fun injectCustomCss(view: WebView) {
+        val css = getSharedPreferences("silo_plus_theme", Context.MODE_PRIVATE).getString("plugin_css", "").orEmpty()
+        if (css.isBlank()) return
+        val js = "(function(){var s=document.getElementById('silo-plus-css');" +
+            "if(!s){s=document.createElement('style');s.id='silo-plus-css';(document.head||document.documentElement).appendChild(s);}" +
+            "s.textContent=" + JSONObject.quote(css) + ";})();"
+        view.evaluateJavascript(js, null)
     }
 
     private fun exitFullscreen() {

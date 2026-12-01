@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.ConnectedTv
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
@@ -214,6 +215,22 @@ fun SettingsScreen(
                             .fillMaxWidth()
                             .padding(vertical = 36.dp),
                     )
+                }
+            }
+
+            val siloPlusQuery = query.trim().lowercase()
+            if (siloPlusQuery.isEmpty() || listOf("theme", "css", "colour", "color", "silo+").any { it.contains(siloPlusQuery) || siloPlusQuery.contains(it) }) {
+                item(key = "silo-plus") {
+                    val ctx = androidx.compose.ui.platform.LocalContext.current
+                    SettingsSection(title = "Silo+") {
+                        SettingsNavigationRow(
+                            label = "Themes & CSS",
+                            icon = Icons.Filled.Palette,
+                            value = org.siloserver.silo.android.ui.theme.SiloPlusThemes.all
+                                .firstOrNull { it.id == org.siloserver.silo.android.ui.theme.SiloPlusThemes.themeId }?.name,
+                            onClick = { ThemeSettingsActivity.start(ctx) },
+                        )
+                    }
                 }
             }
 
