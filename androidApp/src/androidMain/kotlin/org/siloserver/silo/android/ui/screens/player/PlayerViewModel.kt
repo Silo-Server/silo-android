@@ -6864,14 +6864,16 @@ class PlayerViewModel(
      * The mounted stream bitstreams audio that the chosen speed needs decoded
      * (see [org.siloserver.silo.common.player.PlaybackSpeedAudioPolicy]): mount
      * the same route again where it is, so the sink decodes it this time.
+     * Returns false, mounting nothing, while a load, a recovery, or another
+     * mount is under way; the screen tries again.
      */
-    fun remountForDecodedAudio() {
+    fun remountForDecodedAudio(): Boolean {
         val state = _uiState.value
         if (inRoom || state.playbackPlan == null || state.isLoading || state.error != null ||
             state.isNextUpTransitioning || awaitingMediaMountGeneration != null ||
             recoveryJob?.isActive == true
         ) {
-            return
+            return false
         }
         reopenSameRoute(state, "client_speed=pcm_decode", endLoading = false) {
             it.copy(
@@ -6880,6 +6882,7 @@ class PlayerViewModel(
                 ),
             )
         }
+        return true
     }
 
     fun onSetVideoGravity(value: String) {

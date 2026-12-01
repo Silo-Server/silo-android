@@ -90,6 +90,8 @@ import org.siloserver.silo.common.player.plannedVideoRouteFor
 import org.siloserver.silo.common.player.PlaybackCapabilityDetector
 import org.siloserver.silo.common.player.PlaybackPreflightListener
 import org.siloserver.silo.common.player.PlaybackSpeedAudioPolicy
+import org.siloserver.silo.common.player.DecodedAudioRemountEffect
+import org.siloserver.silo.common.player.TrackSelectionSettle
 import org.siloserver.silo.common.player.PlayerErrorMountAttribution
 import org.siloserver.silo.common.player.playerErrorMountAttribution
 import org.siloserver.silo.common.player.RefreshRateMatcher
@@ -863,6 +865,7 @@ fun PlayerScreen(
     // PlaybackSpeedAudioPolicy). A party ignores the saved speed.
     val decodedAudioForSpeed = !inRoom && PlaybackSpeedAudioPolicy.needsDecodedAudio(preferredPlaybackSpeed)
     var presetsDecodedAudioForSpeed by remember(videoBackend) { mutableStateOf(false) }
+    val presetsSettle = remember(videoBackend) { TrackSelectionSettle(TrackSelectionSettleMs) }
 
     // Apply capability-aware track selection presets. Re-runs on capability
     // or profile-language change so a mid-session HDMI hot-plug / Bluetooth
@@ -884,10 +887,20 @@ fun PlayerScreen(
         // Here the route change is a headphone unplug or a Bluetooth drop
         // rather than an HDMI switch, but the failure is the same: a
         // reselection during a sink rebuild has no media period to seek.
-        // A speed change moves no route, so it applies at once.
-        if (trackPresetsApplied && presetsDecodedAudioForSpeed == decodedAudioForSpeed) {
-            delay(TrackSelectionSettleMs)
-        }
+        // A speed change moves no route, so it applies at once unless a
+        // settle is already under way.
+        delay(
+            presetsSettle.waitMs(
+                routeInputs = listOf(
+                    mediaController,
+                    audioCaps,
+                    uiState.preferredAudioLanguage,
+                    uiState.preferredTextLanguage,
+                    hdrEnabled,
+                ),
+                applied = trackPresetsApplied,
+            ),
+        )
         // Only a REAL application counts — see the TV screen's copy.
         if (backend.applyTrackSelection(
                 audioCaps = audioCaps,
@@ -900,11 +913,14 @@ fun PlayerScreen(
         ) {
             trackPresetsApplied = true
             presetsDecodedAudioForSpeed = decodedAudioForSpeed
-            if (decodedAudioForSpeed && backend.needsRemountForDecodedAudio()) {
-                viewModel.remountForDecodedAudio()
-            }
         }
     }
+    DecodedAudioRemountEffect(
+        backend = videoBackend,
+        presetsApplied = decodedAudioForSpeed && presetsDecodedAudioForSpeed,
+        audioOutput = viewModel.audioOutput,
+        remount = viewModel::remountForDecodedAudio,
+    )
 
     // Mirror the user's preferred playback speed onto the live MediaController,
     // with hold-to-2x as a transient override that never writes the setting.

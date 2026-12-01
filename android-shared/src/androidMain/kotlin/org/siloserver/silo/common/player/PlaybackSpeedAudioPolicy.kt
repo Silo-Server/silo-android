@@ -1,7 +1,9 @@
 package org.siloserver.silo.common.player
 
+import androidx.annotation.OptIn
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
 import kotlin.math.abs
 
 /**
@@ -45,6 +47,7 @@ object PlaybackSpeedAudioPolicy {
         return isBitstream(format) && canDecodeLocally(format)
     }
 
+    @OptIn(UnstableApi::class)
     private fun isBitstream(format: Format): Boolean {
         val mime = format.sampleMimeType ?: return false
         return MimeTypes.isAudio(mime) && mime != MimeTypes.AUDIO_RAW

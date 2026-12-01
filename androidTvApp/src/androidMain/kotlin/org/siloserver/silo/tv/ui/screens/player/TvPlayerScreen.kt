@@ -141,6 +141,8 @@ import org.siloserver.silo.common.player.playbackDisplayId
 import org.siloserver.silo.common.player.HdrDisplayController
 import org.siloserver.silo.common.player.LetterboxInsets
 import org.siloserver.silo.common.player.PlaybackSpeedAudioPolicy
+import org.siloserver.silo.common.player.DecodedAudioRemountEffect
+import org.siloserver.silo.common.player.TrackSelectionSettle
 import org.siloserver.silo.common.player.PlayWhenReadyReconciliationGate
 import org.siloserver.silo.common.player.PlaybackCapabilityDetector
 import org.siloserver.silo.common.player.PlaybackPreflightListener
@@ -569,6 +571,7 @@ fun TvPlayerScreen(
     // only later capability changes wait for the route to settle.
     var trackPresetsApplied by remember(videoBackend) { mutableStateOf(false) }
     var presetsDecodedAudioForSpeed by remember(videoBackend) { mutableStateOf(false) }
+    val presetsSettle = remember(videoBackend) { TrackSelectionSettle(TrackSelectionSettleMs) }
     LaunchedEffect(videoBackend) {
         videoBackend?.let { backend ->
             viewModel.onBackendCapabilities(backend.capabilities)
@@ -1673,10 +1676,21 @@ fun TvPlayerScreen(
         // reports stop. Only capability *changes* wait; the first application
         // for a backend still runs immediately, because startup track selection
         // must not be deferred. A speed change moves no route, so it applies
-        // at once.
-        if (trackPresetsApplied && presetsDecodedAudioForSpeed == decodedAudioForSpeed) {
-            delay(TrackSelectionSettleMs)
-        }
+        // at once unless a settle is already under way.
+        delay(
+            presetsSettle.waitMs(
+                routeInputs = listOf(
+                    mediaController,
+                    audioCaps,
+                    state.preferredAudioLanguage,
+                    state.preferredTextLanguage,
+                    hdrEnabled,
+                    dolbyVisionEnabled,
+                    displayHdr,
+                ),
+                applied = trackPresetsApplied,
+            ),
+        )
         // With Dolby Vision off, drop DV profiles (except 5 — no watchable
         // base layer) so the DV MIME preference is not added and multi-track
         // content selects the HEVC/HDR10 variant. DolbyVisionPolicy is the
@@ -1702,9 +1716,6 @@ fun TvPlayerScreen(
         ) {
             trackPresetsApplied = true
             presetsDecodedAudioForSpeed = decodedAudioForSpeed
-            if (decodedAudioForSpeed && backend.needsRemountForDecodedAudio()) {
-                viewModel.remountForDecodedAudio()
-            }
         }
     }
 
@@ -2342,6 +2353,7 @@ fun TvPlayerScreen(
         isPaused = state.isPaused,
         playWhenReadyReconciliationGate = playWhenReadyReconciliationGate,
         playbackSpeed = playbackSpeed,
+        decodedAudioPresetsApplied = decodedAudioForSpeed && presetsDecodedAudioForSpeed,
     )
 
     // Apply user subtitle styling whenever the PlayerView mounts or the
@@ -3021,6 +3033,8 @@ private fun TvPlayerCommandEffects(
     isPaused: Boolean,
     playWhenReadyReconciliationGate: PlayWhenReadyReconciliationGate,
     playbackSpeed: Double,
+    /** The applied presets ask for decoded audio; see [DecodedAudioRemountEffect]. */
+    decodedAudioPresetsApplied: Boolean,
 ) {
     // Position polling — lifecycle-bounded so it doesn't outlive the screen.
     // Reads the player the backend mounts on, not the MediaController: a mount
@@ -3136,6 +3150,12 @@ private fun TvPlayerCommandEffects(
     // Apply per-profile playback speed to the MediaController (a Watch Party
     // runs at 1x or the room's correction rate instead).
     TvPlaybackSpeedEffect(mediaController, watchParty != null, viewModel, playbackSpeed)
+    DecodedAudioRemountEffect(
+        backend = videoBackend,
+        presetsApplied = decodedAudioPresetsApplied,
+        audioOutput = viewModel.audioOutput,
+        remount = viewModel::remountForDecodedAudio,
+    )
 }
 
 /**

@@ -591,7 +591,12 @@ class SiloPlayerFactory(
                 canDecodeLocally = ::canDecodeAudioLocally,
             )
 
-    /** Whether a platform decoder or the FFmpeg renderer can turn [format] into PCM. */
+    /**
+     * Whether a platform decoder or the FFmpeg renderer can turn [format] into
+     * PCM. A platform decoder must handle the stream's profile, sample rate,
+     * and channel count, the test MediaCodecAudioRenderer applies; a decoder
+     * that only matches the MIME type could fail where passthrough played.
+     */
     private fun canDecodeAudioLocally(format: Format): Boolean {
         val mimeType = format.sampleMimeType ?: return false
         if (ffmpegAudioEnabled && mimeType in ffmpegAudioMimeTypes) return true
@@ -601,7 +606,7 @@ class SiloPlayerFactory(
                 format,
                 /* requiresSecureDecoder = */ false,
                 /* requiresTunnelingDecoder = */ false,
-            ).isNotEmpty()
+            ).any { it.isFormatSupported(context, format) }
         }.getOrDefault(false)
     }
 

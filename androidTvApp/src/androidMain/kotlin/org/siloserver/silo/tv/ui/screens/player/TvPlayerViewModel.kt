@@ -7646,14 +7646,16 @@ class TvPlayerViewModel(
      * The mounted stream bitstreams audio that the chosen speed needs decoded
      * (see [org.siloserver.silo.common.player.PlaybackSpeedAudioPolicy]): mount
      * the same plan again where it is, so the sink decodes it this time.
+     * Returns false, mounting nothing, while a load, a recovery, or another
+     * mount is under way; the screen tries again.
      */
-    fun remountForDecodedAudio() {
+    fun remountForDecodedAudio(): Boolean {
         val state = _uiState.value
-        val plan = state.playbackPlan ?: return
+        val plan = state.playbackPlan ?: return false
         if (roomId != null || state.isLoading || state.error != null || state.isNextUpTransitioning ||
             transportMountGate.suppressPositionReports || recoveryJob?.isActive == true
         ) {
-            return
+            return false
         }
         val start = plan.timeline.playerPositionForSource(state.position) ?: plan.timeline.playerStartSeconds
         val transportMountNonce = nextTransportMountNonce(selectedSubtitleTrackIndex(state))
@@ -7672,6 +7674,7 @@ class TvPlayerViewModel(
                 transportMountNonce = transportMountNonce,
             )
         }
+        return true
     }
 
     fun onSetIntroSkipMode(value: IntroSkipMode) {

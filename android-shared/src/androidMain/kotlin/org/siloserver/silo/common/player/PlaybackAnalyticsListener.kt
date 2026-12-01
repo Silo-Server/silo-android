@@ -85,8 +85,12 @@ class PlaybackAnalyticsListener : AnalyticsListener {
 
     private val _audioOutput = MutableStateFlow<AudioOutput?>(null)
 
-    /** [audioOutputPath] plus whether that AudioTrack is tunneled; null at the same times. */
+    /**
+     * [audioOutputPath] plus whether that AudioTrack is tunneled; null at the
+     * same times. Each new AudioTrack emits, even one configured like the last.
+     */
     val audioOutput: StateFlow<AudioOutput?> = _audioOutput.asStateFlow()
+    private var audioTracksInitialized = 0L
 
     /** The audio format the renderer was last given, or null while audio is disabled. */
     @Volatile
@@ -161,7 +165,7 @@ class PlaybackAnalyticsListener : AnalyticsListener {
     ) {
         val path = audioOutputPathOf(audioTrackConfig)
         _audioOutputPath.value = path
-        _audioOutput.value = AudioOutput(path, tunneled = audioTrackConfig.tunneling)
+        _audioOutput.value = AudioOutput(path, audioTrackConfig.tunneling, trackNumber = ++audioTracksInitialized)
     }
 
     // onAudioTrackReleased is deliberately ignored: DefaultAudioSink releases
@@ -291,8 +295,12 @@ enum class AudioOutputPath {
     Offload,
 }
 
-/** The current AudioTrack; see [PlaybackAnalyticsListener.audioOutput]. */
-data class AudioOutput(val path: AudioOutputPath, val tunneled: Boolean)
+/**
+ * The current AudioTrack; see [PlaybackAnalyticsListener.audioOutput].
+ * [trackNumber] counts the AudioTracks a listener has seen, so a replacement
+ * never equals the track it replaces.
+ */
+data class AudioOutput(val path: AudioOutputPath, val tunneled: Boolean, val trackNumber: Long = 0L)
 
 @UnstableApi
 private fun audioOutputPathOf(config: AudioSink.AudioTrackConfig): AudioOutputPath = when {
