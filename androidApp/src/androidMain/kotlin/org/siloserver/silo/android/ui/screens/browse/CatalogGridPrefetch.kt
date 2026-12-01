@@ -42,8 +42,6 @@ internal class LinesAheadPrefetchStrategy(
     /** Null runs prefetches in the main thread's idle time, as Compose's own grids do. */
     override val prefetchScheduler: PrefetchScheduler? = null,
 ) : LazyGridPrefetchStrategy {
-    /** The first line ahead the current handles are for; -1 when none. */
-    private var firstLine = -1
     private var scrollingForward = false
     private val handles = ArrayList<Pair<Int, List<PrefetchHandle>>>()
 
@@ -55,23 +53,18 @@ internal class LinesAheadPrefetchStrategy(
         val edge = if (forward) visible.last() else visible.first()
         val nextIndex = if (forward) edge.index + 1 else edge.index - 1
         if (nextIndex !in 0 until layoutInfo.totalItemsCount) return
-        val step = if (forward) 1 else -1
-        val first = edge.line(vertical) + step
-        if (first != firstLine || forward != scrollingForward) {
-            if (forward != scrollingForward) {
-                // Lines the other way won't be reached soon.
-                cancelAll()
-            } else {
-                // Lines now on screen were used; the rest stay scheduled.
-                handles.removeAll { (line, _) -> if (forward) line < first else line > first }
-            }
+        if (forward != scrollingForward) {
+            // Lines the other way won't be reached soon.
+            cancelAll()
             scrollingForward = forward
-            firstLine = first
-            for (i in 0 until lines) {
-                val line = first + i * step
-                if (line < 0 || handles.any { it.first == line }) continue
-                handles += line to scheduleLinePrefetch(line)
-            }
+        }
+        val first = edge.line(vertical) + if (forward) 1 else -1
+        keepOnly(first)
+        for (line in window(first)) {
+            if (line < 0 || handles.any { it.first == line }) continue
+            // A line past the end has nothing to schedule yet; asking again
+            // on a later scroll picks up a page loaded since.
+            scheduleLinePrefetch(line).takeIf { it.isNotEmpty() }?.let { handles += line to it }
         }
         // As the stock strategy does: the next line is needed by the next
         // frame, so it is composed even past the idle budget.
@@ -85,22 +78,41 @@ internal class LinesAheadPrefetchStrategy(
         }
     }
 
+    /**
+     * Compose calls this before [onScroll] when a scroll brings a line in.
+     * Lines still ahead are kept; [onScroll] tops the window up.
+     */
     override fun LazyGridPrefetchScope.onVisibleItemsUpdated(layoutInfo: LazyGridLayoutInfo) {
-        if (firstLine == -1 || layoutInfo.visibleItemsInfo.isEmpty()) return
+        if (handles.isEmpty() || layoutInfo.visibleItemsInfo.isEmpty()) return
         val vertical = layoutInfo.orientation == Orientation.Vertical
-        val expected = if (scrollingForward) {
-            layoutInfo.visibleItemsInfo.last().line(vertical) + 1
-        } else {
-            layoutInfo.visibleItemsInfo.first().line(vertical) - 1
-        }
-        // The list changed under the prefetched lines (a reload, a jump).
-        if (expected != firstLine) {
-            firstLine = -1
-            cancelAll()
-        }
+        keepOnly(
+            if (scrollingForward) {
+                layoutInfo.visibleItemsInfo.last().line(vertical) + 1
+            } else {
+                layoutInfo.visibleItemsInfo.first().line(vertical) - 1
+            },
+        )
     }
 
     override fun NestedPrefetchScope.onNestedPrefetch(firstVisibleItemIndex: Int) = Unit
+
+    /** The [lines] lines from [first] in the scroll direction. */
+    private fun window(first: Int): IntRange =
+        if (scrollingForward) first until first + lines else first - lines + 1..first
+
+    /**
+     * Cancels the handles for lines outside the window starting at [first].
+     * A line that scrolled into view was taken by the layout, so cancelling
+     * it changes nothing; one a jump left behind is thrown away.
+     */
+    private fun keepOnly(first: Int) {
+        val window = window(first)
+        handles.removeAll { (line, lineHandles) ->
+            val outside = line !in window
+            if (outside) lineHandles.forEach(PrefetchHandle::cancel)
+            outside
+        }
+    }
 
     private fun cancelAll() {
         handles.forEach { (_, it) -> it.forEach(PrefetchHandle::cancel) }

@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.layout.PrefetchRequest
 import androidx.compose.foundation.lazy.layout.PrefetchRequestScope
 import androidx.compose.foundation.lazy.layout.PrefetchScheduler
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -55,17 +54,20 @@ class CatalogGridPrefetchTest {
     val composeRule = createComposeRule()
 
     private val composed = mutableSetOf<Int>()
+    private val compositions = mutableMapOf<Int, Int>()
     private lateinit var state: LazyGridState
 
     /** Three columns of 100dp cells in a 250dp viewport, under a spanning header, as the library grid has. */
     private fun setGrid(count: Int) {
+        val strategy = LinesAheadPrefetchStrategy(2, ImmediatePrefetchScheduler)
         composeRule.setContent {
-            state = rememberLazyGridState(prefetchStrategy = remember { LinesAheadPrefetchStrategy(2, ImmediatePrefetchScheduler) })
+            state = rememberLazyGridState(prefetchStrategy = strategy)
             LazyVerticalGrid(columns = GridCells.Fixed(3), state = state, modifier = Modifier.size(300.dp, 250.dp)) {
                 item(key = "header", span = { GridItemSpan(maxLineSpan) }) { Box(Modifier.height(40.dp)) }
                 items(count, key = { it }) { index ->
                     DisposableEffect(index) {
                         composed += index
+                        compositions[index] = (compositions[index] ?: 0) + 1
                         onDispose { composed -= index }
                     }
                     Box(Modifier.size(100.dp))
@@ -93,6 +95,18 @@ class CatalogGridPrefetchTest {
             (firstAhead until firstAhead + 6).all { it in composed },
             "rows ${lastVisibleRow + 1} and ${lastVisibleRow + 2} composed: $composed",
         )
+    }
+
+    /**
+     * Crossing a row keeps the row still ahead: its cards are composed once,
+     * not thrown away and composed again at every row boundary.
+     */
+    @Test
+    fun keepsTheRowStillAheadWhenARowScrollsIn() {
+        setGrid(count = 60)
+        repeat(40) { scrollBy(10f) }
+        val again = compositions.filterValues { it > 1 }
+        assertTrue(again.isEmpty(), "cards composed more than once: $again")
     }
 
     /** Lines past the end, and a turn back toward the top, schedule nothing that breaks the grid. */
