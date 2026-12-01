@@ -53,6 +53,16 @@
         android:theme="@style/Theme.SiloTv"
         android:usesCleartextTraffic="true">
 
+        <!-- Silo+ native player for the Xtream IPTV plugin. -->
+        <activity
+            android:name="org.siloserver.silo.common.plugins.LiveTvPlayerActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|locale|layoutDirection"
+            android:label="Live TV"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
+
         <!-- The server's plugin pages (Apps), in a WebView. -->
         <activity
             android:name="org.siloserver.silo.common.plugins.PluginAppsActivity"

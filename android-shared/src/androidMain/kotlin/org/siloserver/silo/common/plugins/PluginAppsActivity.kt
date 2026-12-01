@@ -23,6 +23,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.window.OnBackInvokedDispatcher
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
@@ -84,6 +85,29 @@ class PluginAppsActivity : Activity() {
     /** Set when opened for one plugin (Live TV): Back then leaves straight away. */
     private val target: String? by lazy { intent.getStringExtra(EXTRA_TARGET) }
     private var direct = false
+
+    /** The Sports Hub plugin's route, for the player's score overlay. */
+    private var sportsPath: String = ""
+    private var serverBase: String = ""
+
+    /**
+     * What plugin pages can call as `window.SiloPlus`: the IPTV page hands
+     * channels, movies and episodes to the native player through it.
+     */
+    inner class Bridge {
+        @JavascriptInterface
+        fun version(): Int = 1
+
+        @JavascriptInterface
+        fun sportsBase(): String = if (sportsPath.isEmpty() || serverBase.isEmpty()) "" else serverBase + sportsPath
+
+        @JavascriptInterface
+        fun play(spec: String) {
+            val o = runCatching { JSONObject(spec) }.getOrNull() ?: return
+            if (!o.has("sports")) o.put("sports", sportsBase())
+            runOnUiThread { LiveTvPlayerActivity.start(this@PluginAppsActivity, o.toString()) }
+        }
+    }
     private var origin: String = ""
     private val isTv by lazy {
         packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
@@ -260,6 +284,7 @@ class PluginAppsActivity : Activity() {
                 var path = r.optString("path")
                 if (path.endsWith("/*")) path = path.dropLast(2)
                 val label = r.optString("navigation_label").ifBlank { inst.optString("plugin_id") }
+                if (path == "/sports") sportsPath = "/api/v2/plugin-content/plugins/$id$path"
                 out += PluginApp(label, "/api/v2/plugin-content/plugins/$id$path", inst.optString("category"))
             }
         }
@@ -299,6 +324,7 @@ class PluginAppsActivity : Activity() {
                 return@launch
             }
             origin = Uri.parse(base).let { "${it.scheme}://${it.authority}" }
+            serverBase = base
             showStatus(if (apps.size > 1) "Pick an app" else "", false)
             val wv = webView ?: createWebView().also { webView = it }
             wv.visibility = View.VISIBLE
@@ -323,6 +349,7 @@ class PluginAppsActivity : Activity() {
             userAgentString = "$userAgentString SiloApp/${if (isTv) "tv" else "phone"}"
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, false)
+        wv.addJavascriptInterface(Bridge(), "SiloPlus")
         wv.isFocusable = true
         wv.isFocusableInTouchMode = true
         wv.webViewClient = object : WebViewClient() {
