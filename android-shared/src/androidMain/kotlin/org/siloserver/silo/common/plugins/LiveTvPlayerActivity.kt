@@ -199,7 +199,6 @@ class LiveTvPlayerActivity : Activity() {
             tickerScroll.visibility = View.GONE
             playerView.useController = false
         } else {
-            playerView.useController = !live
             applyTickerVisibility()
         }
     }
@@ -418,7 +417,10 @@ class LiveTvPlayerActivity : Activity() {
         if (isInPip()) return
         controls.visibility = View.VISIBLE
         info.visibility = View.VISIBLE
-        if (!live) playerView.showController()
+        if (!live) {
+            playerView.useController = true
+            playerView.showController()
+        }
         val first = (controls.getChildAt(0) as? ViewGroup)?.getChildAt(0)
         if (!controls.hasFocus()) first?.requestFocus()
         pokeControls()
@@ -432,6 +434,10 @@ class LiveTvPlayerActivity : Activity() {
     private fun hideControls() {
         controls.visibility = View.GONE
         info.visibility = View.GONE
+        // Media3's own controller (pause/seek) never stays up on its own; on
+        // TV it could otherwise keep focus and sit on screen.
+        playerView.hideController()
+        playerView.useController = false
         ui.removeCallbacks(hideControlsRunnable)
         root.requestFocus()
     }
@@ -540,7 +546,7 @@ class LiveTvPlayerActivity : Activity() {
         infoSub.text = ""
         flashInfo()
         showStatus(if (e.type == "live") "Tuning…" else "Loading…")
-        playerView.useController = e.type != "live" && !isInPip()
+        playerView.useController = false
         loadJob?.cancel()
         loadJob = scope.launch {
             val r = try {
@@ -605,7 +611,10 @@ class LiveTvPlayerActivity : Activity() {
                             Player.STATE_BUFFERING -> if (status.visibility != View.VISIBLE) showStatus("Buffering…")
                             Player.STATE_READY -> {
                                 showStatus("")
-                                if (controls.visibility != View.VISIBLE) playerView.hideController()
+                                if (controls.visibility != View.VISIBLE) {
+                                    playerView.hideController()
+                                    playerView.useController = false
+                                }
                             }
                             Player.STATE_ENDED -> if (!live && index < entries.size - 1) step(1) else if (live) restartStream()
                             else -> Unit
