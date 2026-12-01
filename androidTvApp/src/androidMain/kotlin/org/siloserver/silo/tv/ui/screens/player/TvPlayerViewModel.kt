@@ -2215,12 +2215,25 @@ class TvPlayerViewModel(
         }
         viewModelScope.launch {
             capabilityDetector.outputRouteGeneration.drop(1).collect {
-                val state = _uiState.value
-                if (state.sessionId != null && state.playbackPlan != null) {
+                subtitleTransactionLaunchMutex.withLock {
+                    val state = _uiState.value
+                    if (state.sessionId == null || state.playbackPlan == null) return@withLock
+                    val playbackContext = subtitlePlaybackContext(state)
+                    if (playbackSessionManager.activeVideoAttemptMatchesOutputRoute(
+                            output = playbackContext.clientPlaybackContext.output,
+                            sessionId = state.sessionId,
+                        ) && !subtitleTransactions.hasPendingOutputRouteChange
+                    ) {
+                        subtitleTransactions.updatePlaybackContext(playbackContext)
+                        subtitleTransactions.syncUnchangedOutputRouteGeneration(
+                            playbackContext.outputRouteGeneration,
+                        )
+                        return@withLock
+                    }
                     playbackMutationFence.beginReplan()
-                    subtitleTransactions.updatePlaybackContext(subtitlePlaybackContext(state))
+                    subtitleTransactions.updatePlaybackContext(playbackContext)
                     subtitleTransactions.updateOutputRouteGeneration(
-                        capabilityDetector.outputRouteGeneration.value,
+                        playbackContext.outputRouteGeneration,
                     )
                 }
             }
@@ -2373,11 +2386,27 @@ class TvPlayerViewModel(
             qualityPreference = qualityOverride ?: preferredQuality,
             subtitleTracks = state.subtitleUrls,
             audioTracks = version?.audioTracks.orEmpty(),
-            outputRouteGeneration = capabilityDetector.outputRouteGeneration.value,
+            outputRouteGeneration = clientPlaybackContext.output.outputContextId?.toLongOrNull()
+                ?: capabilityDetector.outputRouteGeneration.value,
             capabilities = capabilities,
             clientPlaybackContext = clientPlaybackContext,
             writeScope = finalPositionScope,
         )
+    }
+
+    private suspend fun updateSubtitlePlaybackContext(state: UiState): TvSubtitlePlaybackContext {
+        val playbackContext = subtitlePlaybackContext(state)
+        subtitleTransactions.updatePlaybackContext(playbackContext)
+        if (playbackSessionManager.activeVideoAttemptMatchesOutputRoute(
+                output = playbackContext.clientPlaybackContext.output,
+                sessionId = state.sessionId,
+            )
+        ) {
+            subtitleTransactions.syncUnchangedOutputRouteGeneration(
+                playbackContext.outputRouteGeneration,
+            )
+        }
+        return playbackContext
     }
 
     private fun launchSubtitleTransaction(
@@ -2386,7 +2415,7 @@ class TvPlayerViewModel(
     ) {
         viewModelScope.launch {
             subtitleTransactionLaunchMutex.withLock {
-                subtitleTransactions.updatePlaybackContext(subtitlePlaybackContext(state))
+                updateSubtitlePlaybackContext(state)
                 transaction()
             }
         }
@@ -7182,7 +7211,7 @@ class TvPlayerViewModel(
         val state = _uiState.value
         val mediaFileId = state.mediaFileId ?: return false
         val sessionId = state.sessionId ?: return false
-        subtitleTransactions.updatePlaybackContext(subtitlePlaybackContext(state))
+        updateSubtitlePlaybackContext(state)
         val owner = subtitleTransactions.beginRefresh(source)
         if (state.playbackPlan != null) {
             pendingAuthoritativeSubtitleDownloadId = autoSelectSubtitleId
@@ -7251,7 +7280,7 @@ class TvPlayerViewModel(
             )
             return false
         }
-        subtitleTransactions.updatePlaybackContext(subtitlePlaybackContext(state))
+        updateSubtitlePlaybackContext(state)
         val owner = subtitleTransactions.beginRefresh(TvSubtitleRefreshSource.Realtime)
         val subtitleId = update.subtitleId
         val added = update.track?.trackId?.let { trackId ->

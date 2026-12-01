@@ -2798,6 +2798,14 @@ class PlayerViewModel(
                 dolbyVision = dolbyVision,
                 capabilities = capabilities,
             )
+            if (classification == "output_route_changed" &&
+                playbackSessionManager.activeVideoAttemptMatchesOutputRoute(
+                    output = playbackContext.output,
+                    sessionId = state.sessionId,
+                )
+            ) {
+                return@launch
+            }
             val result = playbackSessionManager.replanActiveVideoSession(
                 classification = classification,
                 message = notice,
@@ -2959,6 +2967,37 @@ class PlayerViewModel(
                         bufferingPickedQuality?.let(::noteQualityCommitted)
                         currentCoroutineContext().ensureActive()
                         if (recoveryGeneration != playbackRecoveryGeneration) return@launch
+                        val before = _uiState.value
+                        val mountedPlan = before.playbackPlan
+                        val adoptedPlan = decision.session.playbackPlan
+                        val subtitleUnchanged = returnedSubtitleIdentity == before.committedSubtitleIdentity || (
+                            returnedSubtitleIdentity == SubtitleIdentity.Off && (
+                                before.committedSubtitleIdentity is SubtitleIdentity.Downloaded ||
+                                    before.committedSubtitleIdentity is SubtitleIdentity.LocalMedia3
+                            )
+                        )
+                        if (decision.inPlace &&
+                            effectiveFileId == before.mediaFileId &&
+                            decision.session.sessionId == before.sessionId &&
+                            subtitleUnchanged &&
+                            mountedPlan != null &&
+                            adoptedPlan != null
+                        ) {
+                            _uiState.update { current ->
+                                current.copy(
+                                    error = null,
+                                    playbackPlan = (current.playbackPlan ?: mountedPlan)
+                                        .withInPlaceAdoption(adoptedPlan),
+                                    delivery = decision.plan.delivery,
+                                    versions = effectiveVersions,
+                                    selectedVersionIndex = effectiveVersionIndex,
+                                    subtitleTracks = recoveredSubtitles,
+                                )
+                            }
+                            bufferingPlanPublished = true
+                            Log.i(TAG, "replan_in_place plan_id=${decision.plan.planId}")
+                            return@launch
+                        }
                         val mountGeneration = expectNextMediaMount()
                         nextUpTransitionGate.expectMount(
                             contentId = _uiState.value.contentId,
