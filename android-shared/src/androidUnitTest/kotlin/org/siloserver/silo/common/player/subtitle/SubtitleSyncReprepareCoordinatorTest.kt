@@ -218,4 +218,46 @@ class SubtitleSyncReprepareCoordinatorTest {
         runCurrent()
         assertEquals(listOf(-200), reprepares)
     }
+
+    @Test
+    fun `offset change in STATE_ENDED keeps item dirty and reparses once when replayed`() = runTest {
+        var playerActive = false
+        var mountedMedia = true
+        val reprepares = mutableListOf<Int>()
+        val coordinator = SubtitleSyncReprepareCoordinator(
+            scope = backgroundScope,
+            debounceMs = 350L,
+            isPlayerActive = { playerActive },
+            hasMountedMedia = { mountedMedia },
+            needsCueReparseNow = { true },
+            onReprepare = reprepares::add,
+        )
+
+        // Offset changes while ended do not reload immediately, but keep the mounted item dirty.
+        coordinator.onOffsetChanged(400)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(emptyList(), reprepares)
+
+        // Replaying the same mounted item triggers one reparse with 400ms.
+        playerActive = true
+        coordinator.onPlaybackStateChanged()
+        runCurrent()
+        assertEquals(listOf(400), reprepares)
+
+        // Subsequent state callbacks at the same offset do not reparse again.
+        coordinator.onPlaybackStateChanged()
+        runCurrent()
+        assertEquals(listOf(400), reprepares)
+
+        // When media is cleared/idle, offset changes reset parsedOffsetMs with no reload.
+        playerActive = false
+        mountedMedia = false
+        coordinator.onOffsetChanged(600)
+        mountedMedia = true
+        playerActive = true
+        coordinator.onPlaybackStateChanged()
+        runCurrent()
+        assertEquals(listOf(400), reprepares)
+    }
 }

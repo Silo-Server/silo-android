@@ -245,6 +245,12 @@ class SiloPlaybackService : MediaSessionService() {
                     p.playbackState != Player.STATE_IDLE &&
                     p.playbackState != Player.STATE_ENDED
             },
+            hasMountedMedia = {
+                val p = activePlayer
+                p != null &&
+                    p.mediaItemCount > 0 &&
+                    p.playbackState != Player.STATE_IDLE
+            },
             needsCueReparseNow = {
                 val p = activePlayer
                 p != null && shouldReprepareForSubtitleSync(
@@ -271,6 +277,10 @@ class SiloPlaybackService : MediaSessionService() {
 
             override fun onTracksChanged(tracks: Tracks) {
                 syncCoordinator.onTracksChanged()
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                syncCoordinator.onPlaybackStateChanged()
             }
         }
         subtitleSyncPlayerListener = syncListener

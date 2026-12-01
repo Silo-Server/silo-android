@@ -1839,11 +1839,148 @@ class PlaybackSessionManagerStagedReplanTest {
         assertEquals(null, harness.manager.activeSessionIdForTest())
     }
 
+    @Test
+    fun `repeated in-place subtitle switches keep checking the originally mounted token expiry`() = runTest {
+        var nowMs = 1_760_076_000_000L // 2025-10-10T06:00:00Z
+        fun directPlan(
+            planId: String,
+            token: String,
+            expiresAt: String,
+            subtitleIndex: Int?,
+        ): PlaybackPlanV3 = PlaybackPlanV3(
+            planId = planId,
+            planAttemptKey = "v3:direct:$planId",
+            sessionId = "s1",
+            expiresAt = expiresAt,
+            delivery = PlaybackDelivery.ORIGINAL_HTTP,
+            stream = PlaybackStreamV3(
+                url = "/api/v2/stream/s1?st=$token",
+                protocol = PlaybackStreamProtocol.HTTP_PROGRESSIVE,
+                container = "mkv",
+                mimeType = "video/x-matroska",
+            ),
+            source = PlaybackSourceDescriptorV3(mediaFileId = 42, container = "mkv"),
+            selectedTracks = SelectedPlaybackTracksV3(
+                audio = audioTrack(42),
+                subtitle = subtitleIndex?.let { PlaybackTrackIdentityV3(subtitleTrackId(42, it), it) },
+            ),
+            effectiveRecipe = PlaybackEffectiveRecipeV3(
+                videoCodec = "hevc",
+                audioCodec = "eac3",
+            ),
+            subtitle = PlaybackSubtitleDecisionV3(
+                mode = if (subtitleIndex == null) PlaybackSubtitleModeV3.OFF else PlaybackSubtitleModeV3.RENDER,
+                trackId = subtitleIndex?.let { subtitleTrackId(42, it) },
+                embedded = subtitleIndex?.let {
+                    PlaybackEmbeddedSubtitleV3(
+                        streamIndex = it,
+                        containerTrackId = "${it + 10}",
+                    )
+                },
+                inventory = listOf(
+                    PlaybackSubtitleInventoryItemV3(
+                        trackId = subtitleTrackId(42, 0),
+                        combinedIndex = 0,
+                        source = "embedded",
+                        codec = "subrip",
+                        delivery = "sidecar",
+                        url = "/api/v2/stream/s1/subtitles/0.vtt",
+                        containerTrackId = "10",
+                    ),
+                    PlaybackSubtitleInventoryItemV3(
+                        trackId = subtitleTrackId(42, 1),
+                        combinedIndex = 1,
+                        source = "embedded",
+                        codec = "subrip",
+                        delivery = "sidecar",
+                        url = "/api/v2/stream/s1/subtitles/1.vtt",
+                        containerTrackId = "11",
+                    ),
+                ),
+            ),
+            decisionReason = "direct",
+            requestedMediaFileId = 42,
+            effectiveMediaFileId = 42,
+        )
+
+        val replanAnswers = listOf(
+            directPlan("plan-1", "tok-1", "2025-10-11T06:00:00Z", subtitleIndex = 0),
+            directPlan("plan-2", "tok-2", "2025-10-11T09:30:00Z", subtitleIndex = 1),
+            directPlan("plan-3", "tok-3", "2025-10-11T09:31:00Z", subtitleIndex = 0),
+        )
+        val harness = Harness(
+            startResponses = listOf(
+                response(directPlan("plan-0", "tok-0", "2025-10-10T10:00:00Z", subtitleIndex = null)),
+            ),
+            replanResponse = { index, _ -> response(replanAnswers[index]) },
+            nowEpochMillis = { nowMs },
+        )
+        harness.startReady()
+
+        val caps = ClientCodecCapabilities(
+            codecsVideo = listOf("hevc"),
+            codecsAudio = listOf("eac3"),
+            containers = listOf("mkv"),
+        )
+        val playbackContext = ClientPlaybackContext(
+            formFactor = "tv",
+            appVersion = "test",
+            output = PlaybackOutputContext(outputContextId = "7"),
+        )
+
+        // Switch 1 at 06:00Z: originally mounted tok-0 has 4h left -> adopted in place.
+        val stage1 = assertIs<ApiResult.Success<StagedVideoReplan>>(
+            harness.manager.stageActiveVideoSessionReplan(
+                classification = "subtitle_track_changed",
+                positionSeconds = 10.0,
+                audioTrackIndex = 0,
+                subtitleTrackIndex = 0,
+                qualityPreference = "original",
+                capabilities = caps,
+                clientPlaybackContext = playbackContext,
+            ),
+        ).data
+        assertTrue(stage1.candidate.inPlace)
+        assertIs<ApiResult.Success<VideoSessionStartV3.Ready>>(harness.manager.commitStagedVideoReplan(stage1))
+
+        // Advance clock to 09:30Z: tok-0 is now 30m from expiry (<= 1h margin), even though plan-1's unused tok-1 had 20.5h left.
+        nowMs = 1_760_088_600_000L // 2025-10-10T09:30:00Z
+        val stage2 = assertIs<ApiResult.Success<StagedVideoReplan>>(
+            harness.manager.stageActiveVideoSessionReplan(
+                classification = "subtitle_track_changed",
+                positionSeconds = 20.0,
+                audioTrackIndex = 0,
+                subtitleTrackIndex = 1,
+                qualityPreference = "original",
+                capabilities = caps,
+                clientPlaybackContext = playbackContext,
+            ),
+        ).data
+        assertFalse(stage2.candidate.inPlace)
+        assertIs<ApiResult.Success<VideoSessionStartV3.Ready>>(harness.manager.commitStagedVideoReplan(stage2))
+
+        // After stage2 remounted with tok-2 (expires 2025-10-11T09:30:00Z), a subsequent switch adopts in place again.
+        nowMs = 1_760_088_660_000L // 2025-10-10T09:31:00Z
+        val stage3 = assertIs<ApiResult.Success<StagedVideoReplan>>(
+            harness.manager.stageActiveVideoSessionReplan(
+                classification = "subtitle_track_changed",
+                positionSeconds = 30.0,
+                audioTrackIndex = 0,
+                subtitleTrackIndex = 0,
+                qualityPreference = "original",
+                capabilities = caps,
+                clientPlaybackContext = playbackContext,
+            ),
+        ).data
+        assertTrue(stage3.candidate.inPlace)
+    }
+
     private class Harness(
         startResponses: List<PlaybackDecisionResponseV3> = listOf(response(basePlan())),
         private val startResponseOverride: (suspend (Int) -> PlaybackDecisionResponseV3)? = null,
         pendingPublicationSettleTimeoutMs: Long? = PlaybackSessionManager.NEVER_SELF_HEAL,
         committedSessionCleanupScope: CoroutineScope? = null,
+        private val nowEpochMillis: () -> Long = System::currentTimeMillis,
         private val replanResponse: suspend (Int, JsonObject) -> PlaybackDecisionResponseV3,
         private val stopBehavior: suspend (String) -> Unit = {},
     ) {
@@ -1923,6 +2060,7 @@ class PlaybackSessionManagerStagedReplanTest {
             // Unresolved publication tests settle explicitly instead of using virtual-time self healing.
             pendingPublicationSettleTimeoutMs = pendingPublicationSettleTimeoutMs,
             committedSessionCleanupScope = committedSessionCleanupScope,
+            nowEpochMillis = nowEpochMillis,
         )
 
         suspend fun start(

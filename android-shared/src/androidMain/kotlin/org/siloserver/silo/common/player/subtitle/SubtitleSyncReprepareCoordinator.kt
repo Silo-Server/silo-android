@@ -78,6 +78,7 @@ internal class SubtitleSyncReprepareCoordinator(
     private val scope: CoroutineScope,
     private val debounceMs: Long = SUBTITLE_SYNC_REPREPARE_DEBOUNCE_MS,
     private val isPlayerActive: () -> Boolean,
+    private val hasMountedMedia: () -> Boolean = isPlayerActive,
     private val needsCueReparseNow: () -> Boolean,
     private val onReprepare: (Int) -> Unit,
 ) {
@@ -94,10 +95,11 @@ internal class SubtitleSyncReprepareCoordinator(
         currentOffsetMs = offsetMs
         debounceJob?.cancel()
         debounceJob = null
-        if (!isPlayerActive()) {
+        if (!hasMountedMedia()) {
             parsedOffsetMs = offsetMs
             return
         }
+        if (!isPlayerActive()) return
         if (currentOffsetMs == parsedOffsetMs) return
         if (!needsCueReparseNow()) return
         scheduleDebouncedReprepare()
@@ -110,11 +112,17 @@ internal class SubtitleSyncReprepareCoordinator(
     }
 
     fun onTracksChanged() {
-        if (!isPlayerActive()) return
-        if (currentOffsetMs == parsedOffsetMs) return
-        if (debounceJob?.isActive == true) return
-        if (!needsCueReparseNow()) return
-        executeReprepareNow()
+        reparseIfDirtyAndActive()
+    }
+
+    fun onPlaybackStateChanged() {
+        if (!hasMountedMedia()) {
+            debounceJob?.cancel()
+            debounceJob = null
+            parsedOffsetMs = currentOffsetMs
+            return
+        }
+        reparseIfDirtyAndActive()
     }
 
     fun cancel() {
@@ -122,15 +130,24 @@ internal class SubtitleSyncReprepareCoordinator(
         debounceJob = null
     }
 
+    private fun reparseIfDirtyAndActive() {
+        if (!isPlayerActive()) return
+        if (currentOffsetMs == parsedOffsetMs) return
+        if (debounceJob?.isActive == true) return
+        if (!needsCueReparseNow()) return
+        executeReprepareNow()
+    }
+
     private fun scheduleDebouncedReprepare() {
         debounceJob?.cancel()
         debounceJob = scope.launch {
             delay(debounceMs)
             debounceJob = null
-            if (!isPlayerActive()) {
+            if (!hasMountedMedia()) {
                 parsedOffsetMs = currentOffsetMs
                 return@launch
             }
+            if (!isPlayerActive()) return@launch
             if (currentOffsetMs == parsedOffsetMs) return@launch
             if (!needsCueReparseNow()) return@launch
             executeReprepareNow()
