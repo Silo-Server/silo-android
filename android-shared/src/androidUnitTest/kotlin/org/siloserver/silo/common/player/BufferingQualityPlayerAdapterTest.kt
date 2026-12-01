@@ -1,11 +1,19 @@
 package org.siloserver.silo.common.player
 
 import androidx.media3.common.Player
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.siloserver.silo.common.player.BufferingQualityPlayerAdapter.Companion.WAIT_CHECK_MS
+import org.siloserver.silo.domain.player.BufferingQualityController
+import org.siloserver.silo.domain.player.BufferingQualityMode
+import org.siloserver.silo.domain.player.BufferingQualityPill
+import org.siloserver.silo.domain.player.BufferingQualityPlan
+import org.siloserver.silo.domain.player.BufferingQualityRung
 import org.siloserver.silo.domain.player.BufferingWaitCause
 import org.siloserver.silo.model.playback.PlaybackDelivery
 
@@ -469,16 +477,103 @@ class BufferingQualityPlayerAdapterTest {
     }
 
     @Test
-    fun aNewPlanStartsWithNoTransportTrouble() {
+    fun aNewPlanClearsLoadTroubleWhileOnline() {
         playing()
         adapter.onLoadFailed(wasCanceled = false)
-        adapter.onNetworkAvailable(connected = false)
         assertTrue(adapter.transportTroubleActive)
 
         adapter.reset(PlaybackDelivery.ORIGINAL_HTTP)
 
         assertFalse(adapter.transportTroubleActive)
         assertEquals(listOf("transport_start", "transport_end", "playing"), sink.events)
+    }
+
+    @Test
+    fun resetPreservesOfflineStateAndReannouncesOnlyOnPlanAdoption() {
+        playing()
+        adapter.onLoadFailed(wasCanceled = false)
+        adapter.onNetworkAvailable(connected = false)
+        starve()
+        sink.events.clear()
+
+        // Same-plan reload preserves offline state without duplicating transport_start.
+        adapter.reload(PlaybackDelivery.ORIGINAL_HTTP)
+        assertTrue(adapter.transportTroubleActive)
+        assertTrue(adapter.ownsStartupStall(stalled(), nowMs = 60_000, controllerEnabled = true))
+        assertEquals(listOf("waiting:network", "waiting:reload"), sink.events)
+
+        // New plan adoption re-announces transport_start before phase (since onPlanAdopted cleared it).
+        sink.events.clear()
+        adapter.reset(PlaybackDelivery.ORIGINAL_HTTP)
+        assertTrue(adapter.transportTroubleActive)
+        assertEquals(listOf("transport_start", "waiting:network"), sink.events)
+
+        // Coming back online still carries the outage over as load trouble until media data arrives.
+        sink.events.clear()
+        adapter.onNetworkAvailable(connected = true)
+        assertTrue(adapter.transportTroubleActive)
+        assertEquals(emptyList(), sink.events)
+
+        adapter.onLoadFinished(bytesLoaded = 4_096)
+        assertFalse(adapter.transportTroubleActive)
+        assertEquals(listOf("transport_end"), sink.events)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun adoptingANewPlanWhileOfflineDoesNotTimeStallsOrLowerOnStartDeadline() = runTest {
+        val replans = mutableListOf<Any>()
+        var clockMs = 0L
+        val controller = BufferingQualityController(
+            scope = this,
+            clock = { clockMs },
+            onReplan = { replans += it },
+            onNotice = {},
+            onPlanSummary = {},
+            planThroughputKbps = { 2_000 },
+        ).apply { setMode(BufferingQualityMode.ALWAYS) }
+        val wired = BufferingQualityPlayerAdapter(
+            sink = controller.asPlaybackEventSink(),
+            clock = { clockMs },
+            schedule = { _, _ -> {} },
+        )
+        fun plan(id: String) = BufferingQualityPlan(
+            planId = id,
+            deliveredKbps = 20_000,
+            quality = "auto",
+            availableQualities = listOf(
+                BufferingQualityRung("1080p", 20_000),
+                BufferingQualityRung("720p", 8_000),
+            ),
+        )
+
+        controller.onPlanAdopted(plan("p1"))
+        wired.seed(playWhenReady = true, playbackState = Player.STATE_READY, isPlaying = true)
+        clockMs = 15_000L
+        wired.onNetworkAvailable(connected = false)
+        wired.onPlaybackStateChanged(Player.STATE_BUFFERING)
+        wired.onIsPlayingChanged(false)
+
+        // Adoption clears per-plan trouble; reset must re-announce offline before waiting.
+        controller.onPlanAdopted(plan("p2"))
+        wired.reset(PlaybackDelivery.ORIGINAL_HTTP)
+        assertTrue(wired.transportTroubleActive)
+        // Start deadline must not lower quality during an offline outage.
+        assertFalse(controller.onStartDeadlineMissed {})
+
+        // Even if the player briefly plays from buffer and starves again while still offline,
+        // the outage owns the wait and must not trigger a lowering.
+        wired.onPlaybackStateChanged(Player.STATE_READY)
+        wired.onIsPlayingChanged(true)
+        clockMs += 15_000L
+        wired.onPlaybackStateChanged(Player.STATE_BUFFERING)
+        wired.onIsPlayingChanged(false)
+
+        clockMs += 15_000L
+        advanceTimeBy(15_000L)
+        runCurrent()
+        assertEquals(BufferingQualityPill.Hidden, controller.pill.value)
+        assertTrue(replans.isEmpty())
     }
 
     @Test

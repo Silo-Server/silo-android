@@ -6801,8 +6801,7 @@ class TvPlayerViewModel(
         val controllerInitiated = bufferingReplanNonce == nonce
         bufferingReplanNonce = null
         if (reload && bufferingAdoptionId != null) {
-            bufferingQualityAdapter.reset(_uiState.value.playbackPlan?.delivery)
-            bufferingQualityAdapter.markReload()
+            bufferingQualityAdapter.reload(_uiState.value.playbackPlan?.delivery)
             return
         }
         val state = _uiState.value
