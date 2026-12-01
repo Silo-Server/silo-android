@@ -8,9 +8,16 @@ import java.net.ConnectException
 import java.net.ProtocolException
 import java.net.SocketException
 import java.net.SocketTimeoutException
+import java.security.cert.CertificateException
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLKeyException
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLProtocolException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import okhttp3.internal.http2.ConnectionShutdownException
 import okhttp3.internal.http2.ErrorCode
 import okhttp3.internal.http2.StreamResetException
 
@@ -108,7 +115,7 @@ class MediaLoadRetryPolicyTest {
     }
 
     @Test
-    fun `wrapped premature response end retries from the progressive load position`() {
+    fun `wrapped premature response end retries`() {
         assertEquals(
             1_000L,
             siloMediaLoadRetryDelayMs(
@@ -124,7 +131,6 @@ class MediaLoadRetryPolicyTest {
             siloMediaLoadRetryDelayMs(
                 cause = ProtocolException("unexpected end of stream"),
                 errorCount = 1,
-                isResumableProgressiveDirectPlay = true,
                 bytesLoaded = 4_096L,
             ),
         )
@@ -133,52 +139,109 @@ class MediaLoadRetryPolicyTest {
             siloMediaLoadRetryDelayMs(
                 cause = ProtocolException("unexpected end of stream"),
                 errorCount = 1,
-                isResumableProgressiveDirectPlay = true,
                 bytesLoaded = 0L,
             ),
         )
+        // Bare non-HTTP EOF (e.g. extractor hitting a truncated container after
+        // a complete HTTP response) stays fatal even when bytes were loaded.
         assertEquals(
-            2_000L,
+            C.TIME_UNSET,
             siloMediaLoadRetryDelayMs(
-                cause = EOFException("response body ended early"),
+                cause = EOFException("truncated container"),
                 errorCount = 2,
-                isResumableProgressiveDirectPlay = true,
                 bytesLoaded = 8_192L,
+            ),
+        )
+        assertEquals(
+            C.TIME_UNSET,
+            siloMediaLoadRetryDelayMs(
+                cause = EOFException("empty stream"),
+                errorCount = 1,
+                bytesLoaded = 0L,
             ),
         )
     }
 
     @Test
-    fun `stream reset retries only for resumable direct play after byte progress`() {
-        val reset = StreamResetException(ErrorCode.INTERNAL_ERROR)
+    fun `http2 stream reset and connection shutdown retry across media loads`() {
+        listOf(
+            StreamResetException(ErrorCode.CANCEL),
+            StreamResetException(ErrorCode.PROTOCOL_ERROR),
+            StreamResetException(ErrorCode.INTERNAL_ERROR),
+            StreamResetException(ErrorCode.REFUSED_STREAM),
+            StreamResetException(ErrorCode.NO_ERROR),
+            StreamResetException(ErrorCode.CONNECT_ERROR),
+            StreamResetException(ErrorCode.ENHANCE_YOUR_CALM),
+            ConnectionShutdownException(),
+        ).forEach { error ->
+            assertEquals(
+                1_000L,
+                siloMediaLoadRetryDelayMs(cause = error, errorCount = 1, bytesLoaded = 32_768L),
+                "mid-body $error",
+            )
+            assertEquals(
+                1_000L,
+                siloMediaLoadRetryDelayMs(cause = error, errorCount = 1, bytesLoaded = 0L),
+                "zero-progress $error",
+            )
+        }
+    }
 
-        assertEquals(
-            1_000L,
-            siloMediaLoadRetryDelayMs(
-                cause = reset,
-                errorCount = 1,
-                isResumableProgressiveDirectPlay = true,
-                bytesLoaded = 32_768L,
-            ),
-        )
-        assertEquals(
-            C.TIME_UNSET,
-            siloMediaLoadRetryDelayMs(
-                cause = reset,
-                errorCount = 1,
-                isResumableProgressiveDirectPlay = true,
-                bytesLoaded = 0L,
-            ),
-        )
-        assertEquals(
-            C.TIME_UNSET,
-            siloMediaLoadRetryDelayMs(
-                cause = reset,
-                errorCount = 1,
-                isResumableProgressiveDirectPlay = false,
-                bytesLoaded = 32_768L,
-            ),
-        )
+    @Test
+    fun `non-recoverable http2 resets remain fatal`() {
+        listOf(
+            StreamResetException(ErrorCode.FRAME_SIZE_ERROR),
+            StreamResetException(ErrorCode.COMPRESSION_ERROR),
+            StreamResetException(ErrorCode.INADEQUATE_SECURITY),
+            StreamResetException(ErrorCode.HTTP_1_1_REQUIRED),
+        ).forEach { error ->
+            assertEquals(
+                C.TIME_UNSET,
+                siloMediaLoadRetryDelayMs(cause = error, errorCount = 1, bytesLoaded = 32_768L),
+                error.toString(),
+            )
+        }
+    }
+
+    @Test
+    fun `mid-body ssl read drops retry while open-time and security failures stay fatal`() {
+        listOf(
+            SSLException("Read error: I/O error during system call, Connection reset by peer"),
+            SSLProtocolException("Read error: Failure in SSL library, usually a protocol error"),
+        ).forEach { midBodyError ->
+            assertEquals(
+                1_000L,
+                siloMediaLoadRetryDelayMs(
+                    cause = midBodyError,
+                    errorCount = 1,
+                    bytesLoaded = 32_768L,
+                ),
+                "mid-body $midBodyError",
+            )
+            // Before any body read (and not wrapped in HttpDataSourceException TYPE_READ), TLS errors stay fatal.
+            assertEquals(
+                C.TIME_UNSET,
+                siloMediaLoadRetryDelayMs(
+                    cause = midBodyError,
+                    errorCount = 1,
+                    bytesLoaded = 0L,
+                ),
+                "open-time $midBodyError",
+            )
+        }
+        listOf(
+            SSLHandshakeException("Trust anchor not found").apply { initCause(CertificateException("untrusted")) },
+            SSLPeerUnverifiedException("Hostname not verified"),
+            SSLKeyException("Invalid key"),
+            SSLException("cert failure", CertificateException("expired")),
+            SocketException("wrapped cert failure").apply { initCause(CertificateException("expired")) },
+        ).forEach { error ->
+            assertEquals(
+                C.TIME_UNSET,
+                siloMediaLoadRetryDelayMs(cause = error, errorCount = 1, bytesLoaded = 32_768L),
+                error.toString(),
+            )
+        }
     }
 
     @Test
@@ -188,7 +251,6 @@ class MediaLoadRetryPolicyTest {
             siloMediaLoadRetryDelayMs(
                 cause = EntityChangedException(),
                 errorCount = 1,
-                isResumableProgressiveDirectPlay = true,
                 bytesLoaded = 32_768L,
             ),
         )
@@ -204,7 +266,6 @@ class MediaLoadRetryPolicyTest {
                     SocketException("connection reset"),
                 ),
                 errorCount = 1,
-                isResumableProgressiveDirectPlay = true,
                 bytesLoaded = 32_768L,
             ),
         )
@@ -220,7 +281,6 @@ class MediaLoadRetryPolicyTest {
                     EOFException("parser reached end of input"),
                 ),
                 errorCount = 1,
-                isResumableProgressiveDirectPlay = true,
                 bytesLoaded = 32_768L,
             ),
         )

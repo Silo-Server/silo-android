@@ -1,6 +1,7 @@
 package org.siloserver.silo.common.player
 
 import org.siloserver.silo.model.playback.AudioPassthroughCapabilities
+import org.siloserver.silo.model.playback.AudioPassthroughEntry
 import org.siloserver.silo.model.playback.PlaybackOutputContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -17,26 +18,36 @@ class AudioPlanningRouteIdentityTest {
         )
 
         assertEquals(
-            audioPlanningRouteIdentity("bluetooth", listOf("headset"), base),
+            audioPlanningRouteIdentity("bluetooth", base),
             audioPlanningRouteIdentity(
                 "bluetooth",
-                listOf("headset"),
                 base.copy(spatializerEnabled = true),
             ),
         )
     }
 
     @Test
-    fun physicalDeviceOrPlanningCapabilityChangesCreateANewRoute() {
+    fun sinkCategoryOrPlanningCapabilityChangesCreateANewRoute() {
         val base = AudioPassthroughCapabilities(maxChannels = 2)
-        val original = audioPlanningRouteIdentity("bluetooth", listOf("headset-a"), base)
+        val original = audioPlanningRouteIdentity("bluetooth", base)
 
-        assertFalse(original == audioPlanningRouteIdentity("bluetooth", listOf("headset-b"), base))
+        assertFalse(original == audioPlanningRouteIdentity("hdmi", base))
         assertFalse(
             original == audioPlanningRouteIdentity(
                 "bluetooth",
-                listOf("headset-a"),
                 base.copy(maxChannels = 6),
+            ),
+        )
+        assertFalse(
+            original == audioPlanningRouteIdentity(
+                "bluetooth",
+                base.copy(passthroughCodecs = listOf("ac3")),
+            ),
+        )
+        assertFalse(
+            original == audioPlanningRouteIdentity(
+                "bluetooth",
+                base.copy(entries = listOf(AudioPassthroughEntry("ac3", listOf(2, 6), listOf("stereo", "5.1")))),
             ),
         )
     }

@@ -25,6 +25,7 @@ class PlaybackStartupStallDetector(
     private var sessionKey: String? = null
     private var startPositionMs: Long = 0L
     private var started = false
+    private var positionAdvancedSinceMount = false
     private var signaled = false
     private var firstFrameRendered = false
     private var decoderStartupAtMs: Long? = null
@@ -54,6 +55,7 @@ class PlaybackStartupStallDetector(
         this.sessionKey = sessionKey
         this.startPositionMs = startPositionMs.coerceAtLeast(0L)
         this.started = false
+        this.positionAdvancedSinceMount = false
         this.signaled = false
         this.firstFrameRendered = false
         // Only the startup deadline is cleared here — this is NOT a counter
@@ -98,6 +100,26 @@ class PlaybackStartupStallDetector(
         firstFrameRendered = true
         decoderStartupAtMs = null
     }
+
+    /**
+     * Same-mount evidence captured before error teardown that an active client
+     * Dolby Vision transform fed the video decoder, never advanced playback
+     * position past startup, and produced no further video output while data
+     * was available. Used to scope `STUCK_PLAYING_NO_PROGRESS` quarantine to
+     * real startup wedges without penalising mid-title audio/HDMI glitches.
+     */
+    fun hasClientTransformStartupStuckEvidence(
+        sessionKey: String,
+        nowMs: Long,
+        minStallMs: Long = DEFAULT_STUCK_PLAYING_QUARANTINE_MIN_STALL_MS,
+    ): Boolean =
+        sessionKey == this.sessionKey &&
+            clientDolbyVisionTransform &&
+            !positionAdvancedSinceMount &&
+            !paused &&
+            clientTransformEvidenceAtMs != null &&
+            clientTransformOwnedLastSample &&
+            nowMs - clientTransformProgressAtMs >= minStallMs
 
     fun sample(
         sessionKey: String,
@@ -253,6 +275,10 @@ class PlaybackStartupStallDetector(
         }
         decoderOwnedLastSample = !transportOwnsDecoderStartup
 
+        if (currentPositionMs - startPositionMs >= startedProgressMs) {
+            positionAdvancedSinceMount = true
+        }
+
         // Forward progress (actively playing, or position advanced meaningfully)
         // re-anchors the stall clock and latches "started".
         if (isPlaying || currentPositionMs - lastProgressPositionMs >= startedProgressMs) {
@@ -314,6 +340,7 @@ class PlaybackStartupStallDetector(
         const val DEFAULT_CLIENT_TRANSFORM_MIN_BUFFERED_AHEAD_MS: Long = 5_000L
         const val DEFAULT_STARTED_PROGRESS_MS: Long = 1_500L
         const val DEFAULT_BUFFERED_PROGRESS_MS: Long = 250L
+        const val DEFAULT_STUCK_PLAYING_QUARANTINE_MIN_STALL_MS: Long = 5_000L
         const val DV7_TRANSFORM_STALL_CLASSIFICATION = "dv7_transform_stall"
     }
 }

@@ -51,8 +51,10 @@ import org.siloserver.silo.common.player.subtitle.SidecarPlaybackFloor
 import org.siloserver.silo.common.player.subtitle.SidecarSubtitleMediaSource
 import org.siloserver.silo.common.player.subtitle.SubtitleOffsetHolder
 import org.siloserver.silo.common.player.subtitle.StreamingWebvttExtractor
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import org.siloserver.silo.common.player.video.SiloMediaCodecVideoRenderer
-import org.siloserver.silo.common.player.video.PlaybackRuntimeCorrectionState
 import org.siloserver.silo.libass.LibassBridge
 import org.siloserver.silo.model.playback.AudioPassthroughCapabilities
 import org.siloserver.silo.model.playback.HdrCapabilities
@@ -61,6 +63,21 @@ import org.siloserver.silo.model.playback.PlaybackDelivery
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.network.TokenManager
 import java.util.ArrayList
+import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Identifies a Dolby Vision Profile 8 base-layer decoder mismatch for one
+ * specific mounted [MediaItem]. Callers verify [mountInstanceId] (and
+ * [mountToken] when set) against the currently mounted stream before
+ * triggering a replan so a stale emission from a replaced mount or another
+ * player instance cannot affect the active stream.
+ */
+data class BaseLayerDecoderMismatch(
+    val mountInstanceId: Long,
+    val mountToken: Long?,
+    val decoderName: String,
+)
 
 /**
  * Factory for ExoPlayer instances. Each factory owns exactly one
@@ -122,15 +139,21 @@ class SiloPlayerFactory(
 
     @Volatile private var mediaRouteScope: MediaRouteScope? = null
     @Volatile private var resumableDirectPlayUri: android.net.Uri? = null
-    private val runtimeCorrectionState = PlaybackRuntimeCorrectionState()
+    private val nextMountInstanceId = AtomicLong(0L)
+    private val playerMismatchLock = Any()
+    private val playerBaseLayerMismatches =
+        WeakHashMap<Player, MutableStateFlow<BaseLayerDecoderMismatch?>>()
 
     /**
-     * Name of the decoder the renderer opened for a plan that promised the
-     * Profile 8 base-layer route but which cannot produce it (a native Dolby
-     * Vision decoder, or a non-HEVC decoder). Null while the promise holds.
-     * Observed by the player screens, which turn it into a typed replan.
+     * Per-player mismatch stream emitted when a plan promised the Profile 8
+     * base-layer route and that player's video renderer opened a decoder that
+     * cannot produce it. Scoped to [player] and tagged with the active mount's
+     * identity so concurrent players or prebuilt items never clobber one another.
      */
-    val baseLayerDecoderMismatch = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    fun baseLayerDecoderMismatch(player: Player): StateFlow<BaseLayerDecoderMismatch?> =
+        synchronized(playerMismatchLock) {
+            playerBaseLayerMismatches[player] ?: NO_BASE_LAYER_MISMATCH
+        }
 
     /** Sidecar subtitles: always the address their URL names. */
     private val dataSourceFactory = AuthenticatedDataSourceFactory(
@@ -255,6 +278,8 @@ class SiloPlayerFactory(
             },
         )
 
+        val playerBaseLayerMismatch = MutableStateFlow<BaseLayerDecoderMismatch?>(null)
+
         val media3RenderersFactory = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(
                 context: Context,
@@ -294,14 +319,22 @@ class SiloPlayerFactory(
                     enableDecoderFallback = enableDecoderFallback,
                     eventHandler = eventHandler,
                     eventListener = eventListener,
-                    runtimeCorrectionEnabled = runtimeCorrectionState::isEnabled,
                     onVideoOutputFormatChanged = { format, decoderMimeType ->
                         eventHandler.post {
                             playbackAnalytics.onVideoOutputFormatChanged(format, decoderMimeType)
                         }
                     },
-                    onBaseLayerDecoderMismatch = { decoderName ->
-                        baseLayerDecoderMismatch.value = decoderName
+                    onBaseLayerDecoderMismatch = { mismatch ->
+                        playerBaseLayerMismatch.value = mismatch
+                    },
+                    onActiveMountChanged = { activeMountInstanceId ->
+                        playerBaseLayerMismatch.update { current ->
+                            if (current != null && current.mountInstanceId != activeMountInstanceId) {
+                                null
+                            } else {
+                                current
+                            }
+                        }
                     },
                 )
             }
@@ -435,6 +468,9 @@ class SiloPlayerFactory(
         )
 
         return builder.build().also { player ->
+            synchronized(playerMismatchLock) {
+                playerBaseLayerMismatches[player] = playerBaseLayerMismatch
+            }
             libassBridge.initialize(player)
             player.addListener(loadControl.playingListener)
         }
@@ -442,6 +478,9 @@ class SiloPlayerFactory(
 
     /** Releases the player first so render/loader threads stop before native libass teardown. */
     fun releasePlayer(player: Player) {
+        synchronized(playerMismatchLock) {
+            playerBaseLayerMismatches.remove(player)?.value = null
+        }
         player.release()
         (player as? ExoPlayer)?.let(libassBridge::releasePlayer)
     }
@@ -555,10 +594,11 @@ class SiloPlayerFactory(
         plannedBitrateBps: Long? = null,
     ): MediaItem {
         this.serverUrl = serverUrl
-        // Runtime corrections and plan-scoped claims share one activation
-        // set: both are per-mount switches the renderer consults by name.
-        runtimeCorrectionState.activate(runtimeCorrections + activeClaims)
-        baseLayerDecoderMismatch.value = null
+        // Runtime corrections and plan-scoped claims travel immutably on this
+        // MediaItem's tag so prebuilt or secondary items never mutate another
+        // player's live video renderer state.
+        val mountInstanceId = nextMountInstanceId.incrementAndGet()
+        val effectiveRuntimeCorrections = (runtimeCorrections + activeClaims).toSet()
         subtitleOffsetHolder.setTimelineOffsetSeconds(timelineOffsetSeconds)
         val absoluteUrl = buildAbsoluteUrl(serverUrl, streamUrl)
         resumableDirectPlayUri = if (delivery == PlaybackDelivery.ORIGINAL_HTTP) {
@@ -592,12 +632,14 @@ class SiloPlayerFactory(
                             DolbyVisionTransformMode.PROFILE7_TO_HDR10
                         else -> DolbyVisionTransformMode.DISABLED
                     },
+                    mountInstanceId = mountInstanceId,
                     mountToken = mountToken,
                     expectedDynamicRange = expectedDynamicRange,
                     expectedColorRange = expectedColorRange,
                     dolbyVisionBaseLayerRoute =
                         org.siloserver.silo.model.playback.CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM in activeClaims,
                     plannedBitrateBps = plannedBitrateBps?.takeIf { it > 0L },
+                    runtimeCorrections = effectiveRuntimeCorrections,
                 ),
             )
 
@@ -857,6 +899,8 @@ class SiloPlayerFactory(
     }
 
     private companion object {
+        val NO_BASE_LAYER_MISMATCH: StateFlow<BaseLayerDecoderMismatch?> = MutableStateFlow(null)
+
         /**
          * Two minutes of captions ahead of the playhead. The loader can read
          * one check interval (1 MiB of the file) past that before it parks,

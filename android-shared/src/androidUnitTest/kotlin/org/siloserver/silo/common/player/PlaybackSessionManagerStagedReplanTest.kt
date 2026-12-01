@@ -41,6 +41,9 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.siloserver.silo.common.player.audio.PassthroughSuppressionRegistry
+import org.siloserver.silo.common.player.audio.PassthroughSuppressionScope
+import org.siloserver.silo.model.playback.AudioPassthroughCapabilities
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.NEUTRAL_PLAYBACK_V3_CONTRACT_FEATURE
@@ -228,6 +231,164 @@ class PlaybackSessionManagerStagedReplanTest {
             emptyList(),
             harness.replanBodies.single()["attempted_plan_keys"]!!.jsonArray
                 .map { it.jsonPrimitive.content },
+        )
+    }
+
+    @Test
+    fun pureNonMaterialOutputRouteChangeAdoptsInPlaceWithoutServerReplanOrSuppressionReset() = runTest {
+        val begunAttempts = mutableListOf<String>()
+        var suppressed = false
+        val suppression = object : PassthroughSuppressionScope {
+            override fun beginAttempt(key: String) {
+                begunAttempts += key
+                suppressed = false
+            }
+
+            override fun suppressForSinglePcmRetry(mime: String, channels: Int): Boolean {
+                suppressed = true
+                return true
+            }
+        }
+        val harness = Harness(
+            startResponses = listOf(response(sidecarPlan("s1"))),
+            passthroughSuppression = suppression,
+            replanResponse = { _, _ -> error("non-material route-only callback must not hit /replan") },
+        )
+        harness.start()
+        assertTrue(harness.manager.trySingleLocalPcmRetry("audio/truehd", 8))
+        assertTrue(suppressed)
+        val attemptsBefore = begunAttempts.size
+
+        // Same planning route (only outputContextId and spatializerEnabled differ) + same tracks/quality.
+        val staged = assertIs<ApiResult.Success<StagedVideoReplan>>(
+            harness.manager.stageActiveVideoSessionReplan(
+                classification = "output_route_changed",
+                positionSeconds = 42.0,
+                audioTrackIndex = 0,
+                subtitleTrackIndex = 4,
+                clientPlaybackContext = ClientPlaybackContext(
+                    formFactor = "tv",
+                    appVersion = "test",
+                    output = PlaybackOutputContext(
+                        outputContextId = "12",
+                        audioPassthrough = null,
+                    ),
+                ),
+            ),
+        ).data
+
+        assertTrue(harness.replanBodies.isEmpty())
+        assertTrue(staged.candidate.inPlace)
+        assertEquals("12", staged.outputContextId)
+
+        // Commit (deferred) and rollback must both keep PassthroughSuppressionScope intact.
+        val committed = assertIs<ApiResult.Success<VideoSessionStartV3.Ready>>(
+            harness.manager.commitStagedVideoReplan(staged, deferPublication = true),
+        ).data
+        assertTrue(committed.inPlace)
+        assertEquals(attemptsBefore, begunAttempts.size)
+        assertTrue(suppressed)
+
+        assertTrue(harness.manager.rollbackUnpublishedVideoSession(committed.session.sessionId))
+        assertEquals(attemptsBefore, begunAttempts.size)
+        assertTrue(suppressed)
+
+        // Immediate replan path (phone) also stays in-place with zero server request.
+        val immediate = assertIs<ApiResult.Success<VideoSessionStartV3>>(
+            harness.manager.replanActiveVideoSession(
+                classification = "output_route_changed",
+                positionSeconds = 42.0,
+                audioTrackIndex = 0,
+                subtitleTrackIndex = 4,
+                clientPlaybackContext = ClientPlaybackContext(
+                    formFactor = "mobile",
+                    appVersion = "test",
+                    output = PlaybackOutputContext(outputContextId = "13"),
+                ),
+            ),
+        ).data
+        val ready = assertIs<VideoSessionStartV3.Ready>(immediate)
+        assertTrue(ready.inPlace)
+        assertTrue(harness.replanBodies.isEmpty())
+        assertEquals(attemptsBefore, begunAttempts.size)
+        assertTrue(suppressed)
+    }
+
+    @Test
+    fun materialOutputRouteChangeResetsPassthroughSuppressionOnCommit() = runTest {
+        val begunAttempts = mutableListOf<String>()
+        var suppressed = false
+        val suppression = object : PassthroughSuppressionScope {
+            override fun beginAttempt(key: String) {
+                begunAttempts += key
+                suppressed = false
+            }
+
+            override fun suppressForSinglePcmRetry(mime: String, channels: Int): Boolean {
+                suppressed = true
+                return true
+            }
+        }
+        val nextPlan = basePlan("s1").copy(planId = "plan-s2", planAttemptKey = "v3:test:s2")
+        val harness = Harness(
+            passthroughSuppression = suppression,
+            replanResponse = { _, _ -> response(nextPlan) },
+        )
+        harness.start()
+        assertTrue(harness.manager.trySingleLocalPcmRetry("audio/truehd", 8))
+        assertTrue(suppressed)
+
+        val staged = assertIs<ApiResult.Success<StagedVideoReplan>>(
+            harness.manager.stageActiveVideoSessionReplan(
+                classification = "output_route_changed",
+                positionSeconds = 42.0,
+                audioTrackIndex = 0,
+                subtitleTrackIndex = null,
+                clientPlaybackContext = ClientPlaybackContext(
+                    formFactor = "tv",
+                    appVersion = "test",
+                    output = PlaybackOutputContext(
+                        outputContextId = "11",
+                        sinkType = "hdmi",
+                    ),
+                ),
+            ),
+        ).data
+        assertFalse(staged.candidate.inPlace)
+        assertEquals(1, harness.replanBodies.size)
+
+        assertIs<ApiResult.Success<VideoSessionStartV3.Ready>>(
+            harness.manager.commitStagedVideoReplan(staged),
+        )
+        assertFalse(suppressed)
+        assertEquals(nextPlan.planAttemptKey, begunAttempts.last())
+    }
+
+    @Test
+    fun activeVideoAttemptMatchesOutputRouteRespectsPlanningFieldsSessionAndSettlement() = runTest {
+        val harness = Harness(
+            startResponses = listOf(response(basePlan("s1")), response(basePlan("s2", fileId = 84))),
+            replanResponse = { _, _ -> response(replanPlan(planId = "s2")) },
+        )
+        harness.start(deferPublication = true)
+        val samePlanningOutput = PlaybackOutputContext(
+            outputContextId = "99",
+            audioPassthrough = null,
+        )
+        // Unsettled deferred publication must never suppress a route change.
+        assertFalse(harness.manager.activeVideoAttemptMatchesOutputRoute(samePlanningOutput, sessionId = "s1"))
+
+        assertTrue(harness.manager.confirmVideoSessionPublication("s1"))
+        assertTrue(harness.manager.activeVideoAttemptMatchesOutputRoute(samePlanningOutput, sessionId = "s1"))
+        assertFalse(harness.manager.activeVideoAttemptMatchesOutputRoute(samePlanningOutput, sessionId = "other"))
+        assertFalse(
+            harness.manager.activeVideoAttemptMatchesOutputRoute(
+                samePlanningOutput.copy(
+                    sinkType = "hdmi",
+                    audioPassthrough = AudioPassthroughCapabilities(passthroughCodecs = listOf("ac3"), maxChannels = 6),
+                ),
+                sessionId = "s1",
+            ),
         )
     }
 
@@ -1844,6 +2005,7 @@ class PlaybackSessionManagerStagedReplanTest {
         private val startResponseOverride: (suspend (Int) -> PlaybackDecisionResponseV3)? = null,
         pendingPublicationSettleTimeoutMs: Long? = PlaybackSessionManager.NEVER_SELF_HEAL,
         committedSessionCleanupScope: CoroutineScope? = null,
+        passthroughSuppression: PassthroughSuppressionScope = PassthroughSuppressionRegistry,
         private val replanResponse: suspend (Int, JsonObject) -> PlaybackDecisionResponseV3,
         private val stopBehavior: suspend (String) -> Unit = {},
     ) {
@@ -1923,6 +2085,7 @@ class PlaybackSessionManagerStagedReplanTest {
             // Unresolved publication tests settle explicitly instead of using virtual-time self healing.
             pendingPublicationSettleTimeoutMs = pendingPublicationSettleTimeoutMs,
             committedSessionCleanupScope = committedSessionCleanupScope,
+            passthroughSuppression = passthroughSuppression,
         )
 
         suspend fun start(
