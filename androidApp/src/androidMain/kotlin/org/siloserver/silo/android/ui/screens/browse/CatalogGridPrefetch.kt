@@ -96,9 +96,12 @@ internal class LinesAheadPrefetchStrategy(
 
     override fun NestedPrefetchScope.onNestedPrefetch(firstVisibleItemIndex: Int) = Unit
 
-    /** The [lines] lines from [first] in the scroll direction. */
-    private fun window(first: Int): IntRange =
-        if (scrollingForward) first until first + lines else first - lines + 1..first
+    /**
+     * The [lines] lines from [first] in the scroll direction, nearest first,
+     * since prefetches run in the order they are scheduled.
+     */
+    private fun window(first: Int): IntProgression =
+        if (scrollingForward) first until first + lines else first downTo first - lines + 1
 
     /**
      * Cancels the handles for lines outside the window starting at [first].

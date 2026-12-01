@@ -55,6 +55,7 @@ class CatalogGridPrefetchTest {
 
     private val composed = mutableSetOf<Int>()
     private val compositions = mutableMapOf<Int, Int>()
+    private val compositionOrder = mutableListOf<Int>()
     private lateinit var state: LazyGridState
 
     /** Three columns of 100dp cells in a 250dp viewport, under a spanning header, as the library grid has. */
@@ -68,6 +69,7 @@ class CatalogGridPrefetchTest {
                     DisposableEffect(index) {
                         composed += index
                         compositions[index] = (compositions[index] ?: 0) + 1
+                        compositionOrder += index
                         onDispose { composed -= index }
                     }
                     Box(Modifier.size(100.dp))
@@ -107,6 +109,25 @@ class CatalogGridPrefetchTest {
         repeat(40) { scrollBy(10f) }
         val again = compositions.filterValues { it > 1 }
         assertTrue(again.isEmpty(), "cards composed more than once: $again")
+    }
+
+    /** Scrolling up prefetches the row next to the top edge before the one beyond it. */
+    @Test
+    fun prefetchesTheNearestRowFirstWhenScrollingBack() {
+        setGrid(count = 60)
+        // Down to card row 10, past everything a scroll back up would prefetch.
+        repeat(100) { scrollBy(10f) }
+        val firstVisibleRow = composeRule.runOnIdle { state.layoutInfo.visibleItemsInfo.first().row }
+        compositionOrder.clear()
+        scrollBy(-1f)
+        // Grid row r holds cards (r - 1) * 3 until r * 3, after the header's row 0.
+        val nearest = (firstVisibleRow - 2) * 3
+        val beyond = (firstVisibleRow - 3) * 3
+        assertTrue(nearest in compositionOrder && beyond in compositionOrder, "both rows prefetched: $compositionOrder")
+        assertTrue(
+            compositionOrder.indexOf(nearest) < compositionOrder.indexOf(beyond),
+            "row ${firstVisibleRow - 1} composed before row ${firstVisibleRow - 2}: $compositionOrder",
+        )
     }
 
     /** Lines past the end, and a turn back toward the top, schedule nothing that breaks the grid. */
