@@ -337,21 +337,21 @@ class LiveTvPlayerActivity : Activity() {
             add(row1, button(if (entries.any { it.type == "live" }) "▲ Ch" else "◀ Prev") { step(-1) })
             add(row1, button(if (entries.any { it.type == "live" }) "▼ Ch" else "Next ▶") { step(1) })
         }
-        add(row1, button("−") { setVolume(volume - 10) })
+        add(row1, button("−") { changeVolume(volume - 10) })
         volumeBar = SeekBar(this).apply {
             max = 100
             progress = volume
             isFocusable = true
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                    if (fromUser) setVolume(progress)
+                    if (fromUser) changeVolume(progress)
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
                 override fun onStopTrackingTouch(seekBar: SeekBar) = Unit
             })
         }
         add(row1, volumeBar, 1f)
-        add(row1, button("+") { setVolume(volume + 10) })
+        add(row1, button("+") { changeVolume(volume + 10) })
         volumeLabel = TextView(this).apply {
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isTv) 15f else 13f)
@@ -453,7 +453,7 @@ class LiveTvPlayerActivity : Activity() {
 
     // ---------- settings actions ----------
 
-    private fun setVolume(v: Int) {
+    private fun changeVolume(v: Int) {
         volume = v
         player?.volume = volume / 100f
         refreshLabels()
@@ -762,11 +762,11 @@ class LiveTvPlayerActivity : Activity() {
             KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN ->
                 if (live || entries.size > 1) { step(1); return true }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                if (live) setVolume(volume - 5) else player?.let { it.seekTo((it.currentPosition - 10_000).coerceAtLeast(0)) }
+                if (live) changeVolume(volume - 5) else player?.let { it.seekTo((it.currentPosition - 10_000).coerceAtLeast(0)) }
                 return true
             }
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                if (live) setVolume(volume + 5) else player?.let { it.seekTo(it.currentPosition + 30_000) }
+                if (live) changeVolume(volume + 5) else player?.let { it.seekTo(it.currentPosition + 30_000) }
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> {
