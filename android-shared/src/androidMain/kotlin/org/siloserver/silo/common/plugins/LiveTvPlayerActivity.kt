@@ -117,7 +117,11 @@ class LiveTvPlayerActivity : Activity() {
     private var entries: List<Entry> = emptyList()
     private var index = 0
     private var lastIndex = -1
-    private val live get() = entries.getOrNull(index)?.type == "live"
+    private val live get() = entries.getOrNull(index)?.type == "live" && catchup == null
+
+    // Catch-up: a recorded programme playing instead of the live channel.
+    private var catchup: GuideGridView.Programme? = null
+    private var catchupAlt: String? = null
     private val hasLive get() = entries.any { it.type == "live" }
 
     private var player: ExoPlayer? = null
@@ -170,6 +174,11 @@ class LiveTvPlayerActivity : Activity() {
     private lateinit var guideClock: TextView
     private lateinit var guideDetail: TextView
     private var guideAdapter: GuideAdapter? = null
+    private lateinit var gridWrap: FrameLayout
+    private lateinit var grid: GuideGridView
+    private lateinit var gridDetail: TextView
+    private val gridLoading = HashSet<String>()
+    private val gridVisible get() = ::gridWrap.isInitialized && gridWrap.visibility == View.VISIBLE
     private var digits = ""
 
     // Lifecycle: picture-in-picture and background handling.
@@ -462,6 +471,7 @@ class LiveTvPlayerActivity : Activity() {
         root.addView(playerView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         buildGuide()
+        buildGrid()
 
         // Channel info (top).
         info = LinearLayout(this).apply {
@@ -779,12 +789,16 @@ class LiveTvPlayerActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         header.addView(label(if (isTv) 28f else 20f, bold = true).apply { text = "TV Guide" }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(
+            button(if (isTv) "Full guide ▸" else "Full guide") { openGrid() }.apply { isFocusable = !isTv },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(12) },
+        )
         guideClock = label(if (isTv) 20f else 15f, Color.rgb(190, 196, 224))
         header.addView(guideClock)
         guide.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
         guide.addView(
             label(if (isTv) 14f else 12f, Color.rgb(150, 156, 190)).apply {
-                text = if (isTv) "OK: watch full screen (● is playing now)   ·   Back twice: leave Live TV" else "Tap a channel to watch it full screen"
+                text = if (isTv) "OK: watch full screen (● is playing now)   ·   Right or Guide: full guide with catch-up   ·   Back twice: leave Live TV" else "Tap a channel to watch it full screen"
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) },
         )
@@ -888,6 +902,7 @@ class LiveTvPlayerActivity : Activity() {
     }
 
     private fun closeGuide() {
+        if (::gridWrap.isInitialized) gridWrap.visibility = View.GONE
         guide.visibility = View.GONE
         guideDetail.visibility = View.GONE
         // Full screen again. Raise the overlays above the video rather than
@@ -943,6 +958,202 @@ class LiveTvPlayerActivity : Activity() {
                 showGuideDetail(if (sel >= 0) sel else index)
             }
             entries.getOrNull(index)?.let { if (it.id in ids) updateInfoSub(it) }
+        }
+    }
+
+    // ---------- Full guide grid and catch-up ----------
+
+    private fun buildGrid() {
+        gridWrap = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(252, 7, 9, 18))
+            visibility = View.GONE
+            isClickable = true
+        }
+        gridDetail = label(if (isTv) 16f else 13f, Color.rgb(220, 224, 240)).apply {
+            setPadding(dp(if (isTv) 32 else 12), dp(if (isTv) 20 else 10), dp(12), dp(6))
+            maxLines = if (isTv) 7 else 4
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        grid = GuideGridView(this, isTv).apply {
+            onNeedRows = { from, to -> loadGridRows(from, to) }
+            onFocus = { row, prog -> showGridDetail(row, prog) }
+            onPick = { row, prog -> pickFromGrid(row, prog) }
+        }
+        gridWrap.addView(gridDetail)
+        gridWrap.addView(grid)
+        root.addView(gridWrap, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    /** The full guide: every channel against time, with catch-up for recorded programmes. */
+    private fun openGrid() {
+        if (!hasLive || isInPip()) return
+        if (guide.visibility != View.VISIBLE) openGuide()
+        val w = root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val h = root.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val gap = dp(if (isTv) 24 else 8)
+        val videoLp: FrameLayout.LayoutParams
+        val topH: Int
+        if (w >= h) {
+            val videoW = (w * 0.30f).toInt()
+            val videoH = videoW * 9 / 16
+            topH = videoH + gap * 2
+            videoLp = FrameLayout.LayoutParams(videoW, videoH, Gravity.TOP or Gravity.END).apply {
+                topMargin = gap
+                rightMargin = gap
+            }
+            gridDetail.layoutParams = FrameLayout.LayoutParams(w - videoW - gap * 2, topH, Gravity.TOP or Gravity.START)
+        } else {
+            val videoH = w * 9 / 16
+            val detailH = dp(96)
+            topH = videoH + detailH
+            videoLp = FrameLayout.LayoutParams(w, videoH, Gravity.TOP)
+            gridDetail.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, detailH, Gravity.TOP).apply { topMargin = videoH }
+        }
+        grid.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h - topH, Gravity.BOTTOM)
+        gridWrap.visibility = View.VISIBLE
+        gridWrap.bringToFront()
+        playerView.layoutParams = videoLp
+        playerView.bringToFront()
+        status.bringToFront()
+        val start = guideList.selectedItemPosition.takeIf { it >= 0 } ?: index
+        grid.setChannels(entries.map { GuideGridView.Channel(it.id, it.name, it.num) }, GRID_PAST_HOURS, GRID_AHEAD_HOURS, start)
+        grid.playingRow = index
+        grid.requestFocus()
+    }
+
+    /** Back from the grid: the channel list again. */
+    private fun closeGrid() {
+        gridWrap.visibility = View.GONE
+        openGuide()
+    }
+
+    private fun loadGridRows(from: Int, to: Int) {
+        val ids = (from until to).mapNotNull { entries.getOrNull(it) }
+            .filter { it.type == "live" && !grid.hasProgrammes(it.id) && !gridLoading.contains(it.id) }
+            .map { it.id }
+        if (ids.isEmpty()) return
+        gridLoading.addAll(ids)
+        for (chunk in ids.chunked(40)) {
+            scope.launch {
+                val q = enc(chunk.joinToString(","))
+                val r = runCatching { PluginSession.getJson("$base/api/guide?ids=$q&past=$GRID_PAST_HOURS&ahead=$GRID_AHEAD_HOURS") }.getOrNull()
+                val map = r?.optJSONObject("guide")
+                // Older plugin versions have no full guide: show now and next.
+                val fallback = if (map == null) runCatching { PluginSession.getJson("$base/api/epg?ids=$q") }.getOrNull()?.optJSONObject("epg") else null
+                for (id in chunk) {
+                    val arr = map?.optJSONArray(id) ?: fallback?.optJSONArray(id)
+                    val list = ArrayList<GuideGridView.Programme>()
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            list += GuideGridView.Programme(o.optString("title"), o.optString("desc"), o.optLong("start"), o.optLong("stop"), o.optBoolean("archive"))
+                        }
+                    }
+                    gridLoading.remove(id)
+                    grid.setProgrammes(id, list)
+                }
+            }
+        }
+    }
+
+    @SuppressLint("SetTextI18n")
+    private fun showGridDetail(row: Int, p: GuideGridView.Programme?) {
+        val e = entries.getOrNull(row) ?: return
+        val now = nowSec()
+        val sb = StringBuilder()
+        sb.append(if (e.num > 0) "${e.num}  " else "").append(e.name)
+        if (p == null) {
+            sb.append(if (grid.hasProgrammes(e.id)) "\nNo guide information here · OK: watch live" else "\nLoading guide…")
+        } else {
+            sb.append("\n").append(p.title)
+            sb.append("\n").append(hm(p.start)).append(" – ").append(hm(p.stop)).append("   ·   ")
+            sb.append(
+                when {
+                    p.start <= now && p.stop > now -> "On now · OK: watch live"
+                    p.stop <= now && p.archive -> "Catch-up · OK: watch from the start"
+                    p.stop <= now -> "Finished · no catch-up"
+                    else -> "Starts " + relativeStart(p.start)
+                },
+            )
+            if (p.desc.isNotBlank()) sb.append("\n").append(p.desc)
+        }
+        gridDetail.text = sb.toString()
+    }
+
+    private fun relativeStart(start: Long): String {
+        val mins = ((start - nowSec()) / 60).coerceAtLeast(0)
+        return if (mins < 60) "in $mins min" else "at ${hm(start)}"
+    }
+
+    private fun pickFromGrid(row: Int, p: GuideGridView.Programme?) {
+        val now = nowSec()
+        when {
+            p == null || (p.start <= now && p.stop > now) -> {
+                if (row != index || catchup != null) {
+                    if (row != index) lastIndex = index
+                    index = row
+                    playCurrent()
+                }
+                closeGuide()
+            }
+            p.stop <= now && p.archive -> {
+                playCatchup(row, p)
+                closeGuide()
+            }
+            p.stop <= now -> Toast.makeText(this, "This channel didn't record that programme", Toast.LENGTH_SHORT).show()
+            else -> Toast.makeText(this, "${p.title} starts ${relativeStart(p.start)}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Plays a recorded programme from the start (the panel's timeshift). */
+    @SuppressLint("SetTextI18n")
+    private fun playCatchup(row: Int, p: GuideGridView.Programme) {
+        val e = entries.getOrNull(row) ?: return
+        if (row != index) {
+            lastIndex = index
+            index = row
+        }
+        catchup = p
+        catchupAlt = null
+        retries = 0
+        decoderName = ""
+        resetFrameRate()
+        infoTitle.text = "Catch-up · ${p.title}"
+        infoSub.text = (if (e.num > 0) "${e.num} · " else "") + e.name + "   ·   ${hm(p.start)} – ${hm(p.stop)}   ·   Channel up/down: back to live"
+        flashInfo()
+        showStatus("Loading catch-up…")
+        playerView.useController = false
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            val r = try {
+                PluginSession.getJson("$base/api/play?type=catchup&id=${enc(e.id)}&start=${p.start}&stop=${p.stop}")
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                showStatus("Can't play catch-up: ${t.message}")
+                return@launch
+            }
+            val ua = r.optString("user_agent").ifBlank { null }
+            val hls = r.optString("link_hls")
+            val ts = r.optString("link")
+            // HLS can seek; some panels only offer TS, so keep it as the fallback.
+            val first = when {
+                hls.isNotBlank() && format != "ts" -> hls
+                ts.isNotBlank() -> ts
+                hls.isNotBlank() -> hls
+                else -> null
+            }
+            if (first == null) {
+                val proxied = r.optString("hls")
+                if (proxied.isBlank()) {
+                    showStatus("Catch-up isn't available for this programme.")
+                    return@launch
+                }
+                startStream(absolute(proxied), null, 0L)
+                return@launch
+            }
+            catchupAlt = listOf(hls, ts).firstOrNull { it.isNotBlank() && it != first }
+            startStream(first, ua, 0L)
         }
     }
 
@@ -1309,6 +1520,8 @@ class LiveTvPlayerActivity : Activity() {
 
     private fun playCurrent() {
         val e = entries.getOrNull(index) ?: return
+        catchup = null
+        catchupAlt = null
         retries = 0
         decoderName = ""
         resetFrameRate()
@@ -1411,7 +1624,12 @@ class LiveTvPlayerActivity : Activity() {
                             playerView.useController = false
                         }
                     }
-                    Player.STATE_ENDED -> if (!live && index < entries.size - 1) step(1) else if (live) restartStream()
+                    Player.STATE_ENDED -> when {
+                        // The recording finished: back to the channel, live.
+                        catchup != null -> playCurrent()
+                        !live && index < entries.size - 1 -> step(1)
+                        live -> restartStream()
+                    }
                     else -> Unit
                 }
             }
@@ -1431,6 +1649,13 @@ class LiveTvPlayerActivity : Activity() {
                 if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
                     p.seekToDefaultPosition()
                     p.prepare()
+                    return
+                }
+                // Catch-up: if the panel won't serve this format, try the other one.
+                val alt = catchupAlt
+                if (catchup != null && alt != null) {
+                    catchupAlt = null
+                    startStream(alt, currentUa, 0L)
                     return
                 }
                 // Live streams drop now and then: keep reconnecting, backing off.
@@ -1550,7 +1775,17 @@ class LiveTvPlayerActivity : Activity() {
             return true
         }
         if (code == KeyEvent.KEYCODE_GUIDE) {
-            if (guide.visibility == View.VISIBLE) closeGuide() else openGuide()
+            when {
+                gridVisible -> closeGuide()
+                guide.visibility == View.VISIBLE -> openGrid()
+                else -> openGuide()
+            }
+            return true
+        }
+        // The grid handles its own D-pad.
+        if (gridVisible) return super.dispatchKeyEvent(event)
+        if (guide.visibility == View.VISIBLE && code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            openGrid()
             return true
         }
         if (code == KeyEvent.KEYCODE_LAST_CHANNEL) {
@@ -1612,6 +1847,7 @@ class LiveTvPlayerActivity : Activity() {
     private fun handleBack() {
         when {
             controls.visibility == View.VISIBLE -> hideControls()
+            gridVisible -> closeGrid()
             guide.visibility == View.VISIBLE -> {
                 // First Back explains, a second one within a few seconds leaves.
                 val now = System.currentTimeMillis()
@@ -1635,6 +1871,8 @@ class LiveTvPlayerActivity : Activity() {
     companion object {
         private const val EXTRA_SPEC = "org.siloserver.silo.plugins.PLAYER_SPEC"
         private const val DEFAULT_UA = "VLC/3.0.21 LibVLC/3.0.21"
+        private const val GRID_PAST_HOURS = 24
+        private const val GRID_AHEAD_HOURS = 12
         private val RETRY_WAITS_MS = longArrayOf(1500, 3000, 5000, 8000, 15_000, 30_000)
         private const val ACTION_PIP = "org.siloserver.silo.plugins.LIVE_TV_PIP"
         private const val EXTRA_PIP_ACTION = "action"
