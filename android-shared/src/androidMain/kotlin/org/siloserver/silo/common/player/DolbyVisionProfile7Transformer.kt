@@ -23,6 +23,7 @@ internal enum class DolbyVisionTransformMode {
 
 internal data class SiloMediaTransformTag(
     val dolbyVisionMode: DolbyVisionTransformMode,
+    val mountInstanceId: Long = 0L,
     val mountToken: Long? = null,
     val expectedDynamicRange: String? = null,
     val expectedColorRange: String? = null,
@@ -37,6 +38,12 @@ internal data class SiloMediaTransformTag(
      * original-file routes where container tracks do not expose bitrates.
      */
     val plannedBitrateBps: Long? = null,
+    /**
+     * Immutable per-mount runtime corrections and plan-scoped claims read by
+     * [org.siloserver.silo.common.player.video.SiloMediaCodecVideoRenderer]
+     * from the active timeline period's [androidx.media3.common.MediaItem].
+     */
+    val runtimeCorrections: Set<String> = emptySet(),
 )
 
 internal class DolbyVisionTransformException(
@@ -212,12 +219,14 @@ internal class DolbyVisionTransformingTrackOutput(
     private val maxPendingBytes: Int = DV7_TRANSFORM_MAX_PENDING_BYTES,
 ) : TrackOutput {
     private enum class State { AWAITING_FORMAT, PASSTHROUGH, ACTIVE, FAILED }
+    private data class PendingChunk(val part: Int, var length: Int)
 
     private var state = State.AWAITING_FORMAT
     private var pendingMain = ByteArray(256 * 1024)
     private var pendingMainSize = 0
     private var pendingSupplemental = ByteArray(4 * 1024)
     private var pendingSupplementalSize = 0
+    private val pendingChunks = ArrayDeque<PendingChunk>()
     private val readScratch = ByteArray(64 * 1024)
     private val transformer = DolbyVisionAnnexBTransformer(mode, converter)
 
@@ -282,6 +291,7 @@ internal class DolbyVisionTransformingTrackOutput(
         }
         requireActiveState()
         requireSupportedPart(sampleDataPart)
+        if (length < 0) fail("dv7_transform_malformed", "Negative Profile 7 sample-data length $length")
         val requested = minOf(length, readScratch.size)
         val read = input.read(readScratch, 0, requested)
         if (read == -1 && !allowEndOfInput) throw EOFException("Unexpected EOF in Profile 7 sample")
@@ -296,6 +306,8 @@ internal class DolbyVisionTransformingTrackOutput(
         }
         requireActiveState()
         requireSupportedPart(sampleDataPart)
+        if (length < 0) fail("dv7_transform_malformed", "Negative Profile 7 sample-data length $length")
+        if (length == 0) return
         when (sampleDataPart) {
             TrackOutput.SAMPLE_DATA_PART_MAIN -> {
                 ensureMainCapacity(length)
@@ -308,6 +320,7 @@ internal class DolbyVisionTransformingTrackOutput(
                 pendingSupplementalSize += length
             }
         }
+        recordChunk(sampleDataPart, length)
     }
 
     override fun sampleMetadata(
@@ -334,37 +347,101 @@ internal class DolbyVisionTransformingTrackOutput(
         }
         val supplementalSize: Int
         val mainSize: Int
-        if (pendingSupplementalSize > 0 || flags and C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA != 0) {
-            if (pendingSupplementalSize < 4) {
+        if (flags and C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA != 0) {
+            var remaining = size
+            var leadingSupplemental = 0
+            var consumedMain = 0
+            var trailingSupplemental = 0
+            var phase = 0 // 0 = leading supplemental, 1 = main, 2 = trailing supplemental
+            while (remaining > 0) {
+                val head = pendingChunks.firstOrNull()
+                    ?: fail("dv7_transform_malformed", "Supplemental sample exceeded buffered chunks")
+                val take = minOf(remaining, head.length)
+                when (head.part) {
+                    TrackOutput.SAMPLE_DATA_PART_SUPPLEMENTAL -> when (phase) {
+                        0 -> leadingSupplemental += take
+                        1 -> {
+                            phase = 2
+                            trailingSupplemental += take
+                        }
+                        else -> trailingSupplemental += take
+                    }
+                    TrackOutput.SAMPLE_DATA_PART_MAIN -> when (phase) {
+                        0 -> {
+                            phase = 1
+                            consumedMain += take
+                        }
+                        1 -> consumedMain += take
+                        else -> fail(
+                            "dv7_transform_malformed",
+                            "Main data followed trailing supplemental payload within a single sample",
+                        )
+                    }
+                    else -> fail("dv7_transform_malformed", "Unknown Profile 7 sample-data part ${head.part}")
+                }
+                head.length -= take
+                if (head.length == 0) pendingChunks.removeFirst()
+                remaining -= take
+            }
+            if (leadingSupplemental < 4) {
                 fail("dv7_transform_malformed", "Supplemental sample is missing its main-data size prefix")
             }
-            mainSize = readBigEndianInt(pendingSupplemental)
-            supplementalSize = size - mainSize
+            mainSize = consumedMain
+            supplementalSize = leadingSupplemental + trailingSupplemental
             val remainingMain = pendingMainSize - mainSize
             val remainingSupplemental = pendingSupplementalSize - supplementalSize
-            if (mainSize <= 0 || supplementalSize < 4 ||
-                remainingMain < 0 || remainingSupplemental < 0 ||
+            if (mainSize <= 0 || remainingMain < 0 || remainingSupplemental < 0 ||
                 remainingMain + remainingSupplemental != offset
             ) {
                 fail(
                     "dv7_transform_malformed",
                     "Invalid supplemental sample boundary size=$size offset=$offset " +
-                        "declaredMain=$mainSize main=$pendingMainSize supplemental=$pendingSupplementalSize",
+                        "leadingSupplemental=$leadingSupplemental trailingSupplemental=$trailingSupplemental " +
+                        "main=$mainSize pendingMain=$pendingMainSize pendingSupplemental=$pendingSupplementalSize",
                 )
             }
-            if (supplementalSize > 4) {
+            // MatroskaExtractor writes the pre-Annex-B raw main-data length into
+            // the 4-byte supplemental prefix before expanding each L-byte
+            // length-prefixed NAL (L in 1..4) to a 4-byte Annex-B start code.
+            // Thus declaredRawMainSize <= mainSize (equal when L == 4).
+            val declaredRawMainSize = readBigEndianInt(pendingSupplemental)
+            if (declaredRawMainSize <= 0 || declaredRawMainSize > mainSize) {
+                fail(
+                    "dv7_transform_malformed",
+                    "Invalid supplemental main-data size prefix declared=$declaredRawMainSize " +
+                        "actualMain=$mainSize size=$size offset=$offset",
+                )
+            }
+            if (leadingSupplemental > 4 || trailingSupplemental > 0) {
                 fail(
                     "dv7_transform_supplemental_unsupported",
                     "Profile 7 sample contains unsupported BlockAdditional payload data",
                 )
             }
         } else {
+            var remaining = size
+            while (remaining > 0) {
+                val head = pendingChunks.firstOrNull()
+                    ?: fail("dv7_transform_malformed", "Main sample exceeded buffered chunks")
+                if (head.part != TrackOutput.SAMPLE_DATA_PART_MAIN) {
+                    fail(
+                        "dv7_transform_malformed",
+                        "Unflagged Profile 7 sample contained supplemental bytes",
+                    )
+                }
+                val take = minOf(remaining, head.length)
+                head.length -= take
+                if (head.length == 0) pendingChunks.removeFirst()
+                remaining -= take
+            }
             supplementalSize = 0
             mainSize = size
-            if (pendingMainSize - mainSize != offset) {
+            val remainingMain = pendingMainSize - mainSize
+            if (remainingMain < 0 || remainingMain + pendingSupplementalSize != offset) {
                 fail(
                     "dv7_transform_malformed",
-                    "Invalid main sample boundary size=$size offset=$offset pending=$pendingMainSize",
+                    "Invalid main sample boundary size=$size offset=$offset " +
+                        "main=$pendingMainSize supplemental=$pendingSupplementalSize",
                 )
             }
         }
@@ -409,6 +486,7 @@ internal class DolbyVisionTransformingTrackOutput(
     fun reset() {
         pendingMainSize = 0
         pendingSupplementalSize = 0
+        pendingChunks.clear()
     }
 
     private fun requireActiveState() {
@@ -432,6 +510,16 @@ internal class DolbyVisionTransformingTrackOutput(
                 bytes.copyInto(pendingSupplemental, pendingSupplementalSize, 0, length)
                 pendingSupplementalSize += length
             }
+        }
+        recordChunk(sampleDataPart, length)
+    }
+
+    private fun recordChunk(sampleDataPart: Int, length: Int) {
+        val last = pendingChunks.lastOrNull()
+        if (last != null && last.part == sampleDataPart) {
+            last.length += length
+        } else {
+            pendingChunks.addLast(PendingChunk(sampleDataPart, length))
         }
     }
 

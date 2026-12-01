@@ -6,10 +6,10 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsSeekEvent
 import org.siloserver.silo.common.player.AudioOutputPath
-import org.siloserver.silo.common.player.dolbyVisionTransformClassification
 import org.siloserver.silo.common.player.failedRendererTrackType
 import org.siloserver.silo.common.player.failureDiagnostics
 import org.siloserver.silo.common.player.failureClassification
+import org.siloserver.silo.common.player.resolveInProcessError
 import org.siloserver.silo.tv.BuildConfig
 import android.os.SystemClock
 import android.util.Log
@@ -3437,6 +3437,7 @@ class TvPlayerViewModel(
         qualityPreference: String? = null,
         diagnostics: Map<String, String> = emptyMap(),
         failedTrackType: Int? = null,
+        allowStuckPlaybackQuarantine: Boolean = false,
         subtitleTrackIndexOverride: Int? = null,
     ) {
         if (recoveryJob?.isActive == true) {
@@ -3481,6 +3482,7 @@ class TvPlayerViewModel(
                     ?.executableMedia3ClientTransformations()
                     .orEmpty(),
                 failedTrackType = failedTrackType,
+                allowStuckPlaybackQuarantine = allowStuckPlaybackQuarantine,
             )
             val forceHdrPassthrough = playerSettingsStore.forceHdrPassthroughFlow.first()
             val capabilities = capabilityDetector.detect(dolbyVision = dolbyVision, forceHdrPassthrough = forceHdrPassthrough)
@@ -3796,21 +3798,6 @@ class TvPlayerViewModel(
             }
         }
     }
-
-    private fun androidx.media3.common.PlaybackException.failureClassification(): String =
-        dolbyVisionTransformClassification()?.let { return it }
-            ?: when (errorCode) {
-        androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED,
-        androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
-        androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
-        -> "decoder_failure"
-        androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-        androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
-        -> "transport_stall"
-        androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "http_failure"
-        androidx.media3.common.PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "source_unavailable"
-                else -> "player_failure"
-            }
 
     private fun String?.toAudioMimeType(): String? = when (this?.trim()?.lowercase()) {
         "aac" -> androidx.media3.common.MimeTypes.AUDIO_AAC
@@ -4586,6 +4573,8 @@ class TvPlayerViewModel(
         classification: String,
         notice: String,
         diagnostics: Map<String, String> = emptyMap(),
+        failedTrackType: Int? = null,
+        allowStuckPlaybackQuarantine: Boolean = false,
     ) {
         enqueueSeekRecovery(
             TvSeekRecoveryOperation.Failure(
@@ -4593,6 +4582,8 @@ class TvPlayerViewModel(
                 classification = classification,
                 notice = notice,
                 diagnostics = diagnostics,
+                failedTrackType = failedTrackType,
+                allowStuckPlaybackQuarantine = allowStuckPlaybackQuarantine,
             ),
         )
     }
@@ -4715,6 +4706,8 @@ class TvPlayerViewModel(
                 classification = operation.classification,
                 notice = operation.notice,
                 diagnostics = operation.diagnostics + ("seek_id" to request.seekId.toString()),
+                failedTrackType = operation.failedTrackType,
+                allowStuckPlaybackQuarantine = operation.allowStuckPlaybackQuarantine,
             )
         }
     }
@@ -4725,14 +4718,44 @@ class TvPlayerViewModel(
         classification: String,
         notice: String,
         diagnostics: Map<String, String>,
+        failedTrackType: Int? = null,
+        allowStuckPlaybackQuarantine: Boolean = false,
     ) {
         if (!isCurrentSeekRecovery(request)) return
+        val withdrawn = capabilityDetector.transformQuarantine.noteFailure(
+            classification = classification,
+            activeTransformations = before.playbackPlan
+                ?.executableMedia3ClientTransformations()
+                .orEmpty(),
+            failedTrackType = failedTrackType,
+            allowStuckPlaybackQuarantine = allowStuckPlaybackQuarantine,
+        )
+        var refreshedCapabilities: org.siloserver.silo.model.playback.ClientCodecCapabilities? = null
+        var refreshedContext: org.siloserver.silo.model.playback.ClientPlaybackContext? = null
+        if (withdrawn.isNotEmpty()) {
+            val dolbyVision = playerSettingsStore.dolbyVisionPolicySnapshot()
+            val forceHdrPassthrough = playerSettingsStore.forceHdrPassthroughFlow.first()
+            if (!isCurrentSeekRecovery(request)) return
+            val capabilities = capabilityDetector.detect(
+                dolbyVision = dolbyVision,
+                forceHdrPassthrough = forceHdrPassthrough,
+            )
+            refreshedCapabilities = capabilities
+            refreshedContext = capabilityDetector.detectPlaybackContext(
+                formFactor = "tv",
+                appVersion = BuildConfig.VERSION_NAME,
+                dolbyVision = dolbyVision,
+                capabilities = capabilities,
+            )
+        }
         val targetSourceSec = request.operation.targetSourceSeconds
         when (val result = playbackSessionManager.recoverActiveVideoSessionAfterSeek(
             positionSeconds = targetSourceSec,
             classification = classification,
             message = notice,
             diagnostics = diagnostics,
+            capabilities = refreshedCapabilities,
+            clientPlaybackContext = refreshedContext,
         )) {
             is ApiResult.Success -> {
                 if (!isCurrentSeekRecovery(request)) return
@@ -7755,6 +7778,7 @@ class TvPlayerViewModel(
         error: androidx.media3.common.PlaybackException,
         servicePlayer: androidx.media3.common.Player? = null,
         transportMountNonce: Long? = null,
+        videoTransformStuckAtStartup: Boolean = false,
     ) {
         val state = _uiState.value
         if (state.isNextUpTransitioning &&
@@ -7863,27 +7887,32 @@ class TvPlayerViewModel(
             return
         }
         if (state.sessionId != null) {
+            val resolvedError = error.resolveInProcessError(servicePlayer)
+            val classification = error.failureClassification(servicePlayer)
             val diagnostics = mapOf(
                 "error_code" to error.errorCode.toString(),
                 "error_code_name" to error.errorCodeName,
-                "error_cause" to (error.cause?.javaClass?.simpleName ?: "unknown"),
+                "error_cause" to (resolvedError.cause?.javaClass?.simpleName ?: "unknown"),
             )
             val failedTrackType = error.failedRendererTrackType(servicePlayer)
             fun recover() {
                 if (pendingSeekTarget != null) {
                     startSeekFailureRecovery(
                         targetSourceSec = pendingSeekTarget,
-                        classification = error.failureClassification(),
+                        classification = classification,
                         notice = message,
                         diagnostics = diagnostics,
+                        failedTrackType = failedTrackType,
+                        allowStuckPlaybackQuarantine = videoTransformStuckAtStartup,
                     )
                 } else {
                     startProtocolV3Replan(
-                        error.failureClassification(),
-                        message,
-                        _uiState.value,
+                        classification = classification,
+                        notice = message,
+                        state = _uiState.value,
                         diagnostics = diagnostics,
                         failedTrackType = failedTrackType,
+                        allowStuckPlaybackQuarantine = videoTransformStuckAtStartup,
                     )
                 }
             }
