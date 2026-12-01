@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The Silo mark, flat, from silo-branding logo/svg/silo-mark-flat.svg. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="16dp"
+    android:width="30.05dp"
     android:height="51.41dp"
-    android:viewportWidth="266.2084"
+    android:viewportWidth="500.0"
     android:viewportHeight="855.3524">
     <path
         android:fillColor="#0034FB"
@@ -21,4 +21,11 @@
         android:fillColor="#FA7604"
         android:fillType="evenOdd"
         android:pathData="M0.167,739.150 A27.000,27.000 0 0 1 13.667,715.767 L225.667,593.369 A27.000,27.000 0 0 1 266.167,616.752 L266.167,705.898 A27.000,27.000 0 0 1 252.667,729.281 L40.667,851.679 A27.000,27.000 0 0 1 0.167,828.296 Z M81.167,731.897 A11.000,11.000 0 0 1 86.667,722.371 L168.667,675.028 A11.000,11.000 0 0 1 185.167,684.554 L185.167,713.151 A11.000,11.000 0 0 1 179.667,722.677 L97.667,770.020 A11.000,11.000 0 0 1 81.167,760.494 Z" />
+    <!-- Silo+ badge -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M281.0,218.0a104.0,104.0 0 1,0 208.0,0a104.0,104.0 0 1,0 -208.0,0Z" />
+    <path
+        android:fillColor="#F0145A"
+        android:pathData="M320.5,202.4H449.5V233.6H320.5ZM369.4,153.5H400.6V282.5H369.4Z" />
 </vector>

@@ -261,6 +261,10 @@ class LiveTvPlayerActivity : Activity() {
             resizeMode = aspect
             useController = false
             controllerAutoShow = false
+            // No lingering play button: it only reappears while the controls are up.
+            controllerShowTimeoutMs = 3000
+            setShowPlayButtonIfPlaybackIsSuppressed(false)
+            setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
             isFocusable = false
         }
         root.addView(playerView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -599,7 +603,10 @@ class LiveTvPlayerActivity : Activity() {
                     override fun onPlaybackStateChanged(state: Int) {
                         when (state) {
                             Player.STATE_BUFFERING -> if (status.visibility != View.VISIBLE) showStatus("Buffering…")
-                            Player.STATE_READY -> showStatus("")
+                            Player.STATE_READY -> {
+                                showStatus("")
+                                if (controls.visibility != View.VISIBLE) playerView.hideController()
+                            }
                             Player.STATE_ENDED -> if (!live && index < entries.size - 1) step(1) else if (live) restartStream()
                             else -> Unit
                         }
