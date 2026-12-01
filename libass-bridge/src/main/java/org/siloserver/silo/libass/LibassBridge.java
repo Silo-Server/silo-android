@@ -337,14 +337,7 @@ public final class LibassBridge {
     public void attachTo(SubtitleView host) {
         ManagedHandler current = currentHandler();
         if (!renderingSupported || current == null || current.isRetired()) return;
-        AssSubtitleView overlay = null;
-        for (int index = 0; index < host.getChildCount(); index++) {
-            View child = host.getChildAt(index);
-            if (child instanceof AssSubtitleView) {
-                overlay = (AssSubtitleView) child;
-                break;
-            }
-        }
+        AssSubtitleView overlay = findOverlay(host);
         if (overlay == null) {
             overlay = new AssSubtitleView(host.getContext(), current.handler);
             FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
@@ -354,11 +347,76 @@ public final class LibassBridge {
             // Index zero keeps Media3 text cues above libass if a malformed
             // stream exposes both representations at once.
             host.addView(overlay, 0, params);
+            AssSubtitleView added = overlay;
             overlay.addOnLayoutChangeListener((view, left, top, right, bottom,
-                    oldLeft, oldTop, oldRight, oldBottom) -> syncOverlayFrameSize());
+                    oldLeft, oldTop, oldRight, oldBottom) -> {
+                syncOverlayFrameSize();
+                fitOverlayAboveHostPadding(host, added);
+            });
         }
         overlayRef = new WeakReference<>(overlay);
+        fitOverlayAboveHostPadding(host, overlay);
         syncOverlayFrameSizeLater();
+    }
+
+    /**
+     * Fits the libass overlay into the part of {@code host} above its bottom
+     * padding by scaling it evenly, instead of letting the padding resize or
+     * clip it.
+     *
+     * The TV pads the caption canvas's bottom while its playback controls are
+     * up, so Media3's text cues rise above them. The overlay is a child of
+     * the same canvas. Left alone, the padding clipped a fixed-height overlay
+     * ({@link #constrainOverlayHeight}), cutting the script's bottom dialogue
+     * away while signs higher up stayed, and shrank a MATCH_PARENT overlay so
+     * libass squashed the whole script into the shorter frame. Instead a
+     * negative bottom margin cancels the padding, so the overlay and the
+     * libass frame keep their size, and the overlay is scaled down about its
+     * top centre until it ends where the padding starts: the script keeps its
+     * proportions and every line stays readable above the controls.
+     *
+     * Reads the padding from {@code host} itself, so call it after changing
+     * that padding. Writes only what changed, so calling it from the host's
+     * layout listener settles.
+     */
+    public void fitOverlayAboveHostPadding(SubtitleView host) {
+        if (!renderingSupported) return;
+        AssSubtitleView overlay = findOverlay(host);
+        if (overlay != null) fitOverlayAboveHostPadding(host, overlay);
+    }
+
+    private static void fitOverlayAboveHostPadding(SubtitleView host, AssSubtitleView overlay) {
+        int padding = Math.max(0, host.getPaddingBottom());
+        if (overlay.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams params =
+                    (ViewGroup.MarginLayoutParams) overlay.getLayoutParams();
+            if (params.bottomMargin != -padding) {
+                params.bottomMargin = -padding;
+                overlay.setLayoutParams(params);
+            }
+        }
+        // The margin keeps the overlay's laid-out height independent of the
+        // padding, so its current bounds are the ones being scaled. Before
+        // the first layout they are empty; the overlay's layout listener
+        // fits it again once they exist.
+        float scale = 1f;
+        int height = overlay.getHeight();
+        if (padding > 0 && height > 0) {
+            int available = host.getHeight() - padding - overlay.getTop();
+            scale = Math.max(0f, Math.min(1f, available / (float) height));
+        }
+        overlay.setPivotX(overlay.getWidth() / 2f);
+        overlay.setPivotY(0f);
+        if (overlay.getScaleX() != scale) overlay.setScaleX(scale);
+        if (overlay.getScaleY() != scale) overlay.setScaleY(scale);
+    }
+
+    private static AssSubtitleView findOverlay(SubtitleView host) {
+        for (int index = 0; index < host.getChildCount(); index++) {
+            View child = host.getChildAt(index);
+            if (child instanceof AssSubtitleView) return (AssSubtitleView) child;
+        }
+        return null;
     }
 
     /**
