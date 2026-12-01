@@ -475,6 +475,8 @@ class PluginAppsActivity : Activity() {
 
         /** Opens the Xtream IPTV plugin's page directly (the Live TV tab). */
         fun startLiveTv(context: Context) {
+            // A channel already playing (full screen or in PiP) comes back to the front.
+            if (LiveTvPlayerActivity.resumeIfRunning(context)) return
             context.startActivity(Intent(context, PluginAppsActivity::class.java).putExtra(EXTRA_TARGET, LIVE_TV_ROUTE))
         }
     }

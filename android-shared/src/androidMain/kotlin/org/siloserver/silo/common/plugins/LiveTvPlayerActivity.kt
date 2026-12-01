@@ -2,15 +2,20 @@ package org.siloserver.silo.common.plugins
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Icon
 import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.os.Bundle
@@ -34,8 +39,11 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 import androidx.annotation.OptIn
+import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
@@ -66,6 +74,7 @@ import org.json.JSONObject
 import org.siloserver.silo.common.player.HdrDisplayController
 import org.siloserver.silo.common.player.RefreshRateMatcher
 import java.net.CookieHandler
+import java.lang.ref.WeakReference
 import java.net.URLEncoder
 import java.text.DateFormat
 import java.util.Date
@@ -161,6 +170,23 @@ class LiveTvPlayerActivity : Activity() {
     private var guideAdapter: GuideAdapter? = null
     private var digits = ""
 
+    // Lifecycle: picture-in-picture and background handling.
+    private var wasInPip = false
+    private var stoppedInBackground = false
+    private var resumePositionMs = 0L
+    private var lastBackInGuide = 0L
+    private var released = false
+    private var pipReceiverRegistered = false
+    private val pipReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.getStringExtra(EXTRA_PIP_ACTION)) {
+                "prev" -> step(-1)
+                "next" -> step(1)
+                "playpause" -> player?.let { if (it.isPlaying) it.pause() else it.play() }
+            }
+        }
+    }
+
     // ---------- settings ----------
 
     private var decoder: String
@@ -189,25 +215,19 @@ class LiveTvPlayerActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val spec = runCatching { JSONObject(intent.getStringExtra(EXTRA_SPEC).orEmpty()) }.getOrNull()
-        if (spec == null) {
+        val spec = specOf(intent)
+        if (spec == null || !loadSpec(spec)) {
             finish()
             return
         }
-        base = spec.optString("base").trimEnd('/')
-        sportsBase = spec.optString("sports").trimEnd('/')
-        entries = parseEntries(spec.optJSONArray("items"))
-        index = spec.optInt("index").coerceIn(0, (entries.size - 1).coerceAtLeast(0))
-        if (base.isEmpty() || entries.isEmpty()) {
-            finish()
-            return
-        }
+        running = WeakReference(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.decorView.setBackgroundColor(Color.BLACK)
         previousCookieHandler = CookieHandler.getDefault()
         CookieHandler.setDefault(PluginSession.CookieBridge())
         rateMatcher.attach(this)
         modeMatcher.attach(this)
+        registerPipReceiver()
         buildUi()
         setContentView(root)
         if (Build.VERSION.SDK_INT >= 33) {
@@ -220,30 +240,126 @@ class LiveTvPlayerActivity : Activity() {
     }
 
     override fun onDestroy() {
+        shutDown()
+        if (pipReceiverRegistered) {
+            runCatching { unregisterReceiver(pipReceiver) }
+            pipReceiverRegistered = false
+        }
+        if (running?.get() === this) running = null
+        super.onDestroy()
+    }
+
+    /** Stops everything at once: Android can take seconds to destroy a finished activity. */
+    private fun shutDown() {
+        if (released) return
+        released = true
         scope.cancel()
         ui.removeCallbacksAndMessages(null)
         if (::playerView.isInitialized) releasePlayer()
         restoreDisplayMode()
         if (CookieHandler.getDefault() is PluginSession.CookieBridge) CookieHandler.setDefault(previousCookieHandler)
-        super.onDestroy()
+    }
+
+    override fun finish() {
+        // Release the stream now, so it never overlaps the next one.
+        shutDown()
+        if (running?.get() === this) running = null
+        super.finish()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // No spec: Silo+ just brought Live TV back to the front (out of PiP).
+        val spec = specOf(intent) ?: return
+        if (!loadSpec(spec)) return
+        // A new list from the IPTV page replaces the current one in this player.
+        releasePlayer()
+        loadJob?.cancel()
+        sleepJob?.cancel()
+        sleepMinutes = 0
+        ui.removeCallbacksAndMessages(null)
+        epg.clear()
+        epgLoading.clear()
+        guideAdapter = null
+        lastIndex = -1
+        buildUi()
+        setContentView(root)
+        playCurrent()
+        restartTicker()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Android 10+ can resume an activity while it is still in PiP.
+        if (!isInPip()) {
+            wasInPip = false
+            hideSystemBars()
+        }
     }
 
     override fun onStop() {
         super.onStop()
-        // Leaving (not PiP): stop so the stream doesn't hold a provider connection.
-        if (!isInPip()) {
-            player?.pause()
-            restoreDisplayMode()
+        if (released || isChangingConfigurations) return
+        if (wasInPip) {
+            // The picture-in-picture window was closed: end Live TV.
+            shutDown()
+            if (running?.get() === this) running = null
+            finishAndRemoveTask()
+            return
         }
+        if (isInPip()) return
+        // In the background: stop the stream so it doesn't hold a provider connection.
+        player?.let {
+            resumePositionMs = if (live) 0L else it.currentPosition
+            it.stop()
+            stoppedInBackground = true
+        }
+        restoreDisplayMode()
     }
 
     override fun onStart() {
         super.onStart()
-        player?.let {
-            if (!it.isPlaying && it.playbackState != Player.STATE_ENDED) it.play()
+        if (released) return
+        if (stoppedInBackground) {
+            stoppedInBackground = false
+            currentUrl?.let { startStream(it, currentUa, resumePositionMs) }
         }
         afrApplied = ""
         if (measuredFps > 0f) applyFrameRate(measuredFps)
+    }
+
+    private fun specOf(i: Intent?): JSONObject? {
+        val raw = i?.getStringExtra(EXTRA_SPEC) ?: return null
+        return runCatching { JSONObject(raw) }.getOrNull()
+    }
+
+    private fun loadSpec(spec: JSONObject): Boolean {
+        val newBase = spec.optString("base").trimEnd('/')
+        val newEntries = parseEntries(spec.optJSONArray("items"))
+        if (newBase.isEmpty() || newEntries.isEmpty()) return false
+        base = newBase
+        sportsBase = spec.optString("sports").trimEnd('/')
+        entries = newEntries
+        index = spec.optInt("index").coerceIn(0, entries.size - 1)
+        return true
+    }
+
+    private fun registerPipReceiver() {
+        if (pipReceiverRegistered) return
+        ContextCompat.registerReceiver(this, pipReceiver, IntentFilter(ACTION_PIP), ContextCompat.RECEIVER_NOT_EXPORTED)
+        pipReceiverRegistered = true
+    }
+
+    @RequiresApi(26)
+    private fun pipAction(id: String, requestCode: Int, icon: Int, title: String): RemoteAction {
+        val pi = PendingIntent.getBroadcast(
+            this,
+            requestCode,
+            Intent(ACTION_PIP).setPackage(packageName).putExtra(EXTRA_PIP_ACTION, id),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return RemoteAction(Icon.createWithResource(this, icon), title, title, pi)
     }
 
     override fun onUserLeaveHint() {
@@ -255,6 +371,7 @@ class LiveTvPlayerActivity : Activity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (isInPictureInPictureMode) {
+            wasInPip = true
             if (guide.visibility == View.VISIBLE) closeGuide()
             controls.visibility = View.GONE
             info.visibility = View.GONE
@@ -640,7 +757,7 @@ class LiveTvPlayerActivity : Activity() {
         guide.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
         guide.addView(
             label(if (isTv) 14f else 12f, Color.rgb(150, 156, 190)).apply {
-                text = if (isTv) "OK: watch   ·   Back: close Live TV   ·   the channel keeps playing in the corner" else "Tap a channel to watch it"
+                text = if (isTv) "OK: watch full screen (● is playing now)   ·   Back twice: leave Live TV" else "Tap a channel to watch it full screen"
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) },
         )
@@ -953,8 +1070,12 @@ class LiveTvPlayerActivity : Activity() {
         } else {
             Rational(16, 9)
         }
+        val actions = ArrayList<RemoteAction>()
+        if (entries.size > 1) actions += pipAction("prev", 1, android.R.drawable.ic_media_previous, if (hasLive) "Previous channel" else "Previous")
+        if (!live) actions += pipAction("playpause", 2, android.R.drawable.ic_media_pause, "Play / pause")
+        if (entries.size > 1) actions += pipAction("next", 3, android.R.drawable.ic_media_next, if (hasLive) "Next channel" else "Next")
         runCatching {
-            enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(ratio).build())
+            enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(ratio).setActions(actions).build())
         }
     }
 
@@ -1422,7 +1543,16 @@ class LiveTvPlayerActivity : Activity() {
     private fun handleBack() {
         when {
             controls.visibility == View.VISIBLE -> hideControls()
-            guide.visibility == View.VISIBLE -> finish()
+            guide.visibility == View.VISIBLE -> {
+                // First Back explains, a second one within a few seconds leaves.
+                val now = System.currentTimeMillis()
+                if (now - lastBackInGuide < 3000) {
+                    finish()
+                } else {
+                    lastBackInGuide = now
+                    Toast.makeText(this, "Press Back again to leave Live TV", Toast.LENGTH_SHORT).show()
+                }
+            }
             hasLive && !isInPip() -> openGuide()
             else -> finish()
         }
@@ -1437,10 +1567,27 @@ class LiveTvPlayerActivity : Activity() {
         private const val EXTRA_SPEC = "org.siloserver.silo.plugins.PLAYER_SPEC"
         private const val DEFAULT_UA = "VLC/3.0.21 LibVLC/3.0.21"
         private val RETRY_WAITS_MS = longArrayOf(1500, 3000, 5000, 8000, 15_000, 30_000)
+        private const val ACTION_PIP = "org.siloserver.silo.plugins.LIVE_TV_PIP"
+        private const val EXTRA_PIP_ACTION = "action"
+
+        /** The open player, if any: there is only ever one (singleTask). */
+        @Volatile private var running: WeakReference<LiveTvPlayerActivity>? = null
+
+        /** Brings an open player back to full screen (out of PiP). False if none is open. */
+        fun resumeIfRunning(context: Context): Boolean {
+            val a = running?.get() ?: return false
+            if (a.isFinishing || a.released) return false
+            context.startActivity(Intent(context, LiveTvPlayerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return true
+        }
 
         /** Starts the player with the JSON spec the plugin page sends. */
         fun start(context: Context, spec: String) {
-            context.startActivity(Intent(context, LiveTvPlayerActivity::class.java).putExtra(EXTRA_SPEC, spec))
+            context.startActivity(
+                Intent(context, LiveTvPlayerActivity::class.java)
+                    .putExtra(EXTRA_SPEC, spec)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
         }
     }
 }

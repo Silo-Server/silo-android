@@ -57,6 +57,9 @@
         <activity
             android:name="org.siloserver.silo.common.plugins.LiveTvPlayerActivity"
             android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.livetv"
+            android:autoRemoveFromRecents="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|locale|layoutDirection"
             android:label="Live TV"
             android:resizeableActivity="true"
