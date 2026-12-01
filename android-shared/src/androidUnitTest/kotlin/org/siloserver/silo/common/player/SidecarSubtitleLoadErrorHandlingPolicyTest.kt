@@ -16,7 +16,13 @@ import java.net.ProtocolException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import okhttp3.OkHttpClient
+import okhttp3.internal.http2.ConnectionShutdownException
+import okhttp3.internal.http2.ErrorCode
+import okhttp3.internal.http2.StreamResetException
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import kotlin.test.Test
@@ -112,11 +118,16 @@ class SidecarSubtitleLoadErrorHandlingPolicyTest {
     @Test
     fun `a body cut off by a reset or a closed connection counts against the extraction budget`() {
         // A reset is retryable without end inside the media window, and a
-        // chunked body closed between chunks ends in EOFException, which the
-        // media policy retries only for direct play.
+        // chunked body closed between chunks ends in an HTTP EOFException.
         listOf(
             IOException(SocketException("Connection reset")),
-            IOException(EOFException("\n not found: limit=0 content=…")),
+            HttpDataSource.HttpDataSourceException(
+                EOFException("\n not found: limit=0 content=…"),
+                DataSpec(Uri.parse(URL)),
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                HttpDataSource.HttpDataSourceException.TYPE_READ,
+            ),
+            IOException(SSLException("Read error: Connection reset by peer")),
         ).forEach { cutOff ->
             val policy = SidecarSubtitleLoadErrorHandlingPolicy(nowMs = { 0L })
             val delays = (1..4).map { attempt ->
@@ -125,6 +136,79 @@ class SidecarSubtitleLoadErrorHandlingPolicyTest {
                 )
             }
             assertEquals(listOf(1_000L, 2_000L, C.TIME_UNSET, C.TIME_UNSET), delays, cutOff.cause.toString())
+        }
+
+        // A mid-read TLS drop before the first cue byte also counts against the extraction budget.
+        val readDrop = HttpDataSource.HttpDataSourceException(
+            SSLException("Read error: Connection reset by peer"),
+            DataSpec(Uri.parse(URL)),
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            HttpDataSource.HttpDataSourceException.TYPE_READ,
+        )
+        val readPolicy = SidecarSubtitleLoadErrorHandlingPolicy(nowMs = { 0L })
+        val readDelays = (1..3).map { attempt ->
+            readPolicy.getRetryDelayMsFor(errorInfo(loadTaskId = 6L, readDrop, errorCount = attempt, bytesLoaded = 0L))
+        }
+        assertEquals(listOf(1_000L, 2_000L, C.TIME_UNSET), readDelays)
+
+        // Post-dispatch HTTP/2 resets and HTTP/1 header-read EOFs (e.g. proxy
+        // disconnecting while a slow extraction waits before headers) spend the
+        // extraction budget; REFUSED_STREAM and open-time GOAWAY do not.
+        listOf(
+            HttpDataSource.HttpDataSourceException(
+                StreamResetException(ErrorCode.CANCEL),
+                DataSpec(Uri.parse(URL)),
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                HttpDataSource.HttpDataSourceException.TYPE_OPEN,
+            ),
+            HttpDataSource.HttpDataSourceException(
+                EOFException("\\n not found: limit=0 content=…"),
+                DataSpec(Uri.parse(URL)),
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                HttpDataSource.HttpDataSourceException.TYPE_OPEN,
+            ),
+        ).forEachIndexed { idx, postDispatch ->
+            val postDispatchPolicy = SidecarSubtitleLoadErrorHandlingPolicy(nowMs = { 0L })
+            val postDispatchDelays = (1..3).map { attempt ->
+                postDispatchPolicy.getRetryDelayMsFor(
+                    errorInfo(loadTaskId = 60L + idx, postDispatch, errorCount = attempt, bytesLoaded = 0L),
+                )
+            }
+            assertEquals(listOf(1_000L, 2_000L, C.TIME_UNSET), postDispatchDelays, postDispatch.cause.toString())
+        }
+
+        listOf(
+            HttpDataSource.HttpDataSourceException(
+                StreamResetException(ErrorCode.REFUSED_STREAM),
+                DataSpec(Uri.parse(URL)),
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                HttpDataSource.HttpDataSourceException.TYPE_OPEN,
+            ),
+            HttpDataSource.HttpDataSourceException(
+                ConnectionShutdownException(),
+                DataSpec(Uri.parse(URL)),
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                HttpDataSource.HttpDataSourceException.TYPE_OPEN,
+            ),
+        ).forEachIndexed { idx, preProcessing ->
+            val prePolicy = SidecarSubtitleLoadErrorHandlingPolicy(nowMs = { 0L })
+            val preDelays = (1..4).map { attempt ->
+                prePolicy.getRetryDelayMsFor(errorInfo(loadTaskId = 62L + idx, preProcessing, errorCount = attempt, bytesLoaded = 0L))
+            }
+            assertEquals(listOf(1_000L, 2_000L, 4_000L, 8_000L), preDelays, preProcessing.cause.toString())
+        }
+
+        // TLS handshake and peer-verification failures never retry.
+        listOf(
+            IOException(SSLHandshakeException("untrusted cert")),
+            IOException(SSLPeerUnverifiedException("hostname mismatch")),
+        ).forEach { fatalTls ->
+            val tlsPolicy = SidecarSubtitleLoadErrorHandlingPolicy(nowMs = { 0L })
+            assertEquals(
+                C.TIME_UNSET,
+                tlsPolicy.getRetryDelayMsFor(errorInfo(loadTaskId = 7L, fatalTls, errorCount = 1, bytesLoaded = 1_000L)),
+                fatalTls.cause.toString(),
+            )
         }
 
         // Reset before any byte arrived: no extraction is known to have started.

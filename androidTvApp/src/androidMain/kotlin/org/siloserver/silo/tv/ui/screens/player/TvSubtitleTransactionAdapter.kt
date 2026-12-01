@@ -425,6 +425,7 @@ internal class TvSubtitleTransactionAdapter(
     private var adoptionGeneration = 0L
     private var committedOutputRouteGeneration = 0L
     private var desiredOutputRouteGeneration = 0L
+    private var syncedUnchangedOutputRouteGeneration: Long? = null
     private var subtitleRefreshNonce = 0L
     private var compensatingGeneration: Long? = null
     private var publicationSettlement: PublicationSettlement? = null
@@ -573,6 +574,7 @@ internal class TvSubtitleTransactionAdapter(
         this.context = context
         committedOutputRouteGeneration = context.outputRouteGeneration
         desiredOutputRouteGeneration = context.outputRouteGeneration
+        syncedUnchangedOutputRouteGeneration = null
         subtitleRefreshNonce = 0L
         invalidateLocalMount()
         pendingFreshRestore = null
@@ -600,6 +602,7 @@ internal class TvSubtitleTransactionAdapter(
         adoptionGeneration += 1
         refreshGeneration += 1
         subtitleIntentGeneration += 1
+        syncedUnchangedOutputRouteGeneration = null
         invalidateLocalMount()
         pendingFreshRestore = null
         context = current.copy(
@@ -828,8 +831,37 @@ internal class TvSubtitleTransactionAdapter(
         onBufferingQualityReplanFailed()
     }
 
+    val hasPendingOutputRouteChange: Boolean
+        get() = desiredOutputRouteGeneration != committedOutputRouteGeneration
+
+    fun syncUnchangedOutputRouteGeneration(generation: Long) {
+        if (desiredOutputRouteGeneration != committedOutputRouteGeneration) return
+        if (context != null && context?.outputRouteGeneration != generation) return
+        if (committedOutputRouteGeneration == generation) return
+        committedOutputRouteGeneration = generation
+        desiredOutputRouteGeneration = generation
+        syncedUnchangedOutputRouteGeneration = generation
+        pendingLocalSelection = pendingLocalSelection?.let { pending ->
+            pending.copy(rollbackOutputRouteGeneration = generation)
+        }
+        publish()
+    }
+
+    private fun settledCommittedOutputRouteGeneration(playbackGeneration: Long): Long {
+        val synced = syncedUnchangedOutputRouteGeneration ?: return playbackGeneration
+        return if (
+            desiredOutputRouteGeneration == synced &&
+            context?.outputRouteGeneration == synced
+        ) {
+            synced
+        } else {
+            playbackGeneration
+        }
+    }
+
     fun updateOutputRouteGeneration(generation: Long) {
         if (generation == desiredOutputRouteGeneration) return
+        syncedUnchangedOutputRouteGeneration = null
         desiredOutputRouteGeneration = generation
         val identity = snapshot.pendingIdentity ?: transition.committed.identity
         mutate(SelectSubtitle(identity), explicit = true)
@@ -896,6 +928,7 @@ internal class TvSubtitleTransactionAdapter(
         contentGeneration += 1
         refreshGeneration += 1
         subtitleIntentGeneration += 1
+        syncedUnchangedOutputRouteGeneration = null
         desiredOutputRouteGeneration = committedOutputRouteGeneration
         invalidateLocalMount()
         pendingFreshRestore = null
@@ -1666,7 +1699,9 @@ internal class TvSubtitleTransactionAdapter(
             qualityPreference = validatedState.committed.qualityPreference,
         )
         transition = priorState
-        committedOutputRouteGeneration = playback.outputRouteGeneration
+        committedOutputRouteGeneration = settledCommittedOutputRouteGeneration(
+            playback.outputRouteGeneration,
+        )
         commitInFlight = false
         resetDuringCommit = false
         invalidateLocalMount()
@@ -1710,9 +1745,12 @@ internal class TvSubtitleTransactionAdapter(
         } else {
             validatedState
         }
-        committedOutputRouteGeneration = playback.outputRouteGeneration
+        val settledOutputRouteGeneration = settledCommittedOutputRouteGeneration(
+            playback.outputRouteGeneration,
+        )
+        committedOutputRouteGeneration = settledOutputRouteGeneration
         if (queuedMutations.isEmpty()) {
-            desiredOutputRouteGeneration = playback.outputRouteGeneration
+            desiredOutputRouteGeneration = settledOutputRouteGeneration
         }
         val liveContext = context
             ?.takeIf {
@@ -1894,7 +1932,9 @@ internal class TvSubtitleTransactionAdapter(
             }
             if (confirmed) {
                 transition = currentOwner.proposedState.reconcileMaterialisedIdentity(playback)
-                committedOutputRouteGeneration = playback.outputRouteGeneration
+                committedOutputRouteGeneration = settledCommittedOutputRouteGeneration(
+                    playback.outputRouteGeneration,
+                )
                 invalidateLocalMount()
                 failureMessage = null
                 drainSettledPublication(
