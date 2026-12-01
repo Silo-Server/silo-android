@@ -2177,7 +2177,7 @@ class LiveTvPlayerActivity : Activity() {
             return true
         }
         // A score alert on screen: OK switches to the match.
-        if (alertView.visibility == View.VISIBLE && alertChannel != null && guide.visibility != View.VISIBLE &&
+        if (::alertView.isInitialized && alertView.visibility == View.VISIBLE && alertChannel != null && guide.visibility != View.VISIBLE &&
             (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER)
         ) {
             watchAlert()
