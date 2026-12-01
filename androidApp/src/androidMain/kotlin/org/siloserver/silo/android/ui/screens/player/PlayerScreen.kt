@@ -915,9 +915,10 @@ fun PlayerScreen(
             presetsDecodedAudioForSpeed = decodedAudioForSpeed
         }
     }
+    // A download has no planned route to reopen; it decodes from its next start.
     DecodedAudioRemountEffect(
         backend = videoBackend,
-        presetsApplied = decodedAudioForSpeed && presetsDecodedAudioForSpeed,
+        presetsApplied = decodedAudioForSpeed && presetsDecodedAudioForSpeed && uiState.playbackPlan != null,
         audioOutput = viewModel.audioOutput,
         remount = viewModel::remountForDecodedAudio,
     )
