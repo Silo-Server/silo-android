@@ -161,6 +161,8 @@ class LiveTvPlayerActivity : Activity() {
     private lateinit var audioBtn: Button
     private lateinit var subsBtn: Button
     private lateinit var sleepBtn: Button
+    private lateinit var clockBtn: Button
+    private lateinit var clockView: TextView
     private lateinit var volumeBar: SeekBar
     private lateinit var volumeLabel: TextView
     private lateinit var guide: LinearLayout
@@ -207,6 +209,10 @@ class LiveTvPlayerActivity : Activity() {
     private var volume: Int
         get() = prefs.getInt("volume", 100)
         set(v) = prefs.edit().putInt("volume", v.coerceIn(0, 100)).apply()
+    /** On-screen clock: off, tr, tl, br or bl (top/bottom, right/left). */
+    private var clockPos: String
+        get() = prefs.getString("clock", "off") ?: "off"
+        set(v) = prefs.edit().putString("clock", v).apply()
     private var aspect: Int
         get() = prefs.getInt("aspect", AspectRatioFrameLayout.RESIZE_MODE_FIT)
         set(v) = prefs.edit().putInt("aspect", v).apply()
@@ -377,9 +383,11 @@ class LiveTvPlayerActivity : Activity() {
             info.visibility = View.GONE
             statsView.visibility = View.GONE
             tickerScroll.visibility = View.GONE
+            clockView.visibility = View.GONE
             playerView.useController = false
         } else {
             applyTickerVisibility()
+            applyClock()
         }
     }
 
@@ -486,6 +494,16 @@ class LiveTvPlayerActivity : Activity() {
             rightMargin = dp(if (isTv) 48 else 16)
         })
 
+        // On-screen clock (optional).
+        clockView = label(if (isTv) 24f else 18f, bold = true).apply {
+            setShadowLayer(dp(4).toFloat(), 0f, dp(1).toFloat(), Color.BLACK)
+            background = pill(Color.argb(120, 0, 0, 0), Color.TRANSPARENT, 12)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            visibility = View.GONE
+        }
+        root.addView(clockView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        applyClock()
+
         // Centre status (tuning, errors, number entry).
         status = label(if (isTv) 20f else 16f).apply {
             gravity = Gravity.CENTER
@@ -567,6 +585,7 @@ class LiveTvPlayerActivity : Activity() {
         formatBtn = button("") { cycleFormat() }
         aspectBtn = button("") { cycleAspect() }
         sleepBtn = button("") { cycleSleep() }
+        clockBtn = button("") { cycleClock() }
         add(row2, audioBtn)
         add(row2, subsBtn)
         add(row2, decoderBtn)
@@ -581,6 +600,7 @@ class LiveTvPlayerActivity : Activity() {
         if (hasLive) add(row2, formatBtn)
         add(row2, aspectBtn)
         add(row2, sleepBtn)
+        add(row2, clockBtn)
         add(row2, button("Stream info") { toggleStats() })
         if (Build.VERSION.SDK_INT >= 26 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
             add(row2, button("Picture-in-picture") { enterPip() })
@@ -628,6 +648,13 @@ class LiveTvPlayerActivity : Activity() {
             else -> "Fit"
         }
         sleepBtn.text = if (sleepMinutes > 0) "Sleep: $sleepMinutes min" else "Sleep: Off"
+        clockBtn.text = "Clock: " + when (clockPos) {
+            "tr" -> "Top right"
+            "tl" -> "Top left"
+            "br" -> "Bottom right"
+            "bl" -> "Bottom left"
+            else -> "Off"
+        }
         audioBtn.text = "Audio: " + (currentTrackLabel(C.TRACK_TYPE_AUDIO) ?: "Default")
         subsBtn.text = "Subtitles: " + (currentTrackLabel(C.TRACK_TYPE_TEXT) ?: "Off")
         volumeLabel.text = "$volume%"
@@ -842,6 +869,7 @@ class LiveTvPlayerActivity : Activity() {
         guide.visibility = View.VISIBLE
         guideDetail.visibility = View.VISIBLE
         tickerScroll.visibility = View.GONE
+        clockView.visibility = View.GONE
         // The video sits in its window above the guide's background.
         playerView.layoutParams = videoLp
         playerView.bringToFront()
@@ -868,9 +896,11 @@ class LiveTvPlayerActivity : Activity() {
         info.bringToFront()
         statsView.bringToFront()
         tickerScroll.bringToFront()
+        clockView.bringToFront()
         controls.bringToFront()
         status.bringToFront()
         applyTickerVisibility()
+        applyClock()
         root.requestFocus()
         flashInfo()
     }
@@ -944,7 +974,8 @@ class LiveTvPlayerActivity : Activity() {
                 if (guide.visibility == View.VISIBLE) guideAdapter?.notifyDataSetChanged()
                 val statsOn = statsView.visibility == View.VISIBLE
                 if (statsOn) updateStats()
-                delay(if (statsOn) 1000L else 30_000L)
+                applyClock()
+                delay(if (statsOn) 1000L else 10_000L)
             }
         }
     }
@@ -1025,6 +1056,38 @@ class LiveTvPlayerActivity : Activity() {
                 finish()
             }
         }
+    }
+
+    private fun cycleClock() {
+        clockPos = when (clockPos) {
+            "off" -> "tr"
+            "tr" -> "tl"
+            "tl" -> "br"
+            "br" -> "bl"
+            else -> "off"
+        }
+        refreshLabels()
+        applyClock()
+    }
+
+    private fun applyClock() {
+        if (!::clockView.isInitialized) return
+        val pos = clockPos
+        val show = pos != "off" && !isInPip() && (!::guide.isInitialized || guide.visibility != View.VISIBLE)
+        clockView.visibility = if (show) View.VISIBLE else View.GONE
+        if (!show) return
+        clockView.text = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
+        val vertical = if (pos.startsWith("t")) Gravity.TOP else Gravity.BOTTOM
+        val horizontal = if (pos.endsWith("r")) Gravity.END else Gravity.START
+        val lp = clockView.layoutParams as FrameLayout.LayoutParams
+        lp.gravity = vertical or horizontal
+        val edge = dp(if (isTv) 40 else 14)
+        lp.leftMargin = edge
+        lp.rightMargin = edge
+        lp.topMargin = edge
+        // Keep clear of a bottom score ticker.
+        lp.bottomMargin = edge + if (vertical == Gravity.BOTTOM && ::tickerScroll.isInitialized && tickerScroll.visibility == View.VISIBLE) dp(if (isTv) 40 else 30) else 0
+        clockView.layoutParams = lp
     }
 
     private fun toggleStats() {
@@ -1422,6 +1485,7 @@ class LiveTvPlayerActivity : Activity() {
         val lp = tickerScroll.layoutParams as FrameLayout.LayoutParams
         lp.gravity = if (scoresTop) Gravity.TOP else Gravity.BOTTOM
         tickerScroll.layoutParams = lp
+        applyClock()
     }
 
     private fun restartTicker() {
