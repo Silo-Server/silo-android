@@ -7651,27 +7651,17 @@ class TvPlayerViewModel(
      */
     fun remountForDecodedAudio(): Boolean {
         val state = _uiState.value
-        val plan = state.playbackPlan ?: return false
-        if (roomId != null || state.isLoading || state.error != null || state.isNextUpTransitioning ||
-            transportMountGate.suppressPositionReports || recoveryJob?.isActive == true
+        if (roomId != null || state.playbackPlan == null || state.isLoading || state.error != null ||
+            state.isNextUpTransitioning || transportMountGate.suppressPositionReports ||
+            recoveryJob?.isActive == true
         ) {
             return false
         }
-        val start = plan.timeline.playerPositionForSource(state.position) ?: plan.timeline.playerStartSeconds
-        val transportMountNonce = nextTransportMountNonce(selectedSubtitleTrackIndex(state))
-        // The same plan, remounted for PCM: a reload for the buffering controller.
-        pendingBufferingReloadNonce = transportMountNonce
-        _uiState.update {
+        reopenSameRoute(state, "client_speed=pcm_decode", endLoading = false) {
             it.copy(
-                playbackPlan = plan.copy(
-                    timeline = plan.timeline.copy(playerStartSeconds = start),
-                    claims = plan.claims.copy(
-                        audio = plan.claims.audio.copy(passthrough = false, reason = "client_speed_pcm"),
-                    ),
-                    decisionTrace = plan.decisionTrace + "client_speed=pcm_decode",
+                claims = it.claims.copy(
+                    audio = it.claims.audio.copy(passthrough = false, reason = "client_speed_pcm"),
                 ),
-                startPosition = start,
-                transportMountNonce = transportMountNonce,
             )
         }
         return true
@@ -8130,10 +8120,16 @@ class TvPlayerViewModel(
      * Reopens the playing plan at the current position, a reload for the
      * buffering controller. The new transport mount nonce re-runs the
      * screen's mount effect: a same-route remount, without a server
-     * round-trip. [trace] goes on the decision trace to record why.
+     * round-trip. [trace] goes on the decision trace to record why, and
+     * [edit] adjusts the reopened plan.
      */
-    private fun reopenSameRoute(state: UiState, trace: String, endLoading: Boolean = true) {
-        val plan = state.playbackPlan ?: return
+    private fun reopenSameRoute(
+        state: UiState,
+        trace: String,
+        endLoading: Boolean = true,
+        edit: (PlaybackExecutionPlan) -> PlaybackExecutionPlan = { it },
+    ) {
+        val plan = state.playbackPlan?.let(edit) ?: return
         val start = plan.timeline.playerPositionForSource(state.position) ?: plan.timeline.playerStartSeconds
         val transportMountNonce = when (
             val restore = tvReopenSubtitleRestore(
