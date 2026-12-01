@@ -63,8 +63,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -225,6 +228,13 @@ open class PlaybackSessionManager(
          * holds the feature for the whole attempt, so every replan repeats it.
          */
         val pausedTimeout: Boolean = false,
+        /**
+         * The last `replan_request_id` whose server acknowledgment this manager
+         * has already applied to `plan` or [serverPlanCursor]. Used to detect a
+         * journal-saved acknowledgment whose coroutine was cancelled before the
+         * manager received its return value.
+         */
+        val lastAcknowledgedReplanRequestId: String? = null,
     )
 
     /** Atomic identity tuple used by control requests after a local rollback. */
@@ -249,6 +259,7 @@ open class PlaybackSessionManager(
         val bandwidthEstimateKbps: Int?,
         /** Reused the active plan without issuing a server replan request. */
         val noOpRouteAdoption: Boolean = false,
+        val replanRequestId: String? = null,
     )
 
     private data class PendingVideoPublication(
@@ -267,21 +278,49 @@ open class PlaybackSessionManager(
     )
 
     private sealed interface PreparedVideoReplan {
-        data class Staged(val value: StagedVideoReplan) : PreparedVideoReplan
+        data class ReadyToCommit(
+            val staged: StagedVideoReplan,
+            val prepared: PreparedStagedVideoReplan,
+        ) : PreparedVideoReplan
         data class ImmediateOutcome(val value: VideoSessionStartV3) : PreparedVideoReplan
     }
+
+    private sealed interface PendingReplanReconciliation {
+        data class Ready(val active: ActiveVideoAttempt) : PendingReplanReconciliation
+        data class Failed(val error: ApiResult<Nothing>) : PendingReplanReconciliation
+    }
+
+    private class ReplanStopInterruptCancellation :
+        CancellationException("Playback replan interrupted by stop")
+
+    private class ReplanFlight(
+        val sessionId: String,
+        val renderedPlanId: String,
+        val retryInterrupted: CompletableDeferred<Unit> = CompletableDeferred(),
+        var httpJob: Job? = null,
+    )
 
     // Suspendable plan operations stay serialized, while synchronous Media3
     // reporter callbacks use CAS below so they never block the playback thread
     // or overwrite a newer plan published by one of those operations.
     private val videoAttemptMutex = Mutex()
     private val contentStartMutex = Mutex()
-    private val immediateVideoReplanMutex = Mutex()
+    private val flightFenceLock = Any()
+    private var contentResetFenceActive = false
+    private val stoppingSessions = mutableMapOf<String, Int>()
+    private val stoppingPlans = mutableMapOf<Pair<String, String>, Int>()
+    private var activeReplanFlight: ReplanFlight? = null
     private val telemetryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionCleanupScope = committedSessionCleanupScope ?: telemetryScope
     private val activeVideoAttempt = AtomicReference<ActiveVideoAttempt?>()
     private val stagedVideoReplans =
         IdentityHashMap<StagedVideoReplan, PreparedStagedVideoReplan>()
+    // Sessions whose last replan exited without a server reply (interrupted
+    // retry or caller cancellation) and must settle their journaled body
+    // verbatim before issuing a fresh replan_request_id. Server errors (5xx,
+    // invalid_decision) are intentionally excluded so they preserve the
+    // journal's replan_pending barrier until stop. Guarded by [videoAttemptMutex].
+    private val sessionsRequiringReplanReconciliation = mutableSetOf<String>()
     // Insertion-ordered so the bound in [rememberOrphanedSessionLocked] evicts
     // the oldest unconfirmed session rather than an arbitrary one.
     private val orphanedSessionIds = LinkedHashSet<String>()
@@ -495,6 +534,302 @@ open class PlaybackSessionManager(
      */
     fun restartPlanThroughput() {
         throughputKbps()
+    }
+
+    private fun isContentResetFenced(): Boolean = synchronized(flightFenceLock) {
+        contentResetFenceActive
+    }
+
+    private fun isDefinitiveStopFencedLocked(sessionId: String, renderedPlanId: String): Boolean =
+        (stoppingSessions[sessionId] ?: 0) > 0 ||
+            (stoppingPlans[sessionId to renderedPlanId] ?: 0) > 0
+
+    private fun isRetryFenced(flight: ReplanFlight): Boolean = synchronized(flightFenceLock) {
+        contentResetFenceActive ||
+            flight.retryInterrupted.isCompleted ||
+            isDefinitiveStopFencedLocked(flight.sessionId, flight.renderedPlanId)
+    }
+
+    internal fun beginDefinitiveStopFence(sessionId: String, planId: String? = null) {
+        val jobToCancel = synchronized(flightFenceLock) {
+            if (planId == null) {
+                stoppingSessions[sessionId] = (stoppingSessions[sessionId] ?: 0) + 1
+            } else {
+                val key = sessionId to planId
+                stoppingPlans[key] = (stoppingPlans[key] ?: 0) + 1
+            }
+            val flight = activeReplanFlight
+            if (flight != null &&
+                flight.sessionId == sessionId &&
+                (planId == null || flight.renderedPlanId == planId)
+            ) {
+                flight.retryInterrupted.complete(Unit)
+                flight.httpJob
+            } else {
+                null
+            }
+        }
+        jobToCancel?.cancel(ReplanStopInterruptCancellation())
+    }
+
+    internal fun endDefinitiveStopFence(sessionId: String, planId: String? = null) {
+        synchronized(flightFenceLock) {
+            if (planId == null) {
+                val remaining = (stoppingSessions[sessionId] ?: 0) - 1
+                if (remaining > 0) stoppingSessions[sessionId] = remaining else stoppingSessions -= sessionId
+            } else {
+                val key = sessionId to planId
+                val remaining = (stoppingPlans[key] ?: 0) - 1
+                if (remaining > 0) stoppingPlans[key] = remaining else stoppingPlans -= key
+            }
+        }
+    }
+
+    /**
+     * Wakes an offline replan retry loop for [sessionId] without cancelling a
+     * live HTTP exchange, so callers awaiting transaction settlement cannot
+     * deadlock behind unbounded backoff.
+     */
+    open fun interruptReplanRetriesForSession(sessionId: String) {
+        synchronized(flightFenceLock) {
+            val flight = activeReplanFlight
+            if (flight != null && flight.sessionId == sessionId) {
+                flight.retryInterrupted.complete(Unit)
+            }
+        }
+    }
+
+    private fun Throwable.hasStopInterruptCause(): Boolean =
+        generateSequence(this) { it.cause?.takeIf { next -> next !== it } }
+            .any { it is ReplanStopInterruptCancellation }
+
+    private fun advanceServerPlanCursorLocked(
+        expectedSessionId: String,
+        committedPlan: PlaybackPlanV3,
+        nextAttemptId: String,
+        attemptedKeys: List<String>,
+        candidateAttemptCount: Int,
+        replanRequestId: String? = null,
+    ) {
+        val committedKey = committedPlan.planAttemptKey
+        val cursor = ServerPlanCursor(
+            planId = committedPlan.planId,
+            planAttemptId = nextAttemptId,
+            planAttemptKey = committedKey,
+            attemptedPlanKeys = (
+                attemptedKeys + listOfNotNull(committedKey.takeIf(String::isNotBlank))
+            ).distinct(),
+            attemptCount = candidateAttemptCount,
+        )
+        activeVideoAttempt.updateAndGet { live ->
+            if (live?.sessionId == expectedSessionId) {
+                live.copy(
+                    serverPlanCursor = cursor,
+                    lastAcknowledgedReplanRequestId = replanRequestId ?: live.lastAcknowledgedReplanRequestId,
+                )
+            } else {
+                live
+            }
+        }
+    }
+
+    /**
+     * Brings [activeVideoAttempt]'s server-facing cursor into step with any
+     * replan acknowledgment the journal already saved when a previous caller was
+     * cancelled between journal persistence and cursor publication.
+     */
+    private fun syncAcknowledgedReplanCursorLocked(active: ActiveVideoAttempt): ActiveVideoAttempt {
+        val ack = playbackRepository.latestAcknowledgedReplan(active.sessionId) ?: return active
+        if (ack.replanRequestId == active.lastAcknowledgedReplanRequestId) return active
+        val updated = activeVideoAttempt.updateAndGet { live ->
+            if (live?.sessionId != active.sessionId) {
+                live
+            } else if (ack.replanRequestId == live.lastAcknowledgedReplanRequestId) {
+                live
+            } else {
+                val committedPlan = ack.plan
+                val nextCursor = if (committedPlan != null) {
+                    val baseCursor = live.serverPlanCursor
+                    val priorKeys = baseCursor?.attemptedPlanKeys ?: live.attemptedPlanKeys
+                    val committedKey = committedPlan.planAttemptKey
+                    ServerPlanCursor(
+                        planId = committedPlan.planId,
+                        planAttemptId = UUID.randomUUID().toString(),
+                        planAttemptKey = committedKey,
+                        attemptedPlanKeys = (
+                            priorKeys + listOfNotNull(committedKey.takeIf(String::isNotBlank))
+                        ).distinct(),
+                        attemptCount = (baseCursor?.attemptCount ?: live.attemptCount) + 1,
+                    )
+                } else {
+                    live.serverPlanCursor
+                }
+                live.copy(
+                    serverPlanCursor = nextCursor,
+                    lastAcknowledgedReplanRequestId = ack.replanRequestId,
+                )
+            }
+        }
+        return updated?.takeIf { it.sessionId == active.sessionId } ?: active
+    }
+
+    private suspend fun runInterruptibleReplanCall(
+        flight: ReplanFlight,
+        forbidOnContentReset: Boolean,
+        fallbackError: ApiResult.NetworkError? = null,
+        onSuccessCommitted: (PlaybackDecisionResponseV3) -> Unit = {},
+        call: suspend () -> ApiResult<PlaybackDecisionResponseV3>,
+    ): ApiResult<PlaybackDecisionResponseV3> {
+        val callerContext = currentCoroutineContext()
+        synchronized(flightFenceLock) {
+            if (isDefinitiveStopFencedLocked(flight.sessionId, flight.renderedPlanId)) {
+                flight.retryInterrupted.complete(Unit)
+                return fallbackError ?: ApiResult.NetworkError(CancellationException("Playback session stopped"))
+            }
+            if (forbidOnContentReset && (contentResetFenceActive || flight.retryInterrupted.isCompleted)) {
+                flight.retryInterrupted.complete(Unit)
+                return fallbackError ?: ApiResult.NetworkError(CancellationException("Playback replan interrupted"))
+            }
+        }
+        return try {
+            coroutineScope {
+                val deferred = async(start = CoroutineStart.LAZY) {
+                    val result = call()
+                    if (result is ApiResult.Success) {
+                        onSuccessCommitted(result.data)
+                    }
+                    result
+                }
+                val cancelReason = synchronized(flightFenceLock) {
+                    when {
+                        isDefinitiveStopFencedLocked(flight.sessionId, flight.renderedPlanId) -> {
+                            flight.retryInterrupted.complete(Unit)
+                            "Playback session stopped"
+                        }
+                        forbidOnContentReset && (contentResetFenceActive || flight.retryInterrupted.isCompleted) -> {
+                            flight.retryInterrupted.complete(Unit)
+                            "Playback replan interrupted"
+                        }
+                        else -> {
+                            flight.httpJob = deferred
+                            null
+                        }
+                    }
+                }
+                if (cancelReason != null) {
+                    deferred.cancel(ReplanStopInterruptCancellation())
+                }
+                try {
+                    deferred.await()
+                } finally {
+                    synchronized(flightFenceLock) {
+                        if (flight.httpJob === deferred) flight.httpJob = null
+                    }
+                }
+            }
+        } catch (cancel: CancellationException) {
+            if (!callerContext.isActive) throw cancel
+            val interruptedInternally = cancel.hasStopInterruptCause() || synchronized(flightFenceLock) {
+                isDefinitiveStopFencedLocked(flight.sessionId, flight.renderedPlanId) ||
+                    (forbidOnContentReset && (contentResetFenceActive || flight.retryInterrupted.isCompleted))
+            }
+            if (interruptedInternally) {
+                fallbackError ?: ApiResult.NetworkError(CancellationException("Playback session stopped"))
+            } else {
+                throw cancel
+            }
+        }
+    }
+
+    /**
+     * Settles an interrupted/cancelled journaled replan for [active] verbatim
+     * (without rebuilding its request body) and reconciles any journal-saved
+     * acknowledgment before issuing a fresh `replan_request_id`. Caller must
+     * hold [videoAttemptMutex].
+     */
+    private suspend fun reconcilePendingReplanLocked(
+        active: ActiveVideoAttempt,
+    ): PendingReplanReconciliation {
+        val current = syncAcknowledgedReplanCursorLocked(active)
+        if (!playbackRepository.hasPendingReplan(current.sessionId)) {
+            sessionsRequiringReplanReconciliation -= current.sessionId
+            return PendingReplanReconciliation.Ready(current)
+        }
+        if (current.sessionId !in sessionsRequiringReplanReconciliation) {
+            return PendingReplanReconciliation.Ready(current)
+        }
+        val flight = ReplanFlight(
+            sessionId = current.sessionId,
+            renderedPlanId = current.plan.planId,
+        )
+        synchronized(flightFenceLock) {
+            activeReplanFlight = flight
+        }
+        val settled = try {
+            runInterruptibleReplanCall(
+                flight = flight,
+                forbidOnContentReset = true,
+                onSuccessCommitted = { decision ->
+                    val ack = playbackRepository.latestAcknowledgedReplan(current.sessionId)
+                    decision.playbackPlan?.let { committedPlan ->
+                        val baseCursor = current.serverPlanCursor
+                        val priorKeys = baseCursor?.attemptedPlanKeys ?: current.attemptedPlanKeys
+                        val nextAttemptCount = (baseCursor?.attemptCount ?: current.attemptCount) + 1
+                        advanceServerPlanCursorLocked(
+                            expectedSessionId = current.sessionId,
+                            committedPlan = committedPlan,
+                            nextAttemptId = UUID.randomUUID().toString(),
+                            attemptedKeys = priorKeys,
+                            candidateAttemptCount = nextAttemptCount,
+                            replanRequestId = ack?.replanRequestId,
+                        )
+                    } ?: ack?.let { acknowledged ->
+                        activeVideoAttempt.updateAndGet { live ->
+                            if (live?.sessionId == current.sessionId) {
+                                live.copy(lastAcknowledgedReplanRequestId = acknowledged.replanRequestId)
+                            } else {
+                                live
+                            }
+                        }
+                    }
+                },
+            ) {
+                playbackRepository.settlePendingReplanV3(current.sessionId)
+                    ?: ApiResult.Error(0, "replan_not_pending", "No pending replan remained to settle.")
+            }
+        } finally {
+            synchronized(flightFenceLock) {
+                if (activeReplanFlight === flight) activeReplanFlight = null
+            }
+        }
+        return when (settled) {
+            is ApiResult.Success -> {
+                sessionsRequiringReplanReconciliation -= current.sessionId
+                val refreshed = activeVideoAttempt.get()
+                    ?.takeIf { it.sessionId == current.sessionId }
+                    ?.let(::syncAcknowledgedReplanCursorLocked)
+                    ?: current
+                PendingReplanReconciliation.Ready(refreshed)
+            }
+            is ApiResult.Error -> {
+                // Server answered with an HTTP/validation error (e.g. 5xx, 501,
+                // invalid_decision): reconciliation completed its resend, so
+                // clear the flag. If the intent settled (501/not_pending), let
+                // the caller proceed; otherwise return the error and let the
+                // journal's replan_pending barrier hold.
+                sessionsRequiringReplanReconciliation -= current.sessionId
+                if (!playbackRepository.hasPendingReplan(current.sessionId)) {
+                    val refreshed = activeVideoAttempt.get()
+                        ?.takeIf { it.sessionId == current.sessionId }
+                        ?.let(::syncAcknowledgedReplanCursorLocked)
+                        ?: current
+                    PendingReplanReconciliation.Ready(refreshed)
+                } else {
+                    PendingReplanReconciliation.Failed(settled)
+                }
+            }
+            is ApiResult.NetworkError -> PendingReplanReconciliation.Failed(settled)
+        }
     }
 
     private suspend fun <T> withSettledVideoAttempt(
@@ -892,6 +1227,10 @@ open class PlaybackSessionManager(
 
     private suspend fun beginContentReset() {
         val callerContext = currentCoroutineContext()
+        synchronized(flightFenceLock) {
+            contentResetFenceActive = true
+            activeReplanFlight?.retryInterrupted?.complete(Unit)
+        }
         var resetState: Pair<List<String>, String?>? = null
         while (resetState == null) {
             videoAttemptMutex.lock()
@@ -958,6 +1297,9 @@ open class PlaybackSessionManager(
 
     private suspend fun finishContentReset() {
         withContext(NonCancellable) {
+            synchronized(flightFenceLock) {
+                contentResetFenceActive = false
+            }
             videoAttemptMutex.withLock {
                 contentResetInProgress = false
             }
@@ -1032,11 +1374,11 @@ open class PlaybackSessionManager(
          * the saved cap for the connection. Null keeps the session's.
          */
         qualityPair: PlaybackQualityPair? = null,
-        /** See [prepareActiveVideoSessionReplan]. */
+        /** See [prepareActiveVideoSessionReplanLocked]. */
         bufferingQuality: BufferingQualityReplan? = null,
-    ): ApiResult<VideoSessionStartV3> = immediateVideoReplanMutex.withLock {
+    ): ApiResult<VideoSessionStartV3> = withSettledVideoAttempt {
         when (
-            val prepared = prepareActiveVideoSessionReplan(
+            val prepared = prepareActiveVideoSessionReplanLocked(
                 classification = classification,
                 message = message,
                 positionSeconds = positionSeconds,
@@ -1053,10 +1395,15 @@ open class PlaybackSessionManager(
                 // A rejected subtitle retry must not tear down healthy video.
                 // Reuse staged rejection cleanup while successful retries still commit.
                 preserveImmediateOutcomes = classification !in SUBTITLE_SELECTION_FAILURE_CLASSIFICATIONS,
+                registerStaged = false,
             )
         ) {
             is ApiResult.Success -> when (val value = prepared.data) {
-                is PreparedVideoReplan.Staged -> commitStagedVideoReplan(value.value)
+                is PreparedVideoReplan.ReadyToCommit -> commitPreparedVideoReplanLocked(
+                    staged = value.staged,
+                    prepared = value.prepared,
+                    deferPublication = false,
+                )
                 is PreparedVideoReplan.ImmediateOutcome -> ApiResult.Success(value.value)
             }
             is ApiResult.Error -> prepared
@@ -1077,39 +1424,42 @@ open class PlaybackSessionManager(
         clientPlaybackContext: ClientPlaybackContext? = null,
         /** Replaces quality and cap as on [replanActiveVideoSession]: an in-player Auto. */
         qualityPair: PlaybackQualityPair? = null,
-        /** See [prepareActiveVideoSessionReplan]. */
+        /** See [prepareActiveVideoSessionReplanLocked]. */
         bufferingQuality: BufferingQualityReplan? = null,
-    ): ApiResult<StagedVideoReplan> = when (
-        val prepared = prepareActiveVideoSessionReplan(
-            classification = classification,
-            message = message,
-            positionSeconds = positionSeconds,
-            audioTrackIndex = audioTrackIndex,
-            subtitleTrackIndex = subtitleTrackIndex,
-            decoderName = decoderName,
-            diagnostics = diagnostics,
-            qualityPreference = qualityPreference,
-            capabilities = capabilities,
-            clientPlaybackContext = clientPlaybackContext,
-            operation = replanOperation(classification, bufferingQuality),
-            preserveImmediateOutcomes = false,
-            qualityPair = qualityPair,
-            bufferingQuality = bufferingQuality,
-        )
-    ) {
-        is ApiResult.Success -> when (val value = prepared.data) {
-            is PreparedVideoReplan.Staged -> ApiResult.Success(value.value)
-            is PreparedVideoReplan.ImmediateOutcome -> ApiResult.Error(
-                code = 500,
-                error = "invalid_staged_replan_state",
-                message = "A staged replan unexpectedly produced an immediate playback outcome.",
+    ): ApiResult<StagedVideoReplan> = withSettledVideoAttempt {
+        when (
+            val prepared = prepareActiveVideoSessionReplanLocked(
+                classification = classification,
+                message = message,
+                positionSeconds = positionSeconds,
+                audioTrackIndex = audioTrackIndex,
+                subtitleTrackIndex = subtitleTrackIndex,
+                decoderName = decoderName,
+                diagnostics = diagnostics,
+                qualityPreference = qualityPreference,
+                capabilities = capabilities,
+                clientPlaybackContext = clientPlaybackContext,
+                operation = replanOperation(classification, bufferingQuality),
+                preserveImmediateOutcomes = false,
+                qualityPair = qualityPair,
+                bufferingQuality = bufferingQuality,
+                registerStaged = true,
             )
+        ) {
+            is ApiResult.Success -> when (val value = prepared.data) {
+                is PreparedVideoReplan.ReadyToCommit -> ApiResult.Success(value.staged)
+                is PreparedVideoReplan.ImmediateOutcome -> ApiResult.Error(
+                    code = 500,
+                    error = "invalid_staged_replan_state",
+                    message = "A staged replan unexpectedly produced an immediate playback outcome.",
+                )
+            }
+            is ApiResult.Error -> prepared
+            is ApiResult.NetworkError -> prepared
         }
-        is ApiResult.Error -> prepared
-        is ApiResult.NetworkError -> prepared
     }
 
-    private suspend fun prepareActiveVideoSessionReplan(
+    private suspend fun prepareActiveVideoSessionReplanLocked(
         classification: String,
         message: String? = null,
         positionSeconds: Double,
@@ -1134,21 +1484,22 @@ open class PlaybackSessionManager(
          * step-down estimate (see [stepDownEstimate]).
          */
         bufferingQuality: BufferingQualityReplan? = null,
-    ): ApiResult<PreparedVideoReplan> = withSettledVideoAttempt {
-        if (contentResetInProgress) {
-            return@withSettledVideoAttempt ApiResult.Error(
+        registerStaged: Boolean,
+    ): ApiResult<PreparedVideoReplan> {
+        if (contentResetInProgress || isContentResetFenced()) {
+            return ApiResult.Error(
                 code = 409,
                 error = "content_reset_in_progress",
                 message = "A replacement playback content session is still being installed.",
             )
         }
-        val active = activeVideoAttempt.get() ?: return@withSettledVideoAttempt ApiResult.Error(
+        val initialActive = activeVideoAttempt.get() ?: return ApiResult.Error(
             code = 409,
             error = "playback_attempt_not_active",
             message = "No protocol-v3 playback attempt is active.",
         )
         if (operation == SEEK_REANCHOR_V3_OPERATION || operation == SEEK_FAILURE_RECOVERY_V3_OPERATION) {
-            return@withSettledVideoAttempt ApiResult.Error(
+            return ApiResult.Error(
                 code = 400,
                 error = "reserved_playback_operation",
                 message = "Seek operations must use the dedicated playback session methods.",
@@ -1157,25 +1508,29 @@ open class PlaybackSessionManager(
         val intent = operation in INTENT_V3_OPERATIONS
         val effectiveQuality = (bufferingQuality?.qualityPreference ?: qualityPair?.qualityPreference ?: qualityPreference)
             ?.lowercase()
-            ?: active.qualityPreference
+            ?: initialActive.qualityPreference
         // Mirror the server's own validator so a malformed operation is caught
         // before it costs a round trip: failure recovery must name what failed,
         // and a quality change must name the rung it wants — an empty
         // preference would silently mean "auto", a different user intent than
         // the menu selection this operation models.
         if (!intent && classification.isBlank()) {
-            return@withSettledVideoAttempt ApiResult.Error(
+            return ApiResult.Error(
                 code = 400,
                 error = "invalid_replan_operation",
                 message = "Failure recovery requires a failure classification.",
             )
         }
         if (operation == QUALITY_CHANGE_V3_OPERATION && effectiveQuality.isBlank()) {
-            return@withSettledVideoAttempt ApiResult.Error(
+            return ApiResult.Error(
                 code = 400,
                 error = "invalid_replan_operation",
                 message = "A quality change requires a quality preference.",
             )
+        }
+        val active = when (val reconciled = reconcilePendingReplanLocked(initialActive)) {
+            is PendingReplanReconciliation.Ready -> reconciled.active
+            is PendingReplanReconciliation.Failed -> return reconciled.error
         }
         val currentCapabilities = capabilities ?: active.capabilities
         val currentContext = clientPlaybackContext ?: active.context
@@ -1246,13 +1601,19 @@ open class PlaybackSessionManager(
                 candidateSessionId = active.sessionId,
                 outputContextId = next.context.output.outputContextId,
             )
-            stagedVideoReplans[staged] = PreparedStagedVideoReplan(
+            val preparedCandidate = PreparedStagedVideoReplan(
                 nextAttempt = next,
                 fallbackReason = classification,
                 bandwidthEstimateKbps = null,
                 noOpRouteAdoption = true,
+                replanRequestId = null,
             )
-            return@withSettledVideoAttempt ApiResult.Success(PreparedVideoReplan.Staged(staged))
+            if (registerStaged) {
+                stagedVideoReplans[staged] = preparedCandidate
+            }
+            return ApiResult.Success(
+                PreparedVideoReplan.ReadyToCommit(staged, preparedCandidate),
+            )
         }
         val invalidation = intent || (
             classification in USER_INVALIDATION_CLASSIFICATIONS &&
@@ -1331,41 +1692,38 @@ open class PlaybackSessionManager(
             capabilities = currentCapabilities,
             clientPlaybackContext = currentContext,
         ).withStepDownEstimate(bufferingQuality)
-        val result = sendReplan(active.sessionId, request)
         var committedPlanAttemptId: String? = null
-        if (result is ApiResult.Success) {
-            // The server has committed this plan. Record it before any
-            // validation branch: several of those return early (loop detected,
-            // invalid candidate, discard) and every one of them would otherwise
-            // leave the cursor addressing a plan the server has already retired.
-            result.data.playbackPlan?.let { committedPlan ->
-                val committedKey = committedPlan.planAttemptKey
-                val nextAttemptId = UUID.randomUUID().toString()
-                committedPlanAttemptId = nextAttemptId
-                // Compare-and-set: a supersession may already have swapped the
-                // attempt while this response was in flight, and a plain
-                // get()/set() would silently restore the superseded one.
-                activeVideoAttempt.get()
-                    ?.takeIf { it.sessionId == active.sessionId }
-                    ?.let { live ->
-                        activeVideoAttempt.compareAndSet(
-                            live,
-                            live.copy(
-                                serverPlanCursor = ServerPlanCursor(
-                                    planId = committedPlan.planId,
-                                    planAttemptId = nextAttemptId,
-                                    planAttemptKey = committedKey,
-                                    attemptedPlanKeys = (
-                                        attemptedKeys + listOfNotNull(committedKey.takeIf(String::isNotBlank))
-                                    ).distinct(),
-                                    attemptCount = candidateAttemptCount,
-                                ),
-                            ),
-                        )
+        val result = sendReplan(
+            sessionId = active.sessionId,
+            renderedPlanId = active.plan.planId,
+            request = request,
+            onSuccessCommitted = { decision ->
+                // The server has committed this plan. Record it before any
+                // validation branch or post-response cancellation: several
+                // branches return early (loop detected, invalid candidate,
+                // discard) and every one of them would otherwise leave the
+                // cursor addressing a plan the server has already retired.
+                decision.playbackPlan?.let { committedPlan ->
+                    val nextAttemptId = UUID.randomUUID().toString()
+                    committedPlanAttemptId = nextAttemptId
+                    advanceServerPlanCursorLocked(
+                        expectedSessionId = active.sessionId,
+                        committedPlan = committedPlan,
+                        nextAttemptId = nextAttemptId,
+                        attemptedKeys = attemptedKeys,
+                        candidateAttemptCount = candidateAttemptCount,
+                        replanRequestId = request.replanRequestId,
+                    )
+                } ?: activeVideoAttempt.updateAndGet { live ->
+                    if (live?.sessionId == active.sessionId) {
+                        live.copy(lastAcknowledgedReplanRequestId = request.replanRequestId)
+                    } else {
+                        live
                     }
-            }
-        }
-        when (result) {
+                }
+            },
+        )
+        return when (result) {
             is ApiResult.Success -> when (val validated = result.data.validateForMedia3()) {
                 is PlaybackV3Validation.Playable -> {
                     val nextKey = validated.plan.planAttemptKey
@@ -1373,7 +1731,7 @@ open class PlaybackSessionManager(
                         stopCandidateSessionIfUnowned(active.sessionId, validated.sessionId)
                         if (preserveImmediateOutcomes) {
                             activeVideoAttempt.set(null)
-                            return@withSettledVideoAttempt ApiResult.Success(
+                            return ApiResult.Success(
                                 PreparedVideoReplan.ImmediateOutcome(
                                     VideoSessionStartV3.Terminal(
                                         "replan_loop_detected",
@@ -1384,7 +1742,7 @@ open class PlaybackSessionManager(
                                 ),
                             )
                         }
-                        return@withSettledVideoAttempt ApiResult.Error(
+                        return ApiResult.Error(
                             code = 409,
                             error = "replan_loop_detected",
                             message = "The server returned a playback plan that already failed on this output route.",
@@ -1398,7 +1756,7 @@ open class PlaybackSessionManager(
                     )
                     if (subtitleMismatch != null) {
                         stopCandidateSessionIfUnowned(active.sessionId, validated.sessionId)
-                        return@withSettledVideoAttempt ApiResult.Error(
+                        return ApiResult.Error(
                             code = 502,
                             error = "invalid_subtitle_replan_candidate",
                             message = subtitleMismatch,
@@ -1463,6 +1821,7 @@ open class PlaybackSessionManager(
                         context = currentContext,
                         startedAtElapsedRealtimeMs = SystemClock.elapsedRealtime(),
                         firstFrameReported = false,
+                        lastAcknowledgedReplanRequestId = request.replanRequestId,
                     )
                     val ready = VideoSessionStartV3.Ready(
                         session = validated.plan.toSessionResponse(
@@ -1486,14 +1845,18 @@ open class PlaybackSessionManager(
                         candidateSessionId = validated.sessionId,
                         outputContextId = next.context.output.outputContextId,
                     )
-                    // Remembered for its summary only once committed: a
-                    // discarded candidate never plays.
-                    stagedVideoReplans[staged] = PreparedStagedVideoReplan(
+                    val preparedCandidate = PreparedStagedVideoReplan(
                         nextAttempt = next,
                         fallbackReason = classification,
                         bandwidthEstimateKbps = request.bandwidthEstimateKbps,
+                        replanRequestId = request.replanRequestId,
                     )
-                    ApiResult.Success(PreparedVideoReplan.Staged(staged))
+                    if (registerStaged) {
+                        // Remembered for its summary only once committed: a
+                        // discarded candidate never plays.
+                        stagedVideoReplans[staged] = preparedCandidate
+                    }
+                    ApiResult.Success(PreparedVideoReplan.ReadyToCommit(staged, preparedCandidate))
                 }
                 is PlaybackV3Validation.Terminal -> {
                     if (preserveImmediateOutcomes) {
@@ -1606,28 +1969,81 @@ open class PlaybackSessionManager(
         currentReleaseClaim = claim
         val prepared = stagedVideoReplans.remove(staged)
             ?: return@withLock stagedVideoReplanUnavailable()
-        val active = activeVideoAttempt.get()
+        commitPreparedVideoReplanLocked(
+            staged = staged,
+            prepared = prepared,
+            deferPublication = deferPublication,
+        )
+    }
+
+    /**
+     * Commits a prepared replan candidate. Caller must already hold
+     * [videoAttemptMutex] with [currentReleaseClaim] set.
+     */
+    private suspend fun commitPreparedVideoReplanLocked(
+        staged: StagedVideoReplan,
+        prepared: PreparedStagedVideoReplan,
+        deferPublication: Boolean,
+    ): ApiResult<VideoSessionStartV3.Ready> {
+        val active = activeVideoAttempt.get()?.let(::syncAcknowledgedReplanCursorLocked)
+        val sameSessionSuperseded = active != null && staged.candidateSessionId == active.sessionId && (
+            playbackRepository.hasPendingReplan(active.sessionId) ||
+                if (prepared.noOpRouteAdoption) {
+                    active.serverPlanCursor != null
+                } else {
+                    playbackRepository.latestAcknowledgedReplan(active.sessionId)
+                        ?.let { it.replanRequestId != prepared.replanRequestId } == true ||
+                        active.serverPlanCursor?.planAttemptId != staged.candidate.planAttemptId
+                }
+            )
         if (active == null ||
             active.playbackAttemptId != staged.basePlaybackAttemptId ||
             active.sessionId != staged.baseSessionId ||
-            active.planAttemptId != staged.basePlanAttemptId
+            active.planAttemptId != staged.basePlanAttemptId ||
+            sameSessionSuperseded
         ) {
             stopCandidateSessionIfUnowned(active?.sessionId, staged.candidateSessionId)
-            return@withLock stagedVideoReplanUnavailable()
+            return stagedVideoReplanUnavailable()
         }
 
+        if (!staged.candidate.inPlace) {
+            passthroughSuppression.beginAttempt(prepared.nextAttempt.planAttemptKey)
+        }
         // A plan applied in place keeps the playing transport: its first
         // frame has been shown and reported, its audio sink and the local
-        // fixes made to it carry on, so none of that starts over.
-        val next = if (staged.candidate.inPlace) {
-            prepared.nextAttempt.copy(
-                firstFrameReported = active.firstFrameReported,
-                startedAtElapsedRealtimeMs = active.startedAtElapsedRealtimeMs,
-                localMutations = active.localMutations,
-            )
-        } else {
-            prepared.nextAttempt.also { passthroughSuppression.beginAttempt(it.planAttemptKey) }
+        // fixes made to it carry on, so none of that starts over. Update via
+        // updateAndGet so concurrent playback-thread updates to
+        // firstFrameReported / localMutations are preserved rather than lost.
+        var committed: ActiveVideoAttempt? = null
+        var predecessorAtCommit: ActiveVideoAttempt? = null
+        activeVideoAttempt.updateAndGet { current ->
+            if (current == null ||
+                current.playbackAttemptId != staged.basePlaybackAttemptId ||
+                current.sessionId != staged.baseSessionId ||
+                current.planAttemptId != staged.basePlanAttemptId
+            ) {
+                committed = null
+                current
+            } else {
+                predecessorAtCommit = current
+                val candidateNext = if (staged.candidate.inPlace) {
+                    prepared.nextAttempt.copy(
+                        firstFrameReported = current.firstFrameReported,
+                        startedAtElapsedRealtimeMs = current.startedAtElapsedRealtimeMs,
+                        localMutations = current.localMutations,
+                    )
+                } else {
+                    prepared.nextAttempt
+                }
+                committed = candidateNext
+                candidateNext
+            }
         }
+        val next = committed ?: run {
+            stopCandidateSessionIfUnowned(activeVideoAttempt.get()?.sessionId, staged.candidateSessionId)
+            return stagedVideoReplanUnavailable()
+        }
+        val predecessor = checkNotNull(predecessorAtCommit)
         val routeEvent = PlaybackRouteEventV3(
             playbackAttemptId = next.playbackAttemptId,
             sessionId = next.sessionId,
@@ -1646,14 +2062,13 @@ open class PlaybackSessionManager(
         // candidate once manager ownership has moved to [next]. A commit that
         // reaches here has queued no release, so the caller's drain finds
         // nothing of its own and returns without waiting.
-        activeVideoAttempt.set(next)
         if (!prepared.noOpRouteAdoption) {
             rememberPlan(next, prepared.bandwidthEstimateKbps)
         }
         if (deferPublication) {
             pendingVideoPublication = PendingVideoPublication(
                 replacement = next,
-                predecessor = active,
+                predecessor = predecessor,
                 inPlace = staged.candidate.inPlace,
             )
         }
@@ -1662,11 +2077,11 @@ open class PlaybackSessionManager(
         }
         if (!deferPublication) {
             scheduleCommittedSessionCleanup(
-                oldSessionId = active.sessionId,
+                oldSessionId = predecessor.sessionId,
                 activeSessionId = next.sessionId,
             )
         }
-        ApiResult.Success(staged.candidate)
+        return ApiResult.Success(staged.candidate)
     }
 
     suspend fun confirmVideoSessionPublication(sessionId: String): Boolean {
@@ -1678,7 +2093,10 @@ open class PlaybackSessionManager(
             pendingVideoPublication = null
             val predecessorSessionId = pending.predecessor?.sessionId
                 ?.takeIf { it != sessionId }
-            predecessorSessionId?.let { rememberOrphanedSessionLocked(it) }
+            predecessorSessionId?.let {
+                sessionsRequiringReplanReconciliation -= it
+                rememberOrphanedSessionLocked(it)
+            }
             pending.settled.complete(Unit)
             true to predecessorSessionId
         } ?: return false
@@ -1704,10 +2122,23 @@ open class PlaybackSessionManager(
      * server had already torn down.
      */
     suspend fun abandonActiveVideoSession(sessionId: String): Boolean {
-        val disowned = videoAttemptMutex.withLock {
-            val active = activeVideoAttempt.get()
-            if (active?.sessionId != sessionId) false
-            else activeVideoAttempt.compareAndSet(active, null)
+        beginDefinitiveStopFence(sessionId)
+        val disowned = try {
+            videoAttemptMutex.withLock {
+                var cleared = false
+                activeVideoAttempt.updateAndGet { active ->
+                    if (active?.sessionId == sessionId) {
+                        cleared = true
+                        null
+                    } else {
+                        cleared = false
+                        active
+                    }
+                }
+                cleared
+            }
+        } finally {
+            endDefinitiveStopFence(sessionId)
         }
         stopSession(sessionId)
         return disowned
@@ -1747,14 +2178,24 @@ open class PlaybackSessionManager(
      * disturb whoever owns playback now.
      */
     suspend fun abandonActiveVideoSessionIfCurrent(sessionId: String): Boolean {
-        val disowned = videoAttemptMutex.withLock {
-            val active = activeVideoAttempt.get()
-            if (active?.sessionId != sessionId) {
-                rememberOrphanedSessionLocked(sessionId)
-                false
-            } else {
-                activeVideoAttempt.compareAndSet(active, null)
+        beginDefinitiveStopFence(sessionId)
+        val disowned = try {
+            videoAttemptMutex.withLock {
+                var cleared = false
+                activeVideoAttempt.updateAndGet { active ->
+                    if (active?.sessionId == sessionId) {
+                        cleared = true
+                        null
+                    } else {
+                        cleared = false
+                        active
+                    }
+                }
+                if (!cleared) rememberOrphanedSessionLocked(sessionId)
+                cleared
             }
+        } finally {
+            endDefinitiveStopFence(sessionId)
         }
         if (!disowned) return false
         stopSession(sessionId)
@@ -1768,13 +2209,23 @@ open class PlaybackSessionManager(
      * transaction must never tear down the newer plan that superseded it.
      */
     suspend fun abandonActiveVideoPlanIfCurrent(sessionId: String, planId: String): Boolean {
-        val disowned = videoAttemptMutex.withLock {
-            val active = activeVideoAttempt.get()
-            if (active?.sessionId != sessionId || active.plan.planId != planId) {
-                false
-            } else {
-                activeVideoAttempt.compareAndSet(active, null)
+        beginDefinitiveStopFence(sessionId, planId)
+        val disowned = try {
+            videoAttemptMutex.withLock {
+                var cleared = false
+                activeVideoAttempt.updateAndGet { active ->
+                    if (active?.sessionId == sessionId && active.plan.planId == planId) {
+                        cleared = true
+                        null
+                    } else {
+                        cleared = false
+                        active
+                    }
+                }
+                cleared
             }
+        } finally {
+            endDefinitiveStopFence(sessionId, planId)
         }
         if (!disowned) return false
         stopSession(sessionId)
@@ -1826,18 +2277,42 @@ open class PlaybackSessionManager(
      * "The failed plan is no longer current" until playback restarts.
      */
     private fun revertRenderedPlanKeepingCursor(predecessor: ActiveVideoAttempt?) {
-        // The predecessor's own cursor wins: it describes the plan the server
-        // holds for ITS session. Only borrow the live attempt's cursor when the
-        // predecessor has none AND the two are the same session — otherwise a
-        // failed start of a different item would graft its cursor onto the item
-        // still playing, permanently retiring a plan the server never issued
-        // for it and disabling every later replan on that session.
-        val live = activeVideoAttempt.get()
-        val carried = live
-            ?.takeIf { it.sessionId == predecessor?.sessionId }
-            ?.serverPlanCursor
+        if (predecessor == null) {
+            activeVideoAttempt.set(null)
+            return
+        }
+        // Only carry forward server state from `live` when it belongs to the
+        // SAME session — otherwise a failed start of a different item would
+        // graft its cursor onto the item still playing, permanently retiring a
+        // plan the server never issued for it. For the same session, `live` is
+        // at or ahead of `predecessor`, so derive both `serverPlanCursor` and
+        // `lastAcknowledgedReplanRequestId` from the same latest server plan
+        // rather than pairing `predecessor`'s older cursor with `live`'s newer
+        // acknowledgment id.
+        val sameSessionLive = activeVideoAttempt.get()
+            ?.takeIf { it.sessionId == predecessor.sessionId }
+        val resolvedCursor = when {
+            sameSessionLive == null -> predecessor.serverPlanCursor
+            sameSessionLive.serverPlanCursor != null -> sameSessionLive.serverPlanCursor
+            sameSessionLive.plan.planId != predecessor.plan.planId ||
+                sameSessionLive.planAttemptId != predecessor.planAttemptId -> ServerPlanCursor(
+                planId = sameSessionLive.plan.planId,
+                planAttemptId = sameSessionLive.planAttemptId,
+                planAttemptKey = sameSessionLive.planAttemptKey,
+                attemptedPlanKeys = sameSessionLive.attemptedPlanKeys,
+                attemptCount = sameSessionLive.attemptCount,
+            )
+            sameSessionLive.lastAcknowledgedReplanRequestId != null &&
+                sameSessionLive.lastAcknowledgedReplanRequestId != predecessor.lastAcknowledgedReplanRequestId -> null
+            else -> predecessor.serverPlanCursor
+        }
         activeVideoAttempt.set(
-            predecessor?.copy(serverPlanCursor = predecessor.serverPlanCursor ?: carried),
+            predecessor.copy(
+                serverPlanCursor = resolvedCursor,
+                lastAcknowledgedReplanRequestId =
+                    sameSessionLive?.lastAcknowledgedReplanRequestId
+                        ?: predecessor.lastAcknowledgedReplanRequestId,
+            ),
         )
     }
 
@@ -2267,19 +2742,19 @@ open class PlaybackSessionManager(
         positionSeconds: Double,
         diagnostics: Map<String, String> = emptyMap(),
     ): ApiResult<VideoSessionStartV3> = withSettledVideoAttempt {
-        if (contentResetInProgress) {
+        if (contentResetInProgress || isContentResetFenced()) {
             return@withSettledVideoAttempt ApiResult.Error(
                 code = 409,
                 error = "content_reset_in_progress",
                 message = "A replacement playback content session is still being installed.",
             )
         }
-        val active = activeVideoAttempt.get() ?: return@withSettledVideoAttempt ApiResult.Error(
+        val initialActive = activeVideoAttempt.get() ?: return@withSettledVideoAttempt ApiResult.Error(
             code = 409,
             error = "playback_attempt_not_active",
             message = "No protocol-v3 playback attempt is active.",
         )
-        if (SEEK_REANCHOR_V3_FEATURE !in active.serverFeatures) {
+        if (SEEK_REANCHOR_V3_FEATURE !in initialActive.serverFeatures) {
             return@withSettledVideoAttempt ApiResult.Error(
                 code = 409,
                 error = "seek_reanchor_not_supported",
@@ -2292,6 +2767,10 @@ open class PlaybackSessionManager(
                 error = "invalid_seek_position",
                 message = "Seek position must be a finite, non-negative source timestamp.",
             )
+        }
+        val active = when (val reconciled = reconcilePendingReplanLocked(initialActive)) {
+            is PendingReplanReconciliation.Ready -> reconciled.active
+            is PendingReplanReconciliation.Failed -> return@withSettledVideoAttempt reconciled.error
         }
 
         // Re-anchor deliberately addresses the RENDERED plan below, because
@@ -2342,7 +2821,22 @@ open class PlaybackSessionManager(
             ),
         )
 
-        when (val result = sendReplan(active.sessionId, request)) {
+        when (
+            val result = sendReplan(
+                sessionId = active.sessionId,
+                renderedPlanId = active.plan.planId,
+                request = request,
+                onSuccessCommitted = {
+                    activeVideoAttempt.updateAndGet { live ->
+                        if (live?.sessionId == active.sessionId) {
+                            live.copy(lastAcknowledgedReplanRequestId = request.replanRequestId)
+                        } else {
+                            live
+                        }
+                    }
+                },
+            )
+        ) {
             is ApiResult.Success -> {
                 if (SEEK_REANCHOR_V3_FEATURE !in result.data.serverFeatures) {
                     return@withSettledVideoAttempt invalidSeekReanchorResponse(
@@ -2368,6 +2862,7 @@ open class PlaybackSessionManager(
                             expected = active,
                             plan = validated.plan,
                             serverFeatures = result.data.serverFeatures,
+                            replanRequestId = request.replanRequestId,
                         )
                         if (next == null) {
                             return@withSettledVideoAttempt ApiResult.Error(
@@ -2510,27 +3005,36 @@ open class PlaybackSessionManager(
         expected: ActiveVideoAttempt,
         plan: PlaybackPlanV3,
         serverFeatures: List<String>,
+        replanRequestId: String,
     ): ActiveVideoAttempt? {
-        val current = activeVideoAttempt.get() ?: return null
-        if (current.playbackAttemptId != expected.playbackAttemptId ||
-            current.sessionId != expected.sessionId ||
-            current.plan.planId != expected.plan.planId
-        ) {
-            return null
+        var adopted: ActiveVideoAttempt? = null
+        activeVideoAttempt.updateAndGet { current ->
+            if (current == null ||
+                current.playbackAttemptId != expected.playbackAttemptId ||
+                current.sessionId != expected.sessionId ||
+                current.plan.planId != expected.plan.planId
+            ) {
+                adopted = null
+                current
+            } else {
+                val next = current.copy(
+                    plan = plan,
+                    mountedStreamUrl = plan.stream.url,
+                    mountedExpiresAt = plan.expiresAt,
+                    // The server accepted and now holds this plan, so rendered and
+                    // server plans are back in step and the cursor is spent. Leaving a
+                    // stale one here re-opens the 409-forever bug via the seek path.
+                    serverPlanCursor = null,
+                    serverFeatures = serverFeatures.toSet(),
+                    startedAtElapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                    firstFrameReported = false,
+                    lastAcknowledgedReplanRequestId = replanRequestId,
+                )
+                adopted = next
+                next
+            }
         }
-        val next = current.copy(
-            plan = plan,
-            mountedStreamUrl = plan.stream.url,
-            mountedExpiresAt = plan.expiresAt,
-            // The server accepted and now holds this plan, so rendered and
-            // server plans are back in step and the cursor is spent. Leaving a
-            // stale one here re-opens the 409-forever bug via the seek path.
-            serverPlanCursor = null,
-            serverFeatures = serverFeatures.toSet(),
-            startedAtElapsedRealtimeMs = SystemClock.elapsedRealtime(),
-            firstFrameReported = false,
-        )
-        return next.takeIf { activeVideoAttempt.compareAndSet(current, next) }
+        return adopted
     }
 
     /**
@@ -2546,19 +3050,19 @@ open class PlaybackSessionManager(
         capabilities: ClientCodecCapabilities? = null,
         clientPlaybackContext: ClientPlaybackContext? = null,
     ): ApiResult<VideoSessionStartV3> = withSettledVideoAttempt {
-        if (contentResetInProgress) {
+        if (contentResetInProgress || isContentResetFenced()) {
             return@withSettledVideoAttempt ApiResult.Error(
                 code = 409,
                 error = "content_reset_in_progress",
                 message = "A replacement playback content session is still being installed.",
             )
         }
-        val active = activeVideoAttempt.get() ?: return@withSettledVideoAttempt ApiResult.Error(
+        val initialActive = activeVideoAttempt.get() ?: return@withSettledVideoAttempt ApiResult.Error(
             code = 409,
             error = "playback_attempt_not_active",
             message = "No protocol-v3 playback attempt is active.",
         )
-        if (SEEK_REANCHOR_V3_FEATURE !in active.serverFeatures) {
+        if (SEEK_REANCHOR_V3_FEATURE !in initialActive.serverFeatures) {
             return@withSettledVideoAttempt ApiResult.Error(
                 code = 409,
                 error = "seek_reanchor_not_supported",
@@ -2578,6 +3082,10 @@ open class PlaybackSessionManager(
                 error = "invalid_failure_classification",
                 message = "Seek recovery requires a failure classification.",
             )
+        }
+        val active = when (val reconciled = reconcilePendingReplanLocked(initialActive)) {
+            is PendingReplanReconciliation.Ready -> reconciled.active
+            is PendingReplanReconciliation.Failed -> return@withSettledVideoAttempt reconciled.error
         }
 
         val network = networkEvidenceProvider.snapshot()
@@ -2632,30 +3140,32 @@ open class PlaybackSessionManager(
             ),
         )
 
-        when (val result = sendReplan(active.sessionId, request)) {
-            is ApiResult.Success -> {
-                result.data.playbackPlan?.let { committedPlan ->
-                    val committedKey = committedPlan.planAttemptKey
-                    activeVideoAttempt.get()
-                        ?.takeIf { it.sessionId == active.sessionId }
-                        ?.let { live ->
-                            activeVideoAttempt.compareAndSet(
-                                live,
-                                live.copy(
-                                    serverPlanCursor = ServerPlanCursor(
-                                        planId = committedPlan.planId,
-                                        planAttemptId = nextAttemptId,
-                                        planAttemptKey = committedKey,
-                                        attemptedPlanKeys = (
-                                            attemptedKeys +
-                                                listOfNotNull(committedKey.takeIf(String::isNotBlank))
-                                        ).distinct(),
-                                        attemptCount = nextAttemptCount,
-                                    ),
-                                ),
-                            )
+        when (
+            val result = sendReplan(
+                sessionId = active.sessionId,
+                renderedPlanId = active.plan.planId,
+                request = request,
+                onSuccessCommitted = { decision ->
+                    decision.playbackPlan?.let { committedPlan ->
+                        advanceServerPlanCursorLocked(
+                            expectedSessionId = active.sessionId,
+                            committedPlan = committedPlan,
+                            nextAttemptId = nextAttemptId,
+                            attemptedKeys = attemptedKeys,
+                            candidateAttemptCount = nextAttemptCount,
+                            replanRequestId = request.replanRequestId,
+                        )
+                    } ?: activeVideoAttempt.updateAndGet { live ->
+                        if (live?.sessionId == active.sessionId) {
+                            live.copy(lastAcknowledgedReplanRequestId = request.replanRequestId)
+                        } else {
+                            live
                         }
-                }
+                    }
+                },
+            )
+        ) {
+            is ApiResult.Success -> {
                 if (SEEK_REANCHOR_V3_FEATURE !in result.data.serverFeatures) {
                     return@withSettledVideoAttempt invalidSeekRecoveryResponse(
                         "The server omitted the negotiated seek recovery feature from its response.",
@@ -2693,6 +3203,7 @@ open class PlaybackSessionManager(
                             attemptCount = nextAttemptCount,
                             capabilities = effectiveCapabilities,
                             context = effectiveContext,
+                            replanRequestId = request.replanRequestId,
                         )
                         if (next == null) {
                             return@withSettledVideoAttempt ApiResult.Error(
@@ -2792,34 +3303,43 @@ open class PlaybackSessionManager(
         attemptCount: Int,
         capabilities: ClientCodecCapabilities = expected.capabilities,
         context: ClientPlaybackContext = expected.context,
+        replanRequestId: String,
     ): ActiveVideoAttempt? {
-        val current = activeVideoAttempt.get() ?: return null
-        if (current.playbackAttemptId != expected.playbackAttemptId ||
-            current.sessionId != expected.sessionId ||
-            current.plan.planId != expected.plan.planId
-        ) {
-            return null
+        var adopted: ActiveVideoAttempt? = null
+        activeVideoAttempt.updateAndGet { current ->
+            if (current == null ||
+                current.playbackAttemptId != expected.playbackAttemptId ||
+                current.sessionId != expected.sessionId ||
+                current.plan.planId != expected.plan.planId
+            ) {
+                adopted = null
+                current
+            } else {
+                val next = current.copy(
+                    plan = plan,
+                    mountedStreamUrl = plan.stream.url,
+                    mountedExpiresAt = plan.expiresAt,
+                    capabilities = capabilities,
+                    context = context,
+                    // The server accepted and now holds this plan, so rendered and
+                    // server plans are back in step and the cursor is spent. Leaving a
+                    // stale one here re-opens the 409-forever bug via the seek path.
+                    serverPlanCursor = null,
+                    serverFeatures = serverFeatures.toSet(),
+                    planAttemptId = planAttemptId,
+                    planAttemptKey = planAttemptKey,
+                    localMutations = emptyList(),
+                    attemptedPlanKeys = (attemptedPlanKeys + planAttemptKey).distinct(),
+                    attemptCount = attemptCount,
+                    startedAtElapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                    firstFrameReported = false,
+                    lastAcknowledgedReplanRequestId = replanRequestId,
+                )
+                adopted = next
+                next
+            }
         }
-        val next = current.copy(
-            plan = plan,
-            mountedStreamUrl = plan.stream.url,
-            mountedExpiresAt = plan.expiresAt,
-            capabilities = capabilities,
-            context = context,
-            // The server accepted and now holds this plan, so rendered and
-            // server plans are back in step and the cursor is spent. Leaving a
-            // stale one here re-opens the 409-forever bug via the seek path.
-            serverPlanCursor = null,
-            serverFeatures = serverFeatures.toSet(),
-            planAttemptId = planAttemptId,
-            planAttemptKey = planAttemptKey,
-            localMutations = emptyList(),
-            attemptedPlanKeys = (attemptedPlanKeys + planAttemptKey).distinct(),
-            attemptCount = attemptCount,
-            startedAtElapsedRealtimeMs = SystemClock.elapsedRealtime(),
-            firstFrameReported = false,
-        )
-        return next.takeIf { activeVideoAttempt.compareAndSet(current, next) }
+        return adopted
     }
 
     private fun mapOfNotNull(vararg values: Pair<String, String?>): Map<String, String> =
@@ -2848,7 +3368,9 @@ open class PlaybackSessionManager(
      */
     private suspend fun sendReplan(
         sessionId: String,
+        renderedPlanId: String,
         request: PlaybackReplanRequestV3,
+        onSuccessCommitted: (PlaybackDecisionResponseV3) -> Unit = {},
     ): ApiResult<PlaybackDecisionResponseV3> {
         val profileId = activeVideoAttempt.get()?.profileId
         var tookOwedClear = false
@@ -2873,21 +3395,70 @@ open class PlaybackSessionManager(
                 "failure=${outgoing.failure?.classification} " +
                 "client_features_has_bq=${BUFFERING_QUALITY_V1_FEATURE in outgoing.clientFeatures}",
         )
-        var result = playbackRepository.replanPlaybackV3(sessionId, outgoing)
-        // A replan that got no response goes again with its original body once
-        // the device is back online, for as long as this session plays: the
-        // server answers it or replays its decision, and an outage never
-        // leaves the session waiting on an answer it lost.
-        var resends = 0
-        while (result is ApiResult.NetworkError && activeVideoAttempt.get()?.sessionId == sessionId) {
-            awaitNetworkRetry(networkEvidenceProvider.updates, resends)
-            if (activeVideoAttempt.get()?.sessionId != sessionId) break
-            resends += 1
-            Log.i(TAG, "replan_resend attempt=$resends replan_request_id=${outgoing.replanRequestId}")
-            result = playbackRepository.replanPlaybackV3(sessionId, outgoing)
+        val flight = ReplanFlight(
+            sessionId = sessionId,
+            renderedPlanId = renderedPlanId,
+        )
+        synchronized(flightFenceLock) {
+            activeReplanFlight = flight
         }
-        if (tookOwedClear && result !is ApiResult.Success) profileId?.let(::reoweClear)
-        return result
+        var succeeded = false
+        return try {
+            var attemptResult = runInterruptibleReplanCall(
+                flight = flight,
+                forbidOnContentReset = false,
+                onSuccessCommitted = onSuccessCommitted,
+            ) {
+                playbackRepository.replanPlaybackV3(sessionId, outgoing)
+            }
+            // A replan that got no response goes again with its original body once
+            // the device is back online, for as long as this session plays and no
+            // stop or content reset has interrupted it: the server answers it or
+            // replays its decision, and an outage never leaves the session waiting
+            // on an answer it lost.
+            var resends = 0
+            while (
+                attemptResult is ApiResult.NetworkError &&
+                !isRetryFenced(flight) &&
+                activeVideoAttempt.get()?.sessionId == sessionId
+            ) {
+                val interrupted = awaitNetworkRetryOrInterrupt(
+                    network = networkEvidenceProvider.updates,
+                    attempt = resends,
+                    interrupt = flight.retryInterrupted,
+                )
+                if (interrupted || isRetryFenced(flight) || activeVideoAttempt.get()?.sessionId != sessionId) {
+                    break
+                }
+                resends += 1
+                Log.i(TAG, "replan_resend attempt=$resends replan_request_id=${outgoing.replanRequestId}")
+                attemptResult = runInterruptibleReplanCall(
+                    flight = flight,
+                    forbidOnContentReset = true,
+                    fallbackError = attemptResult,
+                    onSuccessCommitted = onSuccessCommitted,
+                ) {
+                    playbackRepository.replanPlaybackV3(sessionId, outgoing)
+                }
+            }
+            if (attemptResult is ApiResult.NetworkError && playbackRepository.hasPendingReplan(sessionId)) {
+                sessionsRequiringReplanReconciliation += sessionId
+            } else if (attemptResult !is ApiResult.NetworkError) {
+                sessionsRequiringReplanReconciliation -= sessionId
+            }
+            succeeded = attemptResult is ApiResult.Success
+            attemptResult
+        } catch (cancel: CancellationException) {
+            if (playbackRepository.hasPendingReplan(sessionId)) {
+                sessionsRequiringReplanReconciliation += sessionId
+            }
+            throw cancel
+        } finally {
+            synchronized(flightFenceLock) {
+                if (activeReplanFlight === flight) activeReplanFlight = null
+            }
+            if (tookOwedClear && !succeeded) profileId?.let(::reoweClear)
+        }
     }
 
     /**
@@ -3185,70 +3756,93 @@ open class PlaybackSessionManager(
     /**
      * Stops an active playback session.
      * Must be called when exiting the player or when playback completes.
+     * When [finalPosition] and [finalIsPaused] are supplied for a sequenced
+     * session, that final sample is journaled into `PlaybackStopV2` before any
+     * candidate cleanup or stop network I/O.
      */
-    open suspend fun stopSession(sessionId: String): ApiResult<Unit> {
-        val pendingPublicationStop = videoAttemptMutex.withLock {
-            val pending = pendingVideoPublication
-            when {
-                pending?.replacement?.sessionId == sessionId -> {
-                    rollbackPendingPublicationLocked(sessionId)?.let {
-                        Triple(
-                            it.replacementSessionId,
-                            it.candidateSessionIds,
-                            it.settled,
+    open suspend fun stopSession(
+        sessionId: String,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): ApiResult<Unit> {
+        beginDefinitiveStopFence(sessionId)
+        val pendingPublicationStop: Triple<String, List<String>, CompletableDeferred<Unit>>?
+        val candidateSessionIds: List<String>
+        try {
+            pendingPublicationStop = videoAttemptMutex.withLock {
+                val pending = pendingVideoPublication
+                when {
+                    pending?.replacement?.sessionId == sessionId -> {
+                        rollbackPendingPublicationLocked(sessionId)?.let {
+                            Triple(
+                                it.replacementSessionId,
+                                it.candidateSessionIds,
+                                it.settled,
+                            )
+                        }
+                    }
+                    pending?.predecessor?.sessionId == sessionId -> {
+                        sessionsRequiringReplanReconciliation -= sessionId
+                        pendingVideoPublication = null
+                        activeVideoAttempt.set(null)
+                        val candidates = (
+                            drainStagedCandidateSessionsLocked(
+                                protectedSessionIds = setOf(sessionId),
+                            ) + pending.replacement.sessionId
+                        ).distinct().filterNot { it == sessionId }
+                        Triple(sessionId, candidates, pending.settled)
+                    }
+                    else -> null
+                }
+            }
+            candidateSessionIds = if (pendingPublicationStop != null) {
+                emptyList()
+            } else {
+                videoAttemptMutex.withLock {
+                    sessionsRequiringReplanReconciliation -= sessionId
+                    var stoppedActiveSession = false
+                    while (true) {
+                        val active = activeVideoAttempt.get()
+                        if (active?.sessionId != sessionId) break
+                        if (activeVideoAttempt.compareAndSet(active, null)) {
+                            emitActiveVideoEvent(active, "stopped")
+                            stoppedActiveSession = true
+                            break
+                        }
+                    }
+                    if (stoppedActiveSession) {
+                        drainStagedCandidateSessionsLocked(protectedSessionIds = setOf(sessionId))
+                    } else {
+                        drainStagedCandidateSessionsForBaseLocked(
+                            baseSessionId = sessionId,
+                            protectedSessionIds = setOfNotNull(
+                                sessionId,
+                                activeVideoAttempt.get()?.sessionId,
+                            ),
                         )
                     }
                 }
-                pending?.predecessor?.sessionId == sessionId -> {
-                    pendingVideoPublication = null
-                    activeVideoAttempt.set(null)
-                    val candidates = (
-                        drainStagedCandidateSessionsLocked(
-                            protectedSessionIds = setOf(sessionId),
-                        ) + pending.replacement.sessionId
-                    ).distinct().filterNot { it == sessionId }
-                    Triple(sessionId, candidates, pending.settled)
-                }
-                else -> null
             }
+        } finally {
+            endDefinitiveStopFence(sessionId)
         }
         if (pendingPublicationStop != null) {
             return try {
                 stopSessionAfterOwnershipCleared(
                     sessionId = pendingPublicationStop.first,
                     candidateSessionIds = pendingPublicationStop.second,
+                    finalPosition = finalPosition,
+                    finalIsPaused = finalIsPaused,
                 )
             } finally {
                 pendingPublicationStop.third.complete(Unit)
             }
         }
-
-        val candidateSessionIds = videoAttemptMutex.withLock {
-            var stoppedActiveSession = false
-            while (true) {
-                val active = activeVideoAttempt.get()
-                if (active?.sessionId != sessionId) break
-                if (activeVideoAttempt.compareAndSet(active, null)) {
-                    emitActiveVideoEvent(active, "stopped")
-                    stoppedActiveSession = true
-                    break
-                }
-            }
-            if (stoppedActiveSession) {
-                drainStagedCandidateSessionsLocked(protectedSessionIds = setOf(sessionId))
-            } else {
-                drainStagedCandidateSessionsForBaseLocked(
-                    baseSessionId = sessionId,
-                    protectedSessionIds = setOfNotNull(
-                        sessionId,
-                        activeVideoAttempt.get()?.sessionId,
-                    ),
-                )
-            }
-        }
         return stopSessionAfterOwnershipCleared(
             sessionId = sessionId,
             candidateSessionIds = candidateSessionIds,
+            finalPosition = finalPosition,
+            finalIsPaused = finalIsPaused,
         )
     }
 
@@ -3260,19 +3854,41 @@ open class PlaybackSessionManager(
     private suspend fun stopSessionAfterOwnershipCleared(
         sessionId: String?,
         candidateSessionIds: List<String>,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
     ): ApiResult<Unit> {
         val callerContext = currentCoroutineContext()
         var result: ApiResult<Unit>? = null
         var requestedFailure: Throwable? = null
         withContext(NonCancellable) {
             try {
+                // Persist the retiring session's final stop sample BEFORE any
+                // candidate cleanup network I/O so process death during
+                // candidate teardown never drops the viewer's exit position.
+                if (sessionId != null &&
+                    finalPosition != null &&
+                    finalIsPaused != null &&
+                    playbackRepository.isSequenced(sessionId)
+                ) {
+                    runCatching {
+                        playbackRepository.journalStopPlayback(
+                            sessionId = sessionId,
+                            finalPosition = finalPosition,
+                            finalIsPaused = finalIsPaused,
+                        )
+                    }
+                }
                 stopSessionsRetainingFailures(candidateSessionIds)
                 if (sessionId != null) {
                     videoAttemptMutex.withLock {
                         rememberOrphanedSessionLocked(sessionId)
                     }
                     try {
-                        result = playbackRepository.stopPlayback(sessionId)
+                        result = playbackRepository.stopPlayback(
+                            sessionId = sessionId,
+                            finalPosition = finalPosition,
+                            finalIsPaused = finalIsPaused,
+                        )
                         if (result.isStopDischarged()) {
                             videoAttemptMutex.withLock {
                                 orphanedSessionIds -= sessionId

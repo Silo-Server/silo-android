@@ -1,7 +1,9 @@
 package org.siloserver.silo.common.player
 
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import org.siloserver.silo.model.playback.PlayMethod
 import org.siloserver.silo.model.playback.PlaybackDelivery
@@ -205,4 +207,57 @@ fun AnalyticsListener.EventTime.videoMountToken(): Long? {
     if (windowIndex < 0 || windowIndex >= timeline.windowCount) return null
     val mediaItem = timeline.getWindow(windowIndex, Timeline.Window()).mediaItem
     return (mediaItem.localConfiguration?.tag as? SiloMediaTransformTag)?.mountToken
+}
+
+/**
+ * Outcome of attributing an `ExoPlayer` [PlaybackException] event to a video
+ * mount token via `AnalyticsListener.EventTime`.
+ */
+sealed interface PlayerErrorMountAttribution {
+    /** The error is attributed to the video mount identified by [mountToken]. */
+    data class Attributed(val mountToken: Long) : PlayerErrorMountAttribution
+
+    /**
+     * The error carries a Media3 `mediaPeriodId` that was already evicted from
+     * `DefaultAnalyticsCollector`'s tracker (so Media3 fell back to the
+     * successor's current timeline). Must be dropped rather than attributed to
+     * the successor mount.
+     */
+    data object StaleEvictedPeriod : PlayerErrorMountAttribution
+
+    /** The event belongs to a non-video media item (for example an audiobook). */
+    data object ForeignMediaItem : PlayerErrorMountAttribution
+
+    /** The error has no period and no valid timeline window (e.g. player-level startup failure). */
+    data object Unattributed : PlayerErrorMountAttribution
+}
+
+/**
+ * Attributes an `ExoPlayer` [error] to an immutable video mount token.
+ *
+ * Media3's `DefaultAnalyticsCollector.getEventTimeForErrorEvent` looks up
+ * `ExoPlaybackException.mediaPeriodId`; if that period has already been evicted
+ * by a newer mount, Media3 falls back to `player.getCurrentTimeline()` with a
+ * mismatched or null `eventTime.mediaPeriodId`. Checking
+ * `errorPeriodId != null && mediaPeriodId != errorPeriodId` prevents an evicted
+ * predecessor's failure from inheriting the successor's mount token.
+ */
+@UnstableApi
+fun AnalyticsListener.EventTime.playerErrorMountAttribution(
+    error: PlaybackException,
+): PlayerErrorMountAttribution {
+    val errorPeriodId = (error as? ExoPlaybackException)?.mediaPeriodId
+    if (errorPeriodId != null && mediaPeriodId != errorPeriodId) {
+        return PlayerErrorMountAttribution.StaleEvictedPeriod
+    }
+    if (windowIndex < 0 || windowIndex >= timeline.windowCount) {
+        return PlayerErrorMountAttribution.Unattributed
+    }
+    val mediaItem = timeline.getWindow(windowIndex, Timeline.Window()).mediaItem
+    val token = (mediaItem.localConfiguration?.tag as? SiloMediaTransformTag)?.mountToken
+    return if (token != null) {
+        PlayerErrorMountAttribution.Attributed(token)
+    } else {
+        PlayerErrorMountAttribution.ForeignMediaItem
+    }
 }
