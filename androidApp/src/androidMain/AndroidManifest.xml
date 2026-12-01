@@ -63,6 +63,20 @@
             android:label="Themes &amp; CSS"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- Silo+ Live TV home-screen widget (phone only). -->
+        <receiver
+            android:name=".widget.LiveTvWidget"
+            android:exported="true"
+            android:label="Silo+ Live TV">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="org.siloserver.silo.plus.LIVE_RECENTS_CHANGED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/silo_plus_live_widget_info" />
+        </receiver>
+
         <!-- Silo+ in-app updates: the package installer reports back here. -->
         <receiver
             android:name="org.siloserver.silo.common.plugins.SiloPlusUpdater$UpdateStatusReceiver"

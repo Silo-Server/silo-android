@@ -1,6 +1,7 @@
 package org.siloserver.silo.common.plugins
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -121,7 +122,15 @@ object LiveTvRecents {
         list.drop(MAX).forEach { old -> if (capped.none { it.poster == old.poster }) runCatching { File(old.poster.removePrefix("file://")).delete() } }
         state.value = capped
         write(app, capped)
+        notifyWidgets(app)
     }
+
+    /** Tells the phone's home-screen widget the list changed (no-op on TV). */
+    private fun notifyWidgets(context: Context) {
+        runCatching { context.sendBroadcast(Intent(ACTION_CHANGED).setPackage(context.packageName)) }
+    }
+
+    const val ACTION_CHANGED = "org.siloserver.silo.plus.LIVE_RECENTS_CHANGED"
 
     /** Removes every recent channel. */
     fun clear(context: Context) {
@@ -129,6 +138,7 @@ object LiveTvRecents {
         state.value.forEach { runCatching { File(it.poster.removePrefix("file://")).delete() } }
         state.value = emptyList()
         write(app, emptyList())
+        notifyWidgets(app)
     }
 
     /** The Home row, or null when there is nothing to show. */
@@ -159,9 +169,25 @@ object LiveTvRecents {
      * guide then go through the recent channels from the same server.
      */
     fun open(context: Context, card: SectionCollectionCard) {
+        val spec = specFor(context, card.id, false) ?: return
+        LiveTvPlayerActivity.start(context, spec)
+    }
+
+    /** The newest recent channels, for the home-screen widget. */
+    fun recent(context: Context): List<Recent> {
+        ensureLoaded(context)
+        return state.value
+    }
+
+    /**
+     * The player spec for a recent channel: its list is the other recent
+     * channels from the same server, in channel-number order. [guide] opens
+     * the TV guide straight away.
+     */
+    fun specFor(context: Context, id: String, guide: Boolean): String? {
         ensureLoaded(context)
         val list = state.value
-        val picked = list.firstOrNull { it.id == card.id } ?: return
+        val picked = list.firstOrNull { it.id == id } ?: return null
         val same = list.filter { it.base == picked.base }.sortedWith(compareBy<Recent>({ if (it.num > 0) it.num else Long.MAX_VALUE }, { it.name.lowercase() }))
         val items = JSONArray()
         same.forEach { items.put(JSONObject().put("type", "live").put("id", it.id).put("name", it.name).put("num", it.num)) }
@@ -170,7 +196,8 @@ object LiveTvRecents {
             .put("sports", picked.sports)
             .put("index", same.indexOfFirst { it.id == picked.id }.coerceAtLeast(0))
             .put("items", items)
-        LiveTvPlayerActivity.start(context, spec.toString())
+            .put("guide", guide)
+        return spec.toString()
     }
 
     // ---------- poster cards ----------

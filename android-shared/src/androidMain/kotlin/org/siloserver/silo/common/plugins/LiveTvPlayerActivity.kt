@@ -101,7 +101,15 @@ import kotlin.math.abs
 @OptIn(UnstableApi::class)
 class LiveTvPlayerActivity : Activity() {
 
-    private data class Entry(val type: String, val id: String, val name: String, val num: Long, val ext: String)
+    /**
+     * One thing to play. Live channels, movies and episodes come from the IPTV
+     * plugin's play API; other plugin pages (the debrid page) pass "resolve",
+     * a path under their base that answers with a short-lived file URL.
+     */
+    private data class Entry(
+        val type: String, val id: String, val name: String, val num: Long, val ext: String,
+        val resolve: String = "", val url: String = "",
+    )
     private data class Prog(val title: String, val desc: String, val start: Long, val stop: Long)
 
     private val scope = MainScope()
@@ -199,6 +207,7 @@ class LiveTvPlayerActivity : Activity() {
     private lateinit var alertView: TextView
     private var alertChannel: JSONObject? = null
     private var digits = ""
+    private var guideOnStart = false
 
     // Lifecycle: picture-in-picture and background handling.
     private var wasInPip = false
@@ -271,6 +280,7 @@ class LiveTvPlayerActivity : Activity() {
         playCurrent()
         restartTicker()
         startClock()
+        if (guideOnStart) root.post { openGuide() }
     }
 
     override fun onDestroy() {
@@ -316,10 +326,13 @@ class LiveTvPlayerActivity : Activity() {
         epg.clear()
         epgLoading.clear()
         guideAdapter = null
+        gridLoading.clear()
+        sportsAdapter = null
         lastIndex = -1
         buildUi()
         setContentView(root)
         playCurrent()
+        if (guideOnStart) root.post { openGuide() }
         restartTicker()
     }
 
@@ -376,6 +389,7 @@ class LiveTvPlayerActivity : Activity() {
         sportsBase = spec.optString("sports").trimEnd('/')
         entries = newEntries
         index = spec.optInt("index").coerceIn(0, entries.size - 1)
+        guideOnStart = spec.optBoolean("guide")
         return true
     }
 
@@ -428,7 +442,10 @@ class LiveTvPlayerActivity : Activity() {
             val o = arr.optJSONObject(i) ?: continue
             val id = o.opt("id")?.toString().orEmpty()
             if (id.isEmpty()) continue
-            out += Entry(o.optString("type", "live"), id, o.optString("name"), o.optLong("num"), o.optString("ext"))
+            out += Entry(
+                o.optString("type", "live"), id, o.optString("name"), o.optLong("num"), o.optString("ext"),
+                o.optString("resolve"), o.optString("url").takeIf { it.startsWith("http://") || it.startsWith("https://") }.orEmpty(),
+            )
         }
         return out
     }
@@ -1866,6 +1883,10 @@ class LiveTvPlayerActivity : Activity() {
         showStatus(if (e.type == "live") "Tuning…" else "Loading…")
         playerView.useController = false
         loadJob?.cancel()
+        if (e.url.isNotEmpty() || e.resolve.isNotEmpty()) {
+            playFile(e)
+            return
+        }
         loadJob = scope.launch {
             val r = try {
                 PluginSession.getJson("$base/api/play?type=${enc(e.type)}&id=${enc(e.id)}&ext=${enc(e.ext)}")
@@ -1895,6 +1916,33 @@ class LiveTvPlayerActivity : Activity() {
                 val sp = sportsBase
                 scope.launch { runCatching { LiveTvRecents.record(this@LiveTvPlayerActivity, b, sp, e.id, e.name, e.num, icon) } }
             }
+        }
+    }
+
+    /** A file from another plugin page (debrid): resolve its link, then play it. */
+    private fun playFile(e: Entry) {
+        loadJob = scope.launch {
+            val url = if (e.url.isNotEmpty()) {
+                e.url
+            } else {
+                val r = try {
+                    PluginSession.getJson(absolute(e.resolve))
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    showStatus("Can't play ${e.name}: ${t.message}")
+                    return@launch
+                }
+                // The original file: this player handles MKV, HEVC and every track.
+                listOf("url", "link", "hls", "browser").map { r.optString(it) }
+                    .firstOrNull { it.startsWith("http://") || it.startsWith("https://") }
+            }
+            if (url.isNullOrBlank()) {
+                showStatus("No playable link for ${e.name}")
+                return@launch
+            }
+            if (entries.size > 1) infoSub.text = "${index + 1} of ${entries.size}"
+            startStream(url, null, 0L)
         }
     }
 
@@ -2239,6 +2287,12 @@ class LiveTvPlayerActivity : Activity() {
             context.startActivity(Intent(context, LiveTvPlayerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             return true
         }
+
+        /** An intent that opens the player with [spec] (for widgets and shortcuts). */
+        fun intent(context: Context, spec: String): Intent =
+            Intent(context, LiveTvPlayerActivity::class.java)
+                .putExtra(EXTRA_SPEC, spec)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
         /** Starts the player with the JSON spec the plugin page sends. */
         fun start(context: Context, spec: String) {
