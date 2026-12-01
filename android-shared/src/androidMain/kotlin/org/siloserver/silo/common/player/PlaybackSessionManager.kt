@@ -176,6 +176,7 @@ open class PlaybackSessionManager(
      * device learned describe its own link, not the receiver's.
      */
     private val bufferingQualityMode: suspend () -> BufferingQualityMode = { BufferingQualityMode.Default },
+    private val nowEpochMillis: () -> Long = System::currentTimeMillis,
 ) {
     private data class ActiveVideoAttempt(
         val fileId: Int,
@@ -193,6 +194,15 @@ open class PlaybackSessionManager(
         val bandwidthCapKbps: Int?,
         val sessionId: String,
         val plan: PlaybackPlanV3,
+        /**
+         * The stream URL and expiry currently mounted in the player. An
+         * in-place subtitle replan updates [plan] without remounting, so a
+         * rotated `st` token on a legacy server must continue checking the
+         * actually mounted transport's URL and expiry until a real remount
+         * replaces it.
+         */
+        val mountedStreamUrl: String = plan.stream.url,
+        val mountedExpiresAt: String? = plan.expiresAt,
         val serverFeatures: Set<String>,
         val planAttemptId: String,
         val planAttemptKey: String,
@@ -1753,9 +1763,43 @@ open class PlaybackSessionManager(
                         )
                     }
                     val nextAttemptId = checkNotNull(committedPlanAttemptId)
+                    val subtitlePickOnly = classification == "subtitle_track_changed" && bufferingQuality == null
+                    val nonMaterialRouteSubtitleOnly = classification == "output_route_changed" &&
+                        !materiallyChangedOutputRoute &&
+                        bufferingQuality == null &&
+                        effectiveQuality == active.qualityPreference &&
+                        effectiveBandwidthCapKbps == active.bandwidthCapKbps &&
+                        audioUnchangedForRouteNoOp
+                    val mountedCurrentPlan = active.plan
+                        .copy(
+                            expiresAt = active.mountedExpiresAt,
+                            stream = active.plan.stream.copy(url = active.mountedStreamUrl),
+                        )
+                        .withPlayerSwitchedAudio(request.selectedTracks.audio, validated.plan)
+                    val inPlaceMismatch = validated.plan.inPlaceMismatch(
+                        current = mountedCurrentPlan,
+                        sessionId = validated.sessionId,
+                        currentSessionId = active.sessionId,
+                        nowEpochMillis = nowEpochMillis(),
+                    )
+                    // Why a subtitle pick's answer is adopted with a remount.
+                    if (subtitlePickOnly && inPlaceMismatch != null) {
+                        Log.i(TAG, "subtitle_replan_not_in_place reason=$inPlaceMismatch delivery=${validated.plan.delivery}")
+                    }
+                    // Only a subtitle pick (or one merged with a non-material
+                    // route callback whose planning route did not change): a
+                    // quality or material output change the server happens to
+                    // answer on the same transport still goes through the
+                    // adoption its own bookkeeping expects. Compared against
+                    // the plan the player renders: that is the media a
+                    // same-transport answer must match, including audio the
+                    // player switched on its own.
+                    val inPlace = (subtitlePickOnly || nonMaterialRouteSubtitleOnly) && inPlaceMismatch == null
                     val next = active.copy(
                         sessionId = validated.sessionId,
                         plan = validated.plan,
+                        mountedStreamUrl = if (inPlace) active.mountedStreamUrl else validated.plan.stream.url,
+                        mountedExpiresAt = if (inPlace) active.mountedExpiresAt else validated.plan.expiresAt,
                         // A committed replan makes the rendered plan the server
                         // plan, so no cursor is needed — `cursor ?: plan.planId`
                         // then addresses correctly. Clearing it also matters:
@@ -1779,22 +1823,6 @@ open class PlaybackSessionManager(
                         firstFrameReported = false,
                         lastAcknowledgedReplanRequestId = request.replanRequestId,
                     )
-                    val subtitlePickOnly = classification == "subtitle_track_changed" && bufferingQuality == null
-                    val nonMaterialRouteSubtitleOnly = classification == "output_route_changed" &&
-                        !materiallyChangedOutputRoute &&
-                        bufferingQuality == null &&
-                        effectiveQuality == active.qualityPreference &&
-                        effectiveBandwidthCapKbps == active.bandwidthCapKbps &&
-                        audioUnchangedForRouteNoOp
-                    val inPlaceMismatch = validated.plan.inPlaceMismatch(
-                        current = active.plan.withPlayerSwitchedAudio(request.selectedTracks.audio, validated.plan),
-                        sessionId = validated.sessionId,
-                        currentSessionId = active.sessionId,
-                    )
-                    // Why a subtitle pick's answer is adopted with a remount.
-                    if (subtitlePickOnly && inPlaceMismatch != null) {
-                        Log.i(TAG, "subtitle_replan_not_in_place reason=$inPlaceMismatch delivery=${validated.plan.delivery}")
-                    }
                     val ready = VideoSessionStartV3.Ready(
                         session = validated.plan.toSessionResponse(
                             validated.sessionId,
@@ -1807,15 +1835,7 @@ open class PlaybackSessionManager(
                         planAttemptKey = nextKey,
                         capabilities = currentCapabilities,
                         clientPlaybackContext = currentContext,
-                        // Only a subtitle pick (or one merged with a non-material
-                        // route callback whose planning route did not change): a
-                        // quality or material output change the server happens to
-                        // answer on the same transport still goes through the
-                        // adoption its own bookkeeping expects. Compared against
-                        // the plan the player renders: that is the media a
-                        // same-transport answer must match, including audio the
-                        // player switched on its own.
-                        inPlace = (subtitlePickOnly || nonMaterialRouteSubtitleOnly) && inPlaceMismatch == null,
+                        inPlace = inPlace,
                     )
                     val staged = StagedVideoReplan(
                         basePlaybackAttemptId = active.playbackAttemptId,
@@ -2999,6 +3019,8 @@ open class PlaybackSessionManager(
             } else {
                 val next = current.copy(
                     plan = plan,
+                    mountedStreamUrl = plan.stream.url,
+                    mountedExpiresAt = plan.expiresAt,
                     // The server accepted and now holds this plan, so rendered and
                     // server plans are back in step and the cursor is spent. Leaving a
                     // stale one here re-opens the 409-forever bug via the seek path.
@@ -3295,6 +3317,8 @@ open class PlaybackSessionManager(
             } else {
                 val next = current.copy(
                     plan = plan,
+                    mountedStreamUrl = plan.stream.url,
+                    mountedExpiresAt = plan.expiresAt,
                     capabilities = capabilities,
                     context = context,
                     // The server accepted and now holds this plan, so rendered and

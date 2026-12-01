@@ -2236,6 +2236,7 @@ fun TvPlayerScreen(
         // The same plan, remounted: its coming wait is a reload, not a stall.
         viewModel.bufferingQualityAdapter.markReload()
         backend.refresh(mediaSpec)
+        viewModel.onSubtitleMediaRefreshed()
         viewModel.onSubtitleCuesMounted(state.subtitleCueRevisions)
     }
 
@@ -2984,7 +2985,7 @@ private fun TvPlayerCommandEffects(
         val backend = videoBackend ?: return@LaunchedEffect
         viewModel.subtitleMountRequests.collect { request ->
             if (!viewModel.canApplySubtitleMount(request)) return@collect
-            if (request.trackIndex == -1) {
+            if (request.owner.identity == SubtitleIdentity.Off || request.trackIndex == -1) {
                 if (backend.selectSubtitle(null)) {
                     viewModel.onSubtitleSelectionApplied(request)
                 } else {
@@ -2992,8 +2993,7 @@ private fun TvPlayerCommandEffects(
                 }
                 return@collect
             }
-            val selectedTrack = viewModel.uiState.value.subtitleTracks
-                .firstOrNull { it.index == request.trackIndex }
+            val selectedTrack = viewModel.resolveCurrentSubtitleTrack(request)
                 ?.toVideoTrackEntry()
             if (selectedTrack != null && backend.selectSubtitle(selectedTrack)) {
                 viewModel.onSubtitleSelectionApplied(request)
