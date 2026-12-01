@@ -143,6 +143,9 @@ class MainTvActivity : ComponentActivity() {
         // the navigation collector observes it as soon as it subscribes.
         handleIntent(intent)
 
+        // Silo+: offer new versions from GitHub releases.
+        org.siloserver.silo.common.plugins.SiloPlusUpdater.checkOnLaunch(this)
+
         // Recents and a warm return to Silo show a snapshot of its last screen.
         // When Profile Selection asks, that is the previous viewer's profile,
         // so keep no snapshot then (Android 13+; earlier versions have no

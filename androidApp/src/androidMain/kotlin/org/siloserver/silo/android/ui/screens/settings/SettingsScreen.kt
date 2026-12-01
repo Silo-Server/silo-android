@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.ConnectedTv
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
@@ -219,7 +220,7 @@ fun SettingsScreen(
             }
 
             val siloPlusQuery = query.trim().lowercase()
-            if (siloPlusQuery.isEmpty() || listOf("theme", "css", "colour", "color", "silo+").any { it.contains(siloPlusQuery) || siloPlusQuery.contains(it) }) {
+            if (siloPlusQuery.isEmpty() || listOf("theme", "css", "colour", "color", "silo+", "update", "version").any { it.contains(siloPlusQuery) || siloPlusQuery.contains(it) }) {
                 item(key = "silo-plus") {
                     val ctx = androidx.compose.ui.platform.LocalContext.current
                     SettingsSection(title = "Silo+") {
@@ -229,6 +230,14 @@ fun SettingsScreen(
                             value = org.siloserver.silo.android.ui.theme.SiloPlusThemes.all
                                 .firstOrNull { it.id == org.siloserver.silo.android.ui.theme.SiloPlusThemes.themeId }?.name,
                             onClick = { ThemeSettingsActivity.start(ctx) },
+                        )
+                        SettingsNavigationRow(
+                            label = "Check for updates",
+                            icon = Icons.Filled.SystemUpdate,
+                            value = org.siloserver.silo.common.plugins.SiloPlusUpdater.currentVersion(ctx),
+                            onClick = {
+                                (ctx as? android.app.Activity)?.let { org.siloserver.silo.common.plugins.SiloPlusUpdater.checkNow(it) }
+                            },
                         )
                     }
                 }

@@ -176,6 +176,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         maybeRequestNotificationPermission()
         maybeRequestLegacyPublicDownloadPermission()
+        // Silo+: offer new versions from GitHub releases.
+        org.siloserver.silo.common.plugins.SiloPlusUpdater.checkOnLaunch(this)
 
         // Recents and a warm return to Silo show a snapshot of its last screen.
         // When Profile Selection asks, that is the previous viewer's profile,

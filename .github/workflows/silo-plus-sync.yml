@@ -1,0 +1,109 @@
+name: Sync Silo+ with Silo
+
+# Every Monday (or from the Actions tab), merge Silo's latest Android code
+# into the silo-plus branch so Silo+ keeps every upstream fix, then publish
+# a new Silo+ release (next patch version), which the apps offer as an
+# in-app update.
+#
+# If the merge conflicts with Silo+'s own changes, nothing is pushed: the
+# run fails and lists the files, so the conflict can be fixed by hand.
+#
+# Optional: a SYNC_TOKEN secret (a personal access token with "repo" and
+# "workflow" scopes). Without it the job uses the built-in token, which
+# GitHub doesn't allow to push changes to workflow files: a Silo update that
+# touches .github/workflows then fails with a message saying so.
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish a release after syncing (true/false)"
+        required: false
+        default: "true"
+
+permissions:
+  contents: write
+  actions: write
+  issues: write
+
+concurrency:
+  group: silo-plus-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: silo-plus
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+
+      - name: Merge Silo's latest code
+        id: merge
+        run: |
+          git config user.name "Silo+ sync"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/Silo-Server/silo-android.git
+          git fetch --no-tags upstream main
+          before=$(git rev-parse HEAD)
+          upstream=$(git rev-parse --short upstream/main)
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "Silo+ already has Silo $upstream."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git merge --no-edit -m "Sync with Silo ($upstream)" upstream/main; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Merged Silo $upstream into silo-plus"
+              echo
+              git log --oneline "$before..upstream/main" | head -50 | sed 's/^/- /'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            files=$(git diff --name-only --diff-filter=U)
+            git merge --abort
+            {
+              echo "### Silo $upstream conflicts with Silo+"
+              echo
+              echo "These files changed in both. Merge them by hand on the silo-plus branch:"
+              echo
+              echo "$files" | sed 's/^/- `/; s/$/`/'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Silo's latest code conflicts with Silo+ in: $(echo $files | tr '\n' ' ')"
+            gh issue create --title "Silo+ sync: conflict with Silo $upstream" \
+              --body "$(printf "The weekly sync couldn't merge Silo's latest code. Files changed in both:\n\n%s\n" "$files")" 2>/dev/null || true
+            exit 1
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Push
+        if: steps.merge.outputs.changed == 'true'
+        run: |
+          if ! git push origin HEAD:silo-plus 2>push.log; then
+            cat push.log
+            if grep -qi "workflow" push.log; then
+              echo "::error::Silo changed its GitHub workflow files, which the built-in token can't push. Add a SYNC_TOKEN secret (personal access token with repo and workflow scopes) and run this again."
+            fi
+            exit 1
+          fi
+          # Keep the fork's main the same as Silo's.
+          git push origin upstream/main:refs/heads/main 2>/dev/null || true
+
+      - name: Publish the next Silo+ release
+        if: steps.merge.outputs.changed == 'true' && (github.event_name == 'schedule' || inputs.release != 'false')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(git tag --list 'plus-v*' --sort=-v:refname | head -1)
+          latest=${latest#plus-v}
+          [ -z "$latest" ] && latest=1.0.0
+          IFS=. read -r major minor patch <<< "$latest"
+          next="$major.$minor.$((patch + 1))"
+          echo "Publishing Silo+ $next"
+          gh workflow run silo-plus.yml --ref silo-plus -f release="$next"
+          echo "Started the Silo+ $next build." >> "$GITHUB_STEP_SUMMARY"

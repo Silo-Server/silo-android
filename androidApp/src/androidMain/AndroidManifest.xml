@@ -22,6 +22,7 @@
         </intent>
     </queries>
 
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -61,6 +62,11 @@
             android:exported="false"
             android:label="Themes &amp; CSS"
             android:windowSoftInputMode="adjustResize" />
+
+        <!-- Silo+ in-app updates: the package installer reports back here. -->
+        <receiver
+            android:name="org.siloserver.silo.common.plugins.SiloPlusUpdater$UpdateStatusReceiver"
+            android:exported="false" />
 
         <!-- Silo+ native player for the Xtream IPTV plugin. -->
         <activity

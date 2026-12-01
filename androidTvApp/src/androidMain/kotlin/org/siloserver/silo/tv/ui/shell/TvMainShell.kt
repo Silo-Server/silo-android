@@ -2,6 +2,7 @@ package org.siloserver.silo.tv.ui.shell
 
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.SystemUpdate
 import org.siloserver.silo.common.plugins.PluginAppsActivity
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
@@ -2213,6 +2214,14 @@ private fun TvProfileDropdown(
             onClick = {
                 onDismiss()
                 PluginAppsActivity.start(appsContext)
+            },
+        )
+        ProfileDropdownRow(
+            label = "Silo+ updates",
+            icon = Icons.Filled.SystemUpdate,
+            onClick = {
+                onDismiss()
+                (appsContext as? android.app.Activity)?.let { org.siloserver.silo.common.plugins.SiloPlusUpdater.checkNow(it) }
             },
         )
 
