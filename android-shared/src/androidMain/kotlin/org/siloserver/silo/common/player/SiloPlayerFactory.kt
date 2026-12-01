@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Handler
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
@@ -17,6 +18,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
@@ -138,6 +140,13 @@ class SiloPlayerFactory(
     )
 
     @Volatile private var mediaRouteScope: MediaRouteScope? = null
+
+    /** Set while solo video plays at a speed other than 1x; see [PlaybackSpeedAudioPolicy]. */
+    @Volatile private var decodedAudioForSpeed: Boolean = false
+
+    /** Whether the last player built carries the FFmpeg audio renderer. */
+    @Volatile private var ffmpegAudioEnabled: Boolean = false
+    private val ffmpegAudioMimeTypes: Set<String> by lazy { FfmpegAudioSupport.supportedMimeTypes() }
     @Volatile private var resumableDirectPlayUri: android.net.Uri? = null
     private val nextMountInstanceId = AtomicLong(0L)
     private val playerMismatchLock = Any()
@@ -261,6 +270,8 @@ class SiloPlayerFactory(
             DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
         }
 
+        ffmpegAudioEnabled = preferFfmpegAudio
+
         // Build a single-processor chain that hosts the per-profile audio
         // delay processor. The chain is owned by the factory and shared
         // across players because Koin gives us a single DelayAudioProcessor
@@ -273,8 +284,10 @@ class SiloPlayerFactory(
                 )
                 .build(),
             forceDecode = { format ->
-                preferFfmpegAudio &&
+                val decodeDtsWithFfmpeg = preferFfmpegAudio &&
                     HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(context, format.sampleMimeType)
+                decodeDtsWithFfmpeg ||
+                    PlaybackSpeedAudioPolicy.shouldDecode(format, decodedAudioForSpeed, ::canDecodeAudioLocally)
             },
         )
 
@@ -517,7 +530,11 @@ class SiloPlayerFactory(
         preferredAudioLanguage: String? = null,
         preferredTextLanguage: String? = null,
         hdrEnabled: Boolean = true,
+        decodedAudioForSpeed: Boolean = false,
     ): Boolean {
+        // Set even when the reselection below is skipped: the sink reads it
+        // whenever it is next asked about a format, including the next mount.
+        this.decodedAudioForSpeed = decodedAudioForSpeed
         // ExoPlayer resolves a track reselection by seeking the current media
         // period. With no media period — idle, empty timeline, or torn down
         // while this was in flight — that path dereferences a null holder and
@@ -546,6 +563,7 @@ class SiloPlayerFactory(
                 displayHdr = displayHdr,
                 preferredAudioLanguage = preferredAudioLanguage,
                 allowHdr = hdrEnabled,
+                decodedAudioForSpeed = decodedAudioForSpeed,
             )
         } else {
             TrackSelectionPresets.buildPhoneParameters(
@@ -559,6 +577,32 @@ class SiloPlayerFactory(
         }
         player.trackSelectionParameters = next
         return true
+    }
+
+    /**
+     * Whether the mounted stream has to mount again before the speed set with
+     * `decodedAudioForSpeed` can apply; see [PlaybackSpeedAudioPolicy.needsRemount].
+     */
+    fun needsRemountForDecodedAudio(): Boolean =
+        decodedAudioForSpeed &&
+            PlaybackSpeedAudioPolicy.needsRemount(
+                output = playbackAnalytics.audioOutput.value,
+                inputFormat = playbackAnalytics.audioInputFormat,
+                canDecodeLocally = ::canDecodeAudioLocally,
+            )
+
+    /** Whether a platform decoder or the FFmpeg renderer can turn [format] into PCM. */
+    private fun canDecodeAudioLocally(format: Format): Boolean {
+        val mimeType = format.sampleMimeType ?: return false
+        if (ffmpegAudioEnabled && mimeType in ffmpegAudioMimeTypes) return true
+        return runCatching {
+            MediaCodecUtil.getDecoderInfosSoftMatch(
+                MediaCodecSelector.DEFAULT,
+                format,
+                /* requiresSecureDecoder = */ false,
+                /* requiresTunnelingDecoder = */ false,
+            ).isNotEmpty()
+        }.getOrDefault(false)
     }
 
     /**

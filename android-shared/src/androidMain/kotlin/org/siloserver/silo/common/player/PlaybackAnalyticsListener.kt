@@ -82,6 +82,16 @@ class PlaybackAnalyticsListener : AnalyticsListener {
      * again once audio is disabled or the player is released.
      */
     val audioOutputPath: StateFlow<AudioOutputPath?> = _audioOutputPath.asStateFlow()
+
+    private val _audioOutput = MutableStateFlow<AudioOutput?>(null)
+
+    /** [audioOutputPath] plus whether that AudioTrack is tunneled; null at the same times. */
+    val audioOutput: StateFlow<AudioOutput?> = _audioOutput.asStateFlow()
+
+    /** The audio format the renderer was last given, or null while audio is disabled. */
+    @Volatile
+    var audioInputFormat: Format? = null
+        private set
     private var diagnosticsStats = PlayerStatsSnapshot()
     private val diagnosticsCadence = DiagnosticsStatsCadence()
     private var playWhenReady = true
@@ -149,18 +159,26 @@ class PlaybackAnalyticsListener : AnalyticsListener {
         eventTime: AnalyticsListener.EventTime,
         audioTrackConfig: AudioSink.AudioTrackConfig,
     ) {
-        _audioOutputPath.value = audioOutputPathOf(audioTrackConfig)
+        val path = audioOutputPathOf(audioTrackConfig)
+        _audioOutputPath.value = path
+        _audioOutput.value = AudioOutput(path, tunneled = audioTrackConfig.tunneling)
     }
 
     // onAudioTrackReleased is deliberately ignored: DefaultAudioSink releases
     // the old track asynchronously, so the release can land after the
     // replacement track's initialization and would clear a current value.
     override fun onAudioDisabled(eventTime: AnalyticsListener.EventTime, decoderCounters: DecoderCounters) {
-        _audioOutputPath.value = null
+        clearAudioOutput()
     }
 
     override fun onPlayerReleased(eventTime: AnalyticsListener.EventTime) {
+        clearAudioOutput()
+    }
+
+    private fun clearAudioOutput() {
         _audioOutputPath.value = null
+        _audioOutput.value = null
+        audioInputFormat = null
     }
 
     override fun onVideoInputFormatChanged(
@@ -186,6 +204,7 @@ class PlaybackAnalyticsListener : AnalyticsListener {
         format: Format,
         decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?,
     ) {
+        audioInputFormat = format
         DiagnosticsPlaybackLogger.audioFormatChanged(format.sampleMimeType)
         emit(Event.AudioFormatChanged(format))
     }
@@ -271,6 +290,9 @@ enum class AudioOutputPath {
     /** Encoded audio decoded by the platform's DSP; app processing is bypassed. */
     Offload,
 }
+
+/** The current AudioTrack; see [PlaybackAnalyticsListener.audioOutput]. */
+data class AudioOutput(val path: AudioOutputPath, val tunneled: Boolean)
 
 @UnstableApi
 private fun audioOutputPathOf(config: AudioSink.AudioTrackConfig): AudioOutputPath = when {

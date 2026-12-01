@@ -5,6 +5,7 @@ package org.siloserver.silo.tv.ui.screens.player
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsSeekEvent
+import org.siloserver.silo.common.player.AudioOutput
 import org.siloserver.silo.common.player.AudioOutputPath
 import org.siloserver.silo.common.player.failedRendererTrackType
 import org.siloserver.silo.common.player.failureDiagnostics
@@ -2076,6 +2077,9 @@ class TvPlayerViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
     /** The AudioTrack's real output path, for the HUD's Mode row and delay gating. */
     val audioOutputPath: StateFlow<AudioOutputPath?> get() = playbackAnalytics.audioOutputPath
+
+    /** The live AudioTrack, so the player re-applies its speed once a new one starts. */
+    val audioOutput: StateFlow<AudioOutput?> get() = playbackAnalytics.audioOutput
 
     /**
      * Per-profile audio delay in ms, ±500 clamp. Sourced from
@@ -7636,6 +7640,38 @@ class TvPlayerViewModel(
         // speed, and the saved preference stays untouched for solo playback.
         if (roomId != null) return
         viewModelScope.launch { playerSettingsStore.setPlaybackSpeed(value) }
+    }
+
+    /**
+     * The mounted stream bitstreams audio that the chosen speed needs decoded
+     * (see [org.siloserver.silo.common.player.PlaybackSpeedAudioPolicy]): mount
+     * the same plan again where it is, so the sink decodes it this time.
+     */
+    fun remountForDecodedAudio() {
+        val state = _uiState.value
+        val plan = state.playbackPlan ?: return
+        if (roomId != null || state.isLoading || state.error != null || state.isNextUpTransitioning ||
+            transportMountGate.suppressPositionReports || recoveryJob?.isActive == true
+        ) {
+            return
+        }
+        val start = plan.timeline.playerPositionForSource(state.position) ?: plan.timeline.playerStartSeconds
+        val transportMountNonce = nextTransportMountNonce(selectedSubtitleTrackIndex(state))
+        // The same plan, remounted for PCM: a reload for the buffering controller.
+        pendingBufferingReloadNonce = transportMountNonce
+        _uiState.update {
+            it.copy(
+                playbackPlan = plan.copy(
+                    timeline = plan.timeline.copy(playerStartSeconds = start),
+                    claims = plan.claims.copy(
+                        audio = plan.claims.audio.copy(passthrough = false, reason = "client_speed_pcm"),
+                    ),
+                    decisionTrace = plan.decisionTrace + "client_speed=pcm_decode",
+                ),
+                startPosition = start,
+                transportMountNonce = transportMountNonce,
+            )
+        }
     }
 
     fun onSetIntroSkipMode(value: IntroSkipMode) {
