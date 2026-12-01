@@ -32,7 +32,9 @@ import java.lang.ref.WeakReference;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 import io.github.peerless2012.ass.Ass;
 import io.github.peerless2012.ass.AssRender;
@@ -65,8 +67,7 @@ public final class LibassBridge {
      * Recycled per player so native libass state and embedded Matroska font
      * attachments are explicitly released when their player is gone.
      */
-    private final AssRenderType renderType;
-    private volatile ManagedHandler managed;
+    private final HandlerSlot<ManagedHandler> handlerSlot;
     private final SubtitleParser.Factory parserFactory;
     private WeakReference<AssSubtitleView> overlayRef = new WeakReference<>(null);
     private ExoPlayer initializedPlayer;
@@ -84,14 +85,16 @@ public final class LibassBridge {
         renderingSupported = probeNativeRuntime();
         embeddedFontsSupported = renderingSupported && probeMatroskaIntegration();
         if (renderingSupported) {
-            renderType = preferOpenGl
+            AssRenderType renderType = preferOpenGl
                     ? AssRenderType.OVERLAY_OPEN_GL
                     : AssRenderType.OVERLAY_CANVAS;
-            managed = new ManagedHandler(renderType);
+            handlerSlot = new HandlerSlot<>(
+                    () -> new ManagedHandler(renderType),
+                    ManagedHandler::retire
+            );
             parserFactory = buildParserFactory();
         } else {
-            renderType = null;
-            managed = null;
+            handlerSlot = null;
             parserFactory = new DefaultSubtitleParserFactory();
         }
     }
@@ -106,6 +109,10 @@ public final class LibassBridge {
 
     public SubtitleParser.Factory getParserFactory() {
         return parserFactory;
+    }
+
+    private ManagedHandler currentHandler() {
+        return handlerSlot != null ? handlerSlot.current() : null;
     }
 
     private void detachInitializedPlayer() {
@@ -125,14 +132,6 @@ public final class LibassBridge {
         retireOverlay();
     }
 
-    private void rotateManagedHandler() {
-        ManagedHandler previous = this.managed;
-        this.managed = new ManagedHandler(renderType);
-        if (previous != null) {
-            previous.retire();
-        }
-    }
-
     /**
      * The factory wrappers outlive individual players, so each call delegates
      * to the factory belonging to the current handler rather than pinning the
@@ -143,7 +142,7 @@ public final class LibassBridge {
         SubtitleParser.Factory currentAssFactory = new SubtitleParser.Factory() {
             @Override
             public boolean supportsFormat(Format format) {
-                ManagedHandler current = LibassBridge.this.managed;
+                ManagedHandler current = currentHandler();
                 return current != null && !current.isRetired()
                         ? current.assFactory.supportsFormat(format)
                         : media3Factory.supportsFormat(format);
@@ -151,7 +150,7 @@ public final class LibassBridge {
 
             @Override
             public int getCueReplacementBehavior(Format format) {
-                ManagedHandler current = LibassBridge.this.managed;
+                ManagedHandler current = currentHandler();
                 return current != null && !current.isRetired()
                         ? current.assFactory.getCueReplacementBehavior(format)
                         : media3Factory.getCueReplacementBehavior(format);
@@ -159,7 +158,7 @@ public final class LibassBridge {
 
             @Override
             public SubtitleParser create(Format format) {
-                ManagedHandler current = LibassBridge.this.managed;
+                ManagedHandler current = currentHandler();
                 if (current == null || current.isRetired()) {
                     return media3Factory.create(format);
                 }
@@ -254,7 +253,10 @@ public final class LibassBridge {
                         metadataOutput
                 );
                 Renderer[] result = Arrays.copyOf(base, base.length + 1);
-                result[base.length] = new SiloLibassRenderer(managed, subtitleOffsetUs);
+                result[base.length] = new SiloLibassRenderer(
+                        handlerSlot.acquireForRenderer(),
+                        subtitleOffsetUs
+                );
                 return result;
             }
 
@@ -283,9 +285,8 @@ public final class LibassBridge {
         if (!renderingSupported || initializedPlayer == player) return;
         if (initializedPlayer != null) {
             detachInitializedPlayer();
-            rotateManagedHandler();
         }
-        ManagedHandler current = this.managed;
+        ManagedHandler current = handlerSlot.adoptForPlayer();
         initializedPlayer = player;
         // Registered before AssHandler.init(player) so onPlaylistReplaced
         // observes hasTracks()/getRender() before AssHandler clears them and
@@ -316,12 +317,12 @@ public final class LibassBridge {
     public void releasePlayer(ExoPlayer player) {
         if (!renderingSupported || initializedPlayer == null || initializedPlayer != player) return;
         detachInitializedPlayer();
-        rotateManagedHandler();
+        handlerSlot.releaseActivePlayer();
     }
 
     /** Adds one libass overlay beneath Media3's normal text cue layer. */
     public void attachTo(SubtitleView host) {
-        ManagedHandler current = managed;
+        ManagedHandler current = currentHandler();
         if (!renderingSupported || current == null || current.isRetired()) return;
         AssSubtitleView overlay = null;
         for (int index = 0; index < host.getChildCount(); index++) {
@@ -391,7 +392,7 @@ public final class LibassBridge {
             Extractor[] extractors,
             SubtitleParser.Factory combinedParserFactory
     ) {
-        ManagedHandler current = this.managed;
+        ManagedHandler current = currentHandler();
         if (current == null || current.isRetired()) return extractors;
         long generation = current.fontSession.currentMediaGeneration();
         for (int index = 0; index < extractors.length; index++) {
@@ -419,7 +420,7 @@ public final class LibassBridge {
 
     private void syncOverlayFrameSize() {
         AssSubtitleView overlay = overlayRef.get();
-        ManagedHandler current = this.managed;
+        ManagedHandler current = currentHandler();
         AssRender render = (current == null || current.isRetired())
                 ? null
                 : current.handler.getRender();
@@ -460,6 +461,77 @@ public final class LibassBridge {
             return true;
         } catch (LinkageError | ReflectiveOperationException error) {
             return false;
+        }
+    }
+
+    /**
+     * Tracks the live handler and any pending handler pre-allocated when a
+     * replacement player builds its renderers before the previous player is
+     * released.
+     */
+    static final class HandlerSlot<T> {
+        private final Supplier<T> factory;
+        private final Consumer<T> retire;
+        private volatile T active;
+        private T pending;
+        private boolean activeInitialized;
+
+        HandlerSlot(Supplier<T> factory, Consumer<T> retire) {
+            this.factory = factory;
+            this.retire = retire;
+            this.active = factory.get();
+        }
+
+        T current() {
+            return active;
+        }
+
+        T acquireForRenderer() {
+            T discarded = null;
+            T selected;
+            synchronized (this) {
+                if (!activeInitialized) {
+                    return active;
+                }
+                discarded = pending;
+                selected = factory.get();
+                pending = selected;
+            }
+            if (discarded != null) {
+                retire.accept(discarded);
+            }
+            return selected;
+        }
+
+        T adoptForPlayer() {
+            T previous = null;
+            T adopted;
+            synchronized (this) {
+                if (activeInitialized) {
+                    previous = active;
+                    active = pending != null ? pending : factory.get();
+                    pending = null;
+                }
+                activeInitialized = true;
+                adopted = active;
+            }
+            if (previous != null) {
+                retire.accept(previous);
+            }
+            return adopted;
+        }
+
+        void releaseActivePlayer() {
+            T previous;
+            synchronized (this) {
+                activeInitialized = false;
+                previous = active;
+                active = pending != null ? pending : factory.get();
+                pending = null;
+            }
+            if (previous != null) {
+                retire.accept(previous);
+            }
         }
     }
 
