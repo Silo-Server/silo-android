@@ -4,6 +4,7 @@ import org.siloserver.silo.common.i18n.EnglishText
 import org.siloserver.silo.common.settings.overlayPendingChoice
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsSeekEvent
+import org.siloserver.silo.common.player.AudioOutput
 import org.siloserver.silo.common.player.AudioOutputPath
 import org.siloserver.silo.common.player.failedRendererTrackType
 import org.siloserver.silo.common.player.failureDiagnostics
@@ -1274,6 +1275,9 @@ class PlayerViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
     /** The AudioTrack's real output path, for the audio delay row's gating. */
     val audioOutputPath: StateFlow<AudioOutputPath?> get() = playbackAnalytics.audioOutputPath
+
+    /** The live AudioTrack, so the player re-applies its speed once a new one starts. */
+    val audioOutput: StateFlow<AudioOutput?> get() = playbackAnalytics.audioOutput
 
     /**
      * Per-device audio/subtitle delay in ms. Mirrors iOS phone's `audioSyncMs` /
@@ -6854,6 +6858,32 @@ class PlayerViewModel(
     // ---- Settings setters (forward to per-profile DataStore) -------------------
     fun onSetPlaybackSpeed(value: Double) {
         viewModelScope.launch { playerSettingsStore.setPlaybackSpeed(value) }
+    }
+
+    /**
+     * The mounted stream bitstreams audio that the chosen speed needs decoded
+     * (see [org.siloserver.silo.common.player.PlaybackSpeedAudioPolicy]): mount
+     * the same route again where it is, so the sink decodes it this time.
+     * Returns false, mounting nothing, while a load, a recovery, a seek
+     * recovery, a subtitle switch, or another mount is under way; the screen
+     * tries again.
+     */
+    fun remountForDecodedAudio(): Boolean {
+        val state = _uiState.value
+        if (inRoom || state.playbackPlan == null || state.isLoading || state.error != null ||
+            state.isNextUpTransitioning || awaitingMediaMountGeneration != null ||
+            bufferingReplanBlocked()
+        ) {
+            return false
+        }
+        reopenSameRoute(state, "client_speed=pcm_decode", endLoading = false) {
+            it.copy(
+                claims = it.claims.copy(
+                    audio = it.claims.audio.copy(passthrough = false, reason = "client_speed_pcm"),
+                ),
+            )
+        }
+        return true
     }
 
     fun onSetVideoGravity(value: String) {

@@ -5,6 +5,7 @@ package org.siloserver.silo.tv.ui.screens.player
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsSeekEvent
+import org.siloserver.silo.common.player.AudioOutput
 import org.siloserver.silo.common.player.AudioOutputPath
 import org.siloserver.silo.common.player.failedRendererTrackType
 import org.siloserver.silo.common.player.failureDiagnostics
@@ -2076,6 +2077,9 @@ class TvPlayerViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
     /** The AudioTrack's real output path, for the HUD's Mode row and delay gating. */
     val audioOutputPath: StateFlow<AudioOutputPath?> get() = playbackAnalytics.audioOutputPath
+
+    /** The live AudioTrack, so the player re-applies its speed once a new one starts. */
+    val audioOutput: StateFlow<AudioOutput?> get() = playbackAnalytics.audioOutput
 
     /**
      * Per-profile audio delay in ms, ±500 clamp. Sourced from
@@ -7638,6 +7642,28 @@ class TvPlayerViewModel(
         viewModelScope.launch { playerSettingsStore.setPlaybackSpeed(value) }
     }
 
+    /**
+     * The mounted stream bitstreams audio that the chosen speed needs decoded
+     * (see [org.siloserver.silo.common.player.PlaybackSpeedAudioPolicy]): mount
+     * the same plan again where it is, so the sink decodes it this time.
+     * Returns false, mounting nothing, while a load, a recovery, a seek
+     * recovery, a subtitle switch, or another mount is under way; the screen
+     * tries again.
+     */
+    fun remountForDecodedAudio(): Boolean {
+        val state = _uiState.value
+        // The same busy states hold off the buffering controller's same-route reload.
+        if (roomId != null || state.error != null || bufferingReplanBlockedReason(state) != null) return false
+        reopenSameRoute(state, "client_speed=pcm_decode", endLoading = false) {
+            it.copy(
+                claims = it.claims.copy(
+                    audio = it.claims.audio.copy(passthrough = false, reason = "client_speed_pcm"),
+                ),
+            )
+        }
+        return true
+    }
+
     fun onSetIntroSkipMode(value: IntroSkipMode) {
         viewModelScope.launch { playerSettingsStore.setIntroSkipMode(value) }
     }
@@ -8091,10 +8117,16 @@ class TvPlayerViewModel(
      * Reopens the playing plan at the current position, a reload for the
      * buffering controller. The new transport mount nonce re-runs the
      * screen's mount effect: a same-route remount, without a server
-     * round-trip. [trace] goes on the decision trace to record why.
+     * round-trip. [trace] goes on the decision trace to record why, and
+     * [edit] adjusts the reopened plan.
      */
-    private fun reopenSameRoute(state: UiState, trace: String, endLoading: Boolean = true) {
-        val plan = state.playbackPlan ?: return
+    private fun reopenSameRoute(
+        state: UiState,
+        trace: String,
+        endLoading: Boolean = true,
+        edit: (PlaybackExecutionPlan) -> PlaybackExecutionPlan = { it },
+    ) {
+        val plan = state.playbackPlan?.let(edit) ?: return
         val start = plan.timeline.playerPositionForSource(state.position) ?: plan.timeline.playerStartSeconds
         val transportMountNonce = when (
             val restore = tvReopenSubtitleRestore(

@@ -267,9 +267,12 @@ internal fun TvPlaybackSpeedEffect(
 ) {
     val correctionRate by viewModel.roomCorrectionRate.collectAsState()
     val speed = if (inWatchParty) correctionRate ?: 1.0 else savedSpeed
+    // Media3 replaces a speed the audio path could not play with 1x, and keeps
+    // 1x when a new path could: apply it again whenever a new AudioTrack starts.
+    val audioOutput by viewModel.audioOutput.collectAsState()
     // PlaybackParameters because MediaController has no setter that keeps
     // pitch correction defaults.
-    LaunchedEffect(player, speed) {
+    LaunchedEffect(player, speed, audioOutput) {
         player?.playbackParameters = PlaybackParameters(speed.toFloat())
     }
 }

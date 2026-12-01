@@ -100,6 +100,7 @@ class Media3VideoPlaybackBackend(
         preferredAudioLanguage: String?,
         preferredTextLanguage: String?,
         hdrEnabled: Boolean,
+        decodedAudioForSpeed: Boolean,
     ): Boolean =
         playerFactory.applyTrackSelectionPresets(
             player = player,
@@ -108,7 +109,10 @@ class Media3VideoPlaybackBackend(
             preferredAudioLanguage = preferredAudioLanguage,
             preferredTextLanguage = preferredTextLanguage,
             hdrEnabled = hdrEnabled,
+            decodedAudioForSpeed = decodedAudioForSpeed,
         )
+
+    override fun needsRemountForDecodedAudio(): Boolean = playerFactory.needsRemountForDecodedAudio()
 
     override fun release() {
         currentMountInstanceId = null

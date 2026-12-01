@@ -89,6 +89,9 @@ import org.siloserver.silo.common.player.playbackDisplayId
 import org.siloserver.silo.common.player.plannedVideoRouteFor
 import org.siloserver.silo.common.player.PlaybackCapabilityDetector
 import org.siloserver.silo.common.player.PlaybackPreflightListener
+import org.siloserver.silo.common.player.PlaybackSpeedAudioPolicy
+import org.siloserver.silo.common.player.DecodedAudioRemountEffect
+import org.siloserver.silo.common.player.TrackSelectionSettle
 import org.siloserver.silo.common.player.PlayerErrorMountAttribution
 import org.siloserver.silo.common.player.playerErrorMountAttribution
 import org.siloserver.silo.common.player.RefreshRateMatcher
@@ -858,6 +861,11 @@ fun PlayerScreen(
 
     val hdrEnabled by viewModel.hdrEnabled.collectAsState()
     val preferredPlaybackSpeed by viewModel.playbackSpeed.collectAsState()
+    // A speed other than 1x plays only on decoded audio (see
+    // PlaybackSpeedAudioPolicy). A party ignores the saved speed.
+    val decodedAudioForSpeed = !inRoom && PlaybackSpeedAudioPolicy.needsDecodedAudio(preferredPlaybackSpeed)
+    var presetsDecodedAudioForSpeed by remember(videoBackend) { mutableStateOf(false) }
+    val presetsSettle = remember(videoBackend) { TrackSelectionSettle(TrackSelectionSettleMs) }
 
     // Apply capability-aware track selection presets. Re-runs on capability
     // or profile-language change so a mid-session HDMI hot-plug / Bluetooth
@@ -872,13 +880,27 @@ fun PlayerScreen(
         uiState.preferredAudioLanguage,
         uiState.preferredTextLanguage,
         hdrEnabled,
+        decodedAudioForSpeed,
     ) {
         val backend = videoBackend ?: return@LaunchedEffect
         // Let the audio route settle first — see the TV screen's copy of this.
         // Here the route change is a headphone unplug or a Bluetooth drop
         // rather than an HDMI switch, but the failure is the same: a
         // reselection during a sink rebuild has no media period to seek.
-        if (trackPresetsApplied) delay(TrackSelectionSettleMs)
+        // A speed change moves no route, so it applies at once unless a
+        // settle is already under way.
+        delay(
+            presetsSettle.waitMs(
+                routeInputs = listOf(
+                    mediaController,
+                    audioCaps,
+                    uiState.preferredAudioLanguage,
+                    uiState.preferredTextLanguage,
+                    hdrEnabled,
+                ),
+                applied = trackPresetsApplied,
+            ),
+        )
         // Only a REAL application counts — see the TV screen's copy.
         if (backend.applyTrackSelection(
                 audioCaps = audioCaps,
@@ -886,11 +908,20 @@ fun PlayerScreen(
                 preferredAudioLanguage = uiState.preferredAudioLanguage,
                 preferredTextLanguage = uiState.preferredTextLanguage,
                 hdrEnabled = hdrEnabled,
+                decodedAudioForSpeed = decodedAudioForSpeed,
             )
         ) {
             trackPresetsApplied = true
+            presetsDecodedAudioForSpeed = decodedAudioForSpeed
         }
     }
+    // A download has no planned route to reopen; it decodes from its next start.
+    DecodedAudioRemountEffect(
+        backend = videoBackend,
+        presetsApplied = decodedAudioForSpeed && presetsDecodedAudioForSpeed && uiState.playbackPlan != null,
+        audioOutput = viewModel.audioOutput,
+        remount = viewModel::remountForDecodedAudio,
+    )
 
     // Mirror the user's preferred playback speed onto the live MediaController,
     // with hold-to-2x as a transient override that never writes the setting.
@@ -898,8 +929,18 @@ fun PlayerScreen(
     // presses/releases the phone player's fast-forward hold gesture.
     // A party plays at 1x apart from the binding's temporary catch-up rate: the
     // saved speed and hold-to-2x do not apply, and nothing is saved.
+    // Also re-runs when a new AudioTrack starts: Media3 replaces a speed the
+    // old audio path could not play with 1x, and keeps 1x on the new one.
     val roomCorrectionRate by viewModel.roomCorrectionRate.collectAsState()
-    LaunchedEffect(mediaController, preferredPlaybackSpeed, fastForwardHoldActive, inRoom, roomCorrectionRate) {
+    val audioOutput by viewModel.audioOutput.collectAsState()
+    LaunchedEffect(
+        mediaController,
+        preferredPlaybackSpeed,
+        fastForwardHoldActive,
+        inRoom,
+        roomCorrectionRate,
+        audioOutput,
+    ) {
         val controller = mediaController ?: return@LaunchedEffect
         if (inRoom) {
             controller.setPlaybackSpeed((roomCorrectionRate ?: 1.0).toFloat())

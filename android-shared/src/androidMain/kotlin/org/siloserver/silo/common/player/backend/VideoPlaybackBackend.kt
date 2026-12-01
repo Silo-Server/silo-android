@@ -51,14 +51,25 @@ interface VideoPlaybackBackend {
 
     fun selectAudioTrack(track: VideoPlayerTrackEntry)
 
-    /** Returns whether presets were actually assigned; false = skipped. */
+    /**
+     * Returns whether presets were actually assigned; false = skipped.
+     * [decodedAudioForSpeed]: solo playback runs at a speed other than 1x
+     * (see [org.siloserver.silo.common.player.PlaybackSpeedAudioPolicy]).
+     */
     fun applyTrackSelection(
         audioCaps: AudioPassthroughCapabilities,
         displayHdr: HdrCapabilities = HdrCapabilities(),
         preferredAudioLanguage: String? = null,
         preferredTextLanguage: String? = null,
         hdrEnabled: Boolean = true,
+        decodedAudioForSpeed: Boolean = false,
     ): Boolean
+
+    /**
+     * After [applyTrackSelection] with `decodedAudioForSpeed`: whether the
+     * mounted stream keeps bitstreaming its audio until it mounts again.
+     */
+    fun needsRemountForDecodedAudio(): Boolean = false
 
     fun release()
 }
