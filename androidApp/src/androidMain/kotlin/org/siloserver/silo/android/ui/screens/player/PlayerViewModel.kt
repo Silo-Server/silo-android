@@ -2435,11 +2435,8 @@ class PlayerViewModel(
      */
     fun onUnsupportedPlayback(reason: Playability, mediaMountGeneration: Long) {
         val state = _uiState.value
-        if (state.isNextUpTransitioning &&
-            (state.isLoading || mediaMountGeneration != state.mediaMountGeneration)
-        ) {
-            return
-        }
+        if (mediaMountGeneration != state.mediaMountGeneration) return
+        if (state.isNextUpTransitioning && state.isLoading) return
         state.sessionId ?: return
 
         val notice = when (reason) {
@@ -2538,9 +2535,10 @@ class PlayerViewModel(
         mediaMountGeneration: Long? = null,
     ) {
         val state = _uiState.value
-        if (state.isNextUpTransitioning &&
-            (state.isLoading || mediaMountGeneration != state.mediaMountGeneration)
-        ) {
+        if (mediaMountGeneration != null && mediaMountGeneration != state.mediaMountGeneration) {
+            return
+        }
+        if (state.isNextUpTransitioning && (state.isLoading || mediaMountGeneration == null)) {
             return
         }
         // The recovery request reports this to the server; it is never shown.

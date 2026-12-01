@@ -3357,11 +3357,8 @@ class TvPlayerViewModel(
         transportMountNonce: Long,
     ) {
         val state = _uiState.value
-        if (state.isNextUpTransitioning &&
-            (state.isLoading || transportMountNonce != state.transportMountNonce)
-        ) {
-            return
-        }
+        if (transportMountNonce != state.transportMountNonce) return
+        if (state.isNextUpTransitioning && state.isLoading) return
         if (state.sessionId == null) return
 
         val notice = when (reason) {
@@ -7774,9 +7771,10 @@ class TvPlayerViewModel(
         transportMountNonce: Long? = null,
     ) {
         val state = _uiState.value
-        if (state.isNextUpTransitioning &&
-            (state.isLoading || transportMountNonce != state.transportMountNonce)
-        ) {
+        if (transportMountNonce != null && transportMountNonce != state.transportMountNonce) {
+            return
+        }
+        if (state.isNextUpTransitioning && (state.isLoading || transportMountNonce == null)) {
             return
         }
         val message = error.localizedMessage?.takeIf { msg -> msg.isNotBlank() }

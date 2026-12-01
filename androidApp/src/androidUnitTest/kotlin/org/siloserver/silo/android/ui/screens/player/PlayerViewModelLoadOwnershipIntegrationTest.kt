@@ -291,6 +291,45 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     }
 
     @Test
+    fun staleMountPlayerErrorAndPreflightAreIgnoredOutsideNextUpTransition() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            viewModel.loadContent(contentId = "movie", preferredFileId = 1)
+            starter.awaitRequestCount(1)
+            starter.complete(0, ready(starter.request(0), "session-1"))
+            viewModel.awaitState { it.sessionId == "session-1" && !it.isLoading }
+            val currentMount = viewModel.uiState.value.mediaMountGeneration
+            assertFalse(viewModel.uiState.value.isNextUpTransitioning)
+
+            // Late error and preflight verdict carrying a retired mount token must be dropped
+            // unconditionally, even outside a Next Up transition.
+            val staleMount = currentMount - 1
+            viewModel.onPlayerError(
+                androidx.media3.common.PlaybackException(
+                    "stale decoder error",
+                    null,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                ),
+                mediaMountGeneration = staleMount,
+            )
+            viewModel.onUnsupportedPlayback(
+                Playability.UnsupportedDvProfile(7),
+                mediaMountGeneration = staleMount,
+            )
+            runCurrent()
+
+            assertNull(viewModel.uiState.value.error)
+            assertEquals("session-1", viewModel.uiState.value.sessionId)
+            assertEquals(1, starter.startedRequestCount)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
     fun differentContentLoadsCompletingOutOfOrderKeepNewestAndStopStaleReady() =
         runTest(dispatcher) {
             val starter = DeferredNonCooperativeStarter()
