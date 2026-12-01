@@ -2160,18 +2160,38 @@ open class PlaybackSessionManager(
      * "The failed plan is no longer current" until playback restarts.
      */
     private fun revertRenderedPlanKeepingCursor(predecessor: ActiveVideoAttempt?) {
-        // The predecessor's own cursor wins: it describes the plan the server
-        // holds for ITS session. Only borrow the live attempt's cursor when the
-        // predecessor has none AND the two are the same session — otherwise a
-        // failed start of a different item would graft its cursor onto the item
-        // still playing, permanently retiring a plan the server never issued
-        // for it and disabling every later replan on that session.
-        val live = activeVideoAttempt.get()
-        val sameSessionLive = live?.takeIf { it.sessionId == predecessor?.sessionId }
-        val carried = sameSessionLive?.serverPlanCursor
+        if (predecessor == null) {
+            activeVideoAttempt.set(null)
+            return
+        }
+        // Only carry forward server state from `live` when it belongs to the
+        // SAME session — otherwise a failed start of a different item would
+        // graft its cursor onto the item still playing, permanently retiring a
+        // plan the server never issued for it. For the same session, `live` is
+        // at or ahead of `predecessor`, so derive both `serverPlanCursor` and
+        // `lastAcknowledgedReplanRequestId` from the same latest server plan
+        // rather than pairing `predecessor`'s older cursor with `live`'s newer
+        // acknowledgment id.
+        val sameSessionLive = activeVideoAttempt.get()
+            ?.takeIf { it.sessionId == predecessor.sessionId }
+        val resolvedCursor = when {
+            sameSessionLive == null -> predecessor.serverPlanCursor
+            sameSessionLive.serverPlanCursor != null -> sameSessionLive.serverPlanCursor
+            sameSessionLive.plan.planId != predecessor.plan.planId ||
+                sameSessionLive.planAttemptId != predecessor.planAttemptId -> ServerPlanCursor(
+                planId = sameSessionLive.plan.planId,
+                planAttemptId = sameSessionLive.planAttemptId,
+                planAttemptKey = sameSessionLive.planAttemptKey,
+                attemptedPlanKeys = sameSessionLive.attemptedPlanKeys,
+                attemptCount = sameSessionLive.attemptCount,
+            )
+            sameSessionLive.lastAcknowledgedReplanRequestId != null &&
+                sameSessionLive.lastAcknowledgedReplanRequestId != predecessor.lastAcknowledgedReplanRequestId -> null
+            else -> predecessor.serverPlanCursor
+        }
         activeVideoAttempt.set(
-            predecessor?.copy(
-                serverPlanCursor = predecessor.serverPlanCursor ?: carried,
+            predecessor.copy(
+                serverPlanCursor = resolvedCursor,
                 lastAcknowledgedReplanRequestId =
                     sameSessionLive?.lastAcknowledgedReplanRequestId
                         ?: predecessor.lastAcknowledgedReplanRequestId,
@@ -3251,7 +3271,8 @@ open class PlaybackSessionManager(
         synchronized(flightFenceLock) {
             activeReplanFlight = flight
         }
-        val result = try {
+        var succeeded = false
+        return try {
             var attemptResult = runInterruptibleReplanCall(
                 flight = flight,
                 forbidOnContentReset = false,
@@ -3294,6 +3315,7 @@ open class PlaybackSessionManager(
             } else if (attemptResult !is ApiResult.NetworkError) {
                 sessionsRequiringReplanReconciliation -= sessionId
             }
+            succeeded = attemptResult is ApiResult.Success
             attemptResult
         } catch (cancel: CancellationException) {
             if (playbackRepository.hasPendingReplan(sessionId)) {
@@ -3304,9 +3326,8 @@ open class PlaybackSessionManager(
             synchronized(flightFenceLock) {
                 if (activeReplanFlight === flight) activeReplanFlight = null
             }
+            if (tookOwedClear && !succeeded) profileId?.let(::reoweClear)
         }
-        if (tookOwedClear && result !is ApiResult.Success) profileId?.let(::reoweClear)
-        return result
     }
 
     /**

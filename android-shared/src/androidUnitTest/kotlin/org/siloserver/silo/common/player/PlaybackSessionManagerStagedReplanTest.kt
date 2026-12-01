@@ -2169,6 +2169,70 @@ class PlaybackSessionManagerStagedReplanTest {
         assertEquals("true", wireStopForS1["is_paused"]?.jsonPrimitive?.content)
     }
 
+    @Test
+    fun `canceled replan restores consumed owed learned-limit clear`() = runTest {
+        val replanEntered = CompletableDeferred<Unit>()
+        val releaseReplan = CompletableDeferred<Unit>()
+        val harness = Harness(
+            replanResponse = { _, _ ->
+                replanEntered.complete(Unit)
+                releaseReplan.await()
+                response(replanPlan(planId = "s2"))
+            },
+        )
+        harness.start()
+        harness.manager.oweLearnedLimitClear()
+        assertTrue(harness.manager.learnedLimitClearOwed)
+
+        val replanJob = async {
+            harness.manager.stageActiveVideoSessionReplan(
+                classification = "subtitle_track_changed",
+                positionSeconds = 30.0,
+                audioTrackIndex = 0,
+                subtitleTrackIndex = 3,
+            )
+        }
+        replanEntered.await()
+        // The replan consumed the owed clear before suspending on HTTP.
+        assertFalse(harness.manager.learnedLimitClearOwed)
+
+        // Cancel the replan coroutine directly while HTTP is in flight; cancellation
+        // must restore the consumed clear obligation without losing it.
+        replanJob.cancel()
+        runCatching { replanJob.await() }
+        assertTrue(harness.manager.learnedLimitClearOwed)
+    }
+
+    @Test
+    fun `consecutive in-place publication rollbacks preserve latest serverPlanCursor`() = runTest {
+        val harness = Harness(
+            replanResponse = { index, _ ->
+                when (index) {
+                    0 -> response(replanPlan(planId = "s2"))
+                    1 -> response(replanPlan(planId = "s3"))
+                    else -> response(replanPlan(planId = "s4"))
+                }
+            },
+        )
+        harness.start()
+        val p2 = harness.stageSidecar()
+        assertIs<ApiResult.Success<VideoSessionStartV3.Ready>>(
+            harness.manager.commitStagedVideoReplan(p2, deferPublication = true),
+        )
+        assertTrue(harness.manager.rollbackUnpublishedVideoSession("s1"))
+
+        val p3 = harness.stageSidecar()
+        assertEquals("plan-s2", harness.replanBodies[1]["failed_plan_id"]?.jsonPrimitive?.content)
+        assertIs<ApiResult.Success<VideoSessionStartV3.Ready>>(
+            harness.manager.commitStagedVideoReplan(p3, deferPublication = true),
+        )
+        assertTrue(harness.manager.rollbackUnpublishedVideoSession("s1"))
+
+        // Next replan must address plan-s3, never the retired plan-s2.
+        harness.stageSidecar()
+        assertEquals("plan-s3", harness.replanBodies[2]["failed_plan_id"]?.jsonPrimitive?.content)
+    }
+
     private class Harness(
         startResponses: List<PlaybackDecisionResponseV3> = listOf(response(basePlan())),
         private val startResponseOverride: (suspend (Int) -> PlaybackDecisionResponseV3)? = null,
