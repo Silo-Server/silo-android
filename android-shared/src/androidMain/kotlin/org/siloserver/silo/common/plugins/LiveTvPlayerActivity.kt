@@ -179,6 +179,25 @@ class LiveTvPlayerActivity : Activity() {
     private lateinit var gridDetail: TextView
     private val gridLoading = HashSet<String>()
     private val gridVisible get() = ::gridWrap.isInitialized && gridWrap.visibility == View.VISIBLE
+
+    // Sports on TV: fixtures from Sports Hub matched to channels.
+    private data class SportEvent(
+        val id: String, val league: String, val line: String, val meta: String, val state: String,
+        val start: Long, val query: String, val score: String,
+    )
+    private lateinit var sportsPanel: LinearLayout
+    private lateinit var sportsList: ListView
+    private lateinit var sportsNote: TextView
+    private var sportsEvents: List<SportEvent> = emptyList()
+    private val sportsMatches = HashMap<String, List<JSONObject>>()
+    private val sportsMatching = HashSet<String>()
+    private var sportsAdapter: SportsAdapter? = null
+    private var sportsJob: Job? = null
+    private val sportsVisible get() = ::sportsPanel.isInitialized && sportsPanel.visibility == View.VISIBLE
+    private val followed = LinkedHashMap<String, SportEvent>()
+    private var followJob: Job? = null
+    private lateinit var alertView: TextView
+    private var alertChannel: JSONObject? = null
     private var digits = ""
 
     // Lifecycle: picture-in-picture and background handling.
@@ -472,6 +491,7 @@ class LiveTvPlayerActivity : Activity() {
 
         buildGuide()
         buildGrid()
+        buildSports()
 
         // Channel info (top).
         info = LinearLayout(this).apply {
@@ -526,6 +546,18 @@ class LiveTvPlayerActivity : Activity() {
             rightMargin = dp(32)
         })
 
+        // Score alerts for followed fixtures (top centre).
+        alertView = label(if (isTv) 19f else 15f, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = pill(Color.argb(235, 30, 22, 80), Color.rgb(255, 204, 77), 14)
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            visibility = View.GONE
+            setOnClickListener { watchAlert() }
+        }
+        root.addView(alertView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(if (isTv) 32 else 20)
+        })
+
         // Sports Hub score ticker.
         ticker = label(if (isTv) 18f else 14f).apply {
             isSingleLine = true
@@ -562,6 +594,7 @@ class LiveTvPlayerActivity : Activity() {
         }
         if (hasLive) {
             add(row1, button("☰ Guide") { openGuide() })
+            if (sportsBase.isNotEmpty()) add(row1, button("⚽ Sports") { openSports() })
             add(row1, button("▲ Ch") { step(-1) })
             add(row1, button("▼ Ch") { step(1) })
             add(row1, button("↺ Last") { lastChannel() })
@@ -793,12 +826,18 @@ class LiveTvPlayerActivity : Activity() {
             button(if (isTv) "Full guide ▸" else "Full guide") { openGrid() }.apply { isFocusable = !isTv },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(12) },
         )
+        if (sportsBase.isNotEmpty()) {
+            header.addView(
+                button(if (isTv) "◂ Sports" else "Sports") { openSports() }.apply { isFocusable = !isTv },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(12) },
+            )
+        }
         guideClock = label(if (isTv) 20f else 15f, Color.rgb(190, 196, 224))
         header.addView(guideClock)
         guide.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
         guide.addView(
             label(if (isTv) 14f else 12f, Color.rgb(150, 156, 190)).apply {
-                text = if (isTv) "OK: watch full screen (● is playing now)   ·   Right or Guide: full guide with catch-up   ·   Back twice: leave Live TV" else "Tap a channel to watch it full screen"
+                text = if (isTv) "OK: watch full screen (● is playing now)   ·   Right or Guide: full guide with catch-up" + (if (sportsBase.isNotEmpty()) "   ·   Left: sports on TV" else "") + "   ·   Back twice: leave Live TV" else "Tap a channel to watch it full screen"
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) },
         )
@@ -1157,6 +1196,301 @@ class LiveTvPlayerActivity : Activity() {
         }
     }
 
+    // ---------- Sports on TV ----------
+
+    private inner class SportsAdapter : BaseAdapter() {
+        override fun getCount(): Int = sportsEvents.size
+        override fun getItem(position: Int): Any = sportsEvents[position]
+        override fun getItemId(position: Int): Long = position.toLong()
+
+        @SuppressLint("SetTextI18n")
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val row = (convertView as? LinearLayout) ?: LinearLayout(this@LiveTvPlayerActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                addView(label(if (isTv) 18f else 15f, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+                addView(label(if (isTv) 14f else 12f, Color.rgb(190, 196, 224)).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+                addView(label(if (isTv) 14f else 12f, Color.rgb(110, 231, 214)).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            }
+            val ev = sportsEvents[position]
+            (row.getChildAt(0) as TextView).text = (if (followed.containsKey(ev.id)) "🔔 " else "") + ev.line
+            (row.getChildAt(1) as TextView).text = ev.meta
+            val ch = sportsMatches[ev.id]
+            (row.getChildAt(2) as TextView).text = when {
+                ch == null -> "Finding channels…"
+                ch.isEmpty() -> "No channel found in your guide"
+                else -> "On: " + ch.take(3).joinToString(", ") { it.optString("name") } + if (ch.size > 3) " +${ch.size - 3}" else ""
+            }
+            return row
+        }
+    }
+
+    private fun buildSports() {
+        sportsPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.argb(245, 7, 9, 18))
+            visibility = View.GONE
+            isClickable = true
+            setPadding(dp(if (isTv) 32 else 12), dp(if (isTv) 24 else 12), dp(if (isTv) 24 else 12), dp(12))
+        }
+        sportsPanel.addView(label(if (isTv) 26f else 20f, bold = true).apply { text = "Sports on TV" })
+        sportsNote = label(if (isTv) 14f else 12f, Color.rgb(150, 156, 190)).apply {
+            text = "Live and upcoming fixtures, and the channels showing them"
+        }
+        sportsPanel.addView(sportsNote, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        sportsList = ListView(this).apply {
+            divider = ColorDrawable(Color.argb(40, 255, 255, 255))
+            dividerHeight = 1
+            selector = pill(Color.argb(200, 44, 36, 96), Color.rgb(124, 92, 255), 12)
+            isFocusable = true
+            itemsCanFocus = false
+            onItemClickListener = AdapterView.OnItemClickListener { _, _, position, _ -> sportsEvents.getOrNull(position)?.let { chooseForEvent(it) } }
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = matchAround(position)
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+            setOnScrollListener(object : AbsListView.OnScrollListener {
+                override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {
+                    if (scrollState == AbsListView.OnScrollListener.SCROLL_STATE_IDLE) matchAround(firstVisiblePosition)
+                }
+                override fun onScroll(view: AbsListView?, firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int) = Unit
+            })
+        }
+        sportsPanel.addView(sportsList, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(sportsPanel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    /** The sports panel: on the right on a wide screen, the video carrying on beside it. */
+    private fun openSports() {
+        if (sportsBase.isEmpty() || isInPip()) return
+        hideControls()
+        val w = root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val h = root.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        sportsPanel.layoutParams = if (w >= h) {
+            FrameLayout.LayoutParams((w * 0.46f).toInt(), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END)
+        } else {
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (h * 0.62f).toInt(), Gravity.BOTTOM)
+        }
+        sportsPanel.visibility = View.VISIBLE
+        sportsPanel.bringToFront()
+        status.bringToFront()
+        alertView.bringToFront()
+        if (sportsAdapter == null) {
+            sportsAdapter = SportsAdapter()
+            sportsList.adapter = sportsAdapter
+        }
+        sportsList.requestFocus()
+        loadSports()
+    }
+
+    private fun closeSports() {
+        sportsPanel.visibility = View.GONE
+        if (guide.visibility == View.VISIBLE) {
+            if (gridVisible) grid.requestFocus() else guideList.requestFocus()
+        } else {
+            root.requestFocus()
+        }
+    }
+
+    private fun parseSportEvent(o: JSONObject): SportEvent? {
+        val id = o.optString("id").ifBlank { return null }
+        val state = o.optString("state")
+        val start = runCatching { java.time.OffsetDateTime.parse(o.optString("start")).toEpochSecond() }.getOrDefault(0L)
+        val league = o.optString("league_short").ifBlank { o.optString("league_name") }
+        val comps = o.optJSONArray("competitors")
+        val teams = ArrayList<JSONObject>()
+        if (comps != null) for (i in 0 until comps.length()) comps.optJSONObject(i)?.let { teams += it }
+        val q = StringBuilder()
+        val line: String
+        var score = ""
+        if (o.optString("kind") == "team" && teams.size == 2) {
+            val home = teams.firstOrNull { it.optBoolean("home") } ?: teams[0]
+            val away = teams.first { it !== home }
+            fun nm(t: JSONObject) = t.optString("short").ifBlank { t.optString("name") }
+            fun alts(t: JSONObject) = listOf(t.optString("name"), t.optString("short")).filter { it.isNotBlank() }.distinct().joinToString("|")
+            line = if (state == "pre") "${nm(home)} v ${nm(away)}" else "${nm(home)} ${home.optString("score")}–${away.optString("score")} ${nm(away)}"
+            score = home.optString("score") + "-" + away.optString("score")
+            q.append("a=").append(enc(alts(home))).append("&b=").append(enc(alts(away)))
+        } else {
+            val name = o.optString("name")
+            line = name
+            val any = listOf(name, name.substringBefore(':').trim()).filter { it.length >= 3 }.distinct().joinToString("|")
+            q.append("any=").append(enc(any))
+        }
+        val tv = o.optString("tv").split(',', '/', '|', ';').map { it.trim() }.filter { it.length >= 3 }.joinToString("|")
+        if (tv.isNotEmpty()) q.append("&tv=").append(enc(tv))
+        q.append("&start=").append(start)
+        val status = o.optString("status")
+        val meta = when (state) {
+            "in" -> "● LIVE" + (if (status.isNotBlank()) " $status" else "") + " · $league"
+            "post" -> "Finished · $league"
+            else -> hm(start) + (if (start - nowSec() > 20 * 3600) " tomorrow" else "") + " · $league"
+        }
+        return SportEvent(id, o.optString("league"), line, meta, state, start, q.toString(), score)
+    }
+
+    private suspend fun sportsLeagues(): String {
+        val cat = runCatching { PluginSession.getJson("$sportsBase/api/catalog") }.getOrNull()
+        val arr = cat?.optJSONObject("defaults")?.optJSONArray("leagues")
+        val list = ArrayList<String>()
+        if (arr != null) for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let { list += it }
+        if (list.isEmpty()) list += DEFAULT_LEAGUES
+        return list.take(20).joinToString(",")
+    }
+
+    private suspend fun fetchSportEvents(): List<SportEvent>? {
+        val leagues = sportsLeagues()
+        val day = java.time.LocalDate.now()
+        val r = runCatching {
+            PluginSession.getJson("$sportsBase/api/events?leagues=${enc(leagues)}&from=$day&to=${day.plusDays(1)}")
+        }.getOrNull() ?: return null
+        val arr = r.optJSONArray("events") ?: return emptyList()
+        val out = ArrayList<SportEvent>()
+        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { parseSportEvent(it) }?.let { out += it }
+        return out
+    }
+
+    private fun loadSports() {
+        sportsJob?.cancel()
+        if (sportsEvents.isEmpty()) sportsNote.text = "Loading fixtures…"
+        sportsJob = scope.launch {
+            val all = fetchSportEvents()
+            if (all == null) {
+                sportsNote.text = "Sports Hub didn't answer. Check it's installed and running."
+                return@launch
+            }
+            val now = nowSec()
+            // Live first, then what starts in the next 18 hours.
+            sportsEvents = all.filter { it.state == "in" || (it.state == "pre" && it.start in (now - 3600)..(now + 18 * 3600)) }
+                .sortedWith(compareBy<SportEvent>({ if (it.state == "in") 0 else 1 }, { it.start }))
+            sportsNote.text = if (sportsEvents.isEmpty()) "Nothing live or coming up soon in your Sports Hub leagues"
+            else "OK: pick a channel, or follow a match for score alerts"
+            sportsAdapter?.notifyDataSetChanged()
+            matchAround(sportsList.firstVisiblePosition.coerceAtLeast(0))
+        }
+    }
+
+    /** Looks up channels for the fixtures around a position, a few at a time. */
+    private fun matchAround(position: Int) {
+        val from = (position - 2).coerceAtLeast(0)
+        val to = (position + 10).coerceAtMost(sportsEvents.size)
+        for (i in from until to) {
+            val ev = sportsEvents[i]
+            if (sportsMatches.containsKey(ev.id) || !sportsMatching.add(ev.id)) continue
+            scope.launch {
+                val r = runCatching { PluginSession.getJson("$base/api/match?${ev.query}") }.getOrNull()
+                val arr = r?.optJSONArray("channels")
+                val list = ArrayList<JSONObject>()
+                if (arr != null) for (k in 0 until arr.length()) arr.optJSONObject(k)?.let { list += it }
+                sportsMatches[ev.id] = list
+                sportsMatching.remove(ev.id)
+                sportsAdapter?.notifyDataSetChanged()
+            }
+        }
+    }
+
+    private fun chooseForEvent(ev: SportEvent) {
+        val channels = sportsMatches[ev.id].orEmpty()
+        val labels = ArrayList<String>()
+        channels.forEach { c ->
+            val title = c.optString("title")
+            labels += (if (c.optLong("num") > 0) "${c.optLong("num")}  " else "") + c.optString("name") + if (title.isNotBlank()) "  —  $title" else ""
+        }
+        val following = followed.containsKey(ev.id)
+        if (ev.state != "post") labels += if (following) "🔕 Stop score alerts" else "🔔 Alert me when the score changes"
+        if (labels.isEmpty()) {
+            Toast.makeText(this, if (sportsMatches.containsKey(ev.id)) "No channel in your guide is showing this" else "Still looking for channels…", Toast.LENGTH_SHORT).show()
+            return
+        }
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(ev.line)
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which < channels.size) {
+                    playMatchedChannel(channels[which])
+                    closeSports()
+                    if (guide.visibility == View.VISIBLE) closeGuide()
+                } else if (following) {
+                    followed.remove(ev.id)
+                    sportsAdapter?.notifyDataSetChanged()
+                    if (followed.isEmpty()) followJob?.cancel()
+                } else {
+                    followed[ev.id] = ev
+                    sportsAdapter?.notifyDataSetChanged()
+                    startFollowing()
+                    Toast.makeText(this, "You'll get an alert here when the score changes", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .show()
+    }
+
+    /** Plays a channel the match search found, adding it to the list if it's from another category. */
+    private fun playMatchedChannel(c: JSONObject) {
+        val id = c.optString("id")
+        if (id.isBlank()) return
+        var i = entries.indexOfFirst { it.type == "live" && it.id == id }
+        if (i < 0) {
+            entries = entries + Entry("live", id, c.optString("name"), c.optLong("num"), "")
+            i = entries.size - 1
+            guideAdapter?.notifyDataSetChanged()
+        }
+        if (i != index || catchup != null) {
+            if (i != index) lastIndex = index
+            index = i
+            playCurrent()
+        }
+    }
+
+    /** Polls followed fixtures and shows an alert when a score or state changes. */
+    private fun startFollowing() {
+        if (followJob?.isActive == true) return
+        followJob = scope.launch {
+            while (isActive && followed.isNotEmpty()) {
+                delay(30_000)
+                val all = fetchSportEvents() ?: continue
+                for (ev in all) {
+                    val old = followed[ev.id] ?: continue
+                    val scoreChanged = ev.state == "in" && ev.score.isNotBlank() && ev.score != old.score
+                    val started = old.state == "pre" && ev.state == "in"
+                    val ended = ev.state == "post"
+                    followed[ev.id] = ev
+                    if (ended) followed.remove(ev.id)
+                    if (scoreChanged || started || ended) {
+                        val head = when {
+                            ended -> "Full time"
+                            started -> "Kick-off"
+                            else -> "Score update"
+                        }
+                        showAlert("$head · ${ev.line}", if (ended) null else sportsMatches[ev.id]?.firstOrNull())
+                    }
+                }
+                sportsAdapter?.notifyDataSetChanged()
+            }
+        }
+    }
+
+    @SuppressLint("SetTextI18n")
+    private fun showAlert(text: String, channel: JSONObject?) {
+        alertChannel = channel
+        val watching = channel != null && entries.getOrNull(index)?.id == channel.optString("id") && catchup == null
+        alertView.text = text + if (channel != null && !watching) "\n" + (if (isTv) "OK" else "Tap") + ": watch on ${channel.optString("name")}" else ""
+        if (watching) alertChannel = null
+        alertView.visibility = View.VISIBLE
+        alertView.bringToFront()
+        ui.removeCallbacks(hideAlertRunnable)
+        ui.postDelayed(hideAlertRunnable, 12_000)
+    }
+
+    private val hideAlertRunnable = Runnable {
+        alertView.visibility = View.GONE
+        alertChannel = null
+    }
+
+    private fun watchAlert() {
+        val c = alertChannel ?: return
+        hideAlertRunnable.run()
+        playMatchedChannel(c)
+    }
+
     private fun parseProgs(arr: JSONArray?): List<Prog> {
         if (arr == null) return emptyList()
         val out = ArrayList<Prog>()
@@ -1335,6 +1669,7 @@ class LiveTvPlayerActivity : Activity() {
     }
 
     private fun enterPip() {
+        if (sportsVisible) closeSports()
         if (Build.VERSION.SDK_INT < 26) return
         if (guide.visibility == View.VISIBLE) closeGuide()
         val size = player?.videoSize
@@ -1784,8 +2119,20 @@ class LiveTvPlayerActivity : Activity() {
         }
         // The grid handles its own D-pad.
         if (gridVisible) return super.dispatchKeyEvent(event)
+        if (sportsVisible) return super.dispatchKeyEvent(event)
         if (guide.visibility == View.VISIBLE && code == KeyEvent.KEYCODE_DPAD_RIGHT) {
             openGrid()
+            return true
+        }
+        if (guide.visibility == View.VISIBLE && code == KeyEvent.KEYCODE_DPAD_LEFT && sportsBase.isNotEmpty()) {
+            openSports()
+            return true
+        }
+        // A score alert on screen: OK switches to the match.
+        if (alertView.visibility == View.VISIBLE && alertChannel != null && guide.visibility != View.VISIBLE &&
+            (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER)
+        ) {
+            watchAlert()
             return true
         }
         if (code == KeyEvent.KEYCODE_LAST_CHANNEL) {
@@ -1847,6 +2194,7 @@ class LiveTvPlayerActivity : Activity() {
     private fun handleBack() {
         when {
             controls.visibility == View.VISIBLE -> hideControls()
+            sportsVisible -> closeSports()
             gridVisible -> closeGrid()
             guide.visibility == View.VISIBLE -> {
                 // First Back explains, a second one within a few seconds leaves.
@@ -1871,6 +2219,10 @@ class LiveTvPlayerActivity : Activity() {
     companion object {
         private const val EXTRA_SPEC = "org.siloserver.silo.plugins.PLAYER_SPEC"
         private const val DEFAULT_UA = "VLC/3.0.21 LibVLC/3.0.21"
+        private val DEFAULT_LEAGUES = listOf(
+            "soccer/eng.1", "soccer/uefa.champions", "mma/ufc", "golf/pga",
+            "racing/f1", "football/nfl", "basketball/nba", "tsdb/Darts",
+        )
         private const val GRID_PAST_HOURS = 24
         private const val GRID_AHEAD_HOURS = 12
         private val RETRY_WAITS_MS = longArrayOf(1500, 3000, 5000, 8000, 15_000, 30_000)
