@@ -60,7 +60,13 @@ fun HomeSectionRow(
 ) {
     if (section.isCollectionRow) {
         if (section.collections.isNotEmpty() && onCollectionClick != null) {
-            HomeCollectionRow(section, onCollectionClick, activeProfileId, showCollectionCounts, modifier)
+            HomeCollectionRow(
+                section,
+                onCollectionClick,
+                activeProfileId,
+                showCollectionCounts && section.id != org.siloserver.silo.common.plugins.LiveTvRecents.SECTION_ID,
+                modifier,
+            )
         }
         return
     }

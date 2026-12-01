@@ -159,16 +159,23 @@ fun HomeScreen(
     val populatedServerSections = remember(sections) { sections.filter { it.hasCards } }
     // No hero billboard on phone (matches iOS): a `featured` section is just
     // another row, rendered in the order the server configured it.
+    // Silo+: recently watched live channels lead Home.
+    val context = LocalContext.current
+    val liveRecents by remember(context) {
+        org.siloserver.silo.common.plugins.LiveTvRecents.flow(context)
+    }.collectAsState()
     val regularSections = remember(
         sections,
         preferenceRevision,
         activeServerId,
         activeAccountId,
         profileScopeId,
+        liveRecents,
     ) {
-        sectionPreferences.arrangedSections(sections, profileId = profileScopeId)
+        val arranged = sectionPreferences.arrangedSections(sections, profileId = profileScopeId)
+        val live = org.siloserver.silo.common.plugins.LiveTvRecents.section(liveRecents)
+        if (live != null) listOf(live) + arranged else arranged
     }
-    val context = LocalContext.current
     val catalogRepository: CatalogRepository = koinInject()
     val catalogLanguage: CatalogLanguageRevision = koinInject()
     val languageRevision by catalogLanguage.revision.collectAsState()
@@ -455,7 +462,13 @@ fun HomeScreen(
                                 onToggleWatchlist = viewModel::toggleWatchlist,
                                 onRemoveFromHome = viewModel::dismissFromHome,
                                 onExploreAllClick = onExploreSection?.let { open -> { open(section) } },
-                                onCollectionClick = onCollectionClick,
+                                onCollectionClick = { card ->
+                                    if (org.siloserver.silo.common.plugins.LiveTvRecents.isRecentCard(card)) {
+                                        org.siloserver.silo.common.plugins.LiveTvRecents.open(context, card)
+                                    } else {
+                                        onCollectionClick?.invoke(card)
+                                    }
+                                },
                                 activeProfileId = profileScopeId,
                             )
                         }

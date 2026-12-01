@@ -1341,6 +1341,11 @@ class LiveTvPlayerActivity : Activity() {
             startStream(url, if (direct.isNotBlank()) ua else null, 0L)
             if (e.type == "live") {
                 if (epg.containsKey(e.id)) updateInfoSub(e) else loadGuideEpg(index)
+                // For the "Live TV · Recently watched" row on Home.
+                val icon = r.optString("icon").takeIf { it.isNotBlank() }?.let { absolute(it) }
+                val b = base
+                val sp = sportsBase
+                scope.launch { runCatching { LiveTvRecents.record(this@LiveTvPlayerActivity, b, sp, e.id, e.name, e.num, icon) } }
             }
         }
     }

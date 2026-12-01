@@ -99,11 +99,25 @@ fun TvHomeScreen(
     val normalizedSections = remember(state.sections, homeCollectionLibraryIds) {
         state.sections.normalizeTvHomeSections().withTvShownCollections(homeCollectionLibraryIds)
     }
-    val visibleSections = remember(normalizedSections, homeSectionPreferenceState.layout) {
-        TvHomeSectionPreferences.arrange(
+    // Silo+: recently watched live channels lead Home.
+    val liveTvContext = androidx.compose.ui.platform.LocalContext.current
+    val liveRecents by remember(liveTvContext) {
+        org.siloserver.silo.common.plugins.LiveTvRecents.flow(liveTvContext)
+    }.collectAsState()
+    val visibleSections = remember(normalizedSections, homeSectionPreferenceState.layout, liveRecents) {
+        val arranged = TvHomeSectionPreferences.arrange(
             sections = normalizedSections,
             layout = homeSectionPreferenceState.layout,
         )
+        val live = org.siloserver.silo.common.plugins.LiveTvRecents.section(liveRecents)
+        if (live != null && arranged.isNotEmpty()) listOf(live) + arranged else arranged
+    }
+    val openCollection: ((SectionCollectionCard) -> Unit)? = { card ->
+        if (org.siloserver.silo.common.plugins.LiveTvRecents.isRecentCard(card)) {
+            org.siloserver.silo.common.plugins.LiveTvRecents.open(liveTvContext, card)
+        } else {
+            onCollectionClick?.invoke(card)
+        }
     }
     val sectionsHiddenByPreference =
         normalizedSections.isNotEmpty() && visibleSections.isEmpty()
@@ -164,7 +178,7 @@ fun TvHomeScreen(
                 firstRowFocusRequester = firstRowFocusRequester,
                 firstRowContainerFocusRequester = firstRowContainerFocusRequester,
                 onContentUpFallbackChanged = onContentUpFallbackChanged,
-                onCollectionClick = onCollectionClick,
+                onCollectionClick = openCollection,
                 onSetWatched = viewModel::setWatched,
                 onMarqueeTranslated = viewModel::refreshFromRealtime,
                 onToggleFavorite = viewModel::toggleFavorite,
