@@ -176,5 +176,15 @@
                 android:value="androidx.startup"
                 tools:node="remove" />
         </provider>
+        <!-- Silo+ updates: hands the downloaded APK to Android's installer. -->
+        <provider
+            android:name="org.siloserver.silo.common.plugins.SiloPlusUpdateProvider"
+            android:authorities="${applicationId}.plusupdate"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/silo_plus_update_paths" />
+        </provider>
     </application>
 </manifest>

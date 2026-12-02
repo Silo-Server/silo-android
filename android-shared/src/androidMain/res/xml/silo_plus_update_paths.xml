@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Silo+ in-app updates: the downloaded APK, handed to the system installer. -->
+<paths>
+    <cache-path name="silo_plus_update" path="silo_plus_update/" />
+</paths>

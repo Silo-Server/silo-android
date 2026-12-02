@@ -161,7 +161,12 @@ object SiloPlusUpdater {
                 return@launch
             }
             val ok = runCatching { withContext(Dispatchers.IO) { install(activity, file) } }
-            if (ok.isFailure) Toast.makeText(activity, "Couldn't start the update: ${ok.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+            if (ok.isFailure) {
+                // Some devices (many TVs) refuse the quiet installer: use the system's install screen.
+                if (!openSystemInstaller(activity, file)) {
+                    Toast.makeText(activity, "Couldn't start the update: ${ok.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 
@@ -239,6 +244,36 @@ object SiloPlusUpdater {
         }
     }
 
+    /**
+     * Opens Android's own "install this app" screen for the downloaded APK.
+     * Used when the in-app installer fails, which some TVs and phones do
+     * (for example "couldn't move" errors while the app is running).
+     */
+    fun openSystemInstaller(context: Context, apk: File? = null): Boolean {
+        val file = apk ?: File(context.cacheDir, "silo_plus_update").listFiles()?.filter { it.name.endsWith(".apk") }?.maxByOrNull { it.lastModified() }
+            ?: return false
+        return runCatching {
+            val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".plusupdate", file)
+            @Suppress("DEPRECATION")
+            val intent = Intent(Intent.ACTION_INSTALL_PACKAGE)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+            context.startActivity(intent)
+            true
+        }.getOrElse {
+            runCatching {
+                val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".plusupdate", file)
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(uri, "application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                true
+            }.getOrDefault(false)
+        }
+    }
+
     /** Hears back from the package installer: shows its confirm screen, or why it failed. */
     class UpdateStatusReceiver : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -250,7 +285,10 @@ object SiloPlusUpdater {
                     runCatching { context.startActivity(confirm) }
                 }
                 PackageInstaller.STATUS_SUCCESS -> Unit
+                PackageInstaller.STATUS_FAILURE_ABORTED -> Unit // cancelled on the confirm screen
                 else -> {
+                    // Try Android's own install screen with the same file before giving up.
+                    if (openSystemInstaller(context)) return
                     val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
                     Toast.makeText(context, "Silo+ update didn't install. $msg".trim(), Toast.LENGTH_LONG).show()
                 }
@@ -258,3 +296,6 @@ object SiloPlusUpdater {
         }
     }
 }
+
+/** Its own FileProvider class, so it can sit beside the app's other one. */
+class SiloPlusUpdateProvider : androidx.core.content.FileProvider()
