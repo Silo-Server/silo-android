@@ -84,6 +84,7 @@ class PluginAppsActivity : Activity() {
 
     /** Set when opened for one plugin (Live TV): Back then leaves straight away. */
     private val target: String? by lazy { intent.getStringExtra(EXTRA_TARGET) }
+    private val hash: String by lazy { intent.getStringExtra(EXTRA_HASH).orEmpty() }
     private var direct = false
 
     /** The Sports Hub plugin's route, for the player's score overlay. */
@@ -328,7 +329,8 @@ class PluginAppsActivity : Activity() {
             showStatus(if (apps.size > 1) "Pick an app" else "", false)
             val wv = webView ?: createWebView().also { webView = it }
             wv.visibility = View.VISIBLE
-            wv.loadUrl(base + app.path)
+            // The hash opens a part of the page, e.g. #edit for the channel editor (only the target app).
+            wv.loadUrl(base + app.path + if (target != null && app.path.endsWith(target!!)) hash else "")
             wv.requestFocus()
         }
     }
@@ -480,12 +482,23 @@ class PluginAppsActivity : Activity() {
         private val MUTED = Color.rgb(154, 160, 192)
 
         private const val EXTRA_TARGET = "org.siloserver.silo.plugins.TARGET"
+        private const val EXTRA_HASH = "org.siloserver.silo.plugins.HASH"
 
         /** The Xtream IPTV plugin's page route. */
         private const val LIVE_TV_ROUTE = "/xtream"
 
         fun start(context: Context) {
             context.startActivity(Intent(context, PluginAppsActivity::class.java))
+        }
+
+        /** Opens the Xtream IPTV page's channel editor. */
+        fun startChannelEditor(context: Context) {
+            context.startActivity(
+                Intent(context, PluginAppsActivity::class.java)
+                    .putExtra(EXTRA_TARGET, LIVE_TV_ROUTE)
+                    .putExtra(EXTRA_HASH, "#edit")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
         }
 
         /** Opens the Xtream IPTV plugin's page directly (the Live TV tab). */

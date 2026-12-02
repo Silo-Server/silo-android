@@ -867,6 +867,11 @@ class LiveTvPlayerActivity : Activity() {
         tool("▦ Full guide") { openGrid() }
         tool("⟲ Catch-up") { openCatchupPicker(guideList.selectedItemPosition.takeIf { it >= 0 } ?: index) }
         if (sportsBase.isNotEmpty()) tool("⚽ Sports on TV") { openSports() }
+        // Rename, reorder, hide and move channels (admins; saved on the Silo server).
+        tool("✎ Edit channels") {
+            PluginAppsActivity.startChannelEditor(this)
+            finish()
+        }
         guide.addView(
             HorizontalScrollView(this).apply {
                 isHorizontalScrollBarEnabled = false
