@@ -122,6 +122,13 @@ class PluginAppsActivity : Activity() {
         window.decorView.setBackgroundColor(BG)
         buildList()
         setContentView(root)
+        // Silo+ screen fit (overscan) on TV, as set in Themes & fonts.
+        if (isTv) {
+            org.siloserver.silo.common.plus.SiloPlusThemes.ensureLoaded(this)
+            val f = org.siloserver.silo.common.plus.SiloPlusThemes.insetFraction
+            val dm = resources.displayMetrics
+            root.setPadding((dm.widthPixels * f).toInt(), (dm.heightPixels * f).toInt(), (dm.widthPixels * f).toInt(), (dm.heightPixels * f).toInt())
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             // Targeting Android 16, the system no longer calls onBackPressed.
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { handleBack() }

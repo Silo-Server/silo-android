@@ -34,6 +34,9 @@ class TvThemesActivity : Activity() {
     private lateinit var themeColumn: LinearLayout
     private lateinit var fontColumn: LinearLayout
     private lateinit var root: LinearLayout
+    private lateinit var outer: FrameLayout
+    private lateinit var frame: View
+    private lateinit var fitValue: TextView
 
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 
@@ -42,9 +45,8 @@ class TvThemesActivity : Activity() {
         SiloPlusThemes.ensureLoaded(this)
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(48), dp(28), dp(48), dp(20))
         }
-        root.addView(text(28f, bold = true).apply { text = "Themes & fonts" })
+        root.addView(text(28f, bold = true).apply { text = "Themes, fonts & screen fit" })
         root.addView(
             text(14f).apply {
                 text = "Up and down to browse, OK to pick. Changes apply straight away. Custom CSS is in the phone app."
@@ -69,7 +71,23 @@ class TvThemesActivity : Activity() {
             setPadding(dp(20), dp(10), dp(20), dp(10))
         }
         preview.addView(previewButton)
-        root.addView(preview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(16) })
+        root.addView(preview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) })
+
+        // Screen fit: for TVs that cut off the edges of the picture.
+        val fit = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        fit.addView(text(16f, bold = true).apply { text = "Screen fit" })
+        fit.addView(fitButton("−") { changeInset(-1) }, LinearLayout.LayoutParams(dp(56), ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(16) })
+        fitValue = text(16f, bold = true).apply { gravity = Gravity.CENTER }
+        fit.addView(fitValue, LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT))
+        fit.addView(fitButton("+") { changeInset(1) }, LinearLayout.LayoutParams(dp(56), ViewGroup.LayoutParams.WRAP_CONTENT))
+        fit.addView(text(13f).apply {
+            text = "Press + until you can see all four corners of the yellow frame. Applies to the whole app and Live TV."
+            alpha = 0.7f
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(16) })
+        root.addView(fit, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
 
         val columns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         themeColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -77,9 +95,48 @@ class TvThemesActivity : Activity() {
         columns.addView(column("Colour theme", themeColumn), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply { rightMargin = dp(24) })
         columns.addView(column("Font", fontColumn), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         root.addView(columns, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        setContentView(root)
+        outer = FrameLayout(this)
+        outer.addView(root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        frame = View(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(3), Color.rgb(255, 204, 77))
+            }
+            isFocusable = false
+            isClickable = false
+        }
+        outer.addView(frame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        setContentView(outer)
+        applyInset()
         build()
         themeColumn.getChildAt(SiloPlusThemes.all.indexOfFirst { it.id == SiloPlusThemes.themeId }.coerceAtLeast(0))?.requestFocus()
+    }
+
+    private fun fitButton(label: String, onClick: () -> Unit) = text(20f, bold = true).apply {
+        text = label
+        gravity = Gravity.CENTER
+        isFocusable = true
+        isClickable = true
+        setPadding(0, dp(6), 0, dp(6))
+        setOnClickListener { onClick() }
+        setOnFocusChangeListener { v, has -> v.background = rounded(if (has) withAlpha(SiloPlusThemes.p.primary.toArgb(), 0x66) else SiloPlusThemes.p.surfaceElevated.toArgb(), SiloPlusThemes.p.primary.toArgb(), 10, if (has) 3 else 1) }
+        background = rounded(SiloPlusThemes.p.surfaceElevated.toArgb(), SiloPlusThemes.p.border.toArgb(), 10)
+    }
+
+    private fun changeInset(delta: Int) {
+        SiloPlusThemes.setScreenInset(this, SiloPlusThemes.screenInset + delta)
+        applyInset()
+    }
+
+    /** Pads the screen by the screen fit, with the yellow frame on its edge. */
+    private fun applyInset() {
+        val dm = resources.displayMetrics
+        val x = (dm.widthPixels * SiloPlusThemes.insetFraction).toInt()
+        val y = (dm.heightPixels * SiloPlusThemes.insetFraction).toInt()
+        root.setPadding(x + dp(40), y + dp(20), x + dp(40), y + dp(16))
+        (frame.layoutParams as FrameLayout.LayoutParams).setMargins(x, y, x, y)
+        frame.requestLayout()
+        fitValue.text = "${SiloPlusThemes.screenInset}%"
     }
 
     private fun column(title: String, list: LinearLayout): View {
@@ -99,7 +156,7 @@ class TvThemesActivity : Activity() {
 
     private fun build() {
         val p = SiloPlusThemes.p
-        root.setBackgroundColor(p.page.toArgb())
+        outer.setBackgroundColor(p.page.toArgb())
         preview.background = rounded(p.surfaceElevated.toArgb(), p.border.toArgb(), 16)
         previewButton.background = rounded(p.primary.toArgb(), p.primary.toArgb(), 22)
         previewButton.setTextColor(p.onPrimary.toArgb())

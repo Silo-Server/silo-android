@@ -64,7 +64,7 @@ object LiveTvRecents {
             state.value = read(app)
             loaded = true
             // Cards drawn by Silo+ before 1.7 are redrawn as the TV artwork.
-            if (state.value.any { !it.poster.contains("/$ART_PREFIX") || it.backdrop.isBlank() }) {
+            if (state.value.any { !it.poster.contains("/$ART_PREFIX") || !it.backdrop.contains("/$BACKDROP_PREFIX") }) {
                 Thread { runCatching { migrate(app) } }.start()
             }
         }
@@ -205,6 +205,9 @@ object LiveTvRecents {
 
     private const val ART_PREFIX = "tv2_"
 
+    /** Backdrops with the family on the sofa (Silo+ 1.9). Older ones are redrawn. */
+    private const val BACKDROP_PREFIX = "bd3_"
+
     private fun safeId(id: String) = id.replace(Regex("[^A-Za-z0-9_-]"), "_").take(60)
     private fun artDir(context: Context) = File(context.filesDir, "silo_plus_live").apply { mkdirs() }
 
@@ -216,7 +219,7 @@ object LiveTvRecents {
         val dir = artDir(context)
         val safe = safeId(id)
         val posterFile = File(dir, "${ART_PREFIX}$safe.png")
-        val backdropFile = File(dir, "bd2_$safe.jpg")
+        val backdropFile = File(dir, "$BACKDROP_PREFIX$safe.jpg")
         val logoFile = File(dir, "logo_$safe.png")
         if (posterFile.length() > 0 && backdropFile.length() > 0) {
             return "file://" + posterFile.absolutePath to "file://" + backdropFile.absolutePath
@@ -253,7 +256,9 @@ object LiveTvRecents {
     private fun migrate(context: Context) {
         val dir = artDir(context)
         val updated = state.value.map { r ->
-            if (r.poster.contains("/$ART_PREFIX") && r.backdrop.isNotBlank()) return@map r
+            if (r.poster.contains("/$ART_PREFIX") && r.backdrop.contains("/$BACKDROP_PREFIX")) return@map r
+            // An older backdrop goes; the new one is drawn below.
+            if (r.backdrop.isNotBlank()) runCatching { File(r.backdrop.removePrefix("file://")).delete() }
             val safe = safeId(r.id)
             val logoFile = File(dir, "logo_$safe.png")
             if (logoFile.length() == 0L) {

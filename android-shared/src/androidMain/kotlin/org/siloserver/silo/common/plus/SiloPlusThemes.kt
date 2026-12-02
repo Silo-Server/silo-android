@@ -196,6 +196,18 @@ object SiloPlusThemes {
     var customCss: String by mutableStateOf("")
         private set
 
+    /**
+     * Screen fit: how far in from each edge (percent of the screen) the app
+     * draws, for TVs that cut off the edges of the picture (overscan).
+     */
+    var screenInset: Int by mutableStateOf(0)
+        private set
+
+    /** Screen fit as a fraction of the screen (0.0 to 0.1). */
+    val insetFraction: Float get() = screenInset / 100f
+
+    const val MAX_INSET = 10
+
     /** The picked font id, or [THEME_FONT] to follow the theme. */
     var fontId: String by mutableStateOf(THEME_FONT)
         private set
@@ -232,6 +244,9 @@ object SiloPlusThemes {
         themeId = prefs.getString("theme", Default.id) ?: Default.id
         customCss = prefs.getString("css", "") ?: ""
         fontId = prefs.getString("font", THEME_FONT) ?: THEME_FONT
+        // TVs often cut a little off each edge; start them a touch in.
+        val tv = context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+        screenInset = prefs.getInt("inset", if (tv) 3 else 0).coerceIn(0, MAX_INSET)
         loaded = true
         recompute(context)
     }
@@ -245,6 +260,11 @@ object SiloPlusThemes {
     fun selectFont(context: Context, id: String) {
         fontId = id
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("font", id).apply()
+    }
+
+    fun setScreenInset(context: Context, percent: Int) {
+        screenInset = percent.coerceIn(0, MAX_INSET)
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("inset", screenInset).apply()
     }
 
     fun saveCss(context: Context, css: String) {

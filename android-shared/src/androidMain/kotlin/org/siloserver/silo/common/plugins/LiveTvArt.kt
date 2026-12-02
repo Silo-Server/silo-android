@@ -66,33 +66,108 @@ internal object LiveTvArt {
         return bmp
     }
 
-    /** The 1280×720 backdrop: a large TV playing the channel on the right, dark on the left for the title. */
+    /**
+     * The 1280×720 backdrop: a family on a sofa, seen from behind, watching
+     * a big TV playing the channel. The left stays dark for the title.
+     */
     fun backdrop(name: String, logo: Bitmap?): Bitmap {
         val w = 1280f
         val h = 720f
         val bmp = Bitmap.createBitmap(w.toInt(), h.toInt(), Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
+        // A dark living room, lit by the TV.
         c.drawRect(0f, 0f, w, h, Paint().apply {
-            shader = LinearGradient(0f, 0f, w, h, Color.rgb(8, 10, 24), Color.rgb(30, 22, 78), Shader.TileMode.CLAMP)
+            shader = LinearGradient(0f, 0f, w, h, Color.rgb(8, 10, 24), Color.rgb(26, 20, 66), Shader.TileMode.CLAMP)
         })
-        val cx = w * 0.68f
-        val cy = h * 0.46f
-        c.drawCircle(cx, cy, 560f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = RadialGradient(cx, cy, 560f, Color.argb(120, 124, 92, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        val cx = w * 0.66f
+        val cy = h * 0.34f
+        c.drawCircle(cx, cy, 620f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(cx, cy, 620f, Color.argb(130, 124, 92, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP)
         })
-        // A floor line the TV stands on.
-        c.drawRect(0f, h * 0.83f, w, h, Paint().apply {
-            shader = LinearGradient(0f, h * 0.83f, 0f, h, Color.argb(60, 124, 92, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        // The wall and floor meet behind the sofa.
+        c.drawRect(0f, h * 0.60f, w, h, Paint().apply {
+            shader = LinearGradient(0f, h * 0.60f, 0f, h, Color.argb(70, 40, 30, 110), Color.argb(200, 4, 4, 12), Shader.TileMode.CLAMP)
         })
-        val tvW = 640f
+        val tvW = 520f
         val tvH = tvW * 0.6f
-        television(c, RectF(cx - tvW / 2, cy - tvH / 2 - 20f, cx + tvW / 2, cy + tvH / 2 - 20f), name, logo, 1.6f)
-        liveTag(c, cx + tvW / 2 - 24f, cy - tvH / 2 + 2f, 1.5f)
+        // Wall-mounted: no stand.
+        television(c, RectF(cx - tvW / 2, cy - tvH / 2, cx + tvW / 2, cy + tvH / 2), name, logo, 1.4f, stand = false)
+        liveTag(c, cx + tvW / 2 - 20f, cy - tvH / 2 + 18f, 1.3f)
+        family(c, cx, h * 0.62f, 1f)
         return bmp
     }
 
+    /**
+     * A sofa with two grown-ups and two children on it, from behind, rim-lit
+     * by the screen. [cx] is the sofa's centre, [top] the top of its back.
+     */
+    private fun family(c: Canvas, cx: Float, top: Float, s: Float) {
+        val aa = Paint.ANTI_ALIAS_FLAG
+        val body = Paint(aa).apply { color = Color.rgb(6, 6, 14) }
+        val rim = Paint(aa).apply {
+            color = Color.argb(150, 160, 130, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = 3f * s
+        }
+        val glowFill = Paint(aa).apply { color = Color.argb(45, 140, 110, 255) }
+
+        // People first (heads and shoulders above the sofa back), then the sofa over their lower half.
+        data class Person(val x: Float, val head: Float, val shoulders: Float, val height: Float)
+        val people = listOf(
+            Person(cx - 190f * s, 34f * s, 120f * s, 150f * s), // grown-up
+            Person(cx - 62f * s, 24f * s, 82f * s, 108f * s), // child
+            Person(cx + 52f * s, 22f * s, 76f * s, 98f * s), // child
+            Person(cx + 182f * s, 32f * s, 112f * s, 142f * s), // grown-up
+        )
+        for (p in people) {
+            val baseY = top + 40f * s
+            val shoulderTop = baseY - p.height + p.head * 2.2f
+            val torso = RectF(p.x - p.shoulders / 2, shoulderTop, p.x + p.shoulders / 2, baseY + 60f * s)
+            val headY = shoulderTop - p.head * 0.85f
+            // Soft glow behind each silhouette, then the outline light, then the body.
+            c.drawCircle(p.x, headY, p.head * 1.35f, glowFill)
+            c.drawRoundRect(torso, p.shoulders * 0.42f, p.shoulders * 0.42f, rim)
+            c.drawCircle(p.x, headY, p.head, rim)
+            c.drawRoundRect(torso, p.shoulders * 0.42f, p.shoulders * 0.42f, body)
+            c.drawRect(p.x - p.head * 0.45f, headY + p.head * 0.6f, p.x + p.head * 0.45f, shoulderTop + 6f * s, body)
+            c.drawCircle(p.x, headY, p.head, body)
+        }
+        // A grown-up's arm round the child next to them.
+        val arm = Path().apply {
+            moveTo(cx - 150f * s, top - 46f * s)
+            quadTo(cx - 110f * s, top - 70f * s, cx - 80f * s, top - 58f * s)
+            lineTo(cx - 80f * s, top - 44f * s)
+            quadTo(cx - 112f * s, top - 52f * s, cx - 146f * s, top - 28f * s)
+            close()
+        }
+        c.drawPath(arm, body)
+
+        // The sofa: back, two arms and the seat, with light along the top edge.
+        val sofaW = 600f * s
+        val back = RectF(cx - sofaW / 2, top, cx + sofaW / 2, top + 150f * s)
+        val sofa = Paint(aa).apply {
+            shader = LinearGradient(0f, top, 0f, top + 150f * s, Color.rgb(28, 24, 58), Color.rgb(8, 8, 18), Shader.TileMode.CLAMP)
+        }
+        c.drawRoundRect(back, 34f * s, 34f * s, sofa)
+        val armW = 62f * s
+        c.drawRoundRect(RectF(back.left - armW * 0.6f, top + 46f * s, back.left + armW * 0.4f, top + 190f * s), 26f * s, 26f * s, sofa)
+        c.drawRoundRect(RectF(back.right - armW * 0.4f, top + 46f * s, back.right + armW * 0.6f, top + 190f * s), 26f * s, 26f * s, sofa)
+        c.drawRoundRect(RectF(back.left, top + 110f * s, back.right, top + 200f * s), 22f * s, 22f * s, Paint(aa).apply { color = Color.rgb(10, 9, 22) })
+        c.drawRoundRect(RectF(back.left + 10f * s, top, back.right - 10f * s, top + 6f * s), 3f * s, 3f * s,
+            Paint(aa).apply { color = Color.argb(120, 170, 140, 255) })
+        // Cushion seams on the back.
+        val seam = Paint(aa).apply { color = Color.argb(60, 0, 0, 0); strokeWidth = 3f * s }
+        c.drawLine(cx - sofaW / 6, top + 14f * s, cx - sofaW / 6, top + 108f * s, seam)
+        c.drawLine(cx + sofaW / 6, top + 14f * s, cx + sofaW / 6, top + 108f * s, seam)
+    }
+
     /** A flat-screen TV in [frame] (the screen and bezel), on a stand, showing the channel. */
-    private fun television(c: Canvas, frame: RectF, name: String, logo: Bitmap?, scale: Float) {
+    private fun television(c: Canvas, frame: RectF, name: String, logo: Bitmap?, scale: Float, stand: Boolean = true) {
+        if (stand) drawStand(c, frame, scale)
+        drawScreen(c, frame, name, logo, scale)
+    }
+
+    private fun drawStand(c: Canvas, frame: RectF, scale: Float) {
         val aa = Paint.ANTI_ALIAS_FLAG
         // Stand.
         val neckW = frame.width() * 0.08f
@@ -107,7 +182,10 @@ internal object LiveTvArt {
             close()
         }
         c.drawPath(base, stand)
+    }
 
+    private fun drawScreen(c: Canvas, frame: RectF, name: String, logo: Bitmap?, scale: Float) {
+        val aa = Paint.ANTI_ALIAS_FLAG
         // Bezel, with a soft glow round it.
         val r = 14f * scale
         c.drawRoundRect(RectF(frame.left - 6f, frame.top - 6f, frame.right + 6f, frame.bottom + 6f), r + 6f, r + 6f,

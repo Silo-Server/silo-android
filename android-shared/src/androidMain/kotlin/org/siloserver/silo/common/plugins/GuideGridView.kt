@@ -92,17 +92,25 @@ class GuideGridView(context: Context, private val tv: Boolean) : View(context) {
         strokeWidth = px(2f)
     }
     private val tick = Paint().apply { color = Color.argb(60, 255, 255, 255) }
+    // Text sizes are capped by the row height, so large system text or a
+    // tall font still fits inside each box. The font is Silo+'s pick.
+    private val face = run {
+        org.siloserver.silo.common.plus.SiloPlusThemes.ensureLoaded(context)
+        org.siloserver.silo.common.plus.SiloPlusThemes.typeface(context)
+    }
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = sp(if (tv) 16f else 13f)
+        textSize = minOf(sp(if (tv) 16f else 13f), rowH * 0.28f)
+        face?.let { typeface = it }
     }
     private val subText = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(170, 176, 210)
-        textSize = sp(if (tv) 13f else 11f)
+        textSize = minOf(sp(if (tv) 13f else 11f), rowH * 0.22f)
+        face?.let { typeface = it }
     }
     private val badge = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(110, 231, 214)
-        textSize = sp(if (tv) 12f else 10f)
+        textSize = minOf(sp(if (tv) 12f else 10f), rowH * 0.2f)
         isFakeBoldText = true
     }
     private val rect = RectF()
@@ -342,7 +350,9 @@ class GuideGridView(context: Context, private val tv: Boolean) : View(context) {
             canvas.drawRect(rect, if (row == playingRow) chanPlaying else chanPaint)
             val pad = px(10f)
             text.color = if (row == focusRow) Color.rgb(255, 204, 77) else Color.WHITE
-            val name = TextUtils.ellipsize(ch.name, text, chanW - pad * 2, TextUtils.TruncateAt.END).toString()
+            canvas.save()
+            canvas.clipRect(rect)
+            val name = TextUtils.ellipsize(ch.name, text, chanW - pad * 2 - gap, TextUtils.TruncateAt.END).toString()
             canvas.drawText(name, pad, top + rowH * 0.45f, text)
             val bits = listOfNotNull(
                 ch.num.takeIf { it > 0 }?.toString(),
@@ -350,9 +360,11 @@ class GuideGridView(context: Context, private val tv: Boolean) : View(context) {
             ).joinToString("  ")
             if (bits.isNotEmpty()) canvas.drawText(bits, pad, top + rowH * 0.78f, subText)
             if (ch.id in archiveIds) {
-                val tag = "⟲ catch-up"
-                canvas.drawText(tag, chanW - pad - badge.measureText(tag), top + rowH * 0.78f, badge)
+                // Short badge when the number is long, so the two never overlap.
+                val tag = if (subText.measureText(bits) + badge.measureText("⟲ catch-up") + pad * 3 > chanW) "⟲" else "⟲ catch-up"
+                canvas.drawText(tag, chanW - pad - gap - badge.measureText(tag), top + rowH * 0.78f, badge)
             }
+            canvas.restore()
         }
         canvas.restore()
         text.color = Color.WHITE

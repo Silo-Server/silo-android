@@ -420,6 +420,11 @@ class LiveTvPlayerActivity : Activity() {
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        // No screen-fit margins in the small PiP window.
+        root.post {
+            applyScreenFit()
+            if (guide.visibility != View.VISIBLE) playerView.layoutParams = fullVideoLp()
+        }
         if (isInPictureInPictureMode) {
             wasInPip = true
             if (guide.visibility == View.VISIBLE) closeGuide()
@@ -493,6 +498,31 @@ class LiveTvPlayerActivity : Activity() {
         (if (bold) boldFace else plainFace)?.let { typeface = it } ?: run { if (bold) typeface = Typeface.DEFAULT_BOLD }
     }
 
+    // ---------- Screen fit (overscan) ----------
+    // Overlays (guide, full guide, sports, controls) stay inside the part of
+    // the screen the TV shows; the video itself still fills the screen.
+    private var fitX = 0
+    private var fitY = 0
+
+    private fun applyScreenFit() {
+        org.siloserver.silo.common.plus.SiloPlusThemes.ensureLoaded(this)
+        val f = if (isInPip()) 0f else org.siloserver.silo.common.plus.SiloPlusThemes.insetFraction
+        val dm = resources.displayMetrics
+        fitX = (dm.widthPixels * f).toInt()
+        fitY = (dm.heightPixels * f).toInt()
+        root.setPadding(fitX, fitY, fitX, fitY)
+        root.clipToPadding = false
+        root.clipChildren = false
+    }
+
+    /** Full screen for the video, reaching past the screen-fit padding. */
+    private fun fullVideoLp() = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
+        setMargins(-fitX, -fitY, -fitX, -fitY)
+    }
+
+    private fun contentWidth() = (root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels) - root.paddingLeft - root.paddingRight
+    private fun contentHeight() = (root.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels) - root.paddingTop - root.paddingBottom
+
     private val plainFace: Typeface? by lazy {
         org.siloserver.silo.common.plus.SiloPlusThemes.ensureLoaded(this)
         org.siloserver.silo.common.plus.SiloPlusThemes.typeface(this)
@@ -517,7 +547,8 @@ class LiveTvPlayerActivity : Activity() {
             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
             isFocusable = false
         }
-        root.addView(playerView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        applyScreenFit()
+        root.addView(playerView, fullVideoLp())
 
         buildGuide()
         buildGrid()
@@ -937,8 +968,8 @@ class LiveTvPlayerActivity : Activity() {
         hideControls()
         info.visibility = View.GONE
         statsView.visibility = View.GONE
-        val w = root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-        val h = root.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val w = contentWidth()
+        val h = contentHeight()
         val gap = dp(if (isTv) 32 else 12)
         val videoLp: FrameLayout.LayoutParams
         val guideLp: FrameLayout.LayoutParams
@@ -994,7 +1025,7 @@ class LiveTvPlayerActivity : Activity() {
         guideDetail.visibility = View.GONE
         // Full screen again. Raise the overlays above the video rather than
         // re-adding the video view, which would recreate its surface.
-        playerView.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        playerView.layoutParams = fullVideoLp()
         info.bringToFront()
         statsView.bringToFront()
         tickerScroll.bringToFront()
@@ -1079,8 +1110,8 @@ class LiveTvPlayerActivity : Activity() {
     private fun openGrid() {
         if (!hasLive || isInPip()) return
         if (guide.visibility != View.VISIBLE) openGuide()
-        val w = root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-        val h = root.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val w = contentWidth()
+        val h = contentHeight()
         val gap = dp(if (isTv) 24 else 8)
         val videoLp: FrameLayout.LayoutParams
         val topH: Int
@@ -1361,8 +1392,8 @@ class LiveTvPlayerActivity : Activity() {
     private fun openSports() {
         if (sportsBase.isEmpty() || isInPip()) return
         hideControls()
-        val w = root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-        val h = root.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val w = contentWidth()
+        val h = contentHeight()
         sportsPanel.layoutParams = if (w >= h) {
             FrameLayout.LayoutParams((w * 0.46f).toInt(), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END)
         } else {
