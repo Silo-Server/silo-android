@@ -39,11 +39,20 @@ class NotInterestedCapability(
     /**
      * Probes for the current identity, and again once each identity change
      * finishes, while the caller runs. The generation moves before the new
-     * identity is installed, so a probe on it alone could ask as the old one.
+     * identity is installed, so a probe in between can ask as the old one and
+     * store its answer under the new generation; the change's end drops that
+     * answer, so a failed follow-up probe can't keep it.
      */
     suspend fun refreshForEachIdentity() {
         coroutineScope {
-            launch { identity.transitions.collect { if (it.phase == IdentityTransitionPhase.DID_CHANGE) refresh() } }
+            launch {
+                identity.transitions.collect {
+                    if (it.phase == IdentityTransitionPhase.DID_CHANGE) {
+                        answer.value = null
+                        refresh()
+                    }
+                }
+            }
             refresh()
         }
     }
