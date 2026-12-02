@@ -178,10 +178,11 @@ fun HomeScreen(
     val seriesWarmTargets = remember(regularSections) {
         regularSections
             .asSequence()
+            // A row in one library opens its series there, which skips the
+            // unscoped reads this warms (see the tap warm-up below).
             .filter { section ->
-                section.sectionType == "continue_watching" ||
-                    section.sectionType == "in_progress" ||
-                    section.sectionType == "next_up"
+                section.libraryIdInt == null &&
+                    section.sectionType in setOf("continue_watching", "in_progress", "next_up")
             }
             .flatMap { it.items.asSequence() }
             .mapNotNull { item ->

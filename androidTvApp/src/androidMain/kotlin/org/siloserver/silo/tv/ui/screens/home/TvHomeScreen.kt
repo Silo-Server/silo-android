@@ -321,7 +321,9 @@ private fun TvHomeContent(
             }
         },
         priorityDetailPrefetchTargetForSection = { section, item ->
-            if (section.isTvContinueWatchingRow()) {
+            // A row in one library opens its detail there, which skips the
+            // unscoped reads this prefetch warms.
+            if (section.isTvContinueWatchingRow() && section.libraryIdInt == null) {
                 item.tvContinueWatchingPrefetchTarget()
             } else {
                 null
