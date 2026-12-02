@@ -622,11 +622,11 @@ fun MainScreen(
                     Tab.Home -> {
                         val homeViewModel = koinViewModel<HomeViewModel>()
                         HomeScreen(
-                            onItemClick = { contentId ->
-                                navController.navigate(Route.ItemDetail(contentId).route)
+                            onItemClick = { contentId, libraryId ->
+                                navController.navigate(Route.ItemDetail(contentId, libraryId = libraryId).route)
                             },
-                            onContinueWatchingItemClick = { item ->
-                                navController.navigate(continueWatchingDetailRoute(item))
+                            onContinueWatchingItemClick = { item, libraryId ->
+                                navController.navigate(continueWatchingDetailRoute(item, libraryId))
                             },
                             onPlayClick = { contentId, resumePositionSeconds ->
                                 playVideo(contentId, resumePositionSeconds = resumePositionSeconds)

@@ -208,6 +208,7 @@ fun TvMainShell(
         contentId: String,
         seasonNumber: Int?,
         episodeContentId: String?,
+        libraryId: Int?,
     ) -> Unit,
     onOpenLibraryCollectionDetail: (
         libraryId: Int,
@@ -525,18 +526,19 @@ fun TvMainShell(
         // future real resumes (playback/background) should refresh normally.
         suppressFeedRefreshAfterDetail = false
     }
-    val openHomeItemDetail: (String) -> Unit = { contentId ->
+    val openHomeItemDetail: (String, Int?) -> Unit = { contentId, libraryId ->
         restoreContentAfterDetail = true
         detailReturnRoot = TvMainRoute.Home.route
         suppressFeedRefreshAfterDetail = true
-        onOpenItemDetail(contentId)
+        onOpenLibraryItemDetail(contentId, libraryId)
     }
-    val openHomeItemDetailSelection: (String, Int?, String?) -> Unit = { contentId, seasonNumber, episodeContentId ->
-        restoreContentAfterDetail = true
-        detailReturnRoot = TvMainRoute.Home.route
-        suppressFeedRefreshAfterDetail = true
-        onOpenItemDetailSelection(contentId, seasonNumber, episodeContentId)
-    }
+    val openHomeItemDetailSelection: (String, Int?, String?, Int?) -> Unit =
+        { contentId, seasonNumber, episodeContentId, libraryId ->
+            restoreContentAfterDetail = true
+            detailReturnRoot = TvMainRoute.Home.route
+            suppressFeedRefreshAfterDetail = true
+            onOpenItemDetailSelection(contentId, seasonNumber, episodeContentId, libraryId)
+        }
     val openForYouItemDetail: (String) -> Unit = { contentId ->
         restoreContentAfterDetail = true
         detailReturnRoot = TvMainRoute.ForYou.route
@@ -1628,7 +1630,9 @@ fun TvMainShell(
                 }
                 shellComposable(TvMainRoute.Calendar.route) {
                     TvCalendarScreen(
-                        onOpenItemDetailSelection = onOpenItemDetailSelection,
+                        onOpenItemDetailSelection = { contentId, seasonNumber, episodeContentId ->
+                            onOpenItemDetailSelection(contentId, seasonNumber, episodeContentId, null)
+                        },
                         onInitialContentFocus = {
                             focusState.closeProfileMenuForContent()
                             calendarFocusHandoffPending = false

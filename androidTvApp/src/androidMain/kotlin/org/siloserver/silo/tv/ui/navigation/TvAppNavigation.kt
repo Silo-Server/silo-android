@@ -1417,11 +1417,12 @@ fun TvAppNavigation(
                 onOpenBoxSet = { boxSet ->
                     navController.navigate(TvRoute.BoxSet(boxSet.id, boxSet.libraryId).route) { launchSingleTop = true }
                 },
-                onOpenItemDetailSelection = { contentId, seasonNumber, episodeContentId ->
+                onOpenItemDetailSelection = { contentId, seasonNumber, episodeContentId, libraryId ->
                     navController.navigateToTvItemDetail(
                         contentId = contentId,
                         seasonNumber = seasonNumber,
                         episodeContentId = episodeContentId,
+                        libraryId = libraryId,
                     )
                 },
                 onOpenWatchParty = {

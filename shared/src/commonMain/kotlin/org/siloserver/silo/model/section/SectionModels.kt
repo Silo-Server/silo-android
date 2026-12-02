@@ -83,9 +83,20 @@ data class ResolvedSection(
      * [itemLimit] does not apply. Empty on every other row.
      */
     val collections: List<SectionCollectionCard> = emptyList(),
+    /**
+     * The one library the row's filter names, when the viewer can open it.
+     * A Home row sends it when it opens a card, as a library page sends its
+     * own, so the detail page lists only that library's versions when the
+     * server scopes versions to the library. Absent on rows over no library
+     * or several, and on servers before silo-server#5758.
+     */
+    @SerialName("library_id") val libraryId: String? = null,
 ) {
     /** Convenience alias for [sectionType] used by domain layer. */
     val type: String get() = sectionType
+
+    /** [libraryId] as this client's library id. */
+    val libraryIdInt: Int? get() = libraryId?.toIntOrNull()
 
     /** A row whose cards are collections, not titles (`collection_posters`). */
     val isCollectionRow: Boolean get() = sectionType == COLLECTION_POSTERS_SECTION_TYPE
