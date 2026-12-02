@@ -662,9 +662,17 @@ fun TvPlayerScreen(
             stopPlaybackAndExit()
         }
     }
-    // With Next Up off, the end of playback leaves the player like Back.
+    // With Next Up off, the end of playback leaves the player like Back. The
+    // close can come before the next position poll (a credits skip that lands
+    // on the end), and the stop journals the last reported position, so
+    // report the end position first.
     LaunchedEffect(Unit) {
-        viewModel.closeAtEndRequests.collect { stopPlaybackAndExit() }
+        viewModel.closeAtEndRequests.collect {
+            mediaController?.takeIf { it.mediaItemCount > 0 }?.let { controller ->
+                viewModel.onPositionChanged(controller.currentPosition, controller.duration.coerceAtLeast(0L))
+            }
+            stopPlaybackAndExit()
+        }
     }
     val latestOnReturnToWatchPartyLobby by rememberUpdatedState(onReturnToWatchPartyLobby)
     val latestOnWatchPartyEnded by rememberUpdatedState(onWatchPartyEnded)

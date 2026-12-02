@@ -1149,9 +1149,6 @@ class PlayerViewModel(
     // when Media3 leaves that state. A rolled-back re-anchor never touched the
     // Media3 item, so it restores [endedSinceSeek] from this.
     private var mediaEnded = false
-    // Off dismissed the finished card only because a seek from it was still
-    // pending. If that seek rolls back, playback never left the end: close.
-    private var closeAtEndIfSeekRollsBack = false
     // This end already asked the screen to close; cleared with [mediaEnded].
     private var closeAtEndRequested = false
     private var upNextCountdownJob: Job? = null
@@ -1894,7 +1891,6 @@ class PlayerViewModel(
         pendingApproachingEndVideoEnded = null
         endedSinceSeek = false
         mediaEnded = false
-        closeAtEndIfSeekRollsBack = false
         closeAtEndRequested = false
         shuffleNextPartFileId = null
         shuffleRefreshedForPostRoll = false
@@ -3702,7 +3698,6 @@ class PlayerViewModel(
     fun onPlaybackLeftEnd() {
         endedSinceSeek = false
         mediaEnded = false
-        closeAtEndIfSeekRollsBack = false
         closeAtEndRequested = false
     }
 
@@ -4249,9 +4244,8 @@ class PlayerViewModel(
             positionReportsBlockedForPendingLoad = false
             awaitingMediaMountGeneration = null
             endedSinceSeek = mediaEnded
-            val closeAtEnd = closeAtEndIfSeekRollsBack && mediaEnded &&
+            val closeAtEnd = !closeAtEndRequested && mediaEnded &&
                 !nextUpEnabled.value && shufflePlayback == null && !remoteTransportSuppressed
-            closeAtEndIfSeekRollsBack = false
             Log.w(TAG, "seek_recovery action=rollback message=${message.debugText}")
             DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.RolledBack)
             _uiState.update {
@@ -4261,8 +4255,9 @@ class PlayerViewModel(
                     error = null,
                 )
             }
-            // Off arrived while this seek was pending and dismissed the
-            // finished card; the seek failed, so playback is still at the end.
+            // The seek failed, so playback never left the end. Off arrived
+            // while it was pending (after the card was dismissed, by Off or by
+            // the seek itself), and no close has been asked for at this end.
             if (closeAtEnd) closeAtEndWithNextUpOff()
             return
         }
@@ -6625,7 +6620,6 @@ class PlayerViewModel(
         if (isAtEndOfPlayback(state)) {
             closeAtEndWithNextUpOff()
         } else {
-            closeAtEndIfSeekRollsBack = state.upNextVideoEnded && mediaEnded
             dismissUpNext()
         }
     }

@@ -1939,9 +1939,6 @@ class TvPlayerViewModel(
     // when Media3 leaves that state. A rolled-back re-anchor never touched the
     // Media3 item, so it restores [endedSinceSeek] from this.
     private var mediaEnded = false
-    // Off dismissed the finished overlay only because a seek from it was still
-    // pending. If that seek rolls back, playback never left the end: close.
-    private var closeAtEndIfSeekRollsBack = false
     // This end already asked the screen to close; cleared with [mediaEnded].
     private var closeAtEndRequested = false
     // The running shuffle this player plays picks from; null outside a shuffle.
@@ -4491,7 +4488,6 @@ class TvPlayerViewModel(
     fun onPlaybackLeftEnd() {
         endedSinceSeek = false
         mediaEnded = false
-        closeAtEndIfSeekRollsBack = false
         closeAtEndRequested = false
     }
 
@@ -5098,9 +5094,8 @@ class TvPlayerViewModel(
             endedSinceSeek = mediaEnded
             // An overlay the viewer opened since Off dismissed the automatic one stays theirs.
             val viewerOverlayShowing = _uiState.value.showNextUp && nextUpOpenedByViewer
-            val closeAtEnd = closeAtEndIfSeekRollsBack && mediaEnded && !viewerOverlayShowing &&
+            val closeAtEnd = !closeAtEndRequested && mediaEnded && !viewerOverlayShowing &&
                 !nextUpEnabled.value && shufflePlayback == null && roomId == null
-            closeAtEndIfSeekRollsBack = false
             Log.w(TAG, "seek_recovery action=rollback message=$message")
             DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.RolledBack)
             _uiState.update {
@@ -5110,8 +5105,9 @@ class TvPlayerViewModel(
                     error = null,
                 )
             }
-            // Off arrived while this seek was pending and dismissed the
-            // finished overlay; the seek failed, so playback is still at the end.
+            // The seek failed, so playback never left the end. Off arrived
+            // while it was pending (after the overlay was dismissed, by Off or
+            // by the seek itself), and no close has been asked for at this end.
             if (closeAtEnd) closeAtEndWithNextUpOff()
             return
         }
@@ -5176,7 +5172,6 @@ class TvPlayerViewModel(
         pendingApproachingEndVideoEnded = null
         endedSinceSeek = false
         mediaEnded = false
-        closeAtEndIfSeekRollsBack = false
         closeAtEndRequested = false
         episodeSelectionHandoffSlot.invalidate()
         _uiState.update { it.copy(contentId = newContentId, nextEpisode = null) }
@@ -5992,7 +5987,6 @@ class TvPlayerViewModel(
             pendingApproachingEndVideoEnded = null
             endedSinceSeek = false
             mediaEnded = false
-            closeAtEndIfSeekRollsBack = false
             closeAtEndRequested = false
             shuffleNextPartFileId = null
             shuffleRefreshedForPostRoll = false
@@ -6222,7 +6216,6 @@ class TvPlayerViewModel(
         if (state.isAtEndOfPlayback()) {
             closeAtEndWithNextUpOff()
         } else {
-            closeAtEndIfSeekRollsBack = state.nextUpVideoEnded && mediaEnded
             dismissNextUp()
         }
     }
@@ -6252,7 +6245,10 @@ class TvPlayerViewModel(
         _uiState.update { it.copy(showNextUp = false, nextUpCountdownSeconds = null) }
         // With Next Up off, the overlay the viewer kept up at the end was all
         // that held the player open: leaving it leaves the player.
-        if (endedWithNextUpOff) _closeAtEndRequests.tryEmit(Unit)
+        if (endedWithNextUpOff) {
+            closeAtEndRequested = true
+            _closeAtEndRequests.tryEmit(Unit)
+        }
     }
 
     /**
