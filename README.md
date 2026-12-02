@@ -1,3 +1,6 @@
+> **Silo+** — this `silo-plus` branch is a personal build of the Silo Android apps, created by Pedrod86.
+> A huge thank you to the Silo developers for their top-class workmanship in creating Silo; Silo+ only adds a few personal extras (Live TV, Games, themes).
+
 # Silo Android
 
 Android **phone** and **Android TV** clients for the [Silo](https://github.com/Silo-Server/silo-server) self-hosted media server — stream and download your movies, shows, music, audiobooks, and ebooks, with quality-aware playback and multi-server/multi-profile support.

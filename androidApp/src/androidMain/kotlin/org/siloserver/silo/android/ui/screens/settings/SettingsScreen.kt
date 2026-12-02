@@ -240,6 +240,12 @@ fun SettingsScreen(
                                 (ctx as? android.app.Activity)?.let { org.siloserver.silo.common.plugins.SiloPlusUpdater.checkNow(it) }
                             },
                         )
+                        SettingsNavigationRow(
+                            label = "About Silo+",
+                            icon = Icons.Filled.Info,
+                            value = "by Pedrod86",
+                            onClick = { org.siloserver.silo.common.plus.SiloPlusAbout.show(ctx) },
+                        )
                     }
                 }
             }

@@ -230,6 +230,7 @@
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
         <activity
             android:name="org.siloserver.silo.common.games.GamePlayerActivity"
+            android:process=":game"
             android:exported="false"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|locale|layoutDirection|density|fontScale"
             android:label="Game"

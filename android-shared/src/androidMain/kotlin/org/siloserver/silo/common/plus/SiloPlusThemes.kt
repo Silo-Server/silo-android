@@ -208,6 +208,24 @@ object SiloPlusThemes {
 
     const val MAX_INSET = 10
 
+    /** TV menu layout: "top" (Silo's top bar) or "side" (a sidebar on the left). */
+    var tvMenu: String by mutableStateOf("top")
+        private set
+
+    /** Whether the TV menu shows Silo's For You and Calendar tabs. */
+    var showForYouCalendar: Boolean by mutableStateOf(false)
+        private set
+
+    fun setTvMenu(context: Context, value: String) {
+        tvMenu = if (value == "side") "side" else "top"
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("tv_menu", tvMenu).apply()
+    }
+
+    fun setShowForYouCalendar(context: Context, value: Boolean) {
+        showForYouCalendar = value
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("tv_foryou_calendar", value).apply()
+    }
+
     /** The picked font id, or [THEME_FONT] to follow the theme. */
     var fontId: String by mutableStateOf(THEME_FONT)
         private set
@@ -247,6 +265,8 @@ object SiloPlusThemes {
         // TVs often cut a little off each edge; start them a touch in.
         val tv = context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
         screenInset = prefs.getInt("inset", if (tv) 3 else 0).coerceIn(0, MAX_INSET)
+        tvMenu = prefs.getString("tv_menu", "top") ?: "top"
+        showForYouCalendar = prefs.getBoolean("tv_foryou_calendar", false)
         loaded = true
         recompute(context)
     }

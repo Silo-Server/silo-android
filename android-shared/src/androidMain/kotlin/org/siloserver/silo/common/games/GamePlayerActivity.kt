@@ -73,7 +73,11 @@ class GamePlayerActivity : Activity(), LifecycleOwner {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        GameStore.ensureLoaded(this)
+        // Games run in their own process (":game"), so an emulator crash
+        // can't take Silo+ down. Note what's running and catch Java crashes,
+        // so the Games screen can say what happened.
+        GameCrashReport.armFor(this, intent.getStringExtra(EXTRA_GAME).orEmpty())
+        GameStore.reload(this)
         val g = intent.getStringExtra(EXTRA_GAME)?.let { GameStore.game(it) }
         val s = g?.let { GameSystems.byId(it.system) }
         if (g == null || s == null || !GameStore.isInstalled(this, s)) {
@@ -185,6 +189,7 @@ class GamePlayerActivity : Activity(), LifecycleOwner {
     }
 
     override fun onDestroy() {
+        if (isFinishing) GameCrashReport.cleanExit(this)
         if (::retro.isInitialized) {
             (getSystemService(Context.INPUT_SERVICE) as InputManager).unregisterInputDeviceListener(deviceListener)
             registry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
@@ -193,6 +198,8 @@ class GamePlayerActivity : Activity(), LifecycleOwner {
         scope.cancel()
         ui.removeCallbacksAndMessages(null)
         super.onDestroy()
+        // The emulator's native state lives in this process: end it with the game.
+        if (isFinishing) android.os.Process.killProcess(android.os.Process.myPid())
     }
 
     /** Keeps the game's own saves and the Continue point. */

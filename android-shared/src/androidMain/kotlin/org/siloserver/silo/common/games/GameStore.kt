@@ -145,6 +145,14 @@ object GameStore {
         }
     }
 
+    /** Re-reads the library from disk (the game process writes play times). */
+    fun reload(context: Context) {
+        synchronized(this) {
+            state.value = read(context)
+            loaded = true
+        }
+    }
+
     private fun read(context: Context): List<Game> = runCatching {
         val arr = JSONArray(libraryFile(context).readText())
         (0 until arr.length()).mapNotNull { i ->

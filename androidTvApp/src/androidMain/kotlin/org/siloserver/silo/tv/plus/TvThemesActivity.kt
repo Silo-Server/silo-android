@@ -37,6 +37,11 @@ class TvThemesActivity : Activity() {
     private lateinit var outer: FrameLayout
     private lateinit var frame: View
     private lateinit var fitValue: TextView
+    private lateinit var menuButton: TextView
+    private lateinit var tabsButton: TextView
+
+    private fun menuLabel() = if (SiloPlusThemes.tvMenu == "side") "  Sidebar on the left  " else "  Top bar  "
+    private fun tabsLabel() = if (SiloPlusThemes.showForYouCalendar) "  For You & Calendar: shown  " else "  For You & Calendar: hidden  "
 
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 
@@ -46,7 +51,7 @@ class TvThemesActivity : Activity() {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
-        root.addView(text(28f, bold = true).apply { text = "Themes, fonts & screen fit" })
+        root.addView(text(28f, bold = true).apply { text = "Themes, fonts, menu & screen" })
         root.addView(
             text(14f).apply {
                 text = "Up and down to browse, OK to pick. Changes apply straight away. Custom CSS is in the phone app."
@@ -87,7 +92,27 @@ class TvThemesActivity : Activity() {
             text = "Press + until you can see all four corners of the yellow frame. Applies to the whole app and Live TV."
             alpha = 0.7f
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(16) })
-        root.addView(fit, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
+        root.addView(fit, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
+
+        // Menu layout and which tabs it shows.
+        val menuRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        menuRow.addView(text(16f, bold = true).apply { text = "Menu" })
+        menuButton = fitButton(menuLabel()) {
+            SiloPlusThemes.setTvMenu(this, if (SiloPlusThemes.tvMenu == "side") "top" else "side")
+            menuButton.text = menuLabel()
+        }
+        menuRow.addView(menuButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(16) })
+        tabsButton = fitButton(tabsLabel()) {
+            SiloPlusThemes.setShowForYouCalendar(this, !SiloPlusThemes.showForYouCalendar)
+            tabsButton.text = tabsLabel()
+        }
+        menuRow.addView(tabsButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) })
+        menuRow.addView(fitButton("  About Silo+  ") { org.siloserver.silo.common.plus.SiloPlusAbout.show(this) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) })
+        root.addView(menuRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
 
         val columns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         themeColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

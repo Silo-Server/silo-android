@@ -2,6 +2,7 @@ package org.siloserver.silo.tv.ui.shell
 
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.SystemUpdate
 import org.siloserver.silo.common.plugins.PluginAppsActivity
@@ -345,8 +346,13 @@ fun TvMainShell(
         showAudiobooksTab = runCatching { tvLibraryScopeStore.getShowAudiobooksTab() }.getOrDefault(false)
         showAudiobooksTabResolved = true
     }
-    val visibleRoots = remember(libraries, showAudiobooksTab) {
-        visibleTvRoots(libraries, showAudiobooks = showAudiobooksTab)
+    // Silo+: For You and Calendar only when switched on in Themes & fonts.
+    val plusShowExtraTabs = org.siloserver.silo.common.plus.SiloPlusThemes.showForYouCalendar
+    val plusSideMenu = org.siloserver.silo.common.plus.SiloPlusThemes.tvMenu == "side"
+    val visibleRoots = remember(libraries, showAudiobooksTab, plusShowExtraTabs) {
+        visibleTvRoots(libraries, showAudiobooks = showAudiobooksTab).filter { dest ->
+            plusShowExtraTabs || (dest != TvRootDestination.ForYou && dest != TvRootDestination.Calendar)
+        }
     }
 
     // In-session scope/pill selections per library type. Scope selections are
@@ -1271,6 +1277,8 @@ fun TvMainShell(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                // Silo+ sidebar menu: leave its strip free on the left.
+                .padding(start = if (plusSideMenu) TvPlusRailWidth else 0.dp)
                 .nestedScroll(nestedScrollConnection)
                 .onFocusChanged { contentHasFocus = it.hasFocus }
                 .focusRequester(contentFocusRequester)
@@ -1729,7 +1737,8 @@ fun TvMainShell(
             // hidden AND unfocusable there, so Up at the top of the settings
             // rail simply holds instead of focusing an invisible menu. Back
             // still pops the route via DelegateToNav.
-            isFocusSuppressed = focusState.isMenuFocusSuppressed ||
+            isFocusSuppressed = plusSideMenu ||
+                focusState.isMenuFocusSuppressed ||
                 calendarFocusHandoffPending ||
                 requestsFocusHandoffPending ||
                 currentRoute == TvMainRoute.Settings.route ||
@@ -1744,7 +1753,7 @@ fun TvMainShell(
             isSearchActive = currentRoute == TvMainRoute.Search.route,
             // Request detail is a full detail page like a library title's,
             // which has no bar either (tvOS pushes it over the tab).
-            visibility = if (currentRoute == TvMainRoute.Settings.route || currentRoute == TvMainRoute.RequestDetail.ROUTE) {
+            visibility = if (plusSideMenu || currentRoute == TvMainRoute.Settings.route || currentRoute == TvMainRoute.RequestDetail.ROUTE) {
                 0f
             } else {
                 menuVisibility.value
@@ -1758,6 +1767,33 @@ fun TvMainShell(
                 .align(Alignment.TopStart)
                 .zIndex(1f),
         )
+
+        // Silo+: the menu as a sidebar (Themes & fonts → Menu → Sidebar).
+        if (plusSideMenu && currentRoute != TvMainRoute.Settings.route && currentRoute != TvMainRoute.RequestDetail.ROUTE) {
+            TvPlusSideRail(
+                destinations = visibleRoots,
+                selectedRoot = selectedRoot,
+                isSearchActive = currentRoute == TvMainRoute.Search.route,
+                onSearch = onSearchPressed,
+                onSelectRoot = { dest ->
+                    onSelectRoot(dest)
+                    moveFocusToContent(dest.toRoute())
+                },
+                onSelectTab = { type ->
+                    val activeLib = activeLibrary(type)
+                    if (activeLib != null) {
+                        commitScope(type, activeLib, TvLibraryPill.Recommended)
+                    } else {
+                        onSelectRoot(TvRootDestination.LibraryType(type))
+                    }
+                    moveFocusToContent(TvRootDestination.LibraryType(type).toRoute())
+                },
+                onProfile = focusState::enterProfileMenu,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .zIndex(2f),
+            )
+        }
 
         if (reachabilityState.status == ServerReachabilityStatus.Unreachable) {
             TvServerOfflinePill(
@@ -2223,6 +2259,14 @@ private fun TvProfileDropdown(
             onClick = {
                 onDismiss()
                 org.siloserver.silo.tv.plus.TvThemesActivity.start(appsContext)
+            },
+        )
+        ProfileDropdownRow(
+            label = "About Silo+",
+            icon = Icons.Filled.Info,
+            onClick = {
+                onDismiss()
+                org.siloserver.silo.common.plus.SiloPlusAbout.show(appsContext)
             },
         )
         ProfileDropdownRow(

@@ -97,8 +97,21 @@ class GamesActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        // Back from a game: "Continue playing" has changed.
+        // Back from a game (its own process): play times and Continue changed.
+        GameStore.reload(this)
         if (tab == "library") show("library")
+        GameCrashReport.takeReport(this)?.let { report ->
+            AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("The game closed unexpectedly")
+                .setMessage("Silo+ is fine; the emulator stopped. Copy this and send it to whoever looks after your Silo+ so it can be fixed:\n\n$report")
+                .setPositiveButton("Copy details") { _, _ ->
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Silo+ game crash", report))
+                    Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Close", null)
+                .show()
+        }
     }
 
     override fun onDestroy() {
