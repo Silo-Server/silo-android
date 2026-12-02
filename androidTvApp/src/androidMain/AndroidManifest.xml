@@ -186,5 +186,20 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/silo_plus_update_paths" />
         </provider>
+        <!-- Silo+ Games: library, system store and the emulator screen. -->
+        <activity
+            android:name="org.siloserver.silo.common.games.GamesActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|locale|layoutDirection"
+            android:label="Games"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <activity
+            android:name="org.siloserver.silo.common.games.GamePlayerActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|locale|layoutDirection|density|fontScale"
+            android:label="Game"
+            android:launchMode="singleTop"
+            android:screenOrientation="fullUser"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
     </application>
 </manifest>

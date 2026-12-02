@@ -106,3 +106,7 @@
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }
+
+# Silo+ Games: LibretroDroid's native code calls back into these classes by
+# name (JNI), and GLRetroView uses @OnLifecycleEvent reflection.
+-keep class com.swordfish.libretrodroid.** { *; }

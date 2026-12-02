@@ -68,6 +68,11 @@ kotlin {
             // Reproducibly built JNI bridge for client-side Dolby Vision
             // Profile 7 RPU conversion. See scripts/build-dovi-aar.sh.
             implementation(files("libs/silo-dovi-bridge-2.3.1.aar"))
+            // Silo+ Games: LibretroDroid 0.14.0 (GPL-3.0, github.com/Swordfish90/LibretroDroid),
+            // the libretro frontend Lemuroid uses, as published on JitPack
+            // (sha256 cd987ed8d0e2af1410b1ad81f53df2163339e3ae4105b8906a7fdc314998b414).
+            // The emulators themselves are downloaded per console at runtime.
+            implementation(files("libs/libretrodroid-0.14.0.aar"))
 
             // Coroutines
             implementation(libs.kotlinx.coroutines.android)

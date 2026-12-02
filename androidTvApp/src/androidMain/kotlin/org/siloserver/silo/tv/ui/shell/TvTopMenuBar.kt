@@ -135,6 +135,7 @@ private sealed class TvTopMenuFocus {
     data object ForYou : TvTopMenuFocus()
     data object Calendar : TvTopMenuFocus()
     data object LiveTv : TvTopMenuFocus()
+    data object Games : TvTopMenuFocus()
     data object Search : TvTopMenuFocus()
     data object Profile : TvTopMenuFocus()
 }
@@ -210,6 +211,7 @@ fun TvTopMenuBar(
     val homeFocusRequester = remember { FocusRequester() }
     val calendarFocusRequester = remember { FocusRequester() }
     val liveTvFocusRequester = remember { FocusRequester() }
+    val gamesFocusRequester = remember { FocusRequester() }
     val liveTvContext = LocalContext.current
     val forYouFocusRequester = remember { FocusRequester() }
     val searchFocusRequester = remember { FocusRequester() }
@@ -267,6 +269,7 @@ fun TvTopMenuBar(
         TvTopMenuFocus.ForYou -> forYouFocusRequester
         TvTopMenuFocus.Calendar -> calendarFocusRequester
         TvTopMenuFocus.LiveTv -> liveTvFocusRequester
+        TvTopMenuFocus.Games -> gamesFocusRequester
         TvTopMenuFocus.Search -> searchFocusRequester
         TvTopMenuFocus.Profile -> profileFocusRequester
     }
@@ -656,6 +659,23 @@ fun TvTopMenuBar(
                     }
                 },
                 onClick = { PluginAppsActivity.startLiveTv(liveTvContext) },
+            )
+
+            // Silo+: Games (emulators downloaded per console).
+            TvTopMenuTab(
+                label = "Games",
+                isSelected = false,
+                isFocused = focusedButton == TvTopMenuFocus.Games,
+                canFocus = canFocusButton(TvTopMenuFocus.Games),
+                focusRequester = gamesFocusRequester,
+                onFocusChanged = { hasFocus ->
+                    focusedButton = if (hasFocus) {
+                        TvTopMenuFocus.Games
+                    } else {
+                        focusedButton.takeUnless { it == TvTopMenuFocus.Games }
+                    }
+                },
+                onClick = { org.siloserver.silo.common.games.GamesActivity.start(liveTvContext) },
             )
 
             // Invisible twin of the search button so the tab group stays
