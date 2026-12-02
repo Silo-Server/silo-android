@@ -154,6 +154,13 @@ class LiveTvPlayerActivity : Activity() {
     // EPG cache for the guide and info bar
     private val epg = HashMap<String, List<Prog>>()
     private val epgLoading = HashSet<String>()
+    private var pendingGuidePos = 0
+    private val guideSettle = Runnable {
+        if (guide.visibility == View.VISIBLE) {
+            showGuideDetail(pendingGuidePos)
+            loadGuideEpg(pendingGuidePos)
+        }
+    }
     // Channels that keep catch-up (recorded programmes), as the plugin reports them.
     private val archiveIds = HashSet<String>()
 
@@ -823,6 +830,33 @@ class LiveTvPlayerActivity : Activity() {
 
     // ---------- TV guide ----------
 
+    /** A thin bar showing how far through its programme a channel is. */
+    private class ProgressLine(context: Context) : View(context) {
+        private val paint = android.graphics.Paint().apply { color = Color.rgb(124, 92, 255) }
+        var fraction = -1f
+            set(v) {
+                if (field != v) {
+                    field = v
+                    invalidate()
+                }
+            }
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            if (fraction >= 0f) canvas.drawRect(0f, 0f, width * fraction, height.toFloat(), paint)
+        }
+    }
+
+    /** Re-binds only the rows on screen, keeping the list's scroll and selection still. */
+    private fun refreshGuideRows() {
+        val adapter = guideAdapter ?: return
+        if (guide.visibility != View.VISIBLE) return
+        val first = guideList.firstVisiblePosition
+        for (i in 0 until guideList.childCount) {
+            val pos = first + i
+            if (pos < adapter.count) adapter.getView(pos, guideList.getChildAt(i), guideList)
+        }
+    }
+
     private inner class GuideAdapter : BaseAdapter() {
         override fun getCount(): Int = entries.size
         override fun getItem(position: Int): Any = entries[position]
@@ -842,14 +876,14 @@ class LiveTvPlayerActivity : Activity() {
                     ellipsize = TextUtils.TruncateAt.END
                 })
                 addView(
-                    View(this@LiveTvPlayerActivity).apply { setBackgroundColor(Color.rgb(124, 92, 255)) },
-                    LinearLayout.LayoutParams(0, dp(3)).apply { topMargin = dp(5) },
+                    ProgressLine(this@LiveTvPlayerActivity),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3)).apply { topMargin = dp(5) },
                 )
             }
             val e = entries[position]
             val title = row.getChildAt(0) as TextView
             val sub = row.getChildAt(1) as TextView
-            val bar = row.getChildAt(2)
+            val bar = row.getChildAt(2) as ProgressLine
             title.text = (if (e.num > 0) "${e.num}   " else "") + e.name + (if (e.id in archiveIds) "   ⟲" else "") + if (position == index) "   ●" else ""
             title.setTextColor(if (position == index) Color.rgb(255, 204, 77) else Color.WHITE)
             val now = nowProg(e.id)
@@ -859,13 +893,9 @@ class LiveTvPlayerActivity : Activity() {
                 epgLoading.contains(e.id) || !epg.containsKey(e.id) -> "…"
                 else -> "No guide information"
             }
-            // Progress through the current programme.
-            val total = ((parent?.width ?: 0) - dp(32)).coerceAtLeast(0)
-            val frac = now?.let { if (it.stop > it.start) ((nowSec() - it.start).toFloat() / (it.stop - it.start)).coerceIn(0f, 1f) else 0f } ?: 0f
-            val lp = bar.layoutParams as LinearLayout.LayoutParams
-            lp.width = (total * frac).toInt()
-            bar.layoutParams = lp
-            bar.visibility = if (now != null) View.VISIBLE else View.INVISIBLE
+            // Progress through the current programme (drawn, not laid out:
+            // changing a row's layout on every refresh made the guide stutter).
+            bar.fraction = now?.let { if (it.stop > it.start) ((nowSec() - it.start).toFloat() / (it.stop - it.start)).coerceIn(0f, 1f) else 0f } ?: -1f
             return row
         }
     }
@@ -937,14 +967,21 @@ class LiveTvPlayerActivity : Activity() {
             }
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                    showGuideDetail(position)
-                    loadGuideEpg(position)
+                    // Wait until the remote stops for a moment, so holding
+                    // Down scrolls smoothly instead of reloading every row.
+                    pendingGuidePos = position
+                    ui.removeCallbacks(guideSettle)
+                    ui.postDelayed(guideSettle, 160)
                 }
                 override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             }
             setOnScrollListener(object : AbsListView.OnScrollListener {
                 override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {
-                    if (scrollState == AbsListView.OnScrollListener.SCROLL_STATE_IDLE) loadGuideEpg(firstVisiblePosition)
+                    if (scrollState == AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
+                        ui.removeCallbacks(guideSettle)
+                        pendingGuidePos = if (selectedItemPosition >= 0) selectedItemPosition else firstVisiblePosition
+                        ui.postDelayed(guideSettle, 160)
+                    }
                 }
                 override fun onScroll(view: AbsListView?, firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int) = Unit
             })
@@ -982,14 +1019,14 @@ class LiveTvPlayerActivity : Activity() {
                 rightMargin = gap
             }
             guideLp = FrameLayout.LayoutParams(w - videoW - gap * 2, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START)
-            detailLp = FrameLayout.LayoutParams(videoW, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+            detailLp = FrameLayout.LayoutParams(videoW, (h - videoH - gap * 2).coerceAtLeast(dp(80)), Gravity.TOP or Gravity.END).apply {
                 topMargin = gap + videoH
                 rightMargin = gap
             }
         } else {
             val videoH = w * 9 / 16
             videoLp = FrameLayout.LayoutParams(w, videoH, Gravity.TOP)
-            detailLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
+            detailLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(96), Gravity.TOP).apply {
                 topMargin = videoH
                 leftMargin = dp(8)
                 rightMargin = dp(8)
@@ -1056,7 +1093,8 @@ class LiveTvPlayerActivity : Activity() {
         if (e.id in archiveIds) {
             sb.append("\n\n⟲ Catch-up: ").append(if (isTv) "hold OK or press Menu" else "press and hold the channel").append(" to watch earlier programmes")
         }
-        guideDetail.text = sb.toString()
+        val text = sb.toString()
+        if (guideDetail.text.toString() != text) guideDetail.text = text
     }
 
     private fun loadGuideEpg(position: Int) {
@@ -1074,7 +1112,7 @@ class LiveTvPlayerActivity : Activity() {
                 epg[id] = parseProgs(map?.optJSONArray(id))
                 epgLoading.remove(id)
             }
-            guideAdapter?.notifyDataSetChanged()
+            refreshGuideRows()
             if (guide.visibility == View.VISIBLE) {
                 val sel = guideList.selectedItemPosition
                 showGuideDetail(if (sel >= 0) sel else index)
@@ -1644,7 +1682,7 @@ class LiveTvPlayerActivity : Activity() {
         scope.launch {
             while (isActive) {
                 guideClock.text = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
-                if (guide.visibility == View.VISIBLE) guideAdapter?.notifyDataSetChanged()
+                refreshGuideRows()
                 val statsOn = statsView.visibility == View.VISIBLE
                 if (statsOn) updateStats()
                 applyClock()
