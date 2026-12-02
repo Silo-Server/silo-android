@@ -18,6 +18,8 @@ captures/
 # Generated and binary outputs
 *.class
 *.jar
+# Silo+ Games network libraries, vendored from Maven Central (see android-shared/build.gradle.kts).
+!android-shared/libs/*.jar
 !gradle/wrapper/gradle-wrapper.jar
 *.war
 *.nar
