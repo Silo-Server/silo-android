@@ -6552,8 +6552,10 @@ class PlayerViewModel(
             }
         } else if (!nextUpEnabled.value) {
             // Next Up off: nothing before the end, and the player closes at the
-            // end. A shuffle still moves on; the viewer asked for one.
-            if (videoEnded) closeAtEndWithNextUpOff()
+            // end. A shuffle still moves on; the viewer asked for one. While
+            // a seek's server re-anchor is pending, the end belongs to the old
+            // stream: the seek either moves playback or rolls back and closes.
+            if (videoEnded && !serverSeekRecoveryInFlight) closeAtEndWithNextUpOff()
             return
         }
         if (autoAdvanceHandled) {
@@ -6607,8 +6609,10 @@ class PlayerViewModel(
      * restores it) and by Media3 leaving the ended state. The position isn't
      * compared with the duration: the plan's duration can run past where the
      * stream really ends, and the position ticker stops in the background.
+     * Not while a seek's server re-anchor is pending: that seek decides.
      */
-    private fun isAtEndOfPlayback(state: PlayerUiState): Boolean = state.upNextVideoEnded && endedSinceSeek
+    private fun isAtEndOfPlayback(state: PlayerUiState): Boolean =
+        state.upNextVideoEnded && endedSinceSeek && !serverSeekRecoveryInFlight
 
     /**
      * Next Up is off while an automatic card shows. At the end, close. Before

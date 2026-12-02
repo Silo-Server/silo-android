@@ -5702,7 +5702,9 @@ class TvPlayerViewModel(
                     nextUpCountdownJob?.cancel()
                     nextUpCountdownJob = null
                     _uiState.update { it.copy(nextUpVideoEnded = true, nextUpCountdownSeconds = null) }
-                } else {
+                } else if (!seekRecoveryQueue.hasInFlight) {
+                    // While a seek's server re-anchor is pending, the end belongs
+                    // to the old stream: the seek moves playback or rolls back and closes.
                     closeAtEndWithNextUpOff()
                 }
             }
@@ -6208,7 +6210,9 @@ class TvPlayerViewModel(
      * compared with the duration, which can run past where the stream really
      * ends.
      */
-    private fun UiState.isAtEndOfPlayback(): Boolean = nextUpVideoEnded && endedSinceSeek
+    // Not while a seek's server re-anchor is pending: that seek decides.
+    private fun UiState.isAtEndOfPlayback(): Boolean =
+        nextUpVideoEnded && endedSinceSeek && !seekRecoveryQueue.hasInFlight
 
     /**
      * Next Up is off while an automatic overlay shows. At the end, close.
