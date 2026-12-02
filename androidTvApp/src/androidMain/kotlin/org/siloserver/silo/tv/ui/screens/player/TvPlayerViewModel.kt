@@ -2874,11 +2874,15 @@ class TvPlayerViewModel(
         hasRenderedFirstFrame = false
         resetSeekRecoveryForContentChange()
         transportMountGate.beginLoad()
-        // A reload (version switch, retry) replaces the ended item: Off arriving
-        // through this load's settings refresh must not close it as an end.
-        endedSinceSeek = false
-        mediaEnded = false
-        closeAtEndRequested = false
+        // A load that replaces the ended item (a retry, a renewal) must not
+        // close as an end when Off arrives through its settings refresh. A
+        // version switch keeps the current item mounted until its replacement
+        // does, and keeps it if the switch fails, so its end still stands.
+        if (!preserveCurrentPlaybackOnFailure) {
+            endedSinceSeek = false
+            mediaEnded = false
+            closeAtEndRequested = false
+        }
         introAutoSkipController.reset()
         segmentSkipController.reset()
         beginBufferingQualityLoad()
