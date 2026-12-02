@@ -246,11 +246,46 @@
                 android:resource="@xml/silo_plus_update_paths" />
         </provider>
         <!-- Silo+ Games: library, system store and the emulator screen. -->
+        <!-- Games is offered in "Open with" and "Share" from file managers
+             (ES, X-plore, Files) so a game file can be added in one step. -->
         <activity
             android:name="org.siloserver.silo.common.games.GamesActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|locale|layoutDirection"
+            android:label="Silo+ Games"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+            <intent-filter android:label="Add to Silo+ Games">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/x-7z-compressed" />
+                <data android:mimeType="application/x-nes-rom" />
+                <data android:mimeType="application/x-snes-rom" />
+                <data android:mimeType="application/x-gameboy-rom" />
+                <data android:mimeType="application/x-gameboy-color-rom" />
+                <data android:mimeType="application/x-gba-rom" />
+                <data android:mimeType="application/x-genesis-rom" />
+                <data android:mimeType="application/x-n64-rom" />
+                <data android:mimeType="application/x-nintendo-ds-rom" />
+                <data android:mimeType="application/x-cue" />
+            </intent-filter>
+            <intent-filter android:label="Add to Silo+ Games">
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/*" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name="org.siloserver.silo.common.games.RemoteBrowserActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|locale|layoutDirection"
-            android:label="Games"
+            android:label="Network location"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
         <activity
             android:name="org.siloserver.silo.common.games.GamePlayerActivity"

@@ -344,11 +344,14 @@ object GameStore {
     private fun zipNames(f: Incoming): List<String> = runCatching {
         f.open()?.use { ins ->
             ZipInputStream(ins).use { z ->
+                // Only the first few names: a single-game zip says what it is
+                // straight away, and reading on would download the whole file.
                 val names = ArrayList<String>()
                 while (true) {
                     val e = z.nextEntry ?: break
                     if (!e.isDirectory) names += e.name
-                    if (names.size > 50) break
+                    val ext = e.name.substringAfterLast('.', "").lowercase()
+                    if (GameSystems.all.any { it.id != "arcade" && ext in it.extensions } || names.size >= 6) break
                 }
                 names
             }
