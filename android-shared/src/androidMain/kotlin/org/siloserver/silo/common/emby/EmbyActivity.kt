@@ -1019,7 +1019,7 @@ class EmbyActivity : Activity() {
                     val isChosen = ep.optString("Id") == id
                     if (isChosen) index = items.length()
                     val startMs = if (isChosen && resume) (ep.optJSONObject("UserData")?.optLong("PlaybackPositionTicks") ?: 0L) / 10_000 else 0L
-                    val name = if (ep.optString("Type") == "Episode") ep.optString("SeriesName") + " — " + episodeLabel(it) else ep.optString("Name")
+                    val name = if (ep.optString("Type") == "Episode") ep.optString("SeriesName") + " — " + episodeLabel(ep) else ep.optString("Name")
                     items.put(
                         JSONObject()
                             .put("type", "movie")
