@@ -228,8 +228,8 @@ fun SettingsScreen(
                         SettingsNavigationRow(
                             label = "Themes, fonts & CSS",
                             icon = Icons.Filled.Palette,
-                            value = org.siloserver.silo.android.ui.theme.SiloPlusThemes.all
-                                .firstOrNull { it.id == org.siloserver.silo.android.ui.theme.SiloPlusThemes.themeId }?.name,
+                            value = SiloPlusThemes.all
+                                .firstOrNull { it.id == SiloPlusThemes.themeId }?.name,
                             onClick = { ThemeSettingsActivity.start(ctx) },
                         )
                         SettingsNavigationRow(
