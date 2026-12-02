@@ -3,6 +3,7 @@ package org.siloserver.silo.tv.ui.theme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -10,9 +11,11 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Shapes
 import androidx.tv.material3.darkColorScheme
+import org.siloserver.silo.common.plus.SiloPlusThemes
 import org.siloserver.silo.common.ui.components.LocalDefaultArtworkMarkMaxSize
 
-private val SiloTvDarkColorScheme = darkColorScheme(
+/** Built from the colour tokens, so it follows the Silo+ theme. */
+private fun siloTvDarkColorScheme() = darkColorScheme(
     primary = SiloPrimary,
     onPrimary = DarkOnPrimary,
     primaryContainer = DarkSurfaceElevated,
@@ -67,6 +70,7 @@ private val TvDefaultArtworkMarkMaxSize = 64.dp
 fun SiloTvTheme(
     content: @Composable () -> Unit,
 ) {
+    SiloPlusThemes.ensureLoaded(LocalContext.current)
     val deviceDensity = LocalDensity.current
     // Skyline geometry tokens are already mapped from the 1920x1080 tvOS
     // canvas to Android TV's 960x540dp layout. Keep dp geometry at the device
@@ -77,7 +81,7 @@ fun SiloTvTheme(
     )
 
     MaterialTheme(
-        colorScheme = SiloTvDarkColorScheme,
+        colorScheme = siloTvDarkColorScheme(),
         typography = SiloTvTypography,
         shapes = SiloTvShapes,
     ) {

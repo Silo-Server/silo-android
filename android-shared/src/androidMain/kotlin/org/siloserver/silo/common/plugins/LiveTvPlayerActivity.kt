@@ -465,6 +465,7 @@ class LiveTvPlayerActivity : Activity() {
     private fun button(label: String, onClick: () -> Unit): Button = Button(this).apply {
         text = label
         isAllCaps = false
+        plainFace?.let { typeface = it }
         setTextColor(Color.WHITE)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isTv) 15f else 13f)
         background = StateListDrawable().apply {
@@ -488,7 +489,17 @@ class LiveTvPlayerActivity : Activity() {
     private fun label(sizeSp: Float, color: Int = Color.WHITE, bold: Boolean = false): TextView = TextView(this).apply {
         setTextColor(color)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
-        if (bold) typeface = Typeface.DEFAULT_BOLD
+        // The font picked in Silo+'s Themes & fonts.
+        (if (bold) boldFace else plainFace)?.let { typeface = it } ?: run { if (bold) typeface = Typeface.DEFAULT_BOLD }
+    }
+
+    private val plainFace: Typeface? by lazy {
+        org.siloserver.silo.common.plus.SiloPlusThemes.ensureLoaded(this)
+        org.siloserver.silo.common.plus.SiloPlusThemes.typeface(this)
+    }
+    private val boldFace: Typeface? by lazy {
+        org.siloserver.silo.common.plus.SiloPlusThemes.ensureLoaded(this)
+        org.siloserver.silo.common.plus.SiloPlusThemes.typeface(this, bold = true)
     }
 
     @SuppressLint("SetTextI18n")

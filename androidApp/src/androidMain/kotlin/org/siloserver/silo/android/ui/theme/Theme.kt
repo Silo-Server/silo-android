@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import org.siloserver.silo.common.plus.SiloPlusThemes
 
 // iOS pins .preferredColorScheme(.dark) in ContentView.swift, so Android matches by
 // always emitting the Plezy OLED scheme regardless of system or preference toggles.

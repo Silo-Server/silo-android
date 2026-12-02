@@ -7,6 +7,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import org.siloserver.silo.android.R
+import org.siloserver.silo.common.plus.SiloPlusThemes
 
 // Mirrors iosApp/iosApp/Theme/Typography.swift — system sans (Roboto on Android, the
 // closest analog to SF), no custom display font, exact iOS pt sizes mapped to sp.
@@ -23,49 +24,49 @@ val SiloInterFamily = FontFamily(
     Font(R.font.inter_bold, FontWeight.Bold),
 )
 
-val SiloHeroTitle = TextStyle(
+private val BaseHeroTitle = TextStyle(
     fontFamily = FontFamily.Default,
     fontWeight = FontWeight.Bold,
     fontSize = 36.sp,
     lineHeight = 40.sp,
 )
 
-val SiloTitleStyle = TextStyle(
+private val BaseTitleStyle = TextStyle(
     fontFamily = FontFamily.Default,
     fontWeight = FontWeight.Bold,
     fontSize = 18.sp,
     lineHeight = 24.sp,
 )
 
-val SiloHeadlineStyle = TextStyle(
+private val BaseHeadlineStyle = TextStyle(
     fontFamily = FontFamily.Default,
     fontWeight = FontWeight.SemiBold,
     fontSize = 16.sp,
     lineHeight = 22.sp,
 )
 
-val SiloSubheadlineStyle = TextStyle(
+private val BaseSubheadlineStyle = TextStyle(
     fontFamily = FontFamily.Default,
     fontWeight = FontWeight.Bold,
     fontSize = 14.sp,
     lineHeight = 20.sp,
 )
 
-val SiloBodyStyle = TextStyle(
+private val BaseBodyStyle = TextStyle(
     fontFamily = FontFamily.Default,
     fontWeight = FontWeight.Normal,
     fontSize = 14.sp,
     lineHeight = 20.sp,
 )
 
-val SiloCaptionStyle = TextStyle(
+private val BaseCaptionStyle = TextStyle(
     fontFamily = FontFamily.Default,
     fontWeight = FontWeight.Normal,
     fontSize = 12.sp,
     lineHeight = 16.sp,
 )
 
-val SiloSmallStyle = TextStyle(
+private val BaseSmallStyle = TextStyle(
     fontFamily = FontFamily.Default,
     fontWeight = FontWeight.Normal,
     fontSize = 11.sp,
@@ -79,7 +80,7 @@ val SiloPinStyle = TextStyle(
     lineHeight = 36.sp,
 )
 
-val SiloTypography = Typography(
+private fun buildTypography() = Typography(
     displayLarge = SiloHeroTitle,
     displayMedium = SiloHeroTitle.copy(fontSize = 32.sp, lineHeight = 36.sp),
     displaySmall = SiloTitleStyle.copy(fontSize = 24.sp, lineHeight = 28.sp),
@@ -96,3 +97,32 @@ val SiloTypography = Typography(
     labelMedium = SiloCaptionStyle,
     labelSmall = SiloSmallStyle,
 )
+
+// Silo+: the picked font replaces the system face in these styles.
+private fun TextStyle.plusFont(): TextStyle {
+    val family = SiloPlusThemes.family(FontFamily.Default)
+    return if (family == FontFamily.Default) this else copy(fontFamily = family)
+}
+
+val SiloHeroTitle: TextStyle get() = BaseHeroTitle.plusFont()
+val SiloTitleStyle: TextStyle get() = BaseTitleStyle.plusFont()
+val SiloHeadlineStyle: TextStyle get() = BaseHeadlineStyle.plusFont()
+val SiloSubheadlineStyle: TextStyle get() = BaseSubheadlineStyle.plusFont()
+val SiloBodyStyle: TextStyle get() = BaseBodyStyle.plusFont()
+val SiloCaptionStyle: TextStyle get() = BaseCaptionStyle.plusFont()
+val SiloSmallStyle: TextStyle get() = BaseSmallStyle.plusFont()
+
+private var typographyFont: String? = null
+private var typographyCache: Typography? = null
+
+/** Material's type scale in the picked font (rebuilt only when it changes). */
+val SiloTypography: Typography
+    get() {
+        val id = SiloPlusThemes.activeFont.id
+        val cached = typographyCache
+        if (cached != null && typographyFont == id) return cached
+        return buildTypography().also {
+            typographyCache = it
+            typographyFont = id
+        }
+    }

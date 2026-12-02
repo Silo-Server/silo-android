@@ -1,14 +1,22 @@
-package org.siloserver.silo.android.ui.theme
+package org.siloserver.silo.common.plus
 
 import android.content.Context
+import android.graphics.Typeface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
+import androidx.core.content.res.ResourcesCompat
+import org.siloserver.silo.common.R
 
 /**
- * Silo+ (phone only): colour themes and custom CSS.
+ * Silo+ (phone and TV): colour themes, fonts and custom CSS.
  *
  * The phone app is native, not a web page, so CSS can't restyle it directly.
  * Instead a theme is a [Palette] that backs the app's colour constants
@@ -19,6 +27,9 @@ import androidx.compose.ui.graphics.toArgb
  *
  * Reads go through Compose snapshot state, so switching theme recolours
  * every screen at once.
+ *
+ * Each theme comes with a font; the viewer can follow it or pick another.
+ * Fonts are open-licensed faces from Google Fonts bundled with the app.
  */
 object SiloPlusThemes {
 
@@ -47,6 +58,46 @@ object SiloPlusThemes {
         val containerHigh: Color,
         val containerHighest: Color,
         val navPill: Color,
+        /** The font this theme suggests (a [FontChoice] id). */
+        val font: String = APP_FONT,
+    )
+
+    /** A font the viewer can pick. [family] null means the app's own face. */
+    data class FontChoice(val id: String, val name: String, val description: String, val family: FontFamily?, val res: Int)
+
+    const val APP_FONT = "app"
+    const val THEME_FONT = "theme"
+
+    @OptIn(ExperimentalTextApi::class)
+    private fun variable(res: Int): FontFamily = FontFamily(
+        listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold, FontWeight.Black).map { w ->
+            Font(res, w, variationSettings = FontVariation.Settings(FontVariation.weight(w.weight)))
+        },
+    )
+
+    val fonts: List<FontChoice> = listOf(
+        FontChoice(APP_FONT, "Silo", "The app's own font", null, 0),
+        FontChoice(
+            "poppins", "Poppins", "Round and geometric",
+            FontFamily(
+                Font(R.font.plus_poppins_regular, FontWeight.Normal),
+                Font(R.font.plus_poppins_medium, FontWeight.Medium),
+                Font(R.font.plus_poppins_semibold, FontWeight.SemiBold),
+                Font(R.font.plus_poppins_bold, FontWeight.Bold),
+                Font(R.font.plus_poppins_bold, FontWeight.Black),
+            ),
+            R.font.plus_poppins_regular,
+        ),
+        FontChoice("montserrat", "Montserrat", "Wide and modern", variable(R.font.plus_montserrat), R.font.plus_montserrat),
+        FontChoice("nunito", "Nunito", "Soft and friendly", variable(R.font.plus_nunito), R.font.plus_nunito),
+        FontChoice("lexend", "Lexend", "Easy to read from the sofa", variable(R.font.plus_lexend), R.font.plus_lexend),
+        FontChoice("space", "Space Grotesk", "Clean and techy", variable(R.font.plus_space_grotesk), R.font.plus_space_grotesk),
+        FontChoice("comfortaa", "Comfortaa", "Rounded and playful", variable(R.font.plus_comfortaa), R.font.plus_comfortaa),
+        FontChoice("oswald", "Oswald", "Tall and bold, like a scoreboard", variable(R.font.plus_oswald), R.font.plus_oswald),
+        FontChoice("playfair", "Playfair Display", "Elegant serif, like a film poster", variable(R.font.plus_playfair_display), R.font.plus_playfair_display),
+        FontChoice("orbitron", "Orbitron", "Futuristic, arcade style", variable(R.font.plus_orbitron), R.font.plus_orbitron),
+        FontChoice("serif", "Serif", "Classic book style (from the device)", FontFamily.Serif, 0),
+        FontChoice("mono", "Monospace", "Typewriter style (from the device)", FontFamily.Monospace, 0),
     )
 
     /** Silo's own colours, exactly as the app ships them. */
@@ -78,7 +129,7 @@ object SiloPlusThemes {
     )
 
     /** A dark theme from a page colour, a card colour and an accent. */
-    private fun tinted(id: String, name: String, page: Long, card: Long, accent: Long, text: Long = 0xFFEDEDED, deep: Long = 0xFF000000): Palette {
+    private fun tinted(id: String, name: String, page: Long, card: Long, accent: Long, text: Long = 0xFFEDEDED, deep: Long = 0xFF000000, font: String = APP_FONT): Palette {
         val p = Color(page)
         val c = Color(card)
         val a = Color(accent)
@@ -114,19 +165,23 @@ object SiloPlusThemes {
             containerHigh = mix(c, Color.White, 0.06f),
             containerHighest = mix(c, Color.White, 0.10f),
             navPill = mix(c, Color(deep), 0.2f),
+            font = font,
         )
     }
 
     val all: List<Palette> = listOf(
         Default,
-        tinted("oled", "OLED Black", 0xFF000000, 0xFF101010, 0xFFFFFFFF),
-        tinted("purple", "Silo+ Purple", 0xFF0B0A1E, 0xFF1B1840, 0xFFB7A4FF, deep = 0xFF05040F),
-        tinted("midnight", "Midnight Blue", 0xFF081226, 0xFF13234A, 0xFF8EC5FF, deep = 0xFF030814),
-        tinted("ocean", "Ocean", 0xFF061A1F, 0xFF0F3038, 0xFF5EEAD4, deep = 0xFF020C0F),
-        tinted("forest", "Forest", 0xFF0A1A10, 0xFF16301F, 0xFF86EFAC, deep = 0xFF040C07),
-        tinted("sunset", "Sunset", 0xFF1E0F0A, 0xFF3A1D14, 0xFFFFB37A, deep = 0xFF0D0503),
-        tinted("rose", "Rose", 0xFF1E0A14, 0xFF3A1528, 0xFFFF9EC7, deep = 0xFF0D0408),
-        tinted("crimson", "Crimson", 0xFF1A0608, 0xFF360E12, 0xFFFF6B7A, deep = 0xFF0B0203),
+        tinted("oled", "OLED Black", 0xFF000000, 0xFF101010, 0xFFFFFFFF, font = "space"),
+        tinted("purple", "Silo+ Purple", 0xFF0B0A1E, 0xFF1B1840, 0xFFB7A4FF, deep = 0xFF05040F, font = "poppins"),
+        tinted("midnight", "Midnight Blue", 0xFF081226, 0xFF13234A, 0xFF8EC5FF, deep = 0xFF030814, font = "montserrat"),
+        tinted("ocean", "Ocean", 0xFF061A1F, 0xFF0F3038, 0xFF5EEAD4, deep = 0xFF020C0F, font = "nunito"),
+        tinted("forest", "Forest", 0xFF0A1A10, 0xFF16301F, 0xFF86EFAC, deep = 0xFF040C07, font = "lexend"),
+        tinted("sunset", "Sunset", 0xFF1E0F0A, 0xFF3A1D14, 0xFFFFB37A, deep = 0xFF0D0503, font = "comfortaa"),
+        tinted("rose", "Rose", 0xFF1E0A14, 0xFF3A1528, 0xFFFF9EC7, deep = 0xFF0D0408, font = "nunito"),
+        tinted("crimson", "Crimson", 0xFF1A0608, 0xFF360E12, 0xFFFF6B7A, deep = 0xFF0B0203, font = "oswald"),
+        tinted("cinema", "Cinema Gold", 0xFF0D0B07, 0xFF221C10, 0xFFF5C451, deep = 0xFF050402, font = "playfair"),
+        tinted("arcade", "Arcade", 0xFF050B0A, 0xFF0E2420, 0xFF39FF88, deep = 0xFF000403, font = "orbitron"),
+        tinted("matchday", "Matchday", 0xFF07121D, 0xFF102A44, 0xFFFFD60A, deep = 0xFF02070C, font = "oswald"),
     )
 
     private const val PREFS = "silo_plus_theme"
@@ -141,6 +196,34 @@ object SiloPlusThemes {
     var customCss: String by mutableStateOf("")
         private set
 
+    /** The picked font id, or [THEME_FONT] to follow the theme. */
+    var fontId: String by mutableStateOf(THEME_FONT)
+        private set
+
+    /** The font in use, after following the theme. */
+    val activeFont: FontChoice
+        get() {
+            val id = if (fontId == THEME_FONT) p.font else fontId
+            return fonts.firstOrNull { it.id == id } ?: fonts.first()
+        }
+
+    /** The font family to use instead of [default], or [default] for the app's own face. */
+    fun family(default: FontFamily): FontFamily = activeFont.family ?: default
+
+    /** The font for classic Android views (the Live TV player), or null for the system face. */
+    fun typeface(context: Context, bold: Boolean = false): Typeface? {
+        val f = activeFont
+        val base = when {
+            f.res != 0 -> runCatching { ResourcesCompat.getFont(context, f.res) }.getOrNull()
+            f.family == FontFamily.Serif -> Typeface.SERIF
+            f.family == FontFamily.Monospace -> Typeface.MONOSPACE
+            else -> null
+        } ?: return if (bold) Typeface.DEFAULT_BOLD else null
+        return if (!bold) base
+        else if (android.os.Build.VERSION.SDK_INT >= 28) Typeface.create(base, 700, false)
+        else Typeface.create(base, Typeface.BOLD)
+    }
+
     @Volatile private var loaded = false
 
     fun ensureLoaded(context: Context) {
@@ -148,6 +231,7 @@ object SiloPlusThemes {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         themeId = prefs.getString("theme", Default.id) ?: Default.id
         customCss = prefs.getString("css", "") ?: ""
+        fontId = prefs.getString("font", THEME_FONT) ?: THEME_FONT
         loaded = true
         recompute(context)
     }
@@ -156,6 +240,11 @@ object SiloPlusThemes {
         themeId = id
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("theme", id).apply()
         recompute(context)
+    }
+
+    fun selectFont(context: Context, id: String) {
+        fontId = id
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("font", id).apply()
     }
 
     fun saveCss(context: Context, css: String) {

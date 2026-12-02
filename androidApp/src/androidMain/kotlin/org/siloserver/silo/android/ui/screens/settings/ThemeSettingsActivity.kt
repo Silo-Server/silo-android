@@ -56,7 +56,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import org.siloserver.silo.android.ui.theme.SiloPlusThemes
+import org.siloserver.silo.common.plus.SiloPlusThemes
 import org.siloserver.silo.android.ui.theme.SiloTheme
 
 /**
@@ -93,6 +93,28 @@ private const val CSS_EXAMPLE = """/* Colours for the Silo+ app */
 .chan { border-radius: 18px; }
 """
 
+@Composable
+private fun FontRow(name: String, description: String, family: FontFamily, selected: Boolean, onClick: () -> Unit) {
+    val p = SiloPlusThemes.p
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) p.primary.copy(alpha = 0.16f) else p.surfaceElevated)
+            .border(1.dp, if (selected) p.primary else p.border, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(name, color = p.text, fontFamily = family, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+            Text("Aa Bb 123 · $description", color = p.secondaryText, fontFamily = family, fontSize = 13.sp)
+        }
+        if (selected) Icon(Icons.Filled.Check, contentDescription = "Selected", tint = p.primary)
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ThemeSettingsScreen(onBack: () -> Unit) {
@@ -118,7 +140,7 @@ private fun ThemeSettingsScreen(onBack: () -> Unit) {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = p.text)
             }
-            Text("Themes & CSS", color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("Themes, fonts & CSS", color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         }
         Column(
             modifier = Modifier
@@ -146,6 +168,32 @@ private fun ThemeSettingsScreen(onBack: () -> Unit) {
                         onClick = { SiloPlusThemes.select(context, theme.id) },
                     )
                 }
+            }
+
+            Spacer(Modifier.height(28.dp))
+            SectionTitle("Font", p.secondaryText)
+            Text(
+                "Each theme comes with a font. Keep it, or pick your own.",
+                color = p.secondaryText,
+                fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            val themeFont = SiloPlusThemes.fonts.firstOrNull { it.id == p.font } ?: SiloPlusThemes.fonts.first()
+            FontRow(
+                name = "Match the theme",
+                description = "Now: ${themeFont.name}",
+                family = themeFont.family ?: FontFamily.Default,
+                selected = SiloPlusThemes.fontId == SiloPlusThemes.THEME_FONT,
+                onClick = { SiloPlusThemes.selectFont(context, SiloPlusThemes.THEME_FONT) },
+            )
+            SiloPlusThemes.fonts.forEach { f ->
+                FontRow(
+                    name = f.name,
+                    description = f.description,
+                    family = f.family ?: FontFamily.Default,
+                    selected = SiloPlusThemes.fontId == f.id,
+                    onClick = { SiloPlusThemes.selectFont(context, f.id) },
+                )
             }
 
             Spacer(Modifier.height(28.dp))

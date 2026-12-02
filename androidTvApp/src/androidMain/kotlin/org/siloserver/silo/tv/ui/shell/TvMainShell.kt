@@ -2,6 +2,7 @@ package org.siloserver.silo.tv.ui.shell
 
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.SystemUpdate
 import org.siloserver.silo.common.plugins.PluginAppsActivity
 import androidx.compose.ui.res.stringResource
@@ -2214,6 +2215,14 @@ private fun TvProfileDropdown(
             onClick = {
                 onDismiss()
                 PluginAppsActivity.start(appsContext)
+            },
+        )
+        ProfileDropdownRow(
+            label = "Themes & fonts",
+            icon = Icons.Filled.Palette,
+            onClick = {
+                onDismiss()
+                org.siloserver.silo.tv.plus.TvThemesActivity.start(appsContext)
             },
         )
         ProfileDropdownRow(

@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import org.siloserver.silo.common.plus.SiloPlusThemes
 
 // Plezy OLED Dark palette — mirrors iosApp/iosApp/Theme/Colors.swift exactly.
 // Pure-black backgrounds, EDEDED primary text, white-at-opacity for everything else.

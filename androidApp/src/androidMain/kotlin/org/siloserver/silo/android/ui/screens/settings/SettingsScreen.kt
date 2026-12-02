@@ -69,6 +69,7 @@ import org.siloserver.silo.common.settings.CardPresentationSupport
 import org.siloserver.silo.model.settings.LanguageOptions
 import org.siloserver.silo.model.settings.QualityChoices
 import org.siloserver.silo.model.settings.SettingKeys
+import org.siloserver.silo.common.plus.SiloPlusThemes
 
 /** Silo's privacy policy, linked from About and from Diagnostics. */
 internal const val SILO_PRIVACY_POLICY_URL = "https://siloserver.org/privacy"
@@ -225,7 +226,7 @@ fun SettingsScreen(
                     val ctx = androidx.compose.ui.platform.LocalContext.current
                     SettingsSection(title = "Silo+") {
                         SettingsNavigationRow(
-                            label = "Themes & CSS",
+                            label = "Themes, fonts & CSS",
                             icon = Icons.Filled.Palette,
                             value = org.siloserver.silo.android.ui.theme.SiloPlusThemes.all
                                 .firstOrNull { it.id == org.siloserver.silo.android.ui.theme.SiloPlusThemes.themeId }?.name,
