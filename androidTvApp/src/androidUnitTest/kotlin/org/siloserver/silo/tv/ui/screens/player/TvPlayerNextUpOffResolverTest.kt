@@ -142,6 +142,40 @@ class TvPlayerNextUpOffResolverTest {
         }
     }
 
+    @Test
+    fun offDuringAReloadFromTheEndDoesNotClose() = runTest(dispatcher) {
+        val lookupGate = CompletableDeferred<Unit>()
+        val settings = FakePlayerSettingsStore()
+        val viewModel = tvPlayerViewModel(backgroundScope, settings, catalogClient(lookupGate))
+        val store = ViewModelStore().also { it.put("player", viewModel) }
+        try {
+            var closes = 0
+            backgroundScope.launch { viewModel.closeAtEndRequests.collect { closes++ } }
+            viewModel.mutableUiState().update {
+                it.copy(
+                    isLoading = false, contentId = "s1e1", seriesId = "show",
+                    seasonNumber = 1, episodeNumber = 1, duration = 0.0, position = 1200.0,
+                )
+            }
+            viewModel.invokePrivate("resolveNextEpisode")
+            runCurrent()
+            viewModel.onApproachingEnd(videoEnded = true)
+            viewModel.dismissNextUp()
+            runCurrent()
+
+            // A retry replaces the ended item; Off arriving during that load
+            // (its settings refresh) must not close it as an end.
+            viewModel.retry()
+            runCurrent()
+            settings.nextUpEnabledFlow.value = false
+            runCurrent()
+            assertEquals(0, closes)
+        } finally {
+            lookupGate.complete(Unit)
+            store.clear()
+        }
+    }
+
     private suspend fun TestScope.offWhileTheLookupWaits(
         leaveTheEnd: (TvPlayerViewModel.() -> Unit)?,
         offCollectorFirst: Boolean,
