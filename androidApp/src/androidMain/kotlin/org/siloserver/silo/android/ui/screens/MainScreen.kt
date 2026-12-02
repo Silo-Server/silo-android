@@ -142,13 +142,14 @@ fun MainScreen(
     // D5: quick play from these tabs asks to leave a Watch Party first.
     val soloGuard = rememberWatchPartySoloGuard()
 
-    fun startVideo(contentId: String, fileId: Int?, resumePositionSeconds: Double?) {
+    fun startVideo(contentId: String, fileId: Int?, resumePositionSeconds: Double?, libraryId: Int?) {
         val launchedRemotely = siloCastController.launchOnConnectedTarget(
             SiloCastPlaybackRequest(
                 contentId = contentId,
                 fileId = fileId,
                 startFromBeginning = resumePositionSeconds == null,
                 resumePosition = resumePositionSeconds,
+                libraryId = libraryId,
             ),
         )
         if (launchedRemotely) {
@@ -159,13 +160,18 @@ fun MainScreen(
                     contentId = contentId,
                     fileId = fileId,
                     resumePositionSeconds = resumePositionSeconds,
+                    libraryId = libraryId,
                 ).route,
             )
         }
     }
 
-    fun playVideo(contentId: String, fileId: Int? = null, resumePositionSeconds: Double? = null) =
-        soloGuard.run { startVideo(contentId, fileId, resumePositionSeconds) }
+    fun playVideo(
+        contentId: String,
+        fileId: Int? = null,
+        resumePositionSeconds: Double? = null,
+        libraryId: Int? = null,
+    ) = soloGuard.run { startVideo(contentId, fileId, resumePositionSeconds, libraryId) }
 
     val librariesViewModel = if (currentTab == Tab.Libraries) {
         koinViewModel<LibrariesViewModel>()
@@ -628,8 +634,8 @@ fun MainScreen(
                             onContinueWatchingItemClick = { item, libraryId ->
                                 navController.navigate(continueWatchingDetailRoute(item, libraryId))
                             },
-                            onPlayClick = { contentId, resumePositionSeconds ->
-                                playVideo(contentId, resumePositionSeconds = resumePositionSeconds)
+                            onPlayClick = { contentId, resumePositionSeconds, libraryId ->
+                                playVideo(contentId, resumePositionSeconds = resumePositionSeconds, libraryId = libraryId)
                             },
                             onExploreSection = { section ->
                                 navController.navigate(Route.SectionBrowse(section.id, context.sectionTitle(section)).route)

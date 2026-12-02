@@ -230,7 +230,7 @@ fun TvMainShell(
     /** Opens Change Account: the saved servers and their accounts. */
     onChangeAccount: () -> Unit,
     onPairDevice: () -> Unit,
-    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?) -> Unit,
+    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?, libraryId: Int?) -> Unit,
     /** Open the Watch Party hub. */
     onOpenWatchParty: () -> Unit,
     // Plays the first pick of a shuffle started from a library screen.

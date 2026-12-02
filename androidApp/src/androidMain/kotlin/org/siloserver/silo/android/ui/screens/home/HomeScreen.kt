@@ -127,7 +127,7 @@ fun HomeScreen(
     /** Opens a title's detail, in the row's library when the row names one ([ResolvedSection.libraryIdInt]). */
     onItemClick: (contentId: String, libraryId: Int?) -> Unit,
     onContinueWatchingItemClick: (item: SectionItem, libraryId: Int?) -> Unit,
-    onPlayClick: (String, Double?) -> Unit,
+    onPlayClick: (contentId: String, resumePositionSeconds: Double?, libraryId: Int?) -> Unit,
     /** Opens a row's full page ("Explore all"). */
     onExploreSection: ((org.siloserver.silo.model.section.ResolvedSection) -> Unit)? = null,
     /** Opens a card of a row of collections. */
@@ -457,7 +457,7 @@ fun HomeScreen(
                                     if (isAudiobookItemType(item.type)) {
                                         onItemClick(item.contentId, libraryId)
                                     } else {
-                                        onPlayClick(item.contentId, item.positionSeconds)
+                                        onPlayClick(item.contentId, item.positionSeconds, libraryId)
                                     }
                                 },
                                 onSetWatched = viewModel::setWatched,

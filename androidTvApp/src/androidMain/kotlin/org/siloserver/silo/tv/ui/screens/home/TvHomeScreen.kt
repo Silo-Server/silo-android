@@ -74,7 +74,8 @@ fun TvHomeScreen(
         episodeContentId: String?,
         libraryId: Int?,
     ) -> Unit = { contentId, _, _, libraryId -> onItemClick(contentId, libraryId) },
-    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?) -> Unit = { _, _, _ -> },
+    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?, libraryId: Int?) -> Unit =
+        { _, _, _, _ -> },
     onSeeAll: () -> Unit = {},
     onOpenForYou: () -> Unit = {},
     /** Opens a row's full page from its "Explore all" card. */
@@ -253,7 +254,7 @@ private fun TvHomeContent(
     sections: List<ResolvedSection>,
     onItemClick: (contentId: String, libraryId: Int?) -> Unit,
     onItemDetailSelection: (String, Int?, String?, Int?) -> Unit,
-    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?) -> Unit,
+    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?, libraryId: Int?) -> Unit,
     onSeeAll: () -> Unit = {},
     onOpenForYou: () -> Unit = {},
     onExploreSection: ((ResolvedSection) -> Unit)? = null,
@@ -339,6 +340,7 @@ private fun TvHomeContent(
                             item.contentId,
                             item.type,
                             item.positionSeconds,
+                            section.libraryIdInt,
                         )
                     }
                 } else {
