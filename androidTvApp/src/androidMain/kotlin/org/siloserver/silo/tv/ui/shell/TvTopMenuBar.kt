@@ -136,6 +136,7 @@ private sealed class TvTopMenuFocus {
     data object Calendar : TvTopMenuFocus()
     data object LiveTv : TvTopMenuFocus()
     data object Games : TvTopMenuFocus()
+    data object Emby : TvTopMenuFocus()
     data object Search : TvTopMenuFocus()
     data object Profile : TvTopMenuFocus()
 }
@@ -212,6 +213,7 @@ fun TvTopMenuBar(
     val calendarFocusRequester = remember { FocusRequester() }
     val liveTvFocusRequester = remember { FocusRequester() }
     val gamesFocusRequester = remember { FocusRequester() }
+    val embyFocusRequester = remember { FocusRequester() }
     val liveTvContext = LocalContext.current
     val forYouFocusRequester = remember { FocusRequester() }
     val searchFocusRequester = remember { FocusRequester() }
@@ -270,6 +272,7 @@ fun TvTopMenuBar(
         TvTopMenuFocus.Calendar -> calendarFocusRequester
         TvTopMenuFocus.LiveTv -> liveTvFocusRequester
         TvTopMenuFocus.Games -> gamesFocusRequester
+        TvTopMenuFocus.Emby -> embyFocusRequester
         TvTopMenuFocus.Search -> searchFocusRequester
         TvTopMenuFocus.Profile -> profileFocusRequester
     }
@@ -676,6 +679,23 @@ fun TvTopMenuBar(
                     }
                 },
                 onClick = { org.siloserver.silo.common.games.GamesActivity.start(liveTvContext) },
+            )
+
+            // Silo+: Emby (sign in to an Emby or Jellyfin server).
+            TvTopMenuTab(
+                label = "Emby",
+                isSelected = false,
+                isFocused = focusedButton == TvTopMenuFocus.Emby,
+                canFocus = canFocusButton(TvTopMenuFocus.Emby),
+                focusRequester = embyFocusRequester,
+                onFocusChanged = { hasFocus ->
+                    focusedButton = if (hasFocus) {
+                        TvTopMenuFocus.Emby
+                    } else {
+                        focusedButton.takeUnless { it == TvTopMenuFocus.Emby }
+                    }
+                },
+                onClick = { org.siloserver.silo.common.emby.EmbyActivity.start(liveTvContext) },
             )
 
             // Invisible twin of the search button so the tab group stays

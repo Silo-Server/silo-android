@@ -9,6 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Inbox
@@ -159,6 +160,14 @@ fun ProfileMenu(
             onClick = {
                 onDismissRequest()
                 org.siloserver.silo.common.games.GamesActivity.start(context)
+            },
+        )
+        SiloMenuItem(
+            label = "Emby",
+            icon = Icons.Rounded.VideoLibrary,
+            onClick = {
+                onDismissRequest()
+                org.siloserver.silo.common.emby.EmbyActivity.start(context)
             },
         )
         SiloMenuItem(

@@ -109,6 +109,10 @@ class LiveTvPlayerActivity : Activity() {
     private data class Entry(
         val type: String, val id: String, val name: String, val num: Long, val ext: String,
         val resolve: String = "", val url: String = "",
+        /** Where to start, for a resume point (Emby). */
+        val startMs: Long = 0L,
+        /** Set for Emby items: who to tell about playback, so resume points and watched state sync. */
+        val emby: JSONObject? = null,
     )
     private data class Prog(val title: String, val desc: String, val start: Long, val stop: Long)
 
@@ -221,6 +225,38 @@ class LiveTvPlayerActivity : Activity() {
     // Lifecycle: picture-in-picture and background handling.
     private var wasInPip = false
     private var stoppedInBackground = false
+
+    /** The Emby item now playing, reported to its server until it stops. */
+    private var embyPlaying: JSONObject? = null
+    private val embyTick = object : Runnable {
+        override fun run() {
+            val spec = embyPlaying ?: return
+            player?.let { org.siloserver.silo.common.emby.EmbyClient.reportProgress(this@LiveTvPlayerActivity, spec, it.currentPosition, !it.isPlaying) }
+            ui.postDelayed(this, 10_000)
+        }
+    }
+
+    private fun embyStart(e: Entry, positionMs: Long) {
+        val spec = e.emby ?: return
+        embyPlaying = spec
+        org.siloserver.silo.common.emby.EmbyClient.reportStart(this, spec, positionMs)
+        ui.removeCallbacks(embyTick)
+        ui.postDelayed(embyTick, 10_000)
+    }
+
+    /** Tells Emby where playback stopped (a resume point, or watched near the end). */
+    private fun embyStop() {
+        val spec = embyPlaying ?: return
+        embyPlaying = null
+        ui.removeCallbacks(embyTick)
+        val p = player
+        val pos = when {
+            p == null -> 0L
+            p.playbackState == Player.STATE_ENDED && p.duration > 0 -> p.duration
+            else -> p.currentPosition
+        }
+        org.siloserver.silo.common.emby.EmbyClient.reportStopped(this, spec, pos)
+    }
     private var resumePositionMs = 0L
     private var lastBackInGuide = 0L
     private var released = false
@@ -306,6 +342,7 @@ class LiveTvPlayerActivity : Activity() {
     private fun shutDown() {
         if (released) return
         released = true
+        embyStop()
         scope.cancel()
         ui.removeCallbacksAndMessages(null)
         if (::playerView.isInitialized) releasePlayer()
@@ -325,6 +362,8 @@ class LiveTvPlayerActivity : Activity() {
         setIntent(intent)
         // No spec: Silo+ just brought Live TV back to the front (out of PiP).
         val spec = specOf(intent) ?: return
+        // Report where the old item stopped before its list is replaced.
+        embyStop()
         if (!loadSpec(spec)) return
         // A new list from the IPTV page replaces the current one in this player.
         releasePlayer()
@@ -368,6 +407,7 @@ class LiveTvPlayerActivity : Activity() {
         // In the background: stop the stream so it doesn't hold a provider connection.
         player?.let {
             resumePositionMs = if (live) 0L else it.currentPosition
+            embyStop()
             it.stop()
             stoppedInBackground = true
         }
@@ -380,6 +420,7 @@ class LiveTvPlayerActivity : Activity() {
         if (stoppedInBackground) {
             stoppedInBackground = false
             currentUrl?.let { startStream(it, currentUa, resumePositionMs) }
+            entries.getOrNull(index)?.let { if (catchup == null) embyStart(it, resumePositionMs) }
         }
         afrApplied = ""
         if (measuredFps > 0f) applyFrameRate(measuredFps)
@@ -459,6 +500,7 @@ class LiveTvPlayerActivity : Activity() {
             out += Entry(
                 o.optString("type", "live"), id, o.optString("name"), o.optLong("num"), o.optString("ext"),
                 o.optString("resolve"), o.optString("url").takeIf { it.startsWith("http://") || it.startsWith("https://") }.orEmpty(),
+                o.optLong("start"), o.optJSONObject("emby"),
             )
         }
         return out
@@ -2021,6 +2063,7 @@ class LiveTvPlayerActivity : Activity() {
 
     private fun playCurrent() {
         val e = entries.getOrNull(index) ?: return
+        embyStop()
         catchup = null
         catchupAlt = null
         retries = 0
@@ -2091,7 +2134,8 @@ class LiveTvPlayerActivity : Activity() {
                 return@launch
             }
             if (entries.size > 1) infoSub.text = "${index + 1} of ${entries.size}"
-            startStream(url, null, 0L)
+            startStream(url, null, e.startMs)
+            embyStart(e, e.startMs)
         }
     }
 

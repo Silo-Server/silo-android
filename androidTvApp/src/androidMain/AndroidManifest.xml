@@ -186,6 +186,15 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/silo_plus_update_paths" />
         </provider>
+        <!-- Silo+ Emby: sign in to an Emby or Jellyfin server and play its libraries. -->
+        <activity
+            android:name="org.siloserver.silo.common.emby.EmbyActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|locale|layoutDirection"
+            android:label="Emby"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
         <!-- Silo+ Games: library, system store and the emulator screen. -->
         <!-- Games is offered in "Open with" and "Share" from file managers
              (ES, X-plore, Files) so a game file can be added in one step. -->

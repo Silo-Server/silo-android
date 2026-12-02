@@ -1,0 +1,320 @@
+package org.siloserver.silo.common.emby
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.security.KeyStore
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Silo+ Emby: one signed-in Emby (or Jellyfin) account.
+ *
+ * Sign-in is the server's own username/password login
+ * (`POST /Users/AuthenticateByName`). The password is never stored; the access
+ * token it returns is kept, encrypted with a key in the Android keystore.
+ * Talks to the Emby server directly with its own headers, so the Silo
+ * session's cookies and token never reach it.
+ */
+object EmbyClient {
+
+    data class Account(
+        val api: String,
+        val serverName: String,
+        val serverId: String,
+        val userId: String,
+        val userName: String,
+        val token: String,
+    )
+
+    class EmbyException(message: String) : IOException(message)
+
+    private const val PREFS = "silo_plus_emby"
+    private const val KEY_ALIAS = "silo_plus_emby"
+    private const val CLIENT = "Silo+"
+
+    /** For playback reports that must still go out after the player closes. */
+    private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile private var cached: Account? = null
+    @Volatile private var loaded = false
+
+    fun account(context: Context): Account? {
+        if (loaded) return cached
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val token = decrypt(sp.getString("token", "").orEmpty())
+        cached = if (token.isEmpty()) {
+            null
+        } else {
+            Account(
+                sp.getString("api", "").orEmpty(), sp.getString("server_name", "").orEmpty(), sp.getString("server_id", "").orEmpty(),
+                sp.getString("user_id", "").orEmpty(), sp.getString("user_name", "").orEmpty(), token,
+            ).takeIf { it.api.isNotEmpty() && it.userId.isNotEmpty() }
+        }
+        loaded = true
+        return cached
+    }
+
+    /** The last server address typed in, to fill the form after signing out. */
+    fun lastAddress(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("typed", "").orEmpty()
+
+    fun lastUser(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("user_name", "").orEmpty()
+
+    private fun deviceId(context: Context): String {
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        sp.getString("device_id", null)?.let { return it }
+        val id = UUID.randomUUID().toString()
+        sp.edit().putString("device_id", id).apply()
+        return id
+    }
+
+    private var authHeader: String = ""
+
+    private fun authHeader(context: Context): String {
+        if (authHeader.isEmpty()) {
+            val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "1.0"
+            val device = (android.os.Build.MODEL ?: "Android").replace("\"", "")
+            authHeader = "MediaBrowser Client=\"$CLIENT\", Device=\"$device\", DeviceId=\"${deviceId(context)}\", Version=\"$version\""
+        }
+        return authHeader
+    }
+
+    /**
+     * Signs in with the server address, username and password. The address can
+     * be typed loosely ("192.168.1.20", "emby.example.com:8096",
+     * "https://emby.example.com/web/index.html"); each likely form is tried.
+     */
+    suspend fun signIn(context: Context, address: String, user: String, password: String): Account = withContext(Dispatchers.IO) {
+        val typed = address.trim()
+        if (typed.isEmpty()) throw EmbyException("Enter your Emby server address")
+        if (user.isBlank()) throw EmbyException("Enter your username")
+        var lastError: String? = null
+        var found: Pair<String, JSONObject>? = null
+        for (api in candidates(typed)) {
+            val info = runCatching { request(context, "GET", "$api/System/Info/Public", null, null, timeoutMs = 6000) }
+                .onFailure { lastError = it.message }
+                .getOrNull()
+            if (info is JSONObject && (info.has("Id") || info.has("ServerName"))) {
+                found = api to info
+                break
+            }
+        }
+        val (api, info) = found ?: throw EmbyException(
+            "Couldn't find an Emby server at $typed" + (lastError?.let { " ($it)" } ?: "") +
+                ". Check the address and port (Emby's default is 8096).",
+        )
+        val body = JSONObject().put("Username", user.trim()).put("Pw", password)
+        val r = try {
+            request(context, "POST", "$api/Users/AuthenticateByName", null, body.toString()) as JSONObject
+        } catch (e: HttpError) {
+            throw EmbyException(if (e.code == 401 || e.code == 403) "Wrong username or password" else "Sign-in failed (HTTP ${e.code})")
+        }
+        val token = r.optString("AccessToken")
+        val u = r.optJSONObject("User") ?: JSONObject()
+        if (token.isEmpty()) throw EmbyException("The server didn't return a sign-in token")
+        val acc = Account(
+            api, info.optString("ServerName").ifBlank { URL(api).host }, r.optString("ServerId").ifBlank { info.optString("Id") },
+            u.optString("Id"), u.optString("Name").ifBlank { user.trim() }, token,
+        )
+        save(context, acc, typed)
+        acc
+    }
+
+    fun signOut(context: Context) {
+        val acc = account(context)
+        if (acc != null) background.launch { runCatching { request(context, "POST", "${acc.api}/Sessions/Logout", acc.token, "") } }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove("token").remove("api").remove("user_id").remove("server_id").remove("server_name").apply()
+        cached = null
+        loaded = true
+    }
+
+    private fun save(context: Context, acc: Account, typed: String) {
+        val stored = runCatching { encrypt(acc.token) }.getOrDefault("")
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("api", acc.api).putString("server_name", acc.serverName).putString("server_id", acc.serverId)
+            .putString("user_id", acc.userId).putString("user_name", acc.userName).putString("token", stored)
+            .putString("typed", typed).apply()
+        // If the keystore failed, the account still works until Silo+ closes.
+        cached = acc
+        loaded = true
+    }
+
+    /** Every address worth trying for what was typed, most likely first. */
+    internal fun candidates(typed: String): List<String> {
+        var s = typed.trim().trimEnd('/')
+        // Pasted from the browser: drop the web app's page.
+        val web = s.indexOf("/web/", ignoreCase = true)
+        if (web > 0) s = s.substring(0, web)
+        if (s.endsWith("/web", ignoreCase = true)) s = s.dropLast(4)
+        s = s.trimEnd('/')
+        val hasScheme = s.startsWith("http://", true) || s.startsWith("https://", true)
+        val roots = if (hasScheme) {
+            listOf(s)
+        } else {
+            val hostPart = s.substringBefore('/')
+            val hasPort = hostPart.contains(':') && !hostPart.startsWith("[")
+            if (hasPort) {
+                listOf("http://$s", "https://$s")
+            } else {
+                val path = s.removePrefix(hostPart)
+                val local = hostPart.all { it.isDigit() || it == '.' } || !hostPart.contains('.') || hostPart.endsWith(".local", true) || hostPart.endsWith(".lan", true)
+                if (local) {
+                    listOf("http://$hostPart:8096$path", "http://$s", "https://$hostPart:8920$path", "https://$s")
+                } else {
+                    listOf("https://$s", "http://$hostPart:8096$path", "http://$s", "https://$hostPart:8920$path")
+                }
+            }
+        }
+        val out = LinkedHashSet<String>()
+        roots.forEach { r ->
+            if (r.endsWith("/emby", true)) {
+                out += r
+                out += r.dropLast(5)
+            } else {
+                out += "$r/emby"
+                out += r
+            }
+        }
+        return out.toList()
+    }
+
+    // ---------- library ----------
+
+    fun imageUrl(acc: Account, itemId: String, type: String = "Primary", tag: String = "", maxHeight: Int = 360): String =
+        "${acc.api}/Items/$itemId/Images/$type?maxHeight=$maxHeight&quality=85" + (if (tag.isNotEmpty()) "&tag=$tag" else "")
+
+    /** The original file, untouched: the Silo+ player handles MKV, HEVC and every track. */
+    fun streamUrl(context: Context, acc: Account, itemId: String, sourceId: String, container: String): String {
+        val ext = container.substringBefore(',').trim().lowercase().takeIf { it.isNotEmpty() && it.all(Char::isLetterOrDigit) }
+        return "${acc.api}/Videos/$itemId/stream" + (ext?.let { ".$it" } ?: "") +
+            "?Static=true&MediaSourceId=${enc(sourceId)}&DeviceId=${enc(deviceId(context))}&api_key=${enc(acc.token)}"
+    }
+
+    suspend fun get(context: Context, acc: Account, path: String): JSONObject = withContext(Dispatchers.IO) {
+        when (val r = request(context, "GET", acc.api + path, acc.token, null)) {
+            is JSONObject -> r
+            is JSONArray -> JSONObject().put("Items", r)
+            else -> JSONObject()
+        }
+    }
+
+    suspend fun send(context: Context, acc: Account, method: String, path: String, body: JSONObject? = null) = withContext(Dispatchers.IO) {
+        request(context, method, acc.api + path, acc.token, body?.toString() ?: "")
+    }
+
+    fun items(o: JSONObject): List<JSONObject> {
+        val a = o.optJSONArray("Items") ?: return emptyList()
+        return (0 until a.length()).mapNotNull { a.optJSONObject(it) }
+    }
+
+    // ---------- playback reports (so Emby keeps resume points and watched state) ----------
+
+    /** What the player needs to report one item: put in the player spec as "emby". */
+    fun reportSpec(acc: Account, itemId: String, sourceId: String): JSONObject =
+        JSONObject().put("api", acc.api).put("token", acc.token).put("item", itemId).put("source", sourceId)
+
+    fun reportStart(context: Context, spec: JSONObject, positionMs: Long) = report(context, spec, "/Sessions/Playing", positionMs, false, null)
+    fun reportProgress(context: Context, spec: JSONObject, positionMs: Long, paused: Boolean) =
+        report(context, spec, "/Sessions/Playing/Progress", positionMs, paused, "timeupdate")
+    fun reportStopped(context: Context, spec: JSONObject, positionMs: Long) = report(context, spec, "/Sessions/Playing/Stopped", positionMs, false, null)
+
+    private fun report(context: Context, spec: JSONObject, path: String, positionMs: Long, paused: Boolean, event: String?) {
+        val app = context.applicationContext
+        val body = JSONObject()
+            .put("ItemId", spec.optString("item"))
+            .put("MediaSourceId", spec.optString("source"))
+            .put("PositionTicks", positionMs.coerceAtLeast(0) * 10_000)
+            .put("IsPaused", paused)
+            .put("CanSeek", true)
+            .put("PlayMethod", "DirectStream")
+        if (event != null) body.put("EventName", event)
+        background.launch {
+            runCatching { request(app, "POST", spec.optString("api") + path, spec.optString("token"), body.toString()) }
+        }
+    }
+
+    // ---------- HTTP ----------
+
+    private class HttpError(val code: Int) : IOException("HTTP $code")
+
+    private fun request(context: Context, method: String, url: String, token: String?, body: String?, timeoutMs: Int = 20_000): Any? {
+        val c = URL(url).openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = method
+            c.connectTimeout = timeoutMs
+            c.readTimeout = timeoutMs.coerceAtLeast(20_000)
+            c.instanceFollowRedirects = true
+            val auth = authHeader(context) + (token?.let { ", Token=\"$it\"" } ?: "")
+            c.setRequestProperty("X-Emby-Authorization", auth)
+            c.setRequestProperty("Authorization", auth)
+            if (token != null) c.setRequestProperty("X-Emby-Token", token)
+            c.setRequestProperty("Accept", "application/json")
+            if (body != null && method != "GET" && method != "DELETE") {
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json")
+                c.outputStream.use { it.write(body.toByteArray()) }
+            }
+            val code = c.responseCode
+            if (code !in 200..299) throw HttpError(code)
+            val text = c.inputStream.bufferedReader().use { it.readText() }.trim()
+            return when {
+                text.startsWith("{") -> JSONObject(text)
+                text.startsWith("[") -> JSONArray(text)
+                else -> null
+            }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
+
+    // ---------- token encryption ----------
+
+    private fun key(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build(),
+        )
+        return gen.generateKey()
+    }
+
+    private fun encrypt(plain: String): String {
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.ENCRYPT_MODE, key())
+        return Base64.encodeToString(c.iv + c.doFinal(plain.toByteArray()), Base64.NO_WRAP)
+    }
+
+    private fun decrypt(stored: String): String {
+        if (stored.isEmpty()) return ""
+        return runCatching {
+            val all = Base64.decode(stored, Base64.NO_WRAP)
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, all.copyOfRange(0, 12)))
+            String(c.doFinal(all.copyOfRange(12, all.size)))
+        }.getOrDefault("")
+    }
+}
