@@ -154,6 +154,8 @@ class LiveTvPlayerActivity : Activity() {
     // EPG cache for the guide and info bar
     private val epg = HashMap<String, List<Prog>>()
     private val epgLoading = HashSet<String>()
+    // Channels that keep catch-up (recorded programmes), as the plugin reports them.
+    private val archiveIds = HashSet<String>()
 
     private lateinit var root: FrameLayout
     private lateinit var playerView: PlayerView
@@ -806,7 +808,7 @@ class LiveTvPlayerActivity : Activity() {
             val title = row.getChildAt(0) as TextView
             val sub = row.getChildAt(1) as TextView
             val bar = row.getChildAt(2)
-            title.text = (if (e.num > 0) "${e.num}   " else "") + e.name + if (position == index) "   ●" else ""
+            title.text = (if (e.num > 0) "${e.num}   " else "") + e.name + (if (e.id in archiveIds) "   ⟲" else "") + if (position == index) "   ●" else ""
             title.setTextColor(if (position == index) Color.rgb(255, 204, 77) else Color.WHITE)
             val now = nowProg(e.id)
             val next = nextProg(e.id)
@@ -839,22 +841,31 @@ class LiveTvPlayerActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         header.addView(label(if (isTv) 28f else 20f, bold = true).apply { text = "TV Guide" }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(
-            button(if (isTv) "Full guide ▸" else "Full guide") { openGrid() }.apply { isFocusable = !isTv },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(12) },
-        )
-        if (sportsBase.isNotEmpty()) {
-            header.addView(
-                button(if (isTv) "◂ Sports" else "Sports") { openSports() }.apply { isFocusable = !isTv },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(12) },
-            )
-        }
         guideClock = label(if (isTv) 20f else 15f, Color.rgb(190, 196, 224))
         header.addView(guideClock)
-        guide.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
+        guide.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        // Buttons the remote reaches by pressing Up from the top of the list.
+        val tools = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        fun tool(text: String, onClick: () -> Unit) = tools.addView(
+            button(text, onClick).apply { nextFocusDownId = View.NO_ID },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(10) },
+        )
+        tool("▦ Full guide") { openGrid() }
+        tool("⟲ Catch-up") { openCatchupPicker(guideList.selectedItemPosition.takeIf { it >= 0 } ?: index) }
+        if (sportsBase.isNotEmpty()) tool("⚽ Sports on TV") { openSports() }
+        guide.addView(
+            HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(tools)
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) },
+        )
         guide.addView(
             label(if (isTv) 14f else 12f, Color.rgb(150, 156, 190)).apply {
-                text = if (isTv) "OK: watch full screen (● is playing now)   ·   Right or Guide: full guide with catch-up" + (if (sportsBase.isNotEmpty()) "   ·   Left: sports on TV" else "") + "   ·   Back twice: leave Live TV" else "Tap a channel to watch it full screen"
+                text = if (isTv) "OK: watch   ·   Hold OK or Menu on a ⟲ channel: catch-up   ·   Right: full guide" + (if (sportsBase.isNotEmpty()) "   ·   Left: sports" else "") + "   ·   Up: more   ·   Back twice: leave" else "Tap a channel to watch it · press and hold a ⟲ channel for catch-up"
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) },
         )
@@ -865,6 +876,10 @@ class LiveTvPlayerActivity : Activity() {
             isFocusable = true
             itemsCanFocus = false
             choiceMode = AbsListView.CHOICE_MODE_NONE
+            onItemLongClickListener = AdapterView.OnItemLongClickListener { _, _, position, _ ->
+                openCatchupPicker(position)
+                true
+            }
             onItemClickListener = AdapterView.OnItemClickListener { _, _, position, _ ->
                 if (position != index) {
                     lastIndex = index
@@ -991,6 +1006,9 @@ class LiveTvPlayerActivity : Activity() {
                 if (i == 0 && p.desc.isNotBlank()) sb.append("\n").append(p.desc)
             }
         }
+        if (e.id in archiveIds) {
+            sb.append("\n\n⟲ Catch-up: ").append(if (isTv) "hold OK or press Menu" else "press and hold the channel").append(" to watch earlier programmes")
+        }
         guideDetail.text = sb.toString()
     }
 
@@ -1004,6 +1022,7 @@ class LiveTvPlayerActivity : Activity() {
         scope.launch {
             val r = runCatching { PluginSession.getJson("$base/api/epg?ids=${enc(ids.joinToString(","))}") }.getOrNull()
             val map = r?.optJSONObject("epg")
+            r?.optJSONArray("archive")?.let { a -> for (k in 0 until a.length()) archiveIds += a.optString(k) }
             for (id in ids) {
                 epg[id] = parseProgs(map?.optJSONArray(id))
                 epgLoading.remove(id)
@@ -1094,6 +1113,7 @@ class LiveTvPlayerActivity : Activity() {
                 val q = enc(chunk.joinToString(","))
                 val r = runCatching { PluginSession.getJson("$base/api/guide?ids=$q&past=$GRID_PAST_HOURS&ahead=$GRID_AHEAD_HOURS") }.getOrNull()
                 val map = r?.optJSONObject("guide")
+                r?.optJSONObject("archive_days")?.keys()?.forEach { archiveIds += it }
                 // Older plugin versions have no full guide: show now and next.
                 val fallback = if (map == null) runCatching { PluginSession.getJson("$base/api/epg?ids=$q") }.getOrNull()?.optJSONObject("epg") else null
                 for (id in chunk) {
@@ -1106,6 +1126,8 @@ class LiveTvPlayerActivity : Activity() {
                         }
                     }
                     gridLoading.remove(id)
+                    if (list.any { it.archive }) archiveIds += id
+                    grid.archiveIds = archiveIds
                     grid.setProgrammes(id, list)
                 }
             }
@@ -1210,6 +1232,48 @@ class LiveTvPlayerActivity : Activity() {
             }
             catchupAlt = listOf(hls, ts).firstOrNull { it.isNotBlank() && it != first }
             startStream(first, ua, 0L)
+        }
+    }
+
+    /** Recorded programmes on one channel, newest first: pick one to watch from the start. */
+    private fun openCatchupPicker(position: Int) {
+        val e = entries.getOrNull(position) ?: return
+        if (e.type != "live") return
+        showStatus("Finding recordings…")
+        scope.launch {
+            val r = runCatching { PluginSession.getJson("$base/api/guide?ids=${enc(e.id)}&past=${CATCHUP_PAST_HOURS}&ahead=1") }.getOrNull()
+            showStatus("")
+            val arr = r?.optJSONObject("guide")?.optJSONArray(e.id)
+            val now = nowSec()
+            val recorded = ArrayList<GuideGridView.Programme>()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val p = GuideGridView.Programme(o.optString("title"), o.optString("desc"), o.optLong("start"), o.optLong("stop"), o.optBoolean("archive"))
+                    if (p.archive && p.stop <= now) recorded += p
+                }
+            }
+            if (recorded.isNotEmpty()) archiveIds += e.id
+            guideAdapter?.notifyDataSetChanged()
+            if (recorded.isEmpty()) {
+                val msg = if (r == null) "Couldn't load recordings. Update the Xtream plugin to 1.3 or later." else "${e.name} has no catch-up recordings"
+                Toast.makeText(this@LiveTvPlayerActivity, msg, Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            recorded.sortByDescending { it.start }
+            val dayFmt = java.text.SimpleDateFormat("EEE d MMM", java.util.Locale.getDefault())
+            val today = dayFmt.format(Date())
+            val labels = recorded.map { p ->
+                val day = dayFmt.format(Date(p.start * 1000)).let { if (it == today) "Today" else it }
+                "$day  ${hm(p.start)}   ${p.title}"
+            }
+            android.app.AlertDialog.Builder(this@LiveTvPlayerActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("⟲ Catch-up · ${e.name}")
+                .setItems(labels.toTypedArray()) { _, which ->
+                    playCatchup(position, recorded[which])
+                    closeGuide()
+                }
+                .show()
         }
     }
 
@@ -2168,12 +2232,17 @@ class LiveTvPlayerActivity : Activity() {
         // The grid handles its own D-pad.
         if (gridVisible) return super.dispatchKeyEvent(event)
         if (sportsVisible) return super.dispatchKeyEvent(event)
-        if (guide.visibility == View.VISIBLE && code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+        val inList = guide.visibility == View.VISIBLE && guideList.hasFocus()
+        if (inList && code == KeyEvent.KEYCODE_DPAD_RIGHT) {
             openGrid()
             return true
         }
-        if (guide.visibility == View.VISIBLE && code == KeyEvent.KEYCODE_DPAD_LEFT && sportsBase.isNotEmpty()) {
+        if (inList && code == KeyEvent.KEYCODE_DPAD_LEFT && sportsBase.isNotEmpty()) {
             openSports()
+            return true
+        }
+        if (inList && (code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_PROG_YELLOW)) {
+            openCatchupPicker(guideList.selectedItemPosition.takeIf { it >= 0 } ?: index)
             return true
         }
         // A score alert on screen: OK switches to the match.
@@ -2272,6 +2341,7 @@ class LiveTvPlayerActivity : Activity() {
             "racing/f1", "football/nfl", "basketball/nba", "tsdb/Darts",
         )
         private const val GRID_PAST_HOURS = 24
+        private const val CATCHUP_PAST_HOURS = 24 * 7
         private const val GRID_AHEAD_HOURS = 12
         private val RETRY_WAITS_MS = longArrayOf(1500, 3000, 5000, 8000, 15_000, 30_000)
         private const val ACTION_PIP = "org.siloserver.silo.plugins.LIVE_TV_PIP"

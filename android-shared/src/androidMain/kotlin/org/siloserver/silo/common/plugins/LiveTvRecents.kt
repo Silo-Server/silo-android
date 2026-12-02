@@ -4,16 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.RectF
-import android.graphics.Shader
-import android.graphics.Typeface
-import android.text.Layout
-import android.text.StaticLayout
-import android.text.TextPaint
 import android.webkit.CookieManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,6 +44,7 @@ object LiveTvRecents {
         val sports: String,
         val poster: String,
         val at: Long,
+        val backdrop: String = "",
     )
 
     private val state = MutableStateFlow<List<Recent>>(emptyList())
@@ -69,8 +60,13 @@ object LiveTvRecents {
         if (loaded) return
         synchronized(this) {
             if (loaded) return
-            state.value = read(context.applicationContext)
+            val app = context.applicationContext
+            state.value = read(app)
             loaded = true
+            // Cards drawn by Silo+ before 1.7 are redrawn as the TV artwork.
+            if (state.value.any { !it.poster.contains("/$ART_PREFIX") || it.backdrop.isBlank() }) {
+                Thread { runCatching { migrate(app) } }.start()
+            }
         }
     }
 
@@ -82,7 +78,10 @@ object LiveTvRecents {
             val o = arr.optJSONObject(i) ?: continue
             val id = o.optString("id")
             if (id.isEmpty()) continue
-            out += Recent(id, o.optString("name"), o.optLong("num"), o.optString("base"), o.optString("sports"), o.optString("poster"), o.optLong("at"))
+            out += Recent(
+                id, o.optString("name"), o.optLong("num"), o.optString("base"), o.optString("sports"),
+                o.optString("poster"), o.optLong("at"), o.optString("backdrop"),
+            )
         }
         return out
     }
@@ -93,7 +92,8 @@ object LiveTvRecents {
             arr.put(
                 JSONObject()
                     .put("id", it.id).put("name", it.name).put("num", it.num)
-                    .put("base", it.base).put("sports", it.sports).put("poster", it.poster).put("at", it.at),
+                    .put("base", it.base).put("sports", it.sports).put("poster", it.poster).put("at", it.at)
+                    .put("backdrop", it.backdrop),
             )
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, arr.toString()).apply()
@@ -114,12 +114,12 @@ object LiveTvRecents {
     ) {
         val app = context.applicationContext
         ensureLoaded(app)
-        val poster = withContext(Dispatchers.IO) { posterFor(app, id, name, num, iconUrl) }
-        val entry = Recent(id, name, num, base, sports, poster, System.currentTimeMillis())
+        val art = withContext(Dispatchers.IO) { artFor(app, id, name, num, iconUrl) }
+        val entry = Recent(id, name, num, base, sports, art.first, System.currentTimeMillis(), art.second)
         val list = listOf(entry) + state.value.filter { it.id != id || it.base != base }
         val capped = list.take(MAX)
         // Drop posters of channels that fell off the list.
-        list.drop(MAX).forEach { old -> if (capped.none { it.poster == old.poster }) runCatching { File(old.poster.removePrefix("file://")).delete() } }
+        list.drop(MAX).forEach { old -> if (capped.none { it.id == old.id }) deleteArt(old) }
         state.value = capped
         write(app, capped)
         notifyWidgets(app)
@@ -135,7 +135,7 @@ object LiveTvRecents {
     /** Removes every recent channel. */
     fun clear(context: Context) {
         val app = context.applicationContext
-        state.value.forEach { runCatching { File(it.poster.removePrefix("file://")).delete() } }
+        state.value.forEach { deleteArt(it) }
         state.value = emptyList()
         write(app, emptyList())
         notifyWidgets(app)
@@ -155,6 +155,7 @@ object LiveTvRecents {
                     source = SOURCE,
                     title = if (r.num > 0) "${r.num} · ${r.name}" else r.name,
                     posterUrl = r.poster.takeIf { it.isNotBlank() },
+                    backdropUrl = r.backdrop.takeIf { it.isNotBlank() },
                     itemCount = 0,
                 )
             },
@@ -202,17 +203,76 @@ object LiveTvRecents {
 
     // ---------- poster cards ----------
 
-    private fun posterFor(context: Context, id: String, name: String, num: Long, iconUrl: String?): String {
-        val dir = File(context.filesDir, "silo_plus_live").apply { mkdirs() }
-        val safe = id.replace(Regex("[^A-Za-z0-9_-]"), "_").take(60)
-        val file = File(dir, "ch_$safe.png")
-        if (file.exists() && file.length() > 0) return "file://" + file.absolutePath
-        val logo = iconUrl?.let { downloadBitmap(it) }
-        val bmp = drawPoster(name, num, logo)
-        runCatching { file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) } }
-        bmp.recycle()
+    private const val ART_PREFIX = "tv2_"
+
+    private fun safeId(id: String) = id.replace(Regex("[^A-Za-z0-9_-]"), "_").take(60)
+    private fun artDir(context: Context) = File(context.filesDir, "silo_plus_live").apply { mkdirs() }
+
+    /**
+     * The channel's poster and backdrop (file:// URLs). The logo is kept
+     * beside them so the artwork can be redrawn without the network.
+     */
+    private fun artFor(context: Context, id: String, name: String, num: Long, iconUrl: String?): Pair<String, String> {
+        val dir = artDir(context)
+        val safe = safeId(id)
+        val posterFile = File(dir, "${ART_PREFIX}$safe.png")
+        val backdropFile = File(dir, "bd2_$safe.jpg")
+        val logoFile = File(dir, "logo_$safe.png")
+        if (posterFile.length() > 0 && backdropFile.length() > 0) {
+            return "file://" + posterFile.absolutePath to "file://" + backdropFile.absolutePath
+        }
+        var logo = if (logoFile.length() > 0) BitmapFactory.decodeFile(logoFile.absolutePath) else null
+        if (logo == null) {
+            logo = iconUrl?.let { downloadBitmap(it) }
+            logo?.let { l -> runCatching { logoFile.outputStream().use { l.compress(Bitmap.CompressFormat.PNG, 100, it) } } }
+        }
+        drawArt(name, num, logo, posterFile, backdropFile)
         logo?.recycle()
-        return if (file.exists()) "file://" + file.absolutePath else ""
+        return (if (posterFile.exists()) "file://" + posterFile.absolutePath else "") to
+            (if (backdropFile.exists()) "file://" + backdropFile.absolutePath else "")
+    }
+
+    private fun drawArt(name: String, num: Long, logo: Bitmap?, posterFile: File, backdropFile: File) {
+        val poster = LiveTvArt.poster(name, num, logo)
+        runCatching { posterFile.outputStream().use { poster.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+        poster.recycle()
+        val backdrop = LiveTvArt.backdrop(name, logo)
+        runCatching { backdropFile.outputStream().use { backdrop.compress(Bitmap.CompressFormat.JPEG, 88, it) } }
+        backdrop.recycle()
+    }
+
+    private fun deleteArt(r: Recent) {
+        listOf(r.poster, r.backdrop).filter { it.isNotBlank() }.forEach { runCatching { File(it.removePrefix("file://")).delete() } }
+    }
+
+    /**
+     * Redraws cards from before the TV artwork. Their logo is cut from the
+     * old card (it sat in a box in the upper middle), since the logo link
+     * they were drawn from has long expired.
+     */
+    private fun migrate(context: Context) {
+        val dir = artDir(context)
+        val updated = state.value.map { r ->
+            if (r.poster.contains("/$ART_PREFIX") && r.backdrop.isNotBlank()) return@map r
+            val safe = safeId(r.id)
+            val logoFile = File(dir, "logo_$safe.png")
+            if (logoFile.length() == 0L) {
+                val old = File(r.poster.removePrefix("file://"))
+                val oldBmp = if (old.length() > 0) BitmapFactory.decodeFile(old.absolutePath) else null
+                if (oldBmp != null && oldBmp.width >= 400 && oldBmp.height >= 370) {
+                    val crop = Bitmap.createBitmap(oldBmp, 64, 154, 272, 192)
+                    runCatching { logoFile.outputStream().use { crop.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+                    crop.recycle()
+                }
+                oldBmp?.recycle()
+            }
+            val art = artFor(context, r.id, r.name, r.num, null)
+            if (!r.poster.contains("/$ART_PREFIX")) runCatching { File(r.poster.removePrefix("file://")).delete() }
+            r.copy(poster = art.first, backdrop = art.second)
+        }
+        state.value = updated
+        write(context, updated)
+        notifyWidgets(context)
     }
 
     private fun downloadBitmap(url: String): Bitmap? = runCatching {
@@ -228,74 +288,4 @@ object LiveTvRecents {
         }
     }.getOrNull()
 
-    /** A 2:3 card: the logo on Silo's dark blue, the channel number and name, a LIVE tag. */
-    private fun drawPoster(name: String, num: Long, logo: Bitmap?): Bitmap {
-        val w = 400
-        val h = 600
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val bg = Paint().apply {
-            shader = LinearGradient(0f, 0f, 0f, h.toFloat(), Color.rgb(34, 30, 92), Color.rgb(8, 10, 26), Shader.TileMode.CLAMP)
-        }
-        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bg)
-
-        // LIVE tag
-        val tag = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(240, 20, 90) }
-        c.drawRoundRect(RectF(w - 112f, 24f, w - 24f, 68f), 22f, 22f, tag)
-        val tagText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 26f
-            typeface = Typeface.DEFAULT_BOLD
-            textAlign = Paint.Align.CENTER
-        }
-        c.drawText("LIVE", w - 68f, 56f, tagText)
-
-        if (num > 0) {
-            val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(200, 255, 255, 255)
-                textSize = 34f
-                typeface = Typeface.DEFAULT_BOLD
-            }
-            c.drawText(num.toString(), 28f, 60f, numPaint)
-        }
-
-        // Logo, fitted into the upper-middle box on a soft panel.
-        val box = RectF(40f, 130f, w - 40f, 370f)
-        val panel = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(28, 255, 255, 255) }
-        c.drawRoundRect(box, 28f, 28f, panel)
-        if (logo != null && logo.width > 0 && logo.height > 0) {
-            val inner = RectF(box.left + 24f, box.top + 24f, box.right - 24f, box.bottom - 24f)
-            val scale = minOf(inner.width() / logo.width, inner.height() / logo.height)
-            val lw = logo.width * scale
-            val lh = logo.height * scale
-            val dst = RectF(inner.centerX() - lw / 2, inner.centerY() - lh / 2, inner.centerX() + lw / 2, inner.centerY() + lh / 2)
-            c.drawBitmap(logo, null, dst, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-        } else {
-            val initials = name.split(Regex("\\s+")).filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1) }.uppercase().ifBlank { "TV" }
-            val ip = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = 110f
-                typeface = Typeface.DEFAULT_BOLD
-                textAlign = Paint.Align.CENTER
-            }
-            c.drawText(initials, box.centerX(), box.centerY() + 38f, ip)
-        }
-
-        // Channel name, up to three lines.
-        val np = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 40f
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        val layout = StaticLayout.Builder.obtain(name, 0, name.length, np, w - 56)
-            .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .setMaxLines(3)
-            .setEllipsize(android.text.TextUtils.TruncateAt.END)
-            .build()
-        c.save()
-        c.translate(28f, 410f)
-        layout.draw(c)
-        c.restore()
-        return bmp
-    }
 }

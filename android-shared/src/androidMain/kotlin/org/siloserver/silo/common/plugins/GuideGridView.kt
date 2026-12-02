@@ -49,6 +49,9 @@ class GuideGridView(context: Context, private val tv: Boolean) : View(context) {
             invalidate()
         }
 
+    /** Channels with catch-up, marked ⟲ in the channel column. */
+    var archiveIds: Set<String> = emptySet()
+
     private var channels: List<Channel> = emptyList()
     private val progs = HashMap<String, List<Programme>>()
 
@@ -341,8 +344,15 @@ class GuideGridView(context: Context, private val tv: Boolean) : View(context) {
             text.color = if (row == focusRow) Color.rgb(255, 204, 77) else Color.WHITE
             val name = TextUtils.ellipsize(ch.name, text, chanW - pad * 2, TextUtils.TruncateAt.END).toString()
             canvas.drawText(name, pad, top + rowH * 0.45f, text)
-            if (ch.num > 0) canvas.drawText(ch.num.toString() + if (row == playingRow) "  ● playing" else "", pad, top + rowH * 0.78f, subText)
-            else if (row == playingRow) canvas.drawText("● playing", pad, top + rowH * 0.78f, subText)
+            val bits = listOfNotNull(
+                ch.num.takeIf { it > 0 }?.toString(),
+                if (row == playingRow) "● playing" else null,
+            ).joinToString("  ")
+            if (bits.isNotEmpty()) canvas.drawText(bits, pad, top + rowH * 0.78f, subText)
+            if (ch.id in archiveIds) {
+                val tag = "⟲ catch-up"
+                canvas.drawText(tag, chanW - pad - badge.measureText(tag), top + rowH * 0.78f, badge)
+            }
         }
         canvas.restore()
         text.color = Color.WHITE
