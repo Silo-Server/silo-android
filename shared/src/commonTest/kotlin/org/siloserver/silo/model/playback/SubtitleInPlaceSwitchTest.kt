@@ -159,7 +159,7 @@ class SubtitleInPlaceSwitchTest {
 
     @Test fun theMismatchNamesWhatChanged() {
         assertNull(nativeSwitch(1).inPlaceMismatch(original, "s1", "s1"))
-        // The server mints a new stream URL (a token or proxy grant) for each original_http answer.
+        // Adding a query parameter to a tokenless URL (or changing a non-st param) is a new stream.
         assertEquals("stream_url", nativeSwitch(1).copy(stream = original.stream.copy(url = "/api/v2/stream/s1?token=b")).inPlaceMismatch(original, "s1", "s1"))
         assertEquals("audio", nativeSwitch(1).copy(selectedTracks = nativeSwitch(1).selectedTracks.copy(audio = PlaybackTrackIdentityV3("file:42:audio:1", 1))).inPlaceMismatch(original, "s1", "s1"))
         assertEquals("session", nativeSwitch(1).inPlaceMismatch(original, "s2", "s1"))
@@ -167,6 +167,66 @@ class SubtitleInPlaceSwitchTest {
             embedded = null,
             artifact = PlaybackSubtitleArtifactV3("/stream/s1/subtitles/1.vtt", "text/vtt", "vtt"),
         )).inPlaceMismatch(original, "s1", "s1"))
+    }
+
+    @Test fun originalHttpToleratesRotatedStTokenOnSameNativeSessionPath() {
+        val nowMs = 1_760_000_000_000L
+        val freshExpiry = "2025-10-10T10:00:00Z" // well over 1h past nowMs
+        val nearExpiry = "2025-10-09T09:15:00Z" // within 1h of nowMs (2025-10-09T08:53:20Z)
+        val playing = original.copy(
+            expiresAt = freshExpiry,
+            stream = original.stream.copy(url = "/api/v2/stream/s1?st=tok-a"),
+        )
+        val rotated = nativeSwitch(1).copy(
+            expiresAt = "2025-10-10T10:01:00Z",
+            stream = original.stream.copy(url = "/api/v2/stream/s1?st=tok-b"),
+        )
+        assertNull(rotated.inPlaceMismatch(playing, "s1", "s1", nowEpochMillis = nowMs))
+        assertTrue(rotated.appliesInPlaceOver(playing, "s1", "s1", nowEpochMillis = nowMs))
+
+        // Legacy /stream/{session} mount is accepted the same way.
+        val legacyPlaying = playing.copy(stream = playing.stream.copy(url = "/stream/s1?st=tok-a"))
+        val legacyRotated = rotated.copy(stream = rotated.stream.copy(url = "/stream/s1?st=tok-b"))
+        assertNull(legacyRotated.inPlaceMismatch(legacyPlaying, "s1", "s1", nowEpochMillis = nowMs))
+
+        // Near-expiry, missing-expiry, or unparseable-expiry playing plan must remount so a renewed st takes effect.
+        val expiring = playing.copy(expiresAt = nearExpiry)
+        assertEquals("stream_url", rotated.inPlaceMismatch(expiring, "s1", "s1", nowEpochMillis = nowMs))
+        assertEquals("stream_url", rotated.inPlaceMismatch(playing.copy(expiresAt = null), "s1", "s1", nowEpochMillis = nowMs))
+        assertEquals("stream_url", rotated.inPlaceMismatch(playing.copy(expiresAt = "not-a-timestamp"), "s1", "s1", nowEpochMillis = nowMs))
+
+        // Header-authenticated (no st) to tokenized (?st=), or uppercase ST=, must not apply in place.
+        assertEquals("stream_url", rotated.inPlaceMismatch(original, "s1", "s1", nowEpochMillis = nowMs))
+        val upperPlaying = playing.copy(stream = playing.stream.copy(url = "/api/v2/stream/s1?ST=tok-a"))
+        val upperRotated = rotated.copy(stream = rotated.stream.copy(url = "/api/v2/stream/s1?ST=tok-b"))
+        assertEquals("stream_url", upperRotated.inPlaceMismatch(upperPlaying, "s1", "s1", nowEpochMillis = nowMs))
+
+        // headerRefreshUrl remains byte-for-byte exact.
+        val refreshPlaying = playing.copy(stream = playing.stream.copy(headerRefreshUrl = "/api/v2/stream/s1/refresh?st=a"))
+        val refreshRotated = rotated.copy(stream = rotated.stream.copy(headerRefreshUrl = "/api/v2/stream/s1/refresh?st=b"))
+        assertEquals("stream_headers", refreshRotated.inPlaceMismatch(refreshPlaying, "s1", "s1", nowEpochMillis = nowMs))
+
+        // Repeated or reordered query params, empty st, proxy paths, headerRefreshUrl, and HLS stay strict.
+        val dupPlaying = playing.copy(stream = playing.stream.copy(url = "/api/v2/stream/s1?st=a&st=b"))
+        val dupNext = rotated.copy(stream = rotated.stream.copy(url = "/api/v2/stream/s1?st=c&st=b"))
+        assertEquals("stream_url", dupNext.inPlaceMismatch(dupPlaying, "s1", "s1", nowEpochMillis = nowMs))
+
+        val emptySt = rotated.copy(stream = rotated.stream.copy(url = "/api/v2/stream/s1?st="))
+        assertEquals("stream_url", emptySt.inPlaceMismatch(playing, "s1", "s1", nowEpochMillis = nowMs))
+
+        val orderA = playing.copy(stream = playing.stream.copy(url = "/api/v2/stream/s1?p=1&p=2&st=a"))
+        val orderB = rotated.copy(stream = rotated.stream.copy(url = "/api/v2/stream/s1?p=2&p=1&st=b"))
+        assertEquals("stream_url", orderB.inPlaceMismatch(orderA, "s1", "s1", nowEpochMillis = nowMs))
+
+        val proxyA = playing.copy(stream = playing.stream.copy(url = "https://proxy.invalid/stream/direct/tok-a"))
+        val proxyB = rotated.copy(stream = rotated.stream.copy(url = "https://proxy.invalid/stream/direct/tok-b"))
+        assertEquals("stream_url", proxyB.inPlaceMismatch(proxyA, "s1", "s1", nowEpochMillis = nowMs))
+        // Identical proxy URL from a server that reused transport still applies in place.
+        assertNull(proxyA.copy(planId = "plan-1", subtitle = rotated.subtitle, selectedTracks = rotated.selectedTracks).inPlaceMismatch(proxyA, "s1", "s1", nowEpochMillis = nowMs))
+
+        val hlsPlaying = transcode.copy(stream = transcode.stream.copy(url = "/playback/transcode/s1/master.m3u8?st=a"))
+        val hlsRotated = renditionSwitch(1).copy(stream = transcode.stream.copy(url = "/playback/transcode/s1/master.m3u8?st=b"))
+        assertEquals("stream_url", hlsRotated.inPlaceMismatch(hlsPlaying, "s1", "s1", nowEpochMillis = nowMs))
     }
 
     @Test fun audioThePlayerSwitchedOnItsOwnCountsAsPlaying() {

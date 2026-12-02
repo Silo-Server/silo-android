@@ -10,6 +10,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
+import org.siloserver.silo.common.player.BufferSizingBitrateSource
+import org.siloserver.silo.common.player.formatBufferSizingLogMessage
 import org.siloserver.silo.common.player.seek.ServerReanchorReason
 import org.siloserver.silo.model.diagnostics.DiagnosticsArchive
 import org.siloserver.silo.model.diagnostics.DiagnosticsConsent
@@ -1199,6 +1201,63 @@ class DiagnosticsBundleBuilderTest {
         shipped.forEach { line ->
             assertEquals(setOf("fmt"), line.getValue("attrs").jsonObject.keys)
         }
+    }
+
+    @Test
+    fun hostedBundlePreservesLoadControlBufferSizingLines() {
+        val mib = 1024 * 1024
+        val messages = listOf(
+            formatBufferSizingLogMessage(
+                targetBytes = 192 * mib,
+                budgetBytes = 192 * mib,
+                heapLimitBytes = 512L * mib,
+                estimatedDepthMs = 21_551,
+                hasDolbyVision = true,
+                bitrateSource = BufferSizingBitrateSource.PLAN,
+            ),
+            formatBufferSizingLogMessage(
+                targetBytes = 10 * mib,
+                budgetBytes = 96 * mib,
+                heapLimitBytes = 192L * mib,
+                estimatedDepthMs = 10_500,
+                hasDolbyVision = false,
+                bitrateSource = BufferSizingBitrateSource.TRACKS,
+            ),
+            formatBufferSizingLogMessage(
+                targetBytes = 138 * mib,
+                budgetBytes = 192 * mib,
+                heapLimitBytes = 0L,
+                estimatedDepthMs = null,
+                hasDolbyVision = false,
+                bitrateSource = BufferSizingBitrateSource.FALLBACK,
+            ),
+            formatBufferSizingLogMessage(
+                targetBytes = 48 * mib,
+                budgetBytes = 48 * mib,
+                heapLimitBytes = 192L * mib,
+                estimatedDepthMs = 0,
+                hasDolbyVision = true,
+                bitrateSource = BufferSizingBitrateSource.ESTIMATE,
+            ),
+        )
+        val logs = messages.joinToString(separator = "\n", postfix = "\n") { message ->
+            """{"ts":"2026-08-11T00:00:00Z","run":"run-1","lvl":"I","cat":"playback","tag":"SiloLoadControl","msg":"$message"}"""
+        }
+
+        val hosted = builder.build(
+            report(
+                mapOf("device.json" to "{}".encodeToByteArray(), "logs.jsonl" to logs.encodeToByteArray()),
+                DiagnosticsDestinationKind.HOSTED,
+            ),
+            redactionTokens = emptyList(),
+        )
+        val shipped = untar(gunzip(hosted.bytes)).associateBy(TarEntry::name).getValue("logs.jsonl").bytes
+            .decodeToString().lineSequence().filter(String::isNotBlank)
+            .map { Json.parseToJsonElement(it).jsonObject }.toList()
+
+        assertEquals(messages, shipped.map { it.getValue("msg").jsonPrimitive.content })
+        assertTrue(messages[2].contains("heap_mib=unknown"))
+        assertTrue(messages[2].contains("depth_ms=unknown"))
     }
 
     private fun report(

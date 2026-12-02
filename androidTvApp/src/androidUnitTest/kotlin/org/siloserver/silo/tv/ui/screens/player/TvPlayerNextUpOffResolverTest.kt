@@ -244,6 +244,7 @@ class TvPlayerNextUpOffResolverTest {
             ),
             playerSettingsStore = settings,
             introAutoSkipController = IntroAutoSkipController(scope),
+            segmentSkipController = IntroAutoSkipController(scope),
             sessionLifecycle = PlaybackSessionLifecycle(manager, HealthApi(client), personalData, scope),
             sleepTimer = SleepTimerController(scope),
             subtitlesRepository = SubtitlesRepository(

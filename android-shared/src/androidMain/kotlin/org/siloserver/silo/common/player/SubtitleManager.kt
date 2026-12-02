@@ -305,6 +305,20 @@ class SubtitleManager(
     }
 
     /**
+     * Pads the cue canvas's bottom by [liftPx] so Media3's text cues sit above
+     * on-screen controls; 0 removes the lift. The libass overlay is scaled
+     * evenly to fit above the padding instead, so the whole ASS script stays
+     * readable and in proportion rather than having its bottom dialogue
+     * clipped away while the controls show.
+     */
+    fun liftTextCues(subtitleView: SubtitleView, liftPx: Int) {
+        if (subtitleView.paddingBottom != liftPx) {
+            subtitleView.setPadding(subtitleView.paddingLeft, subtitleView.paddingTop, subtitleView.paddingRight, liftPx)
+        }
+        libassBridge?.fitOverlayAboveHostPadding(subtitleView)
+    }
+
+    /**
      * Recomputes the subtitle layer's displayed-video bounds. Callers invoke
      * this after PlayerView/player/resize-mode changes; the installed sync also
      * reacts to later layout and video-size callbacks.

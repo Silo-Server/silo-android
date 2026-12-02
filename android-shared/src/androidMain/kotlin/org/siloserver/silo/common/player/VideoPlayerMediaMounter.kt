@@ -11,7 +11,7 @@ fun mountVideoMedia(
     spec: VideoPlayerMediaSpec,
     startPositionMs: Long = spec.startPositionMs,
     playWhenReady: Boolean = true,
-) {
+): Long? {
     val mediaItem = playerFactory.buildMediaItem(
         contentId = spec.contentId,
         mountToken = spec.mountToken,
@@ -33,10 +33,13 @@ fun mountVideoMedia(
         runtimeCorrections = spec.runtimeCorrections,
         activeClaims = spec.activeClaims,
         allowsLocalRoute = spec.allowsLocalRoute,
+        plannedBitrateBps = spec.plannedBitrateBps,
     )
+    val mountInstanceId = (mediaItem.localConfiguration?.tag as? SiloMediaTransformTag)?.mountInstanceId
     player.setMediaItem(mediaItem, startPositionMs.coerceAtLeast(0L))
     player.prepare()
     player.playWhenReady = playWhenReady
+    return mountInstanceId
 }
 
 @OptIn(UnstableApi::class)
@@ -44,7 +47,7 @@ fun refreshMountedVideoMedia(
     player: Player,
     playerFactory: SiloPlayerFactory,
     spec: VideoPlayerMediaSpec,
-) {
+): Long? {
     val resumePositionMs = player.currentPosition.coerceAtLeast(0L)
     val wasPlaying = player.playWhenReady
     val mediaItem = playerFactory.buildMediaItem(
@@ -68,8 +71,11 @@ fun refreshMountedVideoMedia(
         runtimeCorrections = spec.runtimeCorrections,
         activeClaims = spec.activeClaims,
         allowsLocalRoute = spec.allowsLocalRoute,
+        plannedBitrateBps = spec.plannedBitrateBps,
     )
+    val mountInstanceId = (mediaItem.localConfiguration?.tag as? SiloMediaTransformTag)?.mountInstanceId
     player.setMediaItem(mediaItem, resumePositionMs)
     player.prepare()
     player.playWhenReady = wasPlaying
+    return mountInstanceId
 }
