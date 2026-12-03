@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.shell
 
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Info
@@ -2264,7 +2265,7 @@ private fun TvProfileDropdown(
         // Silo+: take a phone's Silo+ settings (sign-ins, theme, logo…).
         ProfileDropdownRow(
             label = "Set up from phone",
-            icon = androidx.compose.material.icons.Icons.Filled.PhoneAndroid,
+            icon = Icons.Filled.PhoneAndroid,
             onClick = {
                 onDismiss()
                 org.siloserver.silo.common.plus.ReceiveSetupActivity.start(appsContext)

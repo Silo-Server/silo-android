@@ -10,6 +10,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.People
@@ -179,7 +180,7 @@ fun ProfileMenu(
         )
         SiloMenuItem(
             label = "Set up a TV",
-            icon = androidx.compose.material.icons.Icons.Rounded.Tv,
+            icon = Icons.Rounded.Tv,
             onClick = {
                 onDismissRequest()
                 org.siloserver.silo.common.plus.SetupTvActivity.start(context)
