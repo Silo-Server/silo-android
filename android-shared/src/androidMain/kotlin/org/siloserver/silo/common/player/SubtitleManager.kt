@@ -1256,6 +1256,13 @@ private class SubtitleVideoRectSync(
             reforwardLastCues()
         }
 
+    /**
+     * The style this sync last applied. [SubtitleManager.applyAppearance] also
+     * sets the text style directly, but each call builds new style objects, so
+     * the identity check below can't skip a style the view doesn't have.
+     */
+    private var appliedCaptionStyle: CaptionStyleCompat? = null
+
     /** Set by [SubtitleManager.applyAppearance]; re-forwards so the cue on screen takes the new face. */
     var captionStyles: SubtitleCaptionStyles? = null
         set(value) {
@@ -1416,7 +1423,14 @@ private class SubtitleVideoRectSync(
                 ?: subtitleBottomPaddingFraction(appearance.position, titleSafeFraction),
         ).cues
         logSubtitleCueGeometry(cues)
-        captionStyles?.let { subtitleView.setStyle(it.forCues(cues)) }
+        // setStyle re-renders the cues on screen, so skip it when the style
+        // the group needs is already applied.
+        captionStyles?.forCues(cues)?.let { style ->
+            if (style !== appliedCaptionStyle) {
+                subtitleView.setStyle(style)
+                appliedCaptionStyle = style
+            }
+        }
         subtitleView.setCues(cues)
     }
 

@@ -37,12 +37,17 @@ object ArabicSubtitleTypeface {
      */
     private val cache = HashMap<String, Typeface?>()
 
-    /** Whether [text] has a letter in one of the Arabic blocks the bundled faces cover. */
+    /**
+     * Whether [text] has a character the bundled faces draw: the Arabic blocks
+     * plus the reversed comma and semicolon. The invisible Arabic Letter Mark
+     * (U+061C) alone doesn't count, so it can't switch a Latin cue's face.
+     */
     fun appliesTo(text: CharSequence?): Boolean = text?.any(::isArabic) == true
 
-    private fun isArabic(char: Char): Boolean =
+    private fun isArabic(char: Char): Boolean = char != '\u061C' && (
         char in '\u0600'..'\u06FF' || char in '\u0750'..'\u077F' || char in '\u0870'..'\u08FF' ||
-            char in '\uFB50'..'\uFDFF' || char in '\uFE70'..'\uFEFC'
+            char in '\uFB50'..'\uFDFF' || char in '\uFE70'..'\uFEFC' || char == '\u204F' || char == '\u2E41'
+        )
 
     /**
      * The face for Arabic cues under [family], or null when [family] is not one

@@ -30,7 +30,7 @@ The card-overlay glyphs in `android-shared/src/androidMain/kotlin/org/siloserver
 
 The phone and TV apps bundle [Inter](https://github.com/rsms/inter) (`res/font/inter_*`, including Inter Tight) and [Outfit](https://github.com/Outfitio/Outfit-Fonts) (`res/font/outfit_*.ttf`). Both are distributed under the SIL Open Font License 1.1.
 
-Arabic subtitles use Noto Sans Arabic UI 2.011 and Noto Naskh Arabic UI 2.017 from [notofonts/arabic](https://github.com/notofonts/arabic) (`android-shared/src/androidMain/res/font/noto_*_arabic_subtitle.ttf`), Copyright 2022 The Noto Project Authors, distributed under the SIL Open Font License 1.1. Each file is the release's unhinted Regular TTF, subset with fontTools to the Arabic code points the subtitles draw in that face, keeping the fonts' copyright and license name records:
+Arabic subtitles use Noto Sans Arabic UI 2.011 and Noto Naskh Arabic UI 2.017 from [notofonts/arabic](https://github.com/notofonts/arabic) (`android-shared/src/androidMain/res/font/noto_*_arabic_subtitle.ttf`), Copyright 2022 The Noto Project Authors, distributed under the SIL Open Font License 1.1, whose full text ships in both apps as `android-shared/src/androidMain/res/raw/noto_arabic_license.txt`. Each file is the release's unhinted Regular TTF, subset with fontTools to the Arabic code points the subtitles draw in that face, keeping the fonts' copyright and license name records:
 
 ```sh
 pyftsubset <font> --unicodes=U+0600-06FF,U+0750-077F,U+0870-088E,U+0890-0891,U+0897-08E1,U+08E3-08FF,U+200C-200E,U+204F,U+2E41,U+FB50-FDFF,U+FE70-FE74,U+FE76-FEFC \
