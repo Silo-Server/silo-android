@@ -137,6 +137,9 @@ fun TvSearchScreen(
     requestSearchViewModel: RequestSearchViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    // Silo+: remember searches that found something.
+    org.siloserver.silo.common.plus.SiloPlusSearchHistory.ensureLoaded(androidx.compose.ui.platform.LocalContext.current)
+    org.siloserver.silo.common.plus.RememberSearch(state.query, found = state.items.isNotEmpty() || state.people.isNotEmpty())
     OnViewerAccessChanged(koinInject<AccessChangeSignals>(), viewModel.accessChanges) { viewModel.refreshForAccessChange() }
     val requestState by requestSearchViewModel.uiState.collectAsState()
     val requestsFeatureStore: RequestsFeatureStore = koinInject()
@@ -856,6 +859,15 @@ fun TvSearchScreen(
             },
             emptyState = {
                 when {
+                    // Silo+: recent searches, OK on one to search it again.
+                    state.query.isBlank() && org.siloserver.silo.common.plus.SiloPlusSearchHistory.items.isNotEmpty() ->
+                        org.siloserver.silo.common.plus.RecentSearches(
+                            onPick = {
+                                viewModel.onQueryChanged(it)
+                                viewModel.submitSearch()
+                            },
+                            tv = true,
+                        )
                     state.query.isBlank() -> SearchFeedbackMessage(
                         title = stringResource(CommonR.string.search_library),
                         body = stringResource(availableMediaDescription(state.availableMediaTypes)),

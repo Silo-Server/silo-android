@@ -106,10 +106,10 @@ fun SiloWordmark(
     modifier: Modifier = Modifier,
     width: Dp = 72.dp,
 ) {
-    androidx.compose.foundation.Image(
-        painter = painterResource(id = R.drawable.silo_wordmark),
+    // Silo+: Silo's wordmark, or the logo picked in Themes.
+    org.siloserver.silo.common.plus.SiloPlusLogoImage(
+        silo = painterResource(id = R.drawable.silo_wordmark),
         contentDescription = stringResource(CommonR.string.app_name),
-        contentScale = ContentScale.Fit,
         modifier = modifier
             .width(width)
             .height(width * 0.52f),

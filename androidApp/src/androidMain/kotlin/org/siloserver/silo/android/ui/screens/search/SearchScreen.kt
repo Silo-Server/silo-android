@@ -126,6 +126,9 @@ fun SearchScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
+            // Silo+: remember searches that found something.
+            org.siloserver.silo.common.plus.SiloPlusSearchHistory.ensureLoaded(androidx.compose.ui.platform.LocalContext.current)
+            org.siloserver.silo.common.plus.RememberSearch(state.query, found = state.results.isNotEmpty() || state.people.isNotEmpty() || state.boxSets.isNotEmpty())
             SearchBar(
                 query = state.query,
                 onQueryChanged = { viewModel.onQueryChanged(it) },
@@ -248,6 +251,18 @@ fun SearchScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+                !state.hasSearched && state.query.isBlank() && org.siloserver.silo.common.plus.SiloPlusSearchHistory.items.isNotEmpty() -> {
+                    // Silo+: recent searches, tap one to search it again.
+                    org.siloserver.silo.common.plus.RecentSearches(
+                        onPick = { viewModel.onQueryChanged(it) },
+                        tv = false,
+                        textColor = MaterialTheme.colorScheme.onSurface,
+                        subtleColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        accent = MaterialTheme.colorScheme.primary,
+                        chipColor = MaterialTheme.colorScheme.surfaceVariant,
+                        horizontalPadding = 16.dp,
+                    )
                 }
                 !state.hasSearched && state.query.isBlank() -> {
                     SearchEmptyState(

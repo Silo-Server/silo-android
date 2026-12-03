@@ -57,6 +57,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.siloserver.silo.common.plus.SiloPlusThemes
+import org.siloserver.silo.common.plus.SiloPlusLogo
+import org.siloserver.silo.common.plus.SiloPlusLogoImage
+import kotlinx.coroutines.launch
 import org.siloserver.silo.android.ui.theme.SiloTheme
 
 /**
@@ -169,6 +172,9 @@ private fun ThemeSettingsScreen(onBack: () -> Unit) {
                     )
                 }
             }
+
+            Spacer(Modifier.height(28.dp))
+            LogoSection()
 
             Spacer(Modifier.height(28.dp))
             SectionTitle("Font", p.secondaryText)
@@ -335,5 +341,109 @@ private fun ThemeCard(theme: SiloPlusThemes.Palette, selected: Boolean, textColo
             }
         }
         Text(theme.name, color = textColor, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+    }
+}
+
+/** Silo+: the top-bar logo. Silo's own, a Silo+ logo, or your own picture (from the phone or a link). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LogoSection() {
+    val context = LocalContext.current
+    val p = SiloPlusThemes.p
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var linkOpen by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    fun useLogo(load: suspend () -> Unit) {
+        busy = true
+        scope.launch {
+            try {
+                load()
+                Toast.makeText(context, "Logo updated", Toast.LENGTH_SHORT).show()
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Toast.makeText(context, "Couldn't use that picture: ${t.message}", Toast.LENGTH_LONG).show()
+            } finally {
+                busy = false
+            }
+        }
+    }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.GetContent(),
+    ) { uri -> if (uri != null) useLogo { SiloPlusLogo.setCustom(context, uri) } }
+
+    SectionTitle("Logo", p.secondaryText)
+    Text("The logo at the top of the app. Pick one, or use your own picture.", color = p.secondaryText, fontSize = 14.sp)
+    Spacer(Modifier.height(12.dp))
+    val hasCustom = SiloPlusLogo.customVersion >= 0 && SiloPlusLogo.hasCustom(context)
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        SiloPlusLogo.choices.forEach { choice ->
+            if (choice.id == SiloPlusLogo.CUSTOM && !hasCustom) return@forEach
+            val selected = SiloPlusLogo.logoId == choice.id
+            Column(
+                modifier = Modifier
+                    .width(104.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (selected) p.primary.copy(alpha = 0.16f) else p.surfaceElevated)
+                    .border(if (selected) 2.dp else 1.dp, if (selected) p.primary else p.border, RoundedCornerShape(12.dp))
+                    .clickable { SiloPlusLogo.select(context, choice.id) }
+                    .padding(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(Modifier.height(36.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    SiloPlusLogoImage(
+                        silo = androidx.compose.ui.res.painterResource(org.siloserver.silo.android.R.drawable.silo_wordmark),
+                        contentDescription = choice.name,
+                        show = choice.id,
+                        modifier = Modifier.height(30.dp).width(80.dp),
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(choice.name, color = p.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Button(
+            onClick = { picker.launch("image/*") },
+            enabled = !busy,
+            colors = ButtonDefaults.buttonColors(containerColor = p.primary, contentColor = p.onPrimary),
+        ) { Text(if (hasCustom) "Choose another picture" else "Use your own picture") }
+        OutlinedButton(onClick = { linkOpen = true }, enabled = !busy) { Text("From a link", color = p.text) }
+    }
+    Text(
+        "PNG with a see-through background looks best. It's kept on this phone.",
+        color = p.secondaryText,
+        fontSize = 12.sp,
+        modifier = Modifier.padding(top = 6.dp),
+    )
+    if (linkOpen) {
+        var link by remember { mutableStateOf("") }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { linkOpen = false },
+            title = { Text("Logo from a link") },
+            text = {
+                OutlinedTextField(
+                    value = link,
+                    onValueChange = { link = it },
+                    singleLine = true,
+                    placeholder = { Text("https://example.com/logo.png") },
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        linkOpen = false
+                        if (link.isNotBlank()) useLogo { SiloPlusLogo.setCustom(context, link) }
+                    },
+                ) { Text("Use it") }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { linkOpen = false }) { Text("Cancel") } },
+        )
     }
 }

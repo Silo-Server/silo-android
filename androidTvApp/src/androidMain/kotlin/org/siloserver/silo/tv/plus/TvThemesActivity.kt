@@ -19,6 +19,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontFamily
 import androidx.core.content.res.ResourcesCompat
 import org.siloserver.silo.common.plus.SiloPlusThemes
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * Silo+ on TV: pick a colour theme and a font with the remote. Themes on the
@@ -39,6 +41,10 @@ class TvThemesActivity : Activity() {
     private lateinit var fitValue: TextView
     private lateinit var menuButton: TextView
     private lateinit var tabsButton: TextView
+    private lateinit var logoButton: TextView
+    private val scope = kotlinx.coroutines.MainScope()
+
+    private fun logoLabel() = "  Logo: ${org.siloserver.silo.common.plus.SiloPlusLogo.name()}  "
 
     private fun menuLabel() = if (SiloPlusThemes.tvMenu == "side") "  Sidebar on the left  " else "  Top bar  "
     private fun tabsLabel() = if (SiloPlusThemes.showForYouCalendar) "  For You & Calendar: shown  " else "  For You & Calendar: hidden  "
@@ -110,6 +116,9 @@ class TvThemesActivity : Activity() {
             tabsButton.text = tabsLabel()
         }
         menuRow.addView(tabsButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) })
+        org.siloserver.silo.common.plus.SiloPlusLogo.ensureLoaded(this)
+        logoButton = fitButton(logoLabel()) { chooseLogo() }
+        menuRow.addView(logoButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) })
         menuRow.addView(fitButton("  About Silo+  ") { org.siloserver.silo.common.plus.SiloPlusAbout.show(this) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) })
         root.addView(menuRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
@@ -135,6 +144,78 @@ class TvThemesActivity : Activity() {
         applyInset()
         build()
         themeColumn.getChildAt(SiloPlusThemes.all.indexOfFirst { it.id == SiloPlusThemes.themeId }.coerceAtLeast(0))?.requestFocus()
+    }
+
+    /** Silo+: the top-bar logo. A built-in one, or your own picture from a link or a file. */
+    private fun chooseLogo() {
+        val logo = org.siloserver.silo.common.plus.SiloPlusLogo
+        val built = logo.choices.filter { it.id != logo.CUSTOM || logo.hasCustom(this) }
+        val labels = built.map { (if (it.id == logo.logoId) "✓  " else "     ") + it.name }.toMutableList()
+        labels += "＋  Your own picture from a link…"
+        val canPick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*").resolveActivity(packageManager) != null
+        if (canPick) labels += "＋  Your own picture from a file…"
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Logo")
+            .setItems(labels.toTypedArray()) { _, which ->
+                when {
+                    which < built.size -> {
+                        logo.select(this, built[which].id)
+                        logoButton.text = logoLabel()
+                    }
+                    which == built.size -> askLogoLink()
+                    else -> runCatching {
+                        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), PICK_LOGO)
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun askLogoLink() {
+        val field = android.widget.EditText(this).apply {
+            hint = "https://example.com/logo.png"
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+        }
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Logo from a link")
+            .setMessage("A PNG with a see-through background looks best.")
+            .setView(field)
+            .setPositiveButton("Use it") { _, _ ->
+                val link = field.text.toString()
+                if (link.isNotBlank()) loadLogo { org.siloserver.silo.common.plus.SiloPlusLogo.setCustom(this, link) }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun loadLogo(load: suspend () -> Unit) {
+        android.widget.Toast.makeText(this, "Getting your logo…", android.widget.Toast.LENGTH_SHORT).show()
+        scope.launch {
+            try {
+                load()
+                logoButton.text = logoLabel()
+                android.widget.Toast.makeText(this@TvThemesActivity, "Logo updated", android.widget.Toast.LENGTH_SHORT).show()
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                android.widget.Toast.makeText(this@TvThemesActivity, "Couldn't use that picture: ${t.message}", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        if (requestCode == PICK_LOGO && resultCode == RESULT_OK && uri != null) {
+            loadLogo { org.siloserver.silo.common.plus.SiloPlusLogo.setCustom(this, uri) }
+        }
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
     }
 
     private fun fitButton(label: String, onClick: () -> Unit) = text(20f, bold = true).apply {
@@ -303,6 +384,8 @@ class TvThemesActivity : Activity() {
     }
 
     companion object {
+        private const val PICK_LOGO = 41
+
         fun start(context: Context) {
             context.startActivity(Intent(context, TvThemesActivity::class.java))
         }

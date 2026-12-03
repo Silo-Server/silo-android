@@ -791,10 +791,10 @@ internal fun TvAccountState.shownName(): String =
 /** The Silo brand lockup image, sized to the bar. */
 @Composable
 private fun TvSiloWordmark() {
-    Image(
-        painter = painterResource(id = R.drawable.silo_wordmark),
+    // Silo+: Silo's wordmark, or the logo picked in Themes & fonts.
+    org.siloserver.silo.common.plus.SiloPlusLogoImage(
+        silo = painterResource(id = R.drawable.silo_wordmark),
         contentDescription = stringResource(CommonR.string.app_name),
-        contentScale = ContentScale.Fit,
         modifier = Modifier
             .height(TvSiloWordmarkHeight)
             .width(TvSiloWordmarkHeight * TvSiloWordmarkAspect),
