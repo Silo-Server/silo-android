@@ -62,10 +62,10 @@ class GuideGridView(context: Context, private val tv: Boolean) : View(context) {
     private fun px(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)
     private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
 
-    private val rowH = px(if (tv) 64f else 56f)
-    private val headerH = px(if (tv) 40f else 34f)
-    private val chanW = px(if (tv) 220f else 120f)
-    private val pxPerSec = px(if (tv) 7.5f else 4.5f) / 60f // dp per minute
+    private val rowH = px(if (tv) 50f else 44f)
+    private val headerH = px(if (tv) 32f else 28f)
+    private val chanW = px(if (tv) 180f else 100f)
+    private val pxPerSec = px(if (tv) 6.5f else 4f) / 60f // dp per minute
     private val gap = px(2f)
 
     private var scrollSec = 0L // time at the left edge of the programme area
@@ -73,22 +73,22 @@ class GuideGridView(context: Context, private val tv: Boolean) : View(context) {
     private var focusRow = 0
     private var focusTime = 0L // the focused cell is the one that covers this time
 
-    private val bg = Paint().apply { color = Color.argb(250, 7, 9, 18) }
-    private val headerBg = Paint().apply { color = Color.rgb(14, 17, 32) }
-    private val cellFuture = Paint().apply { color = Color.rgb(26, 30, 52) }
-    private val cellNow = Paint().apply { color = Color.rgb(40, 36, 86) }
-    private val cellPast = Paint().apply { color = Color.rgb(18, 20, 34) }
-    private val cellArchive = Paint().apply { color = Color.rgb(16, 52, 58) }
-    private val chanPaint = Paint().apply { color = Color.rgb(18, 21, 38) }
-    private val chanPlaying = Paint().apply { color = Color.rgb(50, 40, 110) }
+    private val bg = Paint().apply { color = Color.argb(250, 6, 18, 38) }
+    private val headerBg = Paint().apply { color = Color.rgb(12, 34, 66) }
+    private val cellFuture = Paint().apply { color = Color.rgb(20, 52, 92) }
+    private val cellNow = Paint().apply { color = Color.rgb(38, 110, 178) }
+    private val cellPast = Paint().apply { color = Color.rgb(14, 34, 62) }
+    private val cellArchive = Paint().apply { color = Color.rgb(18, 76, 112) }
+    private val chanPaint = Paint().apply { color = Color.rgb(14, 40, 74) }
+    private val chanPlaying = Paint().apply { color = Color.rgb(44, 124, 196) }
     private val focusStroke = Paint().apply {
         style = Paint.Style.STROKE
-        strokeWidth = px(3f)
-        color = Color.rgb(255, 204, 77)
+        strokeWidth = px(2.5f)
+        color = Color.rgb(176, 228, 255)
         isAntiAlias = true
     }
     private val nowLine = Paint().apply {
-        color = Color.rgb(255, 82, 82)
+        color = Color.rgb(120, 210, 255)
         strokeWidth = px(2f)
     }
     private val tick = Paint().apply { color = Color.argb(60, 255, 255, 255) }
@@ -100,17 +100,17 @@ class GuideGridView(context: Context, private val tv: Boolean) : View(context) {
     }
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = minOf(sp(if (tv) 16f else 13f), rowH * 0.28f)
+        textSize = minOf(sp(if (tv) 15f else 12.5f), rowH * 0.32f)
         face?.let { typeface = it }
     }
     private val subText = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(170, 176, 210)
-        textSize = minOf(sp(if (tv) 13f else 11f), rowH * 0.22f)
+        color = Color.rgb(168, 206, 240)
+        textSize = minOf(sp(if (tv) 12f else 10.5f), rowH * 0.25f)
         face?.let { typeface = it }
     }
     private val badge = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(110, 231, 214)
-        textSize = minOf(sp(if (tv) 12f else 10f), rowH * 0.2f)
+        color = Color.rgb(130, 214, 255)
+        textSize = minOf(sp(if (tv) 11f else 9.5f), rowH * 0.22f)
         isFakeBoldText = true
     }
     private val rect = RectF()
@@ -322,7 +322,7 @@ class GuideGridView(context: Context, private val tv: Boolean) : View(context) {
                 val pad = px(10f)
                 val avail = r - l - pad * 2
                 if (avail > px(16f)) {
-                    text.color = if (p.stop <= n && !p.archive) Color.rgb(140, 146, 176) else Color.WHITE
+                    text.color = if (p.stop <= n && !p.archive) Color.rgb(128, 160, 196) else Color.WHITE
                     val t = TextUtils.ellipsize(p.title, text, avail, TextUtils.TruncateAt.END).toString()
                     canvas.drawText(t, l + pad, top + rowH * 0.45f, text)
                     val sub = if (p.stop <= n && p.archive) "▶ CATCH-UP · ${timeFmt.format(Date(p.start * 1000))}"
@@ -349,7 +349,7 @@ class GuideGridView(context: Context, private val tv: Boolean) : View(context) {
             rect.set(0f, top + gap, chanW - gap, top + rowH - gap)
             canvas.drawRect(rect, if (row == playingRow) chanPlaying else chanPaint)
             val pad = px(10f)
-            text.color = if (row == focusRow) Color.rgb(255, 204, 77) else Color.WHITE
+            text.color = if (row == focusRow) Color.rgb(140, 214, 255) else Color.WHITE
             canvas.save()
             canvas.clipRect(rect)
             val name = TextUtils.ellipsize(ch.name, text, chanW - pad * 2 - gap, TextUtils.TruncateAt.END).toString()

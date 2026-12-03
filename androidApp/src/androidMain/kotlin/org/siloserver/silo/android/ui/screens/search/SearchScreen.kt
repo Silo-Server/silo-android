@@ -203,6 +203,16 @@ fun SearchScreen(
 
             @Composable
             fun RequestSearchFooter() {
+                Column {
+                // Silo+: the same search on every connected Emby and Jellyfin server.
+                org.siloserver.silo.common.emby.MediaServerSearchSection(
+                    query = state.query,
+                    tv = false,
+                    textColor = MaterialTheme.colorScheme.onSurface,
+                    subtleColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    accent = MaterialTheme.colorScheme.primary,
+                    horizontalPadding = 16.dp,
+                )
                 RequestSearchSection(
                     query = state.query,
                     selectedMediaType = state.mediaType,
@@ -210,6 +220,7 @@ fun SearchScreen(
                     onRequestMediaClick = onRequestMediaClick,
                     onRequestLibraryItemClick = onRequestLibraryItemClick,
                 )
+                }
             }
 
             when {

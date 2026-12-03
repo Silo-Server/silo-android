@@ -1167,13 +1167,13 @@ class LiveTvPlayerActivity : Activity() {
 
     private fun buildGrid() {
         gridWrap = FrameLayout(this).apply {
-            setBackgroundColor(Color.argb(252, 7, 9, 18))
+            setBackgroundColor(Color.argb(252, 6, 18, 38))
             visibility = View.GONE
             isClickable = true
         }
-        gridDetail = label(if (isTv) 16f else 13f, Color.rgb(220, 224, 240)).apply {
-            setPadding(dp(if (isTv) 32 else 12), dp(if (isTv) 20 else 10), dp(12), dp(6))
-            maxLines = if (isTv) 7 else 4
+        gridDetail = label(if (isTv) 14f else 12f, Color.rgb(206, 230, 252)).apply {
+            setPadding(dp(if (isTv) 24 else 10), dp(if (isTv) 12 else 6), dp(10), dp(4))
+            maxLines = if (isTv) 5 else 3
             ellipsize = TextUtils.TruncateAt.END
         }
         grid = GuideGridView(this, isTv).apply {
@@ -1192,11 +1192,11 @@ class LiveTvPlayerActivity : Activity() {
         if (guide.visibility != View.VISIBLE) openGuide()
         val w = contentWidth()
         val h = contentHeight()
-        val gap = dp(if (isTv) 24 else 8)
+        val gap = dp(if (isTv) 14 else 6)
         val videoLp: FrameLayout.LayoutParams
         val topH: Int
         if (w >= h) {
-            val videoW = (w * 0.30f).toInt()
+            val videoW = (w * 0.25f).toInt()
             val videoH = videoW * 9 / 16
             topH = videoH + gap * 2
             videoLp = FrameLayout.LayoutParams(videoW, videoH, Gravity.TOP or Gravity.END).apply {
@@ -1206,7 +1206,7 @@ class LiveTvPlayerActivity : Activity() {
             gridDetail.layoutParams = FrameLayout.LayoutParams(w - videoW - gap * 2, topH, Gravity.TOP or Gravity.START)
         } else {
             val videoH = w * 9 / 16
-            val detailH = dp(96)
+            val detailH = dp(72)
             topH = videoH + detailH
             videoLp = FrameLayout.LayoutParams(w, videoH, Gravity.TOP)
             gridDetail.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, detailH, Gravity.TOP).apply { topMargin = videoH }

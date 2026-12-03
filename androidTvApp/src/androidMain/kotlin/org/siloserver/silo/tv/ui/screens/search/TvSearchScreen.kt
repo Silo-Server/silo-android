@@ -794,6 +794,9 @@ fun TvSearchScreen(
                 )
             },
             footer = {
+                Column {
+                // Silo+: the same search on every connected Emby and Jellyfin server.
+                org.siloserver.silo.common.emby.MediaServerSearchSection(query = state.query, tv = true)
                 TvRequestSearchSection(
                     query = state.query,
                     requestsEnabled = requestsEnabled,
@@ -845,6 +848,7 @@ fun TvSearchScreen(
                     onOpenRequestDetail = onOpenRequestDetail,
                     onOpenLibraryItem = onOpenLibraryItem,
                 )
+                }
             },
             emptyState = {
                 when {

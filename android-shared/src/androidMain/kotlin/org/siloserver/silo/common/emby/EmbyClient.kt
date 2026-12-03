@@ -40,42 +40,55 @@ object EmbyClient {
         val userId: String,
         val userName: String,
         val token: String,
+        /** [EMBY] or [JELLYFIN]: they share one API, but sign in separately. */
+        val kind: String = EMBY,
     )
 
     class EmbyException(message: String) : IOException(message)
+
+    const val EMBY = "emby"
+    const val JELLYFIN = "jellyfin"
+    val KINDS = listOf(EMBY, JELLYFIN)
+
+    fun label(kind: String) = if (kind == JELLYFIN) "Jellyfin" else "Emby"
 
     private const val PREFS = "silo_plus_emby"
     private const val KEY_ALIAS = "silo_plus_emby"
     private const val CLIENT = "Silo+"
 
+    /** Emby keeps the keys it had before Jellyfin was added, so it stays signed in. */
+    private fun k(kind: String, name: String) = if (kind == EMBY) name else "${kind}_$name"
+
     /** For playback reports that must still go out after the player closes. */
     private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    @Volatile private var cached: Account? = null
-    @Volatile private var loaded = false
+    private val cached = HashMap<String, Account?>()
 
-    fun account(context: Context): Account? {
-        if (loaded) return cached
+    fun account(context: Context, kind: String = EMBY): Account? = synchronized(cached) {
+        if (cached.containsKey(kind)) return cached[kind]
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val token = decrypt(sp.getString("token", "").orEmpty())
-        cached = if (token.isEmpty()) {
+        val token = decrypt(sp.getString(k(kind, "token"), "").orEmpty())
+        val acc = if (token.isEmpty()) {
             null
         } else {
             Account(
-                sp.getString("api", "").orEmpty(), sp.getString("server_name", "").orEmpty(), sp.getString("server_id", "").orEmpty(),
-                sp.getString("user_id", "").orEmpty(), sp.getString("user_name", "").orEmpty(), token,
+                sp.getString(k(kind, "api"), "").orEmpty(), sp.getString(k(kind, "server_name"), "").orEmpty(), sp.getString(k(kind, "server_id"), "").orEmpty(),
+                sp.getString(k(kind, "user_id"), "").orEmpty(), sp.getString(k(kind, "user_name"), "").orEmpty(), token, kind,
             ).takeIf { it.api.isNotEmpty() && it.userId.isNotEmpty() }
         }
-        loaded = true
-        return cached
+        cached[kind] = acc
+        acc
     }
 
-    /** The last server address typed in, to fill the form after signing out. */
-    fun lastAddress(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("typed", "").orEmpty()
+    /** Every server Silo+ is signed in to. */
+    fun accounts(context: Context): List<Account> = KINDS.mapNotNull { account(context, it) }
 
-    fun lastUser(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("user_name", "").orEmpty()
+    /** The last server address typed in, to fill the form after signing out. */
+    fun lastAddress(context: Context, kind: String = EMBY): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(k(kind, "typed"), "").orEmpty()
+
+    fun lastUser(context: Context, kind: String = EMBY): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(k(kind, "user_name"), "").orEmpty()
 
     private fun deviceId(context: Context): String {
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -101,13 +114,14 @@ object EmbyClient {
      * be typed loosely ("192.168.1.20", "emby.example.com:8096",
      * "https://emby.example.com/web/index.html"); each likely form is tried.
      */
-    suspend fun signIn(context: Context, address: String, user: String, password: String): Account = withContext(Dispatchers.IO) {
+    suspend fun signIn(context: Context, kind: String, address: String, user: String, password: String): Account = withContext(Dispatchers.IO) {
         val typed = address.trim()
-        if (typed.isEmpty()) throw EmbyException("Enter your Emby server address")
+        val name = label(kind)
+        if (typed.isEmpty()) throw EmbyException("Enter your $name server address")
         if (user.isBlank()) throw EmbyException("Enter your username")
         var lastError: String? = null
         var found: Pair<String, JSONObject>? = null
-        for (api in candidates(typed)) {
+        for (api in candidates(typed, kind)) {
             val info = runCatching { request(context, "GET", "$api/System/Info/Public", null, null, timeoutMs = 6000) }
                 .onFailure { lastError = it.message }
                 .getOrNull()
@@ -117,8 +131,8 @@ object EmbyClient {
             }
         }
         val (api, info) = found ?: throw EmbyException(
-            "Couldn't find an Emby server at $typed" + (lastError?.let { " ($it)" } ?: "") +
-                ". Check the address and port (Emby's default is 8096).",
+            "Couldn't find a $name server at $typed" + (lastError?.let { " ($it)" } ?: "") +
+                ". Check the address and port ($name's default is 8096).",
         )
         val body = JSONObject().put("Username", user.trim()).put("Pw", password)
         val r = try {
@@ -131,34 +145,34 @@ object EmbyClient {
         if (token.isEmpty()) throw EmbyException("The server didn't return a sign-in token")
         val acc = Account(
             api, info.optString("ServerName").ifBlank { URL(api).host }, r.optString("ServerId").ifBlank { info.optString("Id") },
-            u.optString("Id"), u.optString("Name").ifBlank { user.trim() }, token,
+            u.optString("Id"), u.optString("Name").ifBlank { user.trim() }, token, kind,
         )
         save(context, acc, typed)
         acc
     }
 
-    fun signOut(context: Context) {
-        val acc = account(context)
+    fun signOut(context: Context, kind: String = EMBY) {
+        val acc = account(context, kind)
         if (acc != null) background.launch { runCatching { request(context, "POST", "${acc.api}/Sessions/Logout", acc.token, "") } }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .remove("token").remove("api").remove("user_id").remove("server_id").remove("server_name").apply()
-        cached = null
-        loaded = true
+        val e = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        listOf("token", "api", "user_id", "server_id", "server_name").forEach { e.remove(k(kind, it)) }
+        e.apply()
+        synchronized(cached) { cached[kind] = null }
     }
 
     private fun save(context: Context, acc: Account, typed: String) {
         val stored = runCatching { encrypt(acc.token) }.getOrDefault("")
+        val kind = acc.kind
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString("api", acc.api).putString("server_name", acc.serverName).putString("server_id", acc.serverId)
-            .putString("user_id", acc.userId).putString("user_name", acc.userName).putString("token", stored)
-            .putString("typed", typed).apply()
+            .putString(k(kind, "api"), acc.api).putString(k(kind, "server_name"), acc.serverName).putString(k(kind, "server_id"), acc.serverId)
+            .putString(k(kind, "user_id"), acc.userId).putString(k(kind, "user_name"), acc.userName).putString(k(kind, "token"), stored)
+            .putString(k(kind, "typed"), typed).apply()
         // If the keystore failed, the account still works until Silo+ closes.
-        cached = acc
-        loaded = true
+        synchronized(cached) { cached[kind] = acc }
     }
 
     /** Every address worth trying for what was typed, most likely first. */
-    internal fun candidates(typed: String): List<String> {
+    internal fun candidates(typed: String, kind: String = EMBY): List<String> {
         var s = typed.trim().trimEnd('/')
         // Pasted from the browser: drop the web app's page.
         val web = s.indexOf("/web/", ignoreCase = true)
@@ -185,12 +199,17 @@ object EmbyClient {
         }
         val out = LinkedHashSet<String>()
         roots.forEach { r ->
-            if (r.endsWith("/emby", true)) {
-                out += r
-                out += r.dropLast(5)
-            } else {
-                out += "$r/emby"
-                out += r
+            when {
+                r.endsWith("/emby", true) -> {
+                    out += r
+                    out += r.dropLast(5)
+                }
+                // Jellyfin answers at the root; Emby prefers /emby.
+                kind == JELLYFIN -> out += r
+                else -> {
+                    out += "$r/emby"
+                    out += r
+                }
             }
         }
         return out.toList()
@@ -207,6 +226,15 @@ object EmbyClient {
         return "${acc.api}/Videos/$itemId/stream" + (ext?.let { ".$it" } ?: "") +
             "?Static=true&MediaSourceId=${enc(sourceId)}&DeviceId=${enc(deviceId(context))}&api_key=${enc(acc.token)}"
     }
+
+    /** Movies and shows matching [query] across every library on one server. */
+    suspend fun searchTitles(context: Context, acc: Account, query: String, limit: Int = 30): List<JSONObject> = items(
+        get(
+            context, acc,
+            "/Users/${acc.userId}/Items?SearchTerm=${enc(query.trim())}&Recursive=true&IncludeItemTypes=Movie,Series" +
+                "&Limit=$limit&Fields=PrimaryImageAspectRatio,ProductionYear,UserData&EnableImageTypes=Primary&ImageTypeLimit=1",
+        ),
+    )
 
     suspend fun get(context: Context, acc: Account, path: String): JSONObject = withContext(Dispatchers.IO) {
         when (val r = request(context, "GET", acc.api + path, acc.token, null)) {

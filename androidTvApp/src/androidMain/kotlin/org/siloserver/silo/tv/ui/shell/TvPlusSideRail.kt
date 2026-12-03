@@ -30,7 +30,6 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tv
-import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -130,7 +129,15 @@ internal fun TvPlusSideRail(
             }
             RailItem(open, focused, "livetv", Icons.Rounded.LiveTv, "Live TV", false) { PluginAppsActivity.startLiveTv(context) }
             RailItem(open, focused, "games", Icons.Rounded.SportsEsports, "Games", false) { org.siloserver.silo.common.games.GamesActivity.start(context) }
-            RailItem(open, focused, "emby", Icons.Rounded.VideoLibrary, "Emby", false) { org.siloserver.silo.common.emby.EmbyActivity.start(context) }
+            RailItem(open, focused, "emby", org.siloserver.silo.common.emby.MediaServerBadge.Emby, "Emby", false) {
+                org.siloserver.silo.common.emby.EmbyActivity.start(context, org.siloserver.silo.common.emby.EmbyClient.EMBY)
+            }
+            RailItem(open, focused, "jellyfin", org.siloserver.silo.common.emby.MediaServerBadge.Jellyfin, "Jellyfin", false) {
+                org.siloserver.silo.common.emby.EmbyActivity.start(context, org.siloserver.silo.common.emby.EmbyClient.JELLYFIN)
+            }
+            RailItem(open, focused, "plex", org.siloserver.silo.common.emby.MediaServerBadge.Plex, "Plex (coming soon)", false) {
+                android.widget.Toast.makeText(context, "Plex is coming soon to Silo+", android.widget.Toast.LENGTH_SHORT).show()
+            }
             RailItem(open, focused, "apps", Icons.Rounded.Apps, "Apps", false) { PluginAppsActivity.start(context) }
             Spacer(Modifier.weight(1f))
             RailItem(open, focused, "profile", Icons.Rounded.Person, "Profile & settings", false, onProfile)

@@ -137,6 +137,8 @@ private sealed class TvTopMenuFocus {
     data object LiveTv : TvTopMenuFocus()
     data object Games : TvTopMenuFocus()
     data object Emby : TvTopMenuFocus()
+    data object Jellyfin : TvTopMenuFocus()
+    data object Plex : TvTopMenuFocus()
     data object Search : TvTopMenuFocus()
     data object Profile : TvTopMenuFocus()
 }
@@ -214,6 +216,8 @@ fun TvTopMenuBar(
     val liveTvFocusRequester = remember { FocusRequester() }
     val gamesFocusRequester = remember { FocusRequester() }
     val embyFocusRequester = remember { FocusRequester() }
+    val jellyfinFocusRequester = remember { FocusRequester() }
+    val plexFocusRequester = remember { FocusRequester() }
     val liveTvContext = LocalContext.current
     val forYouFocusRequester = remember { FocusRequester() }
     val searchFocusRequester = remember { FocusRequester() }
@@ -273,6 +277,8 @@ fun TvTopMenuBar(
         TvTopMenuFocus.LiveTv -> liveTvFocusRequester
         TvTopMenuFocus.Games -> gamesFocusRequester
         TvTopMenuFocus.Emby -> embyFocusRequester
+        TvTopMenuFocus.Jellyfin -> jellyfinFocusRequester
+        TvTopMenuFocus.Plex -> plexFocusRequester
         TvTopMenuFocus.Search -> searchFocusRequester
         TvTopMenuFocus.Profile -> profileFocusRequester
     }
@@ -681,9 +687,10 @@ fun TvTopMenuBar(
                 onClick = { org.siloserver.silo.common.games.GamesActivity.start(liveTvContext) },
             )
 
-            // Silo+: Emby (sign in to an Emby or Jellyfin server).
+            // Silo+: media servers (Emby, Jellyfin; Plex coming soon).
             TvTopMenuTab(
                 label = "Emby",
+                icon = org.siloserver.silo.common.emby.MediaServerBadge.Emby,
                 isSelected = false,
                 isFocused = focusedButton == TvTopMenuFocus.Emby,
                 canFocus = canFocusButton(TvTopMenuFocus.Emby),
@@ -695,7 +702,43 @@ fun TvTopMenuBar(
                         focusedButton.takeUnless { it == TvTopMenuFocus.Emby }
                     }
                 },
-                onClick = { org.siloserver.silo.common.emby.EmbyActivity.start(liveTvContext) },
+                onClick = { org.siloserver.silo.common.emby.EmbyActivity.start(liveTvContext, org.siloserver.silo.common.emby.EmbyClient.EMBY) },
+            )
+
+            // Silo+: Jellyfin.
+            TvTopMenuTab(
+                label = "Jellyfin",
+                icon = org.siloserver.silo.common.emby.MediaServerBadge.Jellyfin,
+                isSelected = false,
+                isFocused = focusedButton == TvTopMenuFocus.Jellyfin,
+                canFocus = canFocusButton(TvTopMenuFocus.Jellyfin),
+                focusRequester = jellyfinFocusRequester,
+                onFocusChanged = { hasFocus ->
+                    focusedButton = if (hasFocus) {
+                        TvTopMenuFocus.Jellyfin
+                    } else {
+                        focusedButton.takeUnless { it == TvTopMenuFocus.Jellyfin }
+                    }
+                },
+                onClick = { org.siloserver.silo.common.emby.EmbyActivity.start(liveTvContext, org.siloserver.silo.common.emby.EmbyClient.JELLYFIN) },
+            )
+
+            // Silo+: Plex, not built yet.
+            TvTopMenuTab(
+                label = "Plex (coming soon)",
+                icon = org.siloserver.silo.common.emby.MediaServerBadge.Plex,
+                isSelected = false,
+                isFocused = focusedButton == TvTopMenuFocus.Plex,
+                canFocus = canFocusButton(TvTopMenuFocus.Plex),
+                focusRequester = plexFocusRequester,
+                onFocusChanged = { hasFocus ->
+                    focusedButton = if (hasFocus) {
+                        TvTopMenuFocus.Plex
+                    } else {
+                        focusedButton.takeUnless { it == TvTopMenuFocus.Plex }
+                    }
+                },
+                onClick = { android.widget.Toast.makeText(liveTvContext, "Plex is coming soon to Silo+", android.widget.Toast.LENGTH_SHORT).show() },
             )
 
             // Invisible twin of the search button so the tab group stays
@@ -775,6 +818,7 @@ private const val TvSiloWordmarkAspect = 764f / 400f
 @Composable
 private fun TvTopMenuTab(
     label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     isSelected: Boolean,
     isFocused: Boolean,
     canFocus: Boolean,
@@ -837,6 +881,15 @@ private fun TvTopMenuTab(
                 .fillMaxHeight(),
             contentAlignment = Alignment.Center,
         ) {
+            androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) {
+                androidx.compose.foundation.Image(
+                    imageVector = icon,
+                    contentDescription = null,
+                    colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(textColor),
+                    modifier = Modifier.padding(end = 6.dp).height(18.dp).width(18.dp),
+                )
+            }
             Text(
                 text = label,
                 style = navRailLabel,
@@ -846,6 +899,7 @@ private fun TvTopMenuTab(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            }
         }
     }
 }

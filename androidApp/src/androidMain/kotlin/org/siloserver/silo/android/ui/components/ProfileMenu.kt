@@ -9,7 +9,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.SportsEsports
-import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Inbox
@@ -164,10 +163,26 @@ fun ProfileMenu(
         )
         SiloMenuItem(
             label = "Emby",
-            icon = Icons.Rounded.VideoLibrary,
+            icon = org.siloserver.silo.common.emby.MediaServerBadge.Emby,
             onClick = {
                 onDismissRequest()
-                org.siloserver.silo.common.emby.EmbyActivity.start(context)
+                org.siloserver.silo.common.emby.EmbyActivity.start(context, org.siloserver.silo.common.emby.EmbyClient.EMBY)
+            },
+        )
+        SiloMenuItem(
+            label = "Jellyfin",
+            icon = org.siloserver.silo.common.emby.MediaServerBadge.Jellyfin,
+            onClick = {
+                onDismissRequest()
+                org.siloserver.silo.common.emby.EmbyActivity.start(context, org.siloserver.silo.common.emby.EmbyClient.JELLYFIN)
+            },
+        )
+        SiloMenuItem(
+            label = "Plex (coming soon)",
+            icon = org.siloserver.silo.common.emby.MediaServerBadge.Plex,
+            onClick = {
+                onDismissRequest()
+                android.widget.Toast.makeText(context, "Plex is coming soon to Silo+", android.widget.Toast.LENGTH_SHORT).show()
             },
         )
         SiloMenuItem(

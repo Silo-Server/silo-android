@@ -74,6 +74,8 @@ class EmbyActivity : Activity() {
     private lateinit var tabsScroll: HorizontalScrollView
     private lateinit var content: FrameLayout
     private var acc: Account? = null
+    private val kind by lazy { intent.getStringExtra(EXTRA_KIND)?.takeIf { it in EmbyClient.KINDS } ?: EmbyClient.EMBY }
+    private val service get() = EmbyClient.label(kind)
     private var libraries: List<JSONObject> = emptyList()
     private val stack = ArrayList<Page>()
     private var refreshOnResume = false
@@ -104,8 +106,9 @@ class EmbyActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        header.addView(MediaServerBadge.view(this, kind, dp(if (isTv) 34 else 30)), LinearLayout.LayoutParams(dp(if (isTv) 34 else 30), dp(if (isTv) 34 else 30)).apply { rightMargin = dp(10) })
         headerTitle = text(if (isTv) 28f else 24f, bold = true).apply {
-            text = "Emby"
+            text = service
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -128,8 +131,13 @@ class EmbyActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { handleBack() }
         }
-        acc = EmbyClient.account(this)
-        if (acc == null) showSignIn() else showMain()
+        acc = EmbyClient.account(this, kind)
+        if (acc == null) {
+            showSignIn()
+        } else {
+            showMain()
+            openRequested(intent)
+        }
     }
 
     override fun onResume() {
@@ -166,20 +174,20 @@ class EmbyActivity : Activity() {
     // ---------- sign in ----------
 
     private fun showSignIn(error: String? = null) {
-        headerTitle.text = "Emby"
+        headerTitle.text = service
         headerActions.removeAllViews()
         tabsScroll.visibility = View.GONE
         stack.clear()
         val col = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        form.addView(text(20f, bold = true).apply { text = "Sign in to your Emby server" })
+        form.addView(text(20f, bold = true).apply { text = "Sign in to your $service server" })
         form.addView(text(14f, muted = true).apply {
-            text = "Use the address you open Emby at in a browser, and your Emby username and password. Jellyfin servers work too."
+            text = "Use the address you open $service at in a browser, and your $service username and password."
             setPadding(0, dp(6), 0, dp(10))
         })
-        val address = field(form, "Server address", EmbyClient.lastAddress(this), "192.168.1.20:8096 or https://emby.example.com",
+        val address = field(form, "Server address", EmbyClient.lastAddress(this, kind), "192.168.1.20:8096 or https://$kind.example.com",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
-        val user = field(form, "Username", EmbyClient.lastUser(this), "Your Emby username", InputType.TYPE_CLASS_TEXT)
+        val user = field(form, "Username", EmbyClient.lastUser(this, kind), "Your $service username", InputType.TYPE_CLASS_TEXT)
         val password = field(form, "Password", "", "Leave empty if you have none",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         var shown = false
@@ -207,7 +215,7 @@ class EmbyActivity : Activity() {
             signIn.isEnabled = false
             scope.launch {
                 try {
-                    acc = EmbyClient.signIn(this@EmbyActivity, address.text.toString(), user.text.toString(), password.text.toString())
+                    acc = EmbyClient.signIn(this@EmbyActivity, kind, address.text.toString(), user.text.toString(), password.text.toString())
                     showMain()
                 } catch (c: CancellationException) {
                     throw c
@@ -272,7 +280,7 @@ class EmbyActivity : Activity() {
 
     private fun showMain() {
         val a = acc ?: return showSignIn()
-        headerTitle.text = "Emby · ${a.serverName}"
+        headerTitle.text = "$service · ${a.serverName}"
         headerActions.removeAllViews()
         headerActions.addView(chip("${a.userName} · Sign out") { confirmSignOut() })
         tabsScroll.visibility = View.VISIBLE
@@ -294,9 +302,9 @@ class EmbyActivity : Activity() {
 
     private fun confirmSignOut() {
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setMessage("Sign out of ${acc?.serverName ?: "Emby"} on this device?")
+            .setMessage("Sign out of ${acc?.serverName ?: service} on this device?")
             .setPositiveButton("Sign out") { _, _ ->
-                EmbyClient.signOut(this)
+                EmbyClient.signOut(this, kind)
                 acc = null
                 libraries = emptyList()
                 showSignIn()
@@ -306,9 +314,9 @@ class EmbyActivity : Activity() {
     }
 
     private fun expired() {
-        EmbyClient.signOut(this)
+        EmbyClient.signOut(this, kind)
         acc = null
-        showSignIn("Your Emby sign-in has expired or was removed on the server. Sign in again.")
+        showSignIn("Your $service sign-in has expired or was removed on the server. Sign in again.")
     }
 
     private fun isAuthError(t: Throwable) = t.message == "HTTP 401"
@@ -526,8 +534,9 @@ class EmbyActivity : Activity() {
     private fun searchView(): View {
         val a = acc ?: return View(this)
         val col = column()
+        val others = EmbyClient.accounts(this).filter { it.kind != kind }
         val box = EditText(this).apply {
-            hint = "Search movies, shows and episodes"
+            hint = if (others.isEmpty()) "Search movies, shows and episodes" else "Search all your servers"
             setText(lastSearch)
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT
@@ -547,12 +556,48 @@ class EmbyActivity : Activity() {
             clipToPadding = false
         }
         col.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        // The same search on every other server Silo+ is signed in to.
+        val otherGrids = others.map { other ->
+            val head = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                visibility = View.GONE
+                setPadding(0, dp(18), 0, dp(6))
+                addView(MediaServerBadge.view(this@EmbyActivity, other.kind, dp(22)), LinearLayout.LayoutParams(dp(22), dp(22)).apply { rightMargin = dp(8) })
+                addView(text(17f, bold = true).apply { text = "On ${EmbyClient.label(other.kind)} · ${other.serverName}" })
+            }
+            val g = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                clipChildren = false
+                clipToPadding = false
+            }
+            col.addView(head)
+            col.addView(g, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            Triple(other, head, g)
+        }
+        fun runOthers(q: String) {
+            otherGrids.forEach { (other, head, g) ->
+                g.removeAllViews()
+                head.visibility = View.GONE
+                if (q.isBlank()) return@forEach
+                scope.launch {
+                    val list = runCatching { EmbyClient.searchTitles(this@EmbyActivity, other, q, 40) }.getOrNull().orEmpty()
+                    if (q != lastSearch || list.isEmpty()) return@launch
+                    val filler = GridFiller(g)
+                    list.forEach { item ->
+                        filler.add(card(item, wide = false, a = other) { EmbyActivity.open(this@EmbyActivity, other.kind, item.optString("Id"), item.optString("Type")) })
+                    }
+                    head.visibility = View.VISIBLE
+                }
+            }
+        }
         fun run(q: String, wait: Long) {
             lastSearch = q
             searchJob?.cancel()
             if (q.isBlank()) {
                 grid.removeAllViews()
                 status.text = ""
+                runOthers("")
                 return
             }
             searchJob = scope.launch {
@@ -566,7 +611,8 @@ class EmbyActivity : Activity() {
                     grid.removeAllViews()
                     val filler = GridFiller(grid)
                     list.forEach { filler.add(card(it, wide = false)) }
-                    status.text = if (list.isEmpty()) "No results for \"$q\"" else "${list.size} results"
+                    status.text = if (list.isEmpty()) "No results on ${a.serverName} for \"$q\"" else "${list.size} results on ${a.serverName}"
+                    runOthers(q)
                 } catch (c: CancellationException) {
                     throw c
                 } catch (t: Throwable) {
@@ -604,8 +650,7 @@ class EmbyActivity : Activity() {
     ).apply { rightMargin = dp(12) }
 
     @SuppressLint("SetTextI18n")
-    private fun card(item: JSONObject, wide: Boolean): View {
-        val a = acc!!
+    private fun card(item: JSONObject, wide: Boolean, a: Account = acc!!, onOpen: (() -> Unit)? = null): View {
         val type = item.optString("Type")
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -668,14 +713,16 @@ class EmbyActivity : Activity() {
             v.background = if (has) focus else idle
             v.animate().scaleX(if (has) 1.05f else 1f).scaleY(if (has) 1.05f else 1f).setDuration(120).start()
         }
-        box.setOnClickListener { open(item) }
-        box.setOnLongClickListener { options(item); true }
-        box.setOnKeyListener { _, code, ev ->
-            if (ev.action == KeyEvent.ACTION_UP && (code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_INFO)) {
-                options(item)
-                true
-            } else {
-                false
+        box.setOnClickListener { if (onOpen != null) onOpen() else open(item) }
+        if (onOpen == null) {
+            box.setOnLongClickListener { options(item); true }
+            box.setOnKeyListener { _, code, ev ->
+                if (ev.action == KeyEvent.ACTION_UP && (code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_INFO)) {
+                    options(item)
+                    true
+                } else {
+                    false
+                }
             }
         }
         // Episodes in wide rows show their own still; otherwise the poster.
@@ -691,7 +738,7 @@ class EmbyActivity : Activity() {
             tags?.has("Primary") == true -> EmbyClient.imageUrl(a, item.optString("Id"), "Primary", tags!!.optString("Primary"))
             else -> null
         }
-        if (url != null) loadImage(img, url)
+        if (url != null) loadImage(img, url, a.token)
         return box
     }
 
@@ -703,6 +750,16 @@ class EmbyActivity : Activity() {
     }
 
     // ---------- opening things ----------
+
+    /** Opens the item Silo's search (or another server's results) asked for, over Home. */
+    private fun openRequested(i: Intent?) {
+        val id = i?.getStringExtra(EXTRA_ITEM)?.takeIf { it.isNotEmpty() } ?: return
+        i.removeExtra(EXTRA_ITEM)
+        when (i.getStringExtra(EXTRA_TYPE)) {
+            "Series" -> push(Page("series") { seriesView(id, null) })
+            else -> push(Page("item") { detailView(id) })
+        }
+    }
 
     private fun open(item: JSONObject) {
         when (item.optString("Type")) {
@@ -1046,7 +1103,7 @@ class EmbyActivity : Activity() {
 
     // ---------- images ----------
 
-    private fun loadImage(view: ImageView, url: String) {
+    private fun loadImage(view: ImageView, url: String, token: String? = acc?.token) {
         cache.get(url)?.let {
             view.setImageBitmap(it)
             return
@@ -1059,7 +1116,7 @@ class EmbyActivity : Activity() {
                         val c = URL(url).openConnection() as HttpURLConnection
                         c.connectTimeout = 10_000
                         c.readTimeout = 15_000
-                        acc?.let { c.setRequestProperty("X-Emby-Token", it.token) }
+                        token?.let { c.setRequestProperty("X-Emby-Token", it) }
                         try {
                             if (c.responseCode != 200) null else c.inputStream.use { BitmapFactory.decodeStream(it) }
                         } finally {
@@ -1152,8 +1209,23 @@ class EmbyActivity : Activity() {
             override fun sizeOf(key: String, value: Bitmap) = value.byteCount
         }
 
-        fun start(context: Context) {
+        private const val EXTRA_KIND = "kind"
+        private const val EXTRA_ITEM = "item"
+        private const val EXTRA_TYPE = "type"
+
+        fun start(context: Context, kind: String = EmbyClient.EMBY) {
             context.startActivity(Intent(context, EmbyActivity::class.java).apply {
+                putExtra(EXTRA_KIND, kind)
+                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        }
+
+        /** Opens one movie or show on a server, from Silo's search. */
+        fun open(context: Context, kind: String, itemId: String, type: String) {
+            context.startActivity(Intent(context, EmbyActivity::class.java).apply {
+                putExtra(EXTRA_KIND, kind)
+                putExtra(EXTRA_ITEM, itemId)
+                putExtra(EXTRA_TYPE, type)
                 if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             })
         }
