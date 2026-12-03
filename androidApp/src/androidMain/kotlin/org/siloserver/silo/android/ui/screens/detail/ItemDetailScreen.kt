@@ -379,6 +379,33 @@ fun ItemDetailScreen(
         }
     }
 
+    fun runDownloadTap(
+        downloadState: DetailDownloadState,
+        directAction: () -> Unit,
+        qualityAction: (DownloadQuality) -> Unit,
+        estimate: org.siloserver.silo.model.download.DownloadSizeEstimate? = null,
+        allowedQualities: List<DownloadQuality> = allowedVideoQualities,
+    ) {
+        when {
+            !downloadState.isDownloaded && downloadState.progress == null -> {
+                runDownloadQualityAction(
+                    requirePermission = true,
+                    estimate = estimate,
+                    allowedQualities = allowedQualities,
+                    action = qualityAction,
+                )
+            }
+            // In flight — the tap cancels, so confirm before discarding
+            // the partial download (iOS parity).
+            !downloadState.isDownloaded -> {
+                pendingCancelDownloadAction = {
+                    runDownloadAction(requirePermission = false, action = directAction)
+                }
+            }
+            else -> runDownloadAction(requirePermission = false, action = directAction)
+        }
+    }
+
     /**
      * Silo+: a fresh download asks which version and which quality: each
      * version's original, then only the smaller copies below it. With one
@@ -409,33 +436,6 @@ fun ItemDetailScreen(
                 directAction = directAction,
                 qualityAction = { q -> start(selected, q) },
             )
-        }
-    }
-
-    fun runDownloadTap(
-        downloadState: DetailDownloadState,
-        directAction: () -> Unit,
-        qualityAction: (DownloadQuality) -> Unit,
-        estimate: org.siloserver.silo.model.download.DownloadSizeEstimate? = null,
-        allowedQualities: List<DownloadQuality> = allowedVideoQualities,
-    ) {
-        when {
-            !downloadState.isDownloaded && downloadState.progress == null -> {
-                runDownloadQualityAction(
-                    requirePermission = true,
-                    estimate = estimate,
-                    allowedQualities = allowedQualities,
-                    action = qualityAction,
-                )
-            }
-            // In flight — the tap cancels, so confirm before discarding
-            // the partial download (iOS parity).
-            !downloadState.isDownloaded -> {
-                pendingCancelDownloadAction = {
-                    runDownloadAction(requirePermission = false, action = directAction)
-                }
-            }
-            else -> runDownloadAction(requirePermission = false, action = directAction)
         }
     }
 
