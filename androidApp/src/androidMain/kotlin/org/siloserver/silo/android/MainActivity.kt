@@ -170,6 +170,12 @@ class MainActivity : ComponentActivity() {
     private val requestLegacyPublicDownloadPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* fire-and-forget */ }
 
+    /** Silo+: seasonal decorations over the app's screens (Themes → Decorations). */
+    override fun onPostCreate(savedInstanceState: Bundle?) {
+        super.onPostCreate(savedInstanceState)
+        org.siloserver.silo.common.plus.SiloPlusSeasons.attach(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         consumedExternalRoute = savedInstanceState?.getString(STATE_CONSUMED_EXTERNAL_ROUTE)

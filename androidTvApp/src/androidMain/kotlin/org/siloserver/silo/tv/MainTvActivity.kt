@@ -132,6 +132,12 @@ class MainTvActivity : ComponentActivity() {
     /** The Silo+ theme this screen was built with; see [onStart]. */
     private var plusThemeVersion = -1
 
+    /** Silo+: seasonal decorations over the app's screens (Themes → Decorations). */
+    override fun onPostCreate(savedInstanceState: Bundle?) {
+        super.onPostCreate(savedInstanceState)
+        org.siloserver.silo.common.plus.SiloPlusSeasons.attach(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         org.siloserver.silo.common.plus.SiloPlusThemes.ensureLoaded(this)

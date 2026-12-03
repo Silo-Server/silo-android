@@ -245,6 +245,14 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/silo_plus_update_paths" />
         </provider>
+        <!-- Silo+ Multi view: up to four live channels, films and episodes at once. -->
+        <activity
+            android:name="org.siloserver.silo.common.plugins.MultiViewActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|locale|layoutDirection"
+            android:label="Multi view"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
         <!-- Silo+ Set up a TV (phone) and Set up from phone (TV): copies Silo+ settings over the Wi-Fi. -->
         <activity
             android:name="org.siloserver.silo.common.plus.SetupTvActivity"

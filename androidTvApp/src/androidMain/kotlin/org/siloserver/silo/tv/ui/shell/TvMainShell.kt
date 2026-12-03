@@ -1,6 +1,7 @@
 package org.siloserver.silo.tv.ui.shell
 
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Info
@@ -2260,6 +2261,15 @@ private fun TvProfileDropdown(
             onClick = {
                 onDismiss()
                 org.siloserver.silo.tv.plus.TvThemesActivity.start(appsContext)
+            },
+        )
+        // Silo+: several channels, films and shows at once.
+        ProfileDropdownRow(
+            label = "Multi view",
+            icon = Icons.Filled.GridView,
+            onClick = {
+                onDismiss()
+                org.siloserver.silo.common.plugins.MultiViewActivity.start(appsContext)
             },
         )
         // Silo+: take a phone's Silo+ settings (sign-ins, theme, logo…).

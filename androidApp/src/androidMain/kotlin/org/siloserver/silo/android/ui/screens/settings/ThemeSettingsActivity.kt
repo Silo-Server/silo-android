@@ -177,6 +177,9 @@ private fun ThemeSettingsScreen(onBack: () -> Unit) {
             LogoSection()
 
             Spacer(Modifier.height(28.dp))
+            DecorationsSection()
+
+            Spacer(Modifier.height(28.dp))
             SectionTitle("Font", p.secondaryText)
             Text(
                 "Each theme comes with a font. Keep it, or pick your own.",
@@ -446,4 +449,41 @@ private fun LogoSection() {
             dismissButton = { androidx.compose.material3.TextButton(onClick = { linkOpen = false }) { Text("Cancel") } },
         )
     }
+}
+
+/** Silo+: seasonal decorations (snow at Christmas and so on), automatic, a chosen one, or off. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DecorationsSection() {
+    val context = LocalContext.current
+    val p = SiloPlusThemes.p
+    org.siloserver.silo.common.plus.SiloPlusSeasons.ensureLoaded(context)
+    val seasons = org.siloserver.silo.common.plus.SiloPlusSeasons
+    SectionTitle("Seasonal decorations", p.secondaryText)
+    Text("Snow at Christmas, confetti at New Year, bats at Halloween… Automatic follows the calendar.", color = p.secondaryText, fontSize = 14.sp)
+    Spacer(Modifier.height(12.dp))
+    val options = listOf(seasons.AUTO to "Automatic", seasons.OFF to "Off") + org.siloserver.silo.common.plus.SiloPlusSeasons.Season.entries.map { it.id to it.label }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEach { (id, label) ->
+            val selected = seasons.mode == id
+            Text(
+                label,
+                color = if (selected) p.onPrimary else p.text,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (selected) p.primary else p.surfaceElevated)
+                    .border(1.dp, if (selected) p.primary else p.border, RoundedCornerShape(50))
+                    .clickable { seasons.select(context, id) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+        }
+    }
+    Text(
+        "Now: " + seasons.label(),
+        color = p.secondaryText,
+        fontSize = 12.sp,
+        modifier = Modifier.padding(top = 6.dp),
+    )
 }

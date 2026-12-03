@@ -11,6 +11,7 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.People
@@ -176,6 +177,14 @@ fun ProfileMenu(
             onClick = {
                 onDismissRequest()
                 org.siloserver.silo.common.emby.EmbyActivity.start(context, org.siloserver.silo.common.emby.EmbyClient.JELLYFIN)
+            },
+        )
+        SiloMenuItem(
+            label = "Multi view",
+            icon = Icons.Rounded.GridView,
+            onClick = {
+                onDismissRequest()
+                org.siloserver.silo.common.plugins.MultiViewActivity.start(context)
             },
         )
         SiloMenuItem(

@@ -64,7 +64,8 @@ object SiloPlusTransfer {
             .put("theme", sp.getString("theme", null) ?: JSONObject.NULL)
             .put("css", sp.getString("css", null) ?: JSONObject.NULL)
             .put("font", sp.getString("font", null) ?: JSONObject.NULL)
-            .put("logo", sp.getString("logo", null) ?: JSONObject.NULL))
+            .put("logo", sp.getString("logo", null) ?: JSONObject.NULL)
+            .put("seasonal", sp.getString("seasonal", null) ?: JSONObject.NULL))
         SiloPlusLogo.customBytes(context)?.let { o.put("logoPng", Base64.encodeToString(it, Base64.NO_WRAP)) }
         val servers = JSONArray()
         EmbyClient.accounts(context).forEach { a ->
@@ -111,7 +112,7 @@ object SiloPlusTransfer {
         val look = bundle.optJSONObject("look")
         if (look != null) {
             val e = context.applicationContext.getSharedPreferences(THEME_PREFS, Context.MODE_PRIVATE).edit()
-            for (k in listOf("theme", "css", "font")) {
+            for (k in listOf("theme", "css", "font", "seasonal")) {
                 val v = look.optString(k)
                 if (look.isNull(k)) e.remove(k) else e.putString(k, v)
             }
@@ -142,6 +143,7 @@ object SiloPlusTransfer {
             )
         }
         SiloPlusThemes.reload(context)
+        SiloPlusSeasons.reload(context)
     }
 
     // ---------- crypto ----------

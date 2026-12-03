@@ -440,8 +440,14 @@ class LiveTvPlayerActivity : Activity() {
         entries = newEntries
         index = spec.optInt("index").coerceIn(0, entries.size - 1)
         guideOnStart = spec.optBoolean("guide")
+        rawSpec = spec
+        // Silo+ Multi view can pick from this channel list later, from the menu too.
+        if (newEntries.any { it.type == "live" }) MultiViewActivity.saveChannels(this, spec)
         return true
     }
+
+    /** The list this player was opened with, for Multi view. */
+    private var rawSpec: JSONObject? = null
 
     private fun registerPipReceiver() {
         if (pipReceiverRegistered) return
@@ -754,6 +760,13 @@ class LiveTvPlayerActivity : Activity() {
         add(row2, aspectBtn)
         add(row2, sleepBtn)
         add(row2, clockBtn)
+        add(row2, button("Multi view") {
+            // Silo+: this channel plus others, or films and shows from your servers.
+            val spec = rawSpec ?: return@button
+            val e = entries.getOrNull(index)
+            hideControls()
+            MultiViewActivity.start(this, spec.toString(), e?.let { JSONObject().put("type", it.type).put("id", it.id).put("name", it.name).put("ext", it.ext).put("url", it.url).put("resolve", it.resolve) }?.toString(), format)
+        })
         add(row2, button("Stream info") { toggleStats() })
         if (Build.VERSION.SDK_INT >= 26 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
             add(row2, button("Picture-in-picture") { enterPip() })

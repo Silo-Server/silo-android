@@ -330,6 +330,9 @@ fun ItemDetailScreen(
         mutableStateOf<org.siloserver.silo.model.download.DownloadSizeEstimate?>(null)
     }
     var showDownloadQualityPicker by remember { mutableStateOf(false) }
+    // Silo+: the version-then-quality download sheet (versions + what to do with the choice).
+    var plusDownloadVersions by remember { mutableStateOf<List<FileVersion>>(emptyList()) }
+    var plusDownloadStart by remember { mutableStateOf<((FileVersion, DownloadQuality) -> Unit)?>(null) }
     val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -373,6 +376,39 @@ fun ItemDetailScreen(
                 pendingDownloadAllowedQualities = presets
                 showDownloadQualityPicker = true
             }
+        }
+    }
+
+    /**
+     * Silo+: a fresh download asks which version and which quality: each
+     * version's original, then only the smaller copies below it. With one
+     * version and nothing to transcode to, it starts straight away.
+     */
+    fun runPlusDownloadTap(
+        downloadState: DetailDownloadState,
+        versions: List<FileVersion>,
+        selected: FileVersion,
+        directAction: () -> Unit,
+        start: (FileVersion, DownloadQuality) -> Unit,
+    ) {
+        if (!downloadState.isDownloaded && downloadState.progress == null) {
+            runDownloadAction(requirePermission = true) {
+                val all = versions.ifEmpty { listOf(selected) }
+                val canShrink = allowedVideoQualities.any { it != DownloadQuality.Original }
+                if (all.size <= 1 && !canShrink) {
+                    start(selected, DownloadQuality.Original)
+                } else {
+                    // The version on screen first.
+                    plusDownloadVersions = listOf(selected) + all.filter { it.fileId != selected.fileId }
+                    plusDownloadStart = start
+                }
+            }
+        } else {
+            runDownloadTap(
+                downloadState = downloadState,
+                directAction = directAction,
+                qualityAction = { q -> start(selected, q) },
+            )
         }
     }
 
@@ -919,8 +955,10 @@ fun ItemDetailScreen(
                             onEpisodeDownloadClick = selectedEpisodeVersion?.let { version ->
                                 selectedEpisodeDetail?.let { episode ->
                                     {
-                                        runDownloadTap(
+                                        runPlusDownloadTap(
                                             downloadState = episodeDownloadState,
+                                            versions = episode.versions,
+                                            selected = version,
                                             directAction = {
                                                 viewModel.onDownloadTapped(
                                                     version, episode.title,
@@ -928,16 +966,14 @@ fun ItemDetailScreen(
                                                     episode = episode,
                                                 )
                                             },
-                                            qualityAction = { quality ->
+                                            start = { chosen, quality ->
                                                 viewModel.onDownloadTapped(
-                                                    version, episode.title,
-                                                    forceRedownloadMissingLocal = episodeDownloadState.needsLocalRecovery,
+                                                    chosen, episode.title,
+                                                    forceRedownloadMissingLocal = episodeDownloadState.needsLocalRecovery && chosen.fileId == version.fileId,
                                                     downloadQuality = quality,
                                                     episode = episode,
                                                 )
                                             },
-                                            estimate = org.siloserver.silo.model.download.DownloadSizeEstimate
-                                                .estimate(versions = listOf(version), fileId = version.fileId),
                                         )
                                     }
                                 }
@@ -1123,8 +1159,10 @@ fun ItemDetailScreen(
                             downloadProgress = downloadState.progress,
                             onDownloadTapped = selectedVersion?.let { v ->
                                 {
-                                    runDownloadTap(
+                                    runPlusDownloadTap(
                                         downloadState = downloadState,
+                                        versions = detail.versions,
+                                        selected = v,
                                         directAction = {
                                             viewModel.onDownloadTapped(
                                                 v,
@@ -1132,16 +1170,14 @@ fun ItemDetailScreen(
                                                 forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
                                             )
                                         },
-                                        qualityAction = { quality ->
+                                        start = { chosen, quality ->
                                             viewModel.onDownloadTapped(
-                                                v,
+                                                chosen,
                                                 detail.title,
-                                                forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
+                                                forceRedownloadMissingLocal = downloadState.needsLocalRecovery && chosen.fileId == v.fileId,
                                                 downloadQuality = quality,
                                             )
                                         },
-                                        estimate = org.siloserver.silo.model.download.DownloadSizeEstimate
-                                            .estimate(versions = listOf(v), fileId = v.fileId),
                                     )
                                 }
                             },
@@ -1179,6 +1215,19 @@ fun ItemDetailScreen(
                     }
                 }
             }
+        }
+
+        plusDownloadStart?.let { start ->
+            PlusDownloadChoiceSheet(
+                versions = plusDownloadVersions,
+                allowed = allowedVideoQualities,
+                capability = downloadCapability,
+                onChoose = { version, quality ->
+                    plusDownloadStart = null
+                    start(version, quality)
+                },
+                onDismiss = { plusDownloadStart = null },
+            )
         }
 
         if (showDownloadQualityPicker) {

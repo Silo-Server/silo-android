@@ -119,9 +119,24 @@ class TvThemesActivity : Activity() {
         org.siloserver.silo.common.plus.SiloPlusLogo.ensureLoaded(this)
         logoButton = fitButton(logoLabel()) { chooseLogo() }
         menuRow.addView(logoButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) })
+        org.siloserver.silo.common.plus.SiloPlusSeasons.ensureLoaded(this)
+        val seasons = org.siloserver.silo.common.plus.SiloPlusSeasons
+        var decoButton: TextView? = null
+        decoButton = fitButton("  Decorations: ${seasons.label()}  ") {
+            val options = listOf(seasons.AUTO to "Automatic", seasons.OFF to "Off") + org.siloserver.silo.common.plus.SiloPlusSeasons.Season.entries.map { it.id to it.label }
+            android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Seasonal decorations")
+                .setItems(options.map { (id, l) -> (if (seasons.mode == id) "✓  " else "     ") + l }.toTypedArray()) { _, which ->
+                    seasons.select(this, options[which].first)
+                    decoButton?.text = "  Decorations: ${seasons.label()}  "
+                }
+                .show()
+        }
+        menuRow.addView(decoButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) })
         menuRow.addView(fitButton("  About Silo+  ") { org.siloserver.silo.common.plus.SiloPlusAbout.show(this) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(12) })
-        root.addView(menuRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
+        // Scrolls sideways: the row has more buttons than a narrow screen fits.
+        root.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(menuRow) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
 
         val columns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         themeColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

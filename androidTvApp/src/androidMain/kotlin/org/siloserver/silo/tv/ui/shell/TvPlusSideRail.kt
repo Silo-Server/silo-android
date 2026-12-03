@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.shell
 
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -129,6 +130,9 @@ internal fun TvPlusSideRail(
             }
             RailItem(open, focused, "livetv", Icons.Rounded.LiveTv, "Live TV", false) { PluginAppsActivity.startLiveTv(context) }
             RailItem(open, focused, "games", Icons.Rounded.SportsEsports, "Games", false) { org.siloserver.silo.common.games.GamesActivity.start(context) }
+            RailItem(open, focused, "multiview", Icons.Rounded.GridView, "Multi view", false) {
+                org.siloserver.silo.common.plugins.MultiViewActivity.start(context)
+            }
             RailItem(open, focused, "emby", org.siloserver.silo.common.emby.MediaServerBadge.Emby, "Emby", false) {
                 org.siloserver.silo.common.emby.EmbyActivity.start(context, org.siloserver.silo.common.emby.EmbyClient.EMBY)
             }
