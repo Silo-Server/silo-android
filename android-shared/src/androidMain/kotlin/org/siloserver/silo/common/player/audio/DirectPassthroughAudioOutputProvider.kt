@@ -6,10 +6,15 @@ import android.media.AudioDeviceInfo
 import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.os.Build
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.Clock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
+import androidx.media3.exoplayer.audio.AudioCapabilities
+import androidx.media3.exoplayer.audio.AudioCapabilitiesReceiver
 import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioTrackAudioOutput
@@ -46,46 +51,89 @@ internal fun interface NanoClock {
 internal class DirectPassthroughAudioOutputProvider(
     context: Context,
 ) : AudioOutputProvider {
-    private val delegate = AudioTrackAudioOutputProvider.Builder(context).build()
-    private var defaultCapabilitiesProvider: AudioTrackAudioOutputProvider? = null
+    private val appContext = context.applicationContext ?: context
+    private val delegate = AudioTrackAudioOutputProvider.Builder(appContext).build()
     private val listeners = CopyOnWriteArraySet<AudioOutputProvider.Listener>()
     private val delegateListener = AudioOutputProvider.Listener {
-        forceDefaultCapabilities = false
+        fallbackToDefaultCapabilities = false
         notifyFormatSupportChanged()
     }
-    @Volatile private var forceDefaultCapabilities = false
+    @Volatile private var fallbackToDefaultCapabilities = false
+    private var capabilitiesReceiver: AudioCapabilitiesReceiver? = null
+    private var suppressingOverrideCallback = false
     private var delegateListenerRegistered = false
-    private var lastRoutedDeviceId: Int? = null
+    private var lastAudioAttributes: AudioAttributes = AudioAttributes.DEFAULT
+    private var lastRoutedDevice: AudioDeviceInfo? = null
     private var clock: Clock = Clock.DEFAULT
 
     private val capabilityChangeListener = object : AudioTrackAudioOutput.CapabilityChangeListener {
         override fun onRoutedDeviceChanged(routedDevice: AudioDeviceInfo) {
-            val previousId = lastRoutedDeviceId
-            lastRoutedDeviceId = routedDevice.id
-            // Ignore the initial routing callback fired when a new track attaches; only
-            // notify on an actual mid-playback route change to another audio device.
-            if (previousId != null && previousId != routedDevice.id) {
-                notifyFormatSupportChanged()
-            }
+            lastRoutedDevice = routedDevice
+            // Feed the actual routed AudioDeviceInfo into delegate's AudioCapabilitiesReceiver
+            // via FormatConfig.preferredDevice (Media3's public route-forwarding seam) first so
+            // delegate recalculates capabilities for this device—including the first route
+            // reported by a new track—before our mirror receiver observes the same route.
+            delegate.getFormatSupport(
+                AudioOutputProvider.FormatConfig.Builder(PCM_PROBE_FORMAT)
+                    .setAudioAttributes(lastAudioAttributes)
+                    .setPreferredDevice(routedDevice)
+                    .build(),
+            )
+            capabilitiesReceiver?.setRoutedDevice(routedDevice)
         }
 
         override fun onRecoverableWriteError() {
-            forceDefaultCapabilities = true
-            notifyFormatSupportChanged()
+            enterDefaultCapabilitiesFallback()
         }
     }
 
     override fun getFormatSupport(
         formatConfig: AudioOutputProvider.FormatConfig,
-    ): AudioOutputProvider.FormatSupport = activeProvider().getFormatSupport(formatConfig)
+    ): AudioOutputProvider.FormatSupport {
+        val support = delegate.getFormatSupport(formatConfig)
+        val isNonRaw = formatConfig.format.sampleMimeType != MimeTypes.AUDIO_RAW
+        trackFormatConfig(
+            formatConfig,
+            ensureReceiver = isNonRaw && support.supportLevel != AudioOutputProvider.FORMAT_UNSUPPORTED,
+        )
+        if (fallbackToDefaultCapabilities && isNonRaw) {
+            return AudioOutputProvider.FormatSupport.UNSUPPORTED
+        }
+        return support
+    }
 
     override fun getOutputConfig(
         formatConfig: AudioOutputProvider.FormatConfig,
-    ): AudioOutputProvider.OutputConfig = activeProvider().getOutputConfig(formatConfig)
+    ): AudioOutputProvider.OutputConfig {
+        val isNonRaw = formatConfig.format.sampleMimeType != MimeTypes.AUDIO_RAW
+        if (fallbackToDefaultCapabilities && isNonRaw) {
+            if (formatConfig.audioAttributes != lastAudioAttributes ||
+                formatConfig.preferredDevice != null
+            ) {
+                delegate.getFormatSupport(
+                    AudioOutputProvider.FormatConfig.Builder(PCM_PROBE_FORMAT)
+                        .setAudioAttributes(formatConfig.audioAttributes)
+                        .setPreferredDevice(formatConfig.preferredDevice)
+                        .build(),
+                )
+            }
+            trackFormatConfig(formatConfig, ensureReceiver = false)
+            if (fallbackToDefaultCapabilities) {
+                throw AudioOutputProvider.ConfigurationException(
+                    "Passthrough temporarily disabled after recoverable write error",
+                )
+            }
+        }
+        val outputConfig = delegate.getOutputConfig(formatConfig)
+        trackFormatConfig(formatConfig, ensureReceiver = isNonRaw)
+        return outputConfig
+    }
 
     override fun getAudioOutput(outputConfig: AudioOutputProvider.OutputConfig): AudioOutput {
         if (!shouldWrap(outputConfig)) {
-            return activeProvider().getAudioOutput(outputConfig)
+            // Always route PCM/offload/virtual-device outputs through the live delegate so
+            // replacement PCM tracks stay attached to delegate's live AudioCapabilitiesReceiver.
+            return delegate.getAudioOutput(outputConfig)
         }
         val track = try {
             DirectPassthroughAudioTrack(outputConfig)
@@ -126,7 +174,6 @@ internal class DirectPassthroughAudioOutputProvider(
     override fun setClock(clock: Clock) {
         this.clock = clock
         delegate.setClock(clock)
-        defaultCapabilitiesProvider?.setClock(clock)
     }
 
     override fun release() {
@@ -135,22 +182,78 @@ internal class DirectPassthroughAudioOutputProvider(
             delegateListenerRegistered = false
             delegate.removeListener(delegateListener)
         }
-        lastRoutedDeviceId = null
+        fallbackToDefaultCapabilities = false
+        capabilitiesReceiver?.unregister()
+        capabilitiesReceiver = null
+        lastRoutedDevice = null
         delegate.release()
-        defaultCapabilitiesProvider?.release()
-        defaultCapabilitiesProvider = null
     }
 
-    private fun activeProvider(): AudioTrackAudioOutputProvider {
-        if (!forceDefaultCapabilities) {
-            return delegate
+    private fun trackFormatConfig(
+        formatConfig: AudioOutputProvider.FormatConfig,
+        ensureReceiver: Boolean,
+    ) {
+        lastAudioAttributes = formatConfig.audioAttributes
+        val explicitDevice = formatConfig.preferredDevice
+        if (explicitDevice != null) {
+            lastRoutedDevice = explicitDevice
         }
-        return defaultCapabilitiesProvider ?: AudioTrackAudioOutputProvider.Builder(/* context= */ null)
-            .build()
-            .also {
-                it.setClock(clock)
-                defaultCapabilitiesProvider = it
+        if (ensureReceiver) {
+            ensureCapabilitiesReceiver()
+        }
+        capabilitiesReceiver?.let { receiver ->
+            if (explicitDevice != null) {
+                receiver.setRoutedDevice(explicitDevice)
             }
+            receiver.setAudioAttributes(formatConfig.audioAttributes)
+        }
+    }
+
+    /**
+     * Keeps one persistent mirror [AudioCapabilitiesReceiver] registered after `delegate`'s own
+     * receiver whenever non-RAW passthrough is supported. Registering it once up front (rather
+     * than inside [enterDefaultCapabilitiesFallback]) mirrors Media3's own receiver lifecycle
+     * and avoids `AudioManager.registerAudioDeviceCallback`'s initial async callback immediately
+     * clearing a fresh write-error fallback.
+     */
+    private fun ensureCapabilitiesReceiver(): AudioCapabilitiesReceiver {
+        capabilitiesReceiver?.let { return it }
+        val receiver = AudioCapabilitiesReceiver(
+            appContext,
+            { newCapabilities ->
+                if (!suppressingOverrideCallback &&
+                    fallbackToDefaultCapabilities &&
+                    newCapabilities != AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES
+                ) {
+                    fallbackToDefaultCapabilities = false
+                    notifyFormatSupportChanged()
+                }
+            },
+            lastAudioAttributes,
+            lastRoutedDevice,
+        )
+        receiver.register()
+        capabilitiesReceiver = receiver
+        return receiver
+    }
+
+    /**
+     * Temporarily falls back to PCM-only capabilities after a recoverable write error (e.g.
+     * `ERROR_DEAD_OBJECT`), overriding our mirror [AudioCapabilitiesReceiver] with
+     * [AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES] so the next HDMI/device capability refresh
+     * restores passthrough even when the recovered capabilities equal `delegate`'s cached
+     * pre-error state (which `delegate` itself suppresses as unchanged).
+     */
+    private fun enterDefaultCapabilitiesFallback() {
+        fallbackToDefaultCapabilities = true
+        val receiver = ensureCapabilitiesReceiver()
+        suppressingOverrideCallback = true
+        try {
+            receiver.overrideCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+        } finally {
+            suppressingOverrideCallback = false
+        }
+        notifyFormatSupportChanged()
     }
 
     private fun notifyFormatSupportChanged() {
@@ -159,6 +262,12 @@ internal class DirectPassthroughAudioOutputProvider(
 
     internal companion object {
         private const val DEFAULT_MAX_PLAYBACK_SPEED = 8f
+        private val PCM_PROBE_FORMAT = Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setPcmEncoding(C.ENCODING_PCM_16BIT)
+            .setChannelCount(2)
+            .setSampleRate(48_000)
+            .build()
 
         fun shouldWrap(outputConfig: AudioOutputProvider.OutputConfig): Boolean =
             !Util.isEncodingLinearPcm(outputConfig.encoding) &&
@@ -290,15 +399,15 @@ private class DirectPassthroughAudioTrack(
 /**
  * Pure monotonic head-position and timestamp filter for direct passthrough `AudioTrack`s.
  *
- * Maintains `reportedFrames == unwrappedRaw + epochOffsetFrames` whenever no reset is pending:
+ * Maintains `reportedFrames == lastRaw + epochOffsetFrames` whenever no reset is pending:
  * - Tracks active play time via [onPlay]/[onPauseOrStop] so paused/rebuffering intervals never
  *   inflate the plausible forward advance bound.
- * - Absorbs stale initial counters (> activePlay + 100 ms, below Media3's 250 ms minimum
- *   passthrough buffer) and implausible forward spikes (> activeDelta + 200 ms) as baseline shifts.
- * - Holds the reported head on retrograde drops until either the pre-drop counter rebounds (no
- *   double-counting of transient zero glitches) or a new counter epoch advances monotonically.
- * - Preserves genuine 32-bit unsigned wraps once playback has progressed past `2^31` frames, and
- *   passes `0` through while playing on API <= 29 so Media3's 200 ms stall workaround stays live.
+ * - Absorbs stale initial counters above `min(activePlay + 100 ms, 200 ms)` (always below Media3's
+ *   250 ms minimum passthrough buffer) and implausible forward spikes (> activeDelta + 200 ms).
+ * - Holds the reported head on retrograde drops (including genuine 32-bit unsigned wraps, which
+ *   re-anchor smoothly across one poll) until either the pre-drop counter rebounds (preventing
+ *   double-counting on direct or staged rebounds) or a new counter epoch advances monotonically.
+ * - On API <= 29, passes `0` through while playing so Media3's 200 ms stall workaround stays live.
  * - Shifts [AudioTimestamp.framePosition] by `epochOffsetFrames`, enforces strict monotonicity so
  *   Media3's `AudioTimestampWrapper` cannot permanently wrap by `+2^32`, and validates 64-bit
  *   agreement against `reportedFrames`.
@@ -315,13 +424,14 @@ internal class DirectPassthroughHeadPositionFilter(
     private var hasBaseline: Boolean = false
     private var lastRaw: Long = 0L
     private var lastRawPlayNs: Long = 0L
-    private var wrapCount: Long = 0L
     private var reportedFrames: Long = 0L
     private var epochOffsetFrames: Long = 0L
     private var pendingResetRaw: Long = NO_PENDING_RESET
     private var pendingResetPlayNs: Long = 0L
+    private var reboundRaw: Long = NO_REBOUND
+    private var reboundReported: Long = 0L
+    private var reboundPlayNs: Long = 0L
     private var lastReportedTimestampFrames: Long = NO_TIMESTAMP
-    private var timestampsDisabled: Boolean = false
     private var loggedAnomalyCount: Int = 0
     private var pendingAnomaly: String? = null
 
@@ -347,7 +457,11 @@ internal class DirectPassthroughHeadPositionFilter(
             hasBaseline = true
             lastRaw = raw
             lastRawPlayNs = playNs
-            val maxInitial = maxPlausibleFrames(playNs, toleranceMs = INITIAL_TOLERANCE_MS)
+            val maxInitialCap = (safeSampleRate() * MAX_INITIAL_HEAD_MS) / 1_000L
+            val maxInitial = minOf(
+                maxPlausibleFrames(playNs, toleranceMs = INITIAL_TOLERANCE_MS),
+                maxInitialCap,
+            )
             if (raw <= maxInitial) {
                 reportedFrames = raw
                 epochOffsetFrames = 0L
@@ -369,19 +483,6 @@ internal class DirectPassthroughHeadPositionFilter(
             return handlePendingReset(raw, playNs, isPlaying)
         }
 
-        val backward = lastRaw - raw
-        val wrapDelta = (raw + WRAP_INCREMENT) - lastRaw
-        if (reportedFrames >= HALF_WRAP_RANGE &&
-            backward >= HALF_WRAP_RANGE &&
-            wrapDelta <= maxPlausibleFrames(playNs - lastRawPlayNs, toleranceMs = STEP_TOLERANCE_MS)
-        ) {
-            wrapCount++
-            reportedFrames += wrapDelta
-            lastRaw = raw
-            lastRawPlayNs = playNs
-            return toUnsignedInt(reportedFrames)
-        }
-
         pendingResetRaw = raw
         pendingResetPlayNs = playNs
         recordAnomaly("held retrograde drop lastRaw=$lastRaw raw=$raw reported=$reportedFrames")
@@ -389,11 +490,7 @@ internal class DirectPassthroughHeadPositionFilter(
     }
 
     fun filterTimestamp(rawFramePosition: Long): Long? {
-        if (!hasBaseline ||
-            pendingResetRaw != NO_PENDING_RESET ||
-            timestampsDisabled ||
-            rawFramePosition < 0L
-        ) {
+        if (!hasBaseline || pendingResetRaw != NO_PENDING_RESET || rawFramePosition < 0L) {
             return null
         }
         val adjusted = rawFramePosition + epochOffsetFrames
@@ -401,19 +498,11 @@ internal class DirectPassthroughHeadPositionFilter(
             return null
         }
         val maxSkewFrames = (safeSampleRate() * MAX_TIMESTAMP_SKEW_MS) / 1_000L
-        val matches64Bit = abs(adjusted - reportedFrames) <= maxSkewFrames
-        val matches32BitWrapped = wrapCount > 0L &&
-            adjusted < WRAP_INCREMENT &&
-            abs((adjusted + (wrapCount shl 32)) - reportedFrames) <= maxSkewFrames
-        if (!matches64Bit && !matches32BitWrapped) {
+        if (abs(adjusted - reportedFrames) > maxSkewFrames) {
             return null
         }
         if (lastReportedTimestampFrames != NO_TIMESTAMP && adjusted < lastReportedTimestampFrames) {
-            val isGenuine32BitTimestampWrap = matches32BitWrapped &&
-                (lastReportedTimestampFrames - adjusted) >= HALF_WRAP_RANGE
-            if (!isGenuine32BitTimestampWrap) {
-                return null
-            }
+            return null
         }
         lastReportedTimestampFrames = adjusted
         return adjusted
@@ -432,13 +521,14 @@ internal class DirectPassthroughHeadPositionFilter(
         hasBaseline = false
         lastRaw = 0L
         lastRawPlayNs = 0L
-        wrapCount = 0L
         reportedFrames = 0L
         epochOffsetFrames = 0L
         pendingResetRaw = NO_PENDING_RESET
         pendingResetPlayNs = 0L
+        reboundRaw = NO_REBOUND
+        reboundReported = 0L
+        reboundPlayNs = 0L
         lastReportedTimestampFrames = NO_TIMESTAMP
-        timestampsDisabled = false
         loggedAnomalyCount = 0
         pendingAnomaly = null
     }
@@ -453,15 +543,14 @@ internal class DirectPassthroughHeadPositionFilter(
         val advance = raw - pendingResetRaw
         val maxAdvance = maxPlausibleFrames(playNs - pendingResetPlayNs, toleranceMs = STEP_TOLERANCE_MS)
         if (advance <= maxAdvance) {
-            if (wrapCount > 0L) {
-                // Avoid double-counting +2^32 inside Media3's AudioTimestampWrapper after a
-                // post-wrap reset; getPlaybackHeadPosition() remains monotonic and accurate.
-                timestampsDisabled = true
-            }
+            // Remember the pre-reset anchor so a staged rebound (e.g. 4800 -> 0 -> 240 -> 5040)
+            // reconciles onto the pre-reset timeline instead of double-counting frames.
+            reboundRaw = lastRaw
+            reboundReported = reportedFrames
+            reboundPlayNs = lastRawPlayNs
             reportedFrames += advance
             lastRaw = raw
             lastRawPlayNs = playNs
-            wrapCount = 0L
             epochOffsetFrames = reportedFrames - raw
             pendingResetRaw = NO_PENDING_RESET
             return toUnsignedInt(reportedFrames)
@@ -476,11 +565,31 @@ internal class DirectPassthroughHeadPositionFilter(
 
     private fun advanceFromLastRaw(raw: Long, playNs: Long, anomalyContext: String): Int {
         val delta = raw - lastRaw
-        val maxDelta = maxPlausibleFrames(playNs - lastRawPlayNs, toleranceMs = STEP_TOLERANCE_MS)
+        val stepPlayNs = playNs - lastRawPlayNs
+        if (reboundRaw != NO_REBOUND && raw >= reboundRaw) {
+            val stagedJumpThreshold = maxPlausibleFrames(stepPlayNs, toleranceMs = STAGED_REBOUND_JUMP_MS)
+            val reboundDelta = raw - reboundRaw
+            val maxReboundDelta = maxPlausibleFrames(playNs - reboundPlayNs, toleranceMs = STEP_TOLERANCE_MS)
+            if (delta > stagedJumpThreshold &&
+                reboundDelta <= maxReboundDelta &&
+                (reportedFrames - reboundReported) < reboundRaw
+            ) {
+                reportedFrames = maxOf(reportedFrames, reboundReported + reboundDelta)
+                epochOffsetFrames = reportedFrames - raw
+                reboundRaw = NO_REBOUND
+                lastRaw = raw
+                lastRawPlayNs = playNs
+                return toUnsignedInt(reportedFrames)
+            }
+            reboundRaw = NO_REBOUND
+        }
+
+        val maxDelta = maxPlausibleFrames(stepPlayNs, toleranceMs = STEP_TOLERANCE_MS)
         if (delta <= maxDelta) {
             reportedFrames += delta
         } else {
-            epochOffsetFrames = reportedFrames - unwrappedRaw(wrapCount, raw)
+            epochOffsetFrames = reportedFrames - raw
+            reboundRaw = NO_REBOUND
             recordAnomaly("absorbed $anomalyContext lastRaw=$lastRaw raw=$raw maxDelta=$maxDelta")
         }
         lastRaw = raw
@@ -516,8 +625,6 @@ internal class DirectPassthroughHeadPositionFilter(
     private fun safeSampleRate(): Long =
         if (sampleRate > 0) sampleRate.toLong() else DEFAULT_SAMPLE_RATE_HZ
 
-    private fun unwrappedRaw(wraps: Long, raw: Long): Long = (wraps shl 32) + raw
-
     private fun toUnsignedInt(frames: Long): Int = (frames and UNSIGNED_INT_MASK).toInt()
 
     private fun recordAnomaly(message: String) {
@@ -529,13 +636,14 @@ internal class DirectPassthroughHeadPositionFilter(
 
     private companion object {
         const val UNSIGNED_INT_MASK = 0xFFFFFFFFL
-        const val WRAP_INCREMENT = 1L shl 32
-        const val HALF_WRAP_RANGE = 1L shl 31
         const val NO_PENDING_RESET = -1L
+        const val NO_REBOUND = -1L
         const val NO_TIMESTAMP = -1L
         const val DEFAULT_SAMPLE_RATE_HZ = 48_000L
         const val INITIAL_TOLERANCE_MS = 100L
+        const val MAX_INITIAL_HEAD_MS = 200L
         const val STEP_TOLERANCE_MS = 200L
+        const val STAGED_REBOUND_JUMP_MS = 50L
         const val MAX_TIMESTAMP_SKEW_MS = 2_000L
         const val NANOS_PER_SECOND = 1_000_000_000L
         const val DRIFT_DIVISOR = 200L // +0.5% clock drift margin

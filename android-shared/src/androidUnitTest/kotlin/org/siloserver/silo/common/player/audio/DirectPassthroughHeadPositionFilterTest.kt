@@ -77,45 +77,96 @@ class DirectPassthroughHeadPositionFilterTest {
     }
 
     @Test
-    fun rapidDoubleSeekStaleCounterAbove250msBufferIsAbsorbed() {
+    fun rapidDoubleSeekAndDelayedFirstPollStayCappedBelow250msBuffer() {
         var nowNs = 0L
-        val filter = DirectPassthroughHeadPositionFilter(
+        val immediateFilter = DirectPassthroughHeadPositionFilter(
             sampleRate = sampleRate,
             passThroughZeroWhilePlaying = false,
             nanoClock = NanoClock { nowNs },
         )
-        filter.onPlay()
-
-        // 300 ms stale counter (14,400 frames at 48 kHz) exceeds Media3's 250 ms E-AC-3/DTS/TrueHD
-        // buffer and must be absorbed on first read rather than advancing past writtenFrames.
+        immediateFilter.onPlay()
         nowNs += 5 * msToNs
-        assertEquals(0, filter.filterHeadPosition(14_400, isPlaying = true))
-        assertTrue(filter.consumePendingAnomaly() != null)
+        assertEquals(0, immediateFilter.filterHeadPosition(14_400, isPlaying = true))
+        assertTrue(immediateFilter.consumePendingAnomaly() != null)
+
+        // Even if the first head poll is delayed 400 ms after play(), maxInitial remains capped
+        // at 200 ms (9,600 frames at 48 kHz), below Media3's 250 ms minimum passthrough buffer.
+        var delayedNs = 0L
+        val delayedFilter = DirectPassthroughHeadPositionFilter(
+            sampleRate = sampleRate,
+            passThroughZeroWhilePlaying = false,
+            nanoClock = NanoClock { delayedNs },
+        )
+        delayedFilter.onPlay()
+        delayedNs += 400 * msToNs
+        assertEquals(0, delayedFilter.filterHeadPosition(14_400, isPlaying = true))
+        assertTrue(delayedFilter.consumePendingAnomaly() != null)
     }
 
     @Test
-    fun transientZeroGlitchDoesNotDoubleCountFramesOnRebound() {
+    fun transientZeroGlitchDirectAndStagedReboundsDoNotDoubleCountFrames() {
         var nowNs = 0L
-        val filter = DirectPassthroughHeadPositionFilter(
+        val directReboundFilter = DirectPassthroughHeadPositionFilter(
             sampleRate = sampleRate,
             passThroughZeroWhilePlaying = false,
             nanoClock = NanoClock { nowNs },
         )
-        filter.onPlay()
+        directReboundFilter.onPlay()
         nowNs += 100 * msToNs
-        assertEquals(4_800, filter.filterHeadPosition(4_800, isPlaying = true))
+        assertEquals(4_800, directReboundFilter.filterHeadPosition(4_800, isPlaying = true))
 
-        // Transient drop to 0 followed by rebound to 4_800 (or 5_040): no double-counting.
+        // Direct drop to 0 followed by rebound to 4_800: no double-counting.
         nowNs += 5 * msToNs
-        assertEquals(4_800, filter.filterHeadPosition(0, isPlaying = true))
-        assertNull(filter.filterTimestamp(0L))
-
-        nowNs += 5 * msToNs
-        assertEquals(4_800, filter.filterHeadPosition(4_800, isPlaying = true))
-        assertEquals(4_800L, filter.filterTimestamp(4_800L))
+        assertEquals(4_800, directReboundFilter.filterHeadPosition(0, isPlaying = true))
+        assertNull(directReboundFilter.filterTimestamp(0L))
 
         nowNs += 5 * msToNs
-        assertEquals(5_040, filter.filterHeadPosition(5_040, isPlaying = true))
+        assertEquals(4_800, directReboundFilter.filterHeadPosition(4_800, isPlaying = true))
+        assertEquals(4_800L, directReboundFilter.filterTimestamp(4_800L))
+
+        nowNs += 5 * msToNs
+        assertEquals(5_040, directReboundFilter.filterHeadPosition(5_040, isPlaying = true))
+
+        // Staged recovery (4_800 -> 0 -> 240 -> 5_040) reconciles onto the pre-reset timeline
+        // instead of double-counting into 9_840.
+        var stagedNs = 0L
+        val stagedFilter = DirectPassthroughHeadPositionFilter(
+            sampleRate = sampleRate,
+            passThroughZeroWhilePlaying = false,
+            nanoClock = NanoClock { stagedNs },
+        )
+        stagedFilter.onPlay()
+        stagedNs += 100 * msToNs
+        assertEquals(4_800, stagedFilter.filterHeadPosition(4_800, isPlaying = true))
+        stagedNs += 5 * msToNs
+        assertEquals(4_800, stagedFilter.filterHeadPosition(0, isPlaying = true))
+        stagedNs += 5 * msToNs
+        assertEquals(5_040, stagedFilter.filterHeadPosition(240, isPlaying = true))
+        stagedNs += 5 * msToNs
+        assertEquals(5_040, stagedFilter.filterHeadPosition(5_040, isPlaying = true))
+        assertEquals(5_040L, stagedFilter.filterTimestamp(5_040L))
+
+        // Genuine HAL reset that advances steadily past the old pre-reset value (4_800) must
+        // keep counting in the new epoch without snapping back.
+        var realResetNs = 0L
+        val realResetFilter = DirectPassthroughHeadPositionFilter(
+            sampleRate = sampleRate,
+            passThroughZeroWhilePlaying = false,
+            nanoClock = NanoClock { realResetNs },
+        )
+        realResetFilter.onPlay()
+        realResetNs += 100 * msToNs
+        assertEquals(4_800, realResetFilter.filterHeadPosition(4_800, isPlaying = true))
+        realResetNs += 5 * msToNs
+        assertEquals(4_800, realResetFilter.filterHeadPosition(0, isPlaying = true))
+        realResetNs += 5 * msToNs
+        assertEquals(5_040, realResetFilter.filterHeadPosition(240, isPlaying = true))
+        realResetNs += 32 * msToNs
+        assertEquals(6_576, realResetFilter.filterHeadPosition(1_776, isPlaying = true))
+        realResetNs += 32 * msToNs
+        assertEquals(8_112, realResetFilter.filterHeadPosition(3_312, isPlaying = true))
+        realResetNs += 32 * msToNs
+        assertEquals(9_648, realResetFilter.filterHeadPosition(4_848, isPlaying = true))
     }
 
     @Test
@@ -198,7 +249,7 @@ class DirectPassthroughHeadPositionFilterTest {
     }
 
     @Test
-    fun genuine32BitWrapIsPreservedWhileStartupErrorCodeAndBogusTimestampsAreRejected() {
+    fun genuine32BitWrapReanchorsCleanlyAndStartupErrorCodeDoesNotWrap() {
         var nowNs = 0L
         val filter = DirectPassthroughHeadPositionFilter(
             sampleRate = sampleRate,
@@ -207,7 +258,7 @@ class DirectPassthroughHeadPositionFilterTest {
         )
         filter.onPlay()
 
-        // Reject bogus +2^32 timestamp on an unwrapped track (must not mask away upper 32 bits).
+        // Reject bogus +2^32 timestamp on an unwrapped track.
         assertEquals(105, filter.filterHeadPosition(105, isPlaying = true))
         assertNull(filter.filterTimestamp((1L shl 32) + 105L))
 
@@ -217,34 +268,17 @@ class DirectPassthroughHeadPositionFilterTest {
         assertEquals(nearTop.toInt(), filter.filterHeadPosition(nearTop.toInt(), isPlaying = true))
         assertEquals(nearTop, filter.filterTimestamp(nearTop))
 
-        // 100 ms later, counter wraps naturally past 2^32 to 704 (wrapDelta = 4_800 frames).
+        // Hardware wraps across 2^32 (0xFFFF_F000 -> 704 -> 1_664 -> 6_464): generic hold-then-advance
+        // path keeps reportedFrames monotonic across 2^32 without a dedicated wrap branch.
         nowNs += 100 * msToNs
-        val wrapped = 704
-        assertEquals(wrapped, filter.filterHeadPosition(wrapped, isPlaying = true))
-        assertEquals((1L shl 32) + wrapped, filter.filterTimestamp((1L shl 32) + wrapped))
-
-        // Separate track exercising 32-bit wrapped HAL timestamps across the same 2^32 boundary.
-        var nowNs32 = 0L
-        val filter32 = DirectPassthroughHeadPositionFilter(
-            sampleRate = sampleRate,
-            passThroughZeroWhilePlaying = false,
-            nanoClock = NanoClock { nowNs32 },
-        )
-        filter32.onPlay()
-        assertEquals(0, filter32.filterHeadPosition(0, isPlaying = true))
-        nowNs32 += (nearTop * 1_000_000_000L) / sampleRate
-        assertEquals(nearTop.toInt(), filter32.filterHeadPosition(nearTop.toInt(), isPlaying = true))
-        assertEquals(nearTop, filter32.filterTimestamp(nearTop))
-        nowNs32 += 100 * msToNs
-        assertEquals(wrapped, filter32.filterHeadPosition(wrapped, isPlaying = true))
-        assertEquals(wrapped.toLong(), filter32.filterTimestamp(wrapped.toLong()))
-
-        // A subsequent HAL reset after a 32-bit wrap disables timestamps to prevent +2^32 double-count.
-        nowNs32 += 10 * msToNs
-        assertEquals(wrapped, filter32.filterHeadPosition(0, isPlaying = true))
-        nowNs32 += 10 * msToNs
-        assertEquals(wrapped + 105, filter32.filterHeadPosition(105, isPlaying = true))
-        assertNull(filter32.filterTimestamp(105L))
+        assertEquals(nearTop.toInt(), filter.filterHeadPosition(704, isPlaying = true))
+        nowNs += 20 * msToNs
+        assertEquals((nearTop + 960).toInt(), filter.filterHeadPosition(1_664, isPlaying = true))
+        nowNs += 100 * msToNs
+        val expectedPostWrap = (nearTop + 960 + 4_800) and 0xFFFFFFFFL
+        assertEquals(expectedPostWrap.toInt(), filter.filterHeadPosition(6_464, isPlaying = true))
+        // 32-bit wrapped timestamp shifts cleanly past 2^32 without wrapping AudioTimestampWrapper.
+        assertEquals(nearTop + 960 + 4_800, filter.filterTimestamp(6_464L))
 
         // Corrupt -1 (0xFFFF_FFFF) error return near startup followed by small raw must NOT wrap.
         val startupErrorFilter = DirectPassthroughHeadPositionFilter(
