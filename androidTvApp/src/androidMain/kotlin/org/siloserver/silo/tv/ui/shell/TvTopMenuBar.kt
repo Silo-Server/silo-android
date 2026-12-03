@@ -687,7 +687,7 @@ fun TvTopMenuBar(
                 onClick = { org.siloserver.silo.common.games.GamesActivity.start(liveTvContext) },
             )
 
-            // Silo+: media servers (Emby, Jellyfin; Plex coming soon).
+            // Silo+: media servers (Emby, Jellyfin, Plex).
             TvTopMenuTab(
                 label = "Emby",
                 icon = org.siloserver.silo.common.emby.MediaServerBadge.Emby,
@@ -723,9 +723,9 @@ fun TvTopMenuBar(
                 onClick = { org.siloserver.silo.common.emby.EmbyActivity.start(liveTvContext, org.siloserver.silo.common.emby.EmbyClient.JELLYFIN) },
             )
 
-            // Silo+: Plex, not built yet.
+            // Silo+: Plex.
             TvTopMenuTab(
-                label = "Plex (coming soon)",
+                label = "Plex",
                 icon = org.siloserver.silo.common.emby.MediaServerBadge.Plex,
                 isSelected = false,
                 isFocused = focusedButton == TvTopMenuFocus.Plex,
@@ -738,7 +738,7 @@ fun TvTopMenuBar(
                         focusedButton.takeUnless { it == TvTopMenuFocus.Plex }
                     }
                 },
-                onClick = { android.widget.Toast.makeText(liveTvContext, "Plex is coming soon to Silo+", android.widget.Toast.LENGTH_SHORT).show() },
+                onClick = { org.siloserver.silo.common.emby.EmbyActivity.start(liveTvContext, org.siloserver.silo.common.emby.EmbyClient.PLEX) },
             )
 
             // Invisible twin of the search button so the tab group stays

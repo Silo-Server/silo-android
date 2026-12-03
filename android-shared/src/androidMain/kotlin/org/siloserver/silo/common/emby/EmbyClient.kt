@@ -48,9 +48,14 @@ object EmbyClient {
 
     const val EMBY = "emby"
     const val JELLYFIN = "jellyfin"
-    val KINDS = listOf(EMBY, JELLYFIN)
+    const val PLEX = "plex"
+    val KINDS = listOf(EMBY, JELLYFIN, PLEX)
 
-    fun label(kind: String) = if (kind == JELLYFIN) "Jellyfin" else "Emby"
+    fun label(kind: String) = when (kind) {
+        JELLYFIN -> "Jellyfin"
+        PLEX -> "Plex"
+        else -> "Emby"
+    }
 
     private const val PREFS = "silo_plus_emby"
     private const val KEY_ALIAS = "silo_plus_emby"
@@ -90,7 +95,7 @@ object EmbyClient {
     fun lastUser(context: Context, kind: String = EMBY): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(k(kind, "user_name"), "").orEmpty()
 
-    private fun deviceId(context: Context): String {
+    internal fun deviceId(context: Context): String {
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         sp.getString("device_id", null)?.let { return it }
         val id = UUID.randomUUID().toString()
@@ -153,14 +158,14 @@ object EmbyClient {
 
     fun signOut(context: Context, kind: String = EMBY) {
         val acc = account(context, kind)
-        if (acc != null) background.launch { runCatching { request(context, "POST", "${acc.api}/Sessions/Logout", acc.token, "") } }
+        if (acc != null && kind != PLEX) background.launch { runCatching { request(context, "POST", "${acc.api}/Sessions/Logout", acc.token, "") } }
         val e = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
         listOf("token", "api", "user_id", "server_id", "server_name").forEach { e.remove(k(kind, it)) }
         e.apply()
         synchronized(cached) { cached[kind] = null }
     }
 
-    private fun save(context: Context, acc: Account, typed: String) {
+    internal fun save(context: Context, acc: Account, typed: String) {
         val stored = runCatching { encrypt(acc.token) }.getOrDefault("")
         val kind = acc.kind
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -266,6 +271,15 @@ object EmbyClient {
 
     private fun report(context: Context, spec: JSONObject, path: String, positionMs: Long, paused: Boolean, event: String?) {
         val app = context.applicationContext
+        if (spec.optString("kind") == PLEX) {
+            val state = when {
+                path.endsWith("Stopped") -> "stopped"
+                paused -> "paused"
+                else -> "playing"
+            }
+            background.launch { runCatching { PlexClient.timeline(app, spec, state, positionMs) } }
+            return
+        }
         val body = JSONObject()
             .put("ItemId", spec.optString("item"))
             .put("MediaSourceId", spec.optString("source"))

@@ -22,17 +22,20 @@ import androidx.compose.ui.unit.dp
  */
 object MediaServerBadge {
 
-    const val PLEX = "plex"
+    const val PLEX = EmbyClient.PLEX
+    const val SILO = "silo"
 
     private fun colours(kind: String): IntArray = when (kind) {
         EmbyClient.JELLYFIN -> intArrayOf(0xFF7B5CD6.toInt(), 0xFF1FA2E0.toInt())
         PLEX -> intArrayOf(0xFFE5A00D.toInt(), 0xFFCC8A00.toInt())
+        SILO -> intArrayOf(0xFF3A3F4B.toInt(), 0xFF1E2128.toInt())
         else -> intArrayOf(0xFF4CAF50.toInt(), 0xFF2E8B3A.toInt())
     }
 
     private fun letter(kind: String) = when (kind) {
         EmbyClient.JELLYFIN -> "J"
         PLEX -> "P"
+        SILO -> "S"
         else -> "E"
     }
 

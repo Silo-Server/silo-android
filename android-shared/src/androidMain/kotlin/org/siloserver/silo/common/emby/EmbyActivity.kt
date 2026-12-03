@@ -10,6 +10,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.Editable
@@ -42,21 +43,27 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import org.siloserver.silo.common.emby.EmbyClient.Account
+import org.siloserver.silo.common.emby.MediaApi.Img
 import org.siloserver.silo.common.plugins.LiveTvPlayerActivity
 import org.siloserver.silo.common.plus.SiloPlusThemes
 import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Silo+ Emby: sign in to an Emby (or Jellyfin) server with its address,
- * username and password, then browse its libraries and play them in the
- * Silo+ player. Resume points and watched state go back to the Emby server.
+ * Silo+ media servers: sign in to Emby, Jellyfin (address, username and
+ * password) or Plex (a plex.tv/link code, or the Plex account's email or
+ * username and password), browse the libraries and play them in the Silo+
+ * player. Resume points and watched state go back to the server.
+ *
+ * Also the title page Silo's search opens: one movie or show with every
+ * place it is available (Silo, each server, each version) to pick from.
  *
  * Shared by the phone and TV apps; plain views so a touchscreen and a D-pad
  * both work.
@@ -68,6 +75,7 @@ class EmbyActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val imageLimit = Semaphore(4)
     private lateinit var root: LinearLayout
+    private lateinit var headerBadge: FrameLayout
     private lateinit var headerTitle: TextView
     private lateinit var headerActions: LinearLayout
     private lateinit var tabs: LinearLayout
@@ -106,7 +114,9 @@ class EmbyActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(MediaServerBadge.view(this, kind, dp(if (isTv) 34 else 30)), LinearLayout.LayoutParams(dp(if (isTv) 34 else 30), dp(if (isTv) 34 else 30)).apply { rightMargin = dp(10) })
+        val badge = dp(if (isTv) 34 else 30)
+        headerBadge = FrameLayout(this)
+        header.addView(headerBadge, LinearLayout.LayoutParams(badge, badge).apply { rightMargin = dp(10) })
         headerTitle = text(if (isTv) 28f else 24f, bold = true).apply {
             text = service
             maxLines = 1
@@ -131,6 +141,12 @@ class EmbyActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { handleBack() }
         }
+        val title = intent.getStringExtra(EXTRA_TITLE)?.let { runCatching { JSONObject(it) }.getOrNull() }
+        if (title != null) {
+            showTitle(title)
+            return
+        }
+        setBadge(kind)
         acc = EmbyClient.account(this, kind)
         if (acc == null) {
             showSignIn()
@@ -138,6 +154,11 @@ class EmbyActivity : Activity() {
             showMain()
             openRequested(intent)
         }
+    }
+
+    private fun setBadge(k: String) {
+        headerBadge.removeAllViews()
+        headerBadge.addView(MediaServerBadge.view(this, k, dp(if (isTv) 34 else 30)), FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
     override fun onResume() {
@@ -174,6 +195,7 @@ class EmbyActivity : Activity() {
     // ---------- sign in ----------
 
     private fun showSignIn(error: String? = null) {
+        if (kind == EmbyClient.PLEX) return showPlexSignIn(error)
         headerTitle.text = service
         headerActions.removeAllViews()
         tabsScroll.visibility = View.GONE
@@ -188,23 +210,8 @@ class EmbyActivity : Activity() {
         val address = field(form, "Server address", EmbyClient.lastAddress(this, kind), "192.168.1.20:8096 or https://$kind.example.com",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
         val user = field(form, "Username", EmbyClient.lastUser(this, kind), "Your $service username", InputType.TYPE_CLASS_TEXT)
-        val password = field(form, "Password", "", "Leave empty if you have none",
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-        var shown = false
-        val toggle = chip("Show password") {}
-        toggle.setOnClickListener {
-            shown = !shown
-            password.inputType = InputType.TYPE_CLASS_TEXT or
-                if (shown) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
-            password.setSelection(password.text.length)
-            toggle.text = if (shown) "Hide password" else "Show password"
-        }
-        form.addView(toggle, wrap().apply { topMargin = dp(8) })
-        val status = text(14f, muted = true).apply {
-            text = error.orEmpty()
-            if (error != null) setTextColor(0xFFFF8A80.toInt())
-            setPadding(0, dp(8), 0, dp(8))
-        }
+        val password = passwordField(form, "Password", "Leave empty if you have none")
+        val status = statusText(error)
         val spinner = ProgressBar(this).apply { visibility = View.GONE }
         val signIn = button("Sign in") {}
         fun submit() {
@@ -222,36 +229,197 @@ class EmbyActivity : Activity() {
                 } catch (t: Throwable) {
                     spinner.visibility = View.GONE
                     signIn.isEnabled = true
-                    status.setTextColor(0xFFFF8A80.toInt())
+                    status.setTextColor(ERROR)
                     status.text = t.message ?: "Sign-in failed"
                 }
             }
         }
         signIn.setOnClickListener { submit() }
-        password.imeOptions = EditorInfo.IME_ACTION_GO
-        password.setOnEditorActionListener { _, action, _ ->
-            if (action == EditorInfo.IME_ACTION_GO || action == EditorInfo.IME_ACTION_DONE) {
-                submit()
+        onGo(password) { submit() }
+        form.addView(actionRow(signIn, spinner), wrap().apply { topMargin = dp(14) })
+        form.addView(status)
+        showForm(col, form)
+        (if (address.text.isEmpty()) address else if (user.text.isEmpty()) user else password).requestFocus()
+    }
+
+    /** Plex: a link code (easiest with a remote) or the Plex account's own sign-in. */
+    @SuppressLint("SetTextI18n")
+    private fun showPlexSignIn(error: String? = null) {
+        headerTitle.text = "Plex"
+        headerActions.removeAllViews()
+        tabsScroll.visibility = View.GONE
+        stack.clear()
+        val col = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
+        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        form.addView(text(20f, bold = true).apply { text = "Sign in to Plex" })
+        val status = statusText(error)
+        val spinner = ProgressBar(this).apply { visibility = View.GONE }
+        var pollJob: Job? = null
+
+        fun complete(token: String) {
+            pollJob?.cancel()
+            spinner.visibility = View.VISIBLE
+            status.setTextColor(p.secondaryText.toArgb())
+            status.text = "Finding your Plex servers…"
+            scope.launch {
+                try {
+                    val servers = PlexClient.servers(this@EmbyActivity, token)
+                    val user = PlexClient.userName(this@EmbyActivity, token)
+                    if (servers.isEmpty()) throw PlexClient.PlexException("This Plex account has no servers it can use")
+                    val chosen = if (servers.size == 1) servers[0] else chooseServer(servers)
+                    if (chosen == null) {
+                        spinner.visibility = View.GONE
+                        status.text = "Pick a server to finish signing in."
+                        return@launch
+                    }
+                    status.text = "Connecting to ${chosen.name}…"
+                    acc = PlexClient.connect(this@EmbyActivity, chosen, user)
+                    showMain()
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    spinner.visibility = View.GONE
+                    status.setTextColor(ERROR)
+                    status.text = t.message ?: "Plex sign-in failed"
+                }
+            }
+        }
+
+        // 1. Link code
+        form.addView(text(16f, bold = true).apply {
+            text = "Link with a code"
+            setPadding(0, dp(12), 0, dp(4))
+        })
+        form.addView(text(14f, muted = true).apply { text = "Get a code, then enter it at plex.tv/link on your phone or computer." })
+        val codeView = text(if (isTv) 44f else 36f, bold = true).apply {
+            visibility = View.GONE
+            letterSpacing = 0.25f
+            setTextColor(p.primary.toArgb())
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        val getCode = button("Get a code") {}
+        getCode.setOnClickListener {
+            pollJob?.cancel()
+            status.setTextColor(p.secondaryText.toArgb())
+            status.text = "Asking Plex for a code…"
+            pollJob = scope.launch {
+                try {
+                    val pin = PlexClient.newPin(this@EmbyActivity)
+                    codeView.text = pin.code
+                    codeView.visibility = View.VISIBLE
+                    getCode.text = "New code"
+                    status.text = "Waiting for you to enter ${pin.code} at plex.tv/link…"
+                    repeat(300) {
+                        delay(2000)
+                        val token = runCatching { PlexClient.checkPin(this@EmbyActivity, pin) }.getOrNull()
+                        if (token != null) {
+                            complete(token)
+                            return@launch
+                        }
+                    }
+                    status.text = "The code expired. Get a new one."
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    status.setTextColor(ERROR)
+                    status.text = "Couldn't get a code: ${t.message}"
+                }
+            }
+        }
+        form.addView(getCode, wrap().apply { topMargin = dp(10) })
+        form.addView(codeView)
+
+        // 2. Account sign-in
+        form.addView(text(16f, bold = true).apply {
+            text = "Or sign in with your Plex account"
+            setPadding(0, dp(22), 0, 0)
+        })
+        val login = field(form, "Email or username", "", "you@example.com", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+        val password = passwordField(form, "Password", "Your Plex password")
+        val twoFactor = field(form, "Two-step code (only if you use it)", "", "6-digit code", InputType.TYPE_CLASS_NUMBER)
+        val signIn = button("Sign in") {}
+        fun submit() {
+            if (spinner.visibility == View.VISIBLE) return
+            spinner.visibility = View.VISIBLE
+            status.setTextColor(p.secondaryText.toArgb())
+            status.text = "Signing in…"
+            scope.launch {
+                try {
+                    val token = PlexClient.signIn(this@EmbyActivity, login.text.toString(), password.text.toString(), twoFactor.text.toString())
+                    complete(token)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    spinner.visibility = View.GONE
+                    status.setTextColor(ERROR)
+                    status.text = t.message ?: "Plex sign-in failed"
+                }
+            }
+        }
+        signIn.setOnClickListener { submit() }
+        onGo(twoFactor) { submit() }
+        form.addView(actionRow(signIn, spinner), wrap().apply { topMargin = dp(14) })
+        form.addView(status)
+        showForm(col, form)
+        getCode.requestFocus()
+    }
+
+    private suspend fun chooseServer(servers: List<PlexClient.Server>): PlexClient.Server? = suspendCancellableCoroutine { cont ->
+        val d = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Which Plex server?")
+            .setItems(servers.map { it.name }.toTypedArray()) { _, which -> if (cont.isActive) cont.resumeWith(Result.success(servers[which])) }
+            .setOnCancelListener { if (cont.isActive) cont.resumeWith(Result.success(null)) }
+            .show()
+        cont.invokeOnCancellation { d.dismiss() }
+    }
+
+    private fun statusText(error: String?) = text(14f, muted = true).apply {
+        text = error.orEmpty()
+        if (error != null) setTextColor(ERROR)
+        setPadding(0, dp(8), 0, dp(8))
+    }
+
+    private fun actionRow(button: View, spinner: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(button)
+        addView(spinner, LinearLayout.LayoutParams(dp(32), dp(32)).apply { leftMargin = dp(14) })
+    }
+
+    private fun showForm(col: LinearLayout, form: LinearLayout) {
+        col.addView(form, LinearLayout.LayoutParams(dp(if (isTv) 560 else 520).coerceAtMost(resources.displayMetrics.widthPixels - dp(28)), ViewGroup.LayoutParams.WRAP_CONTENT))
+        content.removeAllViews()
+        content.addView(scroll(col), FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun onGo(e: EditText, action: () -> Unit) {
+        e.imeOptions = EditorInfo.IME_ACTION_GO
+        e.setOnEditorActionListener { _, a, _ ->
+            if (a == EditorInfo.IME_ACTION_GO || a == EditorInfo.IME_ACTION_DONE) {
+                action()
                 true
             } else {
                 false
             }
         }
-        val actions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        actions.addView(signIn)
-        actions.addView(spinner, LinearLayout.LayoutParams(dp(32), dp(32)).apply { leftMargin = dp(14) })
-        form.addView(actions, wrap().apply { topMargin = dp(14) })
-        form.addView(status)
-        col.addView(form, LinearLayout.LayoutParams(dp(if (isTv) 560 else 520).coerceAtMost(resources.displayMetrics.widthPixels - dp(28)), ViewGroup.LayoutParams.WRAP_CONTENT))
-        content.removeAllViews()
-        content.addView(scroll(col), FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        (if (address.text.isEmpty()) address else if (user.text.isEmpty()) user else password).requestFocus()
     }
 
-    private fun field(form: LinearLayout, label: String, value: String, hint: String, kind: Int): EditText {
+    private fun passwordField(form: LinearLayout, label: String, hint: String): EditText {
+        val password = field(form, label, "", hint, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        var shown = false
+        val toggle = chip("Show password") {}
+        toggle.setOnClickListener {
+            shown = !shown
+            password.inputType = InputType.TYPE_CLASS_TEXT or
+                if (shown) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
+            password.setSelection(password.text.length)
+            toggle.text = if (shown) "Hide password" else "Show password"
+        }
+        form.addView(toggle, wrap().apply { topMargin = dp(8) })
+        return password
+    }
+
+    private fun field(form: LinearLayout, label: String, value: String, hint: String, inputKind: Int): EditText {
         form.addView(text(14f, bold = true).apply {
             text = label
             setPadding(0, dp(10), 0, dp(4))
@@ -259,7 +427,7 @@ class EmbyActivity : Activity() {
         val e = EditText(this).apply {
             setText(value)
             this.hint = hint
-            inputType = kind
+            inputType = inputKind
             setSingleLine(true)
             imeOptions = EditorInfo.IME_ACTION_NEXT
             setTextColor(p.text.toArgb())
@@ -288,8 +456,7 @@ class EmbyActivity : Activity() {
         openTab("home")
         scope.launch {
             try {
-                val views = EmbyClient.get(this@EmbyActivity, a, "/Users/${a.userId}/Views")
-                libraries = EmbyClient.items(views).filter { it.optString("CollectionType").lowercase() !in HIDDEN_LIBRARIES }
+                libraries = MediaApi.libraries(this@EmbyActivity, a).filter { it.optString("CollectionType").lowercase() !in HIDDEN_LIBRARIES }
                 buildTabs()
                 styleTabs(stack.firstOrNull()?.key ?: "home")
             } catch (c: CancellationException) {
@@ -314,6 +481,7 @@ class EmbyActivity : Activity() {
     }
 
     private fun expired() {
+        if (acc == null) return
         EmbyClient.signOut(this, kind)
         acc = null
         showSignIn("Your $service sign-in has expired or was removed on the server. Sign in again.")
@@ -338,15 +506,16 @@ class EmbyActivity : Activity() {
     }
 
     private fun openTab(id: String) {
+        val a = acc ?: return
         stack.clear()
         styleTabs(id)
         val page = when {
-            id == "search" -> Page(id) { searchView() }
+            id == "search" -> Page(id) { searchView(a) }
             id.startsWith("lib:") -> {
                 val lib = libraries.firstOrNull { "lib:" + it.optString("Id") == id }
-                if (lib != null) Page(id) { gridView(lib.optString("Id"), lib.optString("CollectionType").lowercase(), lib.optString("Name")) } else Page("home") { homeView() }
+                if (lib != null) Page(id) { gridView(a, lib.optString("Id"), true, lib.optString("CollectionType").lowercase(), lib.optString("Name")) } else Page("home") { homeView(a) }
             }
-            else -> Page("home") { homeView() }
+            else -> Page("home") { homeView(a) }
         }
         push(page)
     }
@@ -363,16 +532,12 @@ class EmbyActivity : Activity() {
 
     // ---------- home ----------
 
-    private fun homeView(): View {
-        val a = acc ?: return View(this)
+    private fun homeView(a: Account): View {
         val col = column()
-        val fields = "&Fields=PrimaryImageAspectRatio,ProductionYear,UserData,SeriesName&EnableImageTypes=Primary,Thumb,Backdrop"
-        row(col, "Continue watching", wide = true) { EmbyClient.get(this, a, "/Users/${a.userId}/Items/Resume?Limit=24&MediaTypes=Video&Recursive=true$fields") }
-        row(col, "Next up", wide = true) { EmbyClient.get(this, a, "/Shows/NextUp?UserId=${a.userId}&Limit=24$fields") }
+        row(col, a, "Continue watching", wide = true) { MediaApi.resume(this, a) }
+        if (a.kind != EmbyClient.PLEX) row(col, a, "Next up", wide = true) { MediaApi.nextUp(this, a) }
         libraries.forEach { lib ->
-            row(col, "Latest in ${lib.optString("Name")}", wide = false) {
-                EmbyClient.get(this, a, "/Users/${a.userId}/Items/Latest?ParentId=${lib.optString("Id")}&Limit=20$fields")
-            }
+            row(col, a, "Latest in ${lib.optString("Name")}", wide = false) { MediaApi.latest(this, a, lib.optString("Id")) }
         }
         if (libraries.isEmpty()) {
             col.addView(text(14f, muted = true).apply {
@@ -394,7 +559,7 @@ class EmbyActivity : Activity() {
     }
 
     /** A titled row of cards that fills in when its items arrive, and hides if there are none. */
-    private fun row(col: LinearLayout, title: String, wide: Boolean, load: suspend () -> JSONObject) {
+    private fun row(col: LinearLayout, a: Account, title: String, wide: Boolean, load: suspend () -> List<JSONObject>) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -420,7 +585,7 @@ class EmbyActivity : Activity() {
         col.addView(box)
         scope.launch {
             val list = try {
-                EmbyClient.items(load())
+                load()
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
@@ -428,18 +593,17 @@ class EmbyActivity : Activity() {
                 return@launch
             }
             if (list.isEmpty()) return@launch
-            list.forEach { strip.addView(card(it, wide), cardLp(wide)) }
+            list.forEach { strip.addView(card(a, it, wide), cardLp(wide)) }
             box.visibility = View.VISIBLE
         }
     }
 
     // ---------- grids (libraries, folders, search) ----------
 
-    private fun gridView(parentId: String, collectionType: String, title: String): View {
-        val a = acc ?: return View(this)
+    private fun gridView(a: Account, parentId: String, library: Boolean, collectionType: String, title: String): View {
         val col = column()
-        var sort = "SortName"
-        val sorts = linkedMapOf("SortName" to "A–Z", "DateCreated" to "Recently added", "ProductionYear,SortName" to "Year", "CommunityRating" to "Rating")
+        var sort = "name"
+        val sorts = linkedMapOf("name" to "A–Z", "added" to "Recently added", "year" to "Year", "rating" to "Rating")
         val sortRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val grid = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -453,13 +617,6 @@ class EmbyActivity : Activity() {
         col.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         col.addView(status)
         col.addView(more, wrap().apply { topMargin = dp(12) })
-        val types = when (collectionType) {
-            "movies" -> "&IncludeItemTypes=Movie&Recursive=true"
-            "tvshows" -> "&IncludeItemTypes=Series&Recursive=true"
-            "boxsets" -> "&IncludeItemTypes=BoxSet&Recursive=true"
-            "musicvideos" -> "&IncludeItemTypes=MusicVideo&Recursive=true"
-            else -> ""
-        }
         var loaded = 0
         var filler: GridFiller? = null
         fun load(reset: Boolean) {
@@ -470,15 +627,10 @@ class EmbyActivity : Activity() {
             }
             more.visibility = View.GONE
             status.text = "Loading…"
-            val order = if (sort == "SortName") "Ascending" else "Descending"
             scope.launch {
                 try {
-                    val r = EmbyClient.get(this@EmbyActivity, a,
-                        "/Users/${a.userId}/Items?ParentId=$parentId$types&SortBy=$sort&SortOrder=$order&StartIndex=$loaded&Limit=$PAGE" +
-                            "&Fields=PrimaryImageAspectRatio,ProductionYear,UserData&EnableImageTypes=Primary,Thumb&ImageTypeLimit=1")
-                    val list = EmbyClient.items(r)
-                    val total = r.optInt("TotalRecordCount", loaded + list.size)
-                    list.forEach { filler?.add(card(it, wide = false)) }
+                    val (list, total) = MediaApi.browse(this@EmbyActivity, a, parentId, library, collectionType, sort, loaded, PAGE)
+                    list.forEach { filler?.add(card(a, it, wide = false)) }
                     loaded += list.size
                     status.text = if (loaded == 0) "Nothing here yet" else "$loaded of $total"
                     more.visibility = if (loaded < total && list.isNotEmpty()) View.VISIBLE else View.GONE
@@ -531,10 +683,10 @@ class EmbyActivity : Activity() {
         }
     }
 
-    private fun searchView(): View {
-        val a = acc ?: return View(this)
+    /** This server's results, then the same search on every other server Silo+ is signed in to. */
+    private fun searchView(a: Account): View {
+        val others = EmbyClient.accounts(this).filter { it.kind != a.kind }
         val col = column()
-        val others = EmbyClient.accounts(this).filter { it.kind != kind }
         val box = EditText(this).apply {
             hint = if (others.isEmpty()) "Search movies, shows and episodes" else "Search all your servers"
             setText(lastSearch)
@@ -556,7 +708,6 @@ class EmbyActivity : Activity() {
             clipToPadding = false
         }
         col.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        // The same search on every other server Silo+ is signed in to.
         val otherGrids = others.map { other ->
             val head = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -581,12 +732,10 @@ class EmbyActivity : Activity() {
                 head.visibility = View.GONE
                 if (q.isBlank()) return@forEach
                 scope.launch {
-                    val list = runCatching { EmbyClient.searchTitles(this@EmbyActivity, other, q, 40) }.getOrNull().orEmpty()
+                    val list = runCatching { MediaApi.search(this@EmbyActivity, other, q, episodes = false) }.getOrNull().orEmpty()
                     if (q != lastSearch || list.isEmpty()) return@launch
                     val filler = GridFiller(g)
-                    list.forEach { item ->
-                        filler.add(card(item, wide = false, a = other) { EmbyActivity.open(this@EmbyActivity, other.kind, item.optString("Id"), item.optString("Type")) })
-                    }
+                    list.forEach { filler.add(card(other, it, wide = false)) }
                     head.visibility = View.VISIBLE
                 }
             }
@@ -604,13 +753,10 @@ class EmbyActivity : Activity() {
                 delay(wait)
                 status.text = "Searching…"
                 try {
-                    val r = EmbyClient.get(this@EmbyActivity, a,
-                        "/Users/${a.userId}/Items?SearchTerm=${EmbyClient.enc(q.trim())}&Recursive=true&IncludeItemTypes=Movie,Series,Episode,BoxSet,MusicVideo,Video" +
-                            "&Limit=60&Fields=PrimaryImageAspectRatio,ProductionYear,UserData,SeriesName&EnableImageTypes=Primary,Thumb&ImageTypeLimit=1")
-                    val list = EmbyClient.items(r)
+                    val list = MediaApi.search(this@EmbyActivity, a, q, episodes = true, limit = 60)
                     grid.removeAllViews()
                     val filler = GridFiller(grid)
-                    list.forEach { filler.add(card(it, wide = false)) }
+                    list.forEach { filler.add(card(a, it, wide = false)) }
                     status.text = if (list.isEmpty()) "No results on ${a.serverName} for \"$q\"" else "${list.size} results on ${a.serverName}"
                     runOthers(q)
                 } catch (c: CancellationException) {
@@ -650,7 +796,7 @@ class EmbyActivity : Activity() {
     ).apply { rightMargin = dp(12) }
 
     @SuppressLint("SetTextI18n")
-    private fun card(item: JSONObject, wide: Boolean, a: Account = acc!!, onOpen: (() -> Unit)? = null): View {
+    private fun card(a: Account, item: JSONObject, wide: Boolean): View {
         val type = item.optString("Type")
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -679,8 +825,8 @@ class EmbyActivity : Activity() {
                 FrameLayout.LayoutParams((cardWidth(wide) * pct / 100).toInt(), ViewGroup.LayoutParams.MATCH_PARENT))
             art.addView(track, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4), Gravity.BOTTOM))
         }
-        if (ud?.optBoolean("Played") == true || (ud?.optInt("UnplayedItemCount", -1) ?: -1) > 0) {
-            val unplayed = ud?.optInt("UnplayedItemCount", 0) ?: 0
+        val unplayed = ud?.optInt("UnplayedItemCount", 0) ?: 0
+        if (ud?.optBoolean("Played") == true || unplayed > 0) {
             art.addView(text(11f, bold = true).apply {
                 text = if (unplayed > 0) unplayed.toString() else "✓"
                 setTextColor(p.onPrimary.toArgb())
@@ -706,40 +852,35 @@ class EmbyActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
             setPadding(dp(2), 0, dp(2), 0)
         })
-        val idle = rounded(Color.TRANSPARENT, Color.TRANSPARENT, 12)
-        val focus = rounded(withAlpha(p.primary.toArgb(), 0x40), p.primary.toArgb(), 12, 3)
-        box.background = idle
-        box.setOnFocusChangeListener { v, has ->
-            v.background = if (has) focus else idle
-            v.animate().scaleX(if (has) 1.05f else 1f).scaleY(if (has) 1.05f else 1f).setDuration(120).start()
+        focusStyle(box, 12, scale = true)
+        box.setOnClickListener { open(a, item) }
+        box.setOnLongClickListener { options(a, item); true }
+        menuKey(box) { options(a, item) }
+        val url = MediaApi.image(a, item, if (wide) Img.WIDE else Img.POSTER)
+            ?: if (!wide && type == "Episode") MediaApi.image(a, item, Img.STILL) else null
+        if (url != null) loadImage(img, url, a)
+        return box
+    }
+
+    private fun focusStyle(v: View, radius: Int, scale: Boolean = false) {
+        val idle = rounded(Color.TRANSPARENT, Color.TRANSPARENT, radius)
+        val focus = rounded(withAlpha(p.primary.toArgb(), 0x40), p.primary.toArgb(), radius, if (scale) 3 else 2)
+        v.background = idle
+        v.setOnFocusChangeListener { x, has ->
+            x.background = if (has) focus else idle
+            if (scale) x.animate().scaleX(if (has) 1.05f else 1f).scaleY(if (has) 1.05f else 1f).setDuration(120).start()
         }
-        box.setOnClickListener { if (onOpen != null) onOpen() else open(item) }
-        if (onOpen == null) {
-            box.setOnLongClickListener { options(item); true }
-            box.setOnKeyListener { _, code, ev ->
-                if (ev.action == KeyEvent.ACTION_UP && (code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_INFO)) {
-                    options(item)
-                    true
-                } else {
-                    false
-                }
+    }
+
+    private fun menuKey(v: View, action: () -> Unit) {
+        v.setOnKeyListener { _, code, ev ->
+            if (ev.action == KeyEvent.ACTION_UP && (code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_INFO)) {
+                action()
+                true
+            } else {
+                false
             }
         }
-        // Episodes in wide rows show their own still; otherwise the poster.
-        val tags = item.optJSONObject("ImageTags")
-        val url = when {
-            wide && type == "Episode" && tags?.has("Primary") == true -> EmbyClient.imageUrl(a, item.optString("Id"), "Primary", tags!!.optString("Primary"), 270)
-            wide && tags?.has("Thumb") == true -> EmbyClient.imageUrl(a, item.optString("Id"), "Thumb", tags!!.optString("Thumb"), 270)
-            wide && item.optString("ParentThumbItemId").isNotEmpty() -> EmbyClient.imageUrl(a, item.optString("ParentThumbItemId"), "Thumb", item.optString("ParentThumbImageTag"), 270)
-            wide && (item.optJSONArray("BackdropImageTags")?.length() ?: 0) > 0 -> EmbyClient.imageUrl(a, item.optString("Id"), "Backdrop", item.optJSONArray("BackdropImageTags")!!.optString(0), 270)
-            wide && item.optString("ParentBackdropItemId").isNotEmpty() -> EmbyClient.imageUrl(a, item.optString("ParentBackdropItemId"), "Backdrop", "", 270)
-            !wide && type == "Episode" && item.optString("SeriesId").isNotEmpty() && item.optString("SeriesPrimaryImageTag").isNotEmpty() ->
-                EmbyClient.imageUrl(a, item.optString("SeriesId"), "Primary", item.optString("SeriesPrimaryImageTag"))
-            tags?.has("Primary") == true -> EmbyClient.imageUrl(a, item.optString("Id"), "Primary", tags!!.optString("Primary"))
-            else -> null
-        }
-        if (url != null) loadImage(img, url, a.token)
-        return box
     }
 
     private fun episodeLabel(item: JSONObject): String {
@@ -751,30 +892,31 @@ class EmbyActivity : Activity() {
 
     // ---------- opening things ----------
 
-    /** Opens the item Silo's search (or another server's results) asked for, over Home. */
+    /** Opens the item another screen asked for, over Home. */
     private fun openRequested(i: Intent?) {
+        val a = acc ?: return
         val id = i?.getStringExtra(EXTRA_ITEM)?.takeIf { it.isNotEmpty() } ?: return
         i.removeExtra(EXTRA_ITEM)
         when (i.getStringExtra(EXTRA_TYPE)) {
-            "Series" -> push(Page("series") { seriesView(id, null) })
-            else -> push(Page("item") { detailView(id) })
+            "Series" -> push(Page("series") { seriesView(a, id, null) })
+            else -> push(Page("item") { detailView(a, id) })
         }
     }
 
-    private fun open(item: JSONObject) {
+    private fun open(a: Account, item: JSONObject) {
         when (item.optString("Type")) {
-            "Series" -> push(Page("series") { seriesView(item.optString("Id"), null) })
-            "Season" -> push(Page("series") { seriesView(item.optString("SeriesId"), item.optString("Id")) })
-            "Movie", "Episode", "Video", "MusicVideo", "Trailer", "TvChannel" -> push(Page("item") { detailView(item.optString("Id")) })
+            "Series" -> push(Page("series") { seriesView(a, item.optString("Id"), null) })
+            "Season" -> push(Page("series") { seriesView(a, item.optString("SeriesId"), item.optString("Id")) })
+            "Movie", "Episode", "Video", "MusicVideo", "Trailer", "TvChannel" -> push(Page("item") { detailView(a, item.optString("Id")) })
             else -> if (item.optBoolean("IsFolder")) {
-                push(Page("folder") { gridView(item.optString("Id"), item.optString("CollectionType").lowercase(), item.optString("Name")) })
+                push(Page("folder") { gridView(a, item.optString("Id"), false, item.optString("CollectionType").lowercase(), item.optString("Name")) })
             } else {
-                push(Page("item") { detailView(item.optString("Id")) })
+                push(Page("item") { detailView(a, item.optString("Id")) })
             }
         }
     }
 
-    private fun options(item: JSONObject) {
+    private fun options(a: Account, item: JSONObject) {
         val playable = !item.optBoolean("IsFolder") && item.optString("Type") != "Series"
         val ud = item.optJSONObject("UserData")
         val played = ud?.optBoolean("Played") == true
@@ -784,27 +926,26 @@ class EmbyActivity : Activity() {
             labels += if (resumeMs > 0) "▶  Resume from ${clock(resumeMs)}" else "▶  Play"
             if (resumeMs > 0) labels += "↺  Play from the start"
         }
-        labels += "ℹ  Details"
+        labels += if (playable) "ℹ  Details and versions" else "ℹ  Details"
         labels += if (played) "○  Mark as unwatched" else "✓  Mark as watched"
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle(item.optString("Name"))
             .setItems(labels.toTypedArray()) { _, which ->
                 val l = labels[which]
                 when {
-                    l.startsWith("▶") -> play(item, resume = true)
-                    l.startsWith("↺") -> play(item, resume = false)
-                    l.startsWith("ℹ") -> open(item)
-                    else -> setPlayed(item.optString("Id"), !played)
+                    l.startsWith("▶") -> play(a, item, resume = true)
+                    l.startsWith("↺") -> play(a, item, resume = false)
+                    l.startsWith("ℹ") -> if (playable) push(Page("item") { detailView(a, item.optString("Id")) }) else open(a, item)
+                    else -> setPlayed(a, item.optString("Id"), !played)
                 }
             }
             .show()
     }
 
-    private fun setPlayed(id: String, played: Boolean) {
-        val a = acc ?: return
+    private fun setPlayed(a: Account, id: String, played: Boolean) {
         scope.launch {
             try {
-                EmbyClient.send(this@EmbyActivity, a, if (played) "POST" else "DELETE", "/Users/${a.userId}/PlayedItems/$id")
+                MediaApi.setPlayed(this@EmbyActivity, a, id, played)
                 Toast.makeText(this@EmbyActivity, if (played) "Marked as watched" else "Marked as unwatched", Toast.LENGTH_SHORT).show()
                 stack.lastOrNull()?.let { render(it) }
             } catch (c: CancellationException) {
@@ -817,15 +958,35 @@ class EmbyActivity : Activity() {
 
     // ---------- details ----------
 
+    private fun backdrop(col: LinearLayout, a: Account, item: JSONObject, still: Boolean): ImageView? {
+        val url = (if (still) MediaApi.image(a, item, Img.STILL) else null) ?: MediaApi.image(a, item, Img.BACKDROP) ?: return null
+        val img = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = rounded(p.surfaceElevated.toArgb(), 0, 14)
+            clipToOutline = true
+        }
+        col.addView(img, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(if (isTv) 210 else 180)).apply { bottomMargin = dp(12) })
+        loadImage(img, url, a)
+        return img
+    }
+
+    private fun meta(item: JSONObject, extra: String? = null): String = listOfNotNull(
+        item.optInt("ProductionYear").takeIf { it > 0 }?.toString(),
+        item.optLong("RunTimeTicks").takeIf { it > 0 }?.let { runtime(it / 10_000) },
+        item.optString("OfficialRating").ifBlank { null },
+        item.optDouble("CommunityRating", 0.0).takeIf { it > 0 }?.let { "★ %.1f".format(it) },
+        item.optJSONArray("Genres")?.let { g -> (0 until g.length()).joinToString(", ") { g.optString(it) } }?.ifBlank { null },
+        extra,
+    ).joinToString("  ·  ")
+
     @SuppressLint("SetTextI18n")
-    private fun detailView(id: String): View {
-        val a = acc ?: return View(this)
+    private fun detailView(a: Account, id: String): View {
         val col = column()
         val status = text(14f, muted = true).apply { text = "Loading…" }
         col.addView(status)
         scope.launch {
             val item = try {
-                EmbyClient.get(this@EmbyActivity, a, "/Users/${a.userId}/Items/$id")
+                MediaApi.item(this@EmbyActivity, a, id)
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
@@ -833,56 +994,44 @@ class EmbyActivity : Activity() {
                 return@launch
             }
             col.removeAllViews()
-            val backdropId = when {
-                (item.optJSONArray("BackdropImageTags")?.length() ?: 0) > 0 -> item.optString("Id")
-                item.optString("ParentBackdropItemId").isNotEmpty() -> item.optString("ParentBackdropItemId")
-                else -> null
-            }
-            val stillId = if (item.optString("Type") == "Episode" && item.optJSONObject("ImageTags")?.has("Primary") == true) item.optString("Id") else null
-            val imgId = stillId ?: backdropId
-            if (imgId != null) {
-                val img = ImageView(this@EmbyActivity).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    background = rounded(p.surfaceElevated.toArgb(), 0, 14)
-                    clipToOutline = true
-                }
-                col.addView(img, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(if (isTv) 230 else 190)).apply { bottomMargin = dp(12) })
-                loadImage(img, EmbyClient.imageUrl(a, imgId, if (imgId == stillId) "Primary" else "Backdrop", "", 720))
-            }
-            if (item.optString("Type") == "Episode") {
-                col.addView(text(15f, muted = true).apply { text = item.optString("SeriesName") })
-            }
+            val isEpisode = item.optString("Type") == "Episode"
+            backdrop(col, a, item, still = isEpisode)
+            if (isEpisode) col.addView(text(15f, muted = true).apply { text = item.optString("SeriesName") })
             col.addView(text(if (isTv) 26f else 22f, bold = true).apply {
-                text = if (item.optString("Type") == "Episode") episodeLabel(item) else item.optString("Name")
+                text = if (isEpisode) episodeLabel(item) else item.optString("Name")
             })
-            val meta = listOfNotNull(
-                item.optInt("ProductionYear").takeIf { it > 0 }?.toString(),
-                item.optLong("RunTimeTicks").takeIf { it > 0 }?.let { runtime(it / 10_000) },
-                item.optString("OfficialRating").ifBlank { null },
-                item.optDouble("CommunityRating", 0.0).takeIf { it > 0 }?.let { "★ %.1f".format(it) },
-                item.optJSONArray("Genres")?.let { g -> (0 until g.length()).joinToString(", ") { g.optString(it) } }?.ifBlank { null },
-            ).joinToString("  ·  ")
-            if (meta.isNotEmpty()) col.addView(text(14f, muted = true).apply { text = meta; setPadding(0, dp(4), 0, 0) })
+            val m = meta(item)
+            if (m.isNotEmpty()) col.addView(text(14f, muted = true).apply { text = m; setPadding(0, dp(4), 0, 0) })
             val ud = item.optJSONObject("UserData")
             val resumeMs = (ud?.optLong("PlaybackPositionTicks") ?: 0L) / 10_000
             val played = ud?.optBoolean("Played") == true
             val actions = LinearLayout(this@EmbyActivity).apply { orientation = LinearLayout.HORIZONTAL }
-            val first = button(if (resumeMs > 0) "▶ Resume from ${clock(resumeMs)}" else "▶ Play") { play(item, resume = true) }
-            actions.addView(first, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(10) })
-            if (resumeMs > 0) {
-                actions.addView(button("↺ From the start") { play(item, resume = false) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(10) })
-            }
-            actions.addView(button(if (played) "○ Unwatched" else "✓ Watched") { setPlayed(item.optString("Id"), !played) })
-            if (item.optString("Type") == "Episode" && item.optString("SeriesId").isNotEmpty()) {
-                actions.addView(button("All episodes") { push(Page("series") { seriesView(item.optString("SeriesId"), item.optString("SeasonId").ifBlank { null }) }) },
-                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(10) })
+            fun gap() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(10) }
+            val first = button(if (resumeMs > 0) "▶ Resume from ${clock(resumeMs)}" else "▶ Play") { play(a, item, resume = true) }
+            actions.addView(first, gap())
+            if (resumeMs > 0) actions.addView(button("↺ From the start") { play(a, item, resume = false) }, gap())
+            actions.addView(button(if (played) "○ Unwatched" else "✓ Watched") { setPlayed(a, item.optString("Id"), !played) }, gap())
+            if (isEpisode && item.optString("SeriesId").isNotEmpty()) {
+                actions.addView(button("All episodes") { push(Page("series") { seriesView(a, item.optString("SeriesId"), item.optString("SeasonId").ifBlank { null }) }) })
             }
             col.addView(HorizontalScrollView(this@EmbyActivity).apply {
                 isHorizontalScrollBarEnabled = false
                 addView(actions)
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14); bottomMargin = dp(12) })
+            // More than one file: pick which to play.
+            val versions = MediaApi.versions(item)
+            if (versions.size > 1) {
+                col.addView(sectionTitle("Versions"))
+                versions.forEachIndexed { i, v ->
+                    val r = sourceRow(a.kind, MediaApi.versionLabel(a, v), if (resumeMs > 0) "Resumes at ${clock(resumeMs)}" else null) {
+                        play(a, item, resume = true, version = i)
+                    }
+                    r.setOnLongClickListener { play(a, item, resume = false, version = i); true }
+                    col.addView(r, rowLp())
+                }
+            }
             item.optString("Overview").takeIf { it.isNotBlank() }?.let { o ->
-                col.addView(text(15f).apply { text = o.replace(Regex("<[^>]+>"), "") })
+                col.addView(text(15f).apply { text = o.replace(Regex("<[^>]+>"), ""); setPadding(0, dp(8), 0, 0) })
             }
             if (isTv) first.requestFocus()
         }
@@ -890,15 +1039,13 @@ class EmbyActivity : Activity() {
     }
 
     @SuppressLint("SetTextI18n")
-    private fun seriesView(seriesId: String, seasonId: String?): View {
-        val a = acc ?: return View(this)
+    private fun seriesView(a: Account, seriesId: String, seasonId: String?): View {
         val col = column()
         val status = text(14f, muted = true).apply { text = "Loading…" }
         col.addView(status)
         scope.launch {
             val (series, seasons) = try {
-                EmbyClient.get(this@EmbyActivity, a, "/Users/${a.userId}/Items/$seriesId") to
-                    EmbyClient.items(EmbyClient.get(this@EmbyActivity, a, "/Shows/$seriesId/Seasons?UserId=${a.userId}&Fields=UserData"))
+                MediaApi.item(this@EmbyActivity, a, seriesId) to MediaApi.seasons(this@EmbyActivity, a, seriesId)
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
@@ -906,33 +1053,24 @@ class EmbyActivity : Activity() {
                 return@launch
             }
             col.removeAllViews()
-            if ((series.optJSONArray("BackdropImageTags")?.length() ?: 0) > 0) {
-                val img = ImageView(this@EmbyActivity).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    background = rounded(p.surfaceElevated.toArgb(), 0, 14)
-                    clipToOutline = true
-                }
-                col.addView(img, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(if (isTv) 200 else 170)).apply { bottomMargin = dp(12) })
-                loadImage(img, EmbyClient.imageUrl(a, seriesId, "Backdrop", "", 720))
-            }
+            backdrop(col, a, series, still = false)
             col.addView(text(if (isTv) 26f else 22f, bold = true).apply { text = series.optString("Name") })
-            val meta = listOfNotNull(
+            val m = listOfNotNull(
                 series.optInt("ProductionYear").takeIf { it > 0 }?.toString(),
                 series.optString("OfficialRating").ifBlank { null },
                 series.optDouble("CommunityRating", 0.0).takeIf { it > 0 }?.let { "★ %.1f".format(it) },
                 "${seasons.size} season" + if (seasons.size == 1) "" else "s",
+                "on ${EmbyClient.label(a.kind)} · ${a.serverName}",
             ).joinToString("  ·  ")
-            col.addView(text(14f, muted = true).apply { text = meta; setPadding(0, dp(4), 0, dp(8)) })
+            col.addView(text(14f, muted = true).apply { text = m; setPadding(0, dp(4), 0, dp(8)) })
             val playNext = button("▶ Play") {}
             col.addView(playNext, wrap())
             playNext.visibility = View.GONE
             scope.launch {
-                runCatching {
-                    EmbyClient.items(EmbyClient.get(this@EmbyActivity, a, "/Shows/NextUp?UserId=${a.userId}&SeriesId=$seriesId&Limit=1&Fields=UserData")).firstOrNull()
-                }.getOrNull()?.let { next ->
+                runCatching { MediaApi.nextUp(this@EmbyActivity, a, seriesId).firstOrNull() }.getOrNull()?.let { next ->
                     val resume = (next.optJSONObject("UserData")?.optLong("PlaybackPositionTicks") ?: 0L) > 0
                     playNext.text = (if (resume) "▶ Resume " else "▶ Play ") + episodeLabel(next)
-                    playNext.setOnClickListener { play(next, resume = true) }
+                    playNext.setOnClickListener { play(a, next, resume = true) }
                     playNext.visibility = View.VISIBLE
                     if (isTv) playNext.requestFocus()
                 }
@@ -958,8 +1096,7 @@ class EmbyActivity : Activity() {
                 job?.cancel()
                 job = scope.launch {
                     val list = try {
-                        EmbyClient.items(EmbyClient.get(this@EmbyActivity, a,
-                            "/Shows/$seriesId/Episodes?UserId=${a.userId}&SeasonId=${season.optString("Id")}&Fields=Overview,UserData,MediaSources"))
+                        MediaApi.episodes(this@EmbyActivity, a, seriesId, season.optString("Id"))
                     } catch (c: CancellationException) {
                         throw c
                     } catch (t: Throwable) {
@@ -969,7 +1106,7 @@ class EmbyActivity : Activity() {
                     }
                     episodes.removeAllViews()
                     if (list.isEmpty()) episodes.addView(text(14f, muted = true).apply { text = "No episodes in this season" })
-                    list.forEach { ep -> episodes.addView(episodeRow(ep), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }) }
+                    list.forEach { ep -> episodes.addView(episodeRow(a, ep), rowLp()) }
                 }
             }
             seasons.forEach { s ->
@@ -985,8 +1122,7 @@ class EmbyActivity : Activity() {
     }
 
     @SuppressLint("SetTextI18n")
-    private fun episodeRow(ep: JSONObject): View {
-        val a = acc!!
+    private fun episodeRow(a: Account, ep: JSONObject): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             isFocusable = true
@@ -1007,9 +1143,7 @@ class EmbyActivity : Activity() {
             art.addView(View(this).apply { setBackgroundColor(p.primary.toArgb()) }, FrameLayout.LayoutParams((w * pct / 100).toInt(), dp(4), Gravity.BOTTOM))
         }
         row.addView(art, LinearLayout.LayoutParams(w, w * 9 / 16))
-        if (ep.optJSONObject("ImageTags")?.has("Primary") == true) {
-            loadImage(img, EmbyClient.imageUrl(a, ep.optString("Id"), "Primary", ep.optJSONObject("ImageTags")!!.optString("Primary"), 240))
-        }
+        MediaApi.image(a, ep, Img.STILL)?.let { loadImage(img, it, a) }
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), 0, 0, 0)
@@ -1020,11 +1154,13 @@ class EmbyActivity : Activity() {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         })
-        val meta = listOfNotNull(
+        val versions = MediaApi.versions(ep).size
+        val m = listOfNotNull(
             ep.optLong("RunTimeTicks").takeIf { it > 0 }?.let { runtime(it / 10_000) },
             (ud?.optLong("PlaybackPositionTicks") ?: 0L).takeIf { it > 0 }?.let { "stopped at ${clock(it / 10_000)}" },
+            if (versions > 1) "$versions versions" else null,
         ).joinToString("  ·  ")
-        if (meta.isNotEmpty()) texts.addView(text(12f, muted = true).apply { text = meta })
+        if (m.isNotEmpty()) texts.addView(text(12f, muted = true).apply { text = m })
         ep.optString("Overview").takeIf { it.isNotBlank() }?.let { o ->
             texts.addView(text(13f, muted = true).apply {
                 text = o.replace(Regex("<[^>]+>"), "")
@@ -1033,47 +1169,178 @@ class EmbyActivity : Activity() {
             })
         }
         row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val idle = rounded(Color.TRANSPARENT, Color.TRANSPARENT, 12)
-        val focus = rounded(withAlpha(p.primary.toArgb(), 0x30), p.primary.toArgb(), 12, 2)
+        focusStyle(row, 12)
+        // With more than one version, open the episode so one can be picked.
+        row.setOnClickListener { if (versions > 1) push(Page("item") { detailView(a, ep.optString("Id")) }) else play(a, ep, resume = true) }
+        row.setOnLongClickListener { options(a, ep); true }
+        menuKey(row) { options(a, ep) }
+        return row
+    }
+
+    // ---------- the title page: one movie or show, every place it is ----------
+
+    /**
+     * [spec]: {name, year, type: "movie"|"show", sources: [{kind, id}]}.
+     * kind is "silo" for Silo's own library, otherwise a server.
+     */
+    @SuppressLint("SetTextI18n")
+    private fun showTitle(spec: JSONObject) {
+        val isShow = spec.optString("type") == "show"
+        headerBadge.visibility = View.GONE
+        headerTitle.text = spec.optString("name") + (spec.optInt("year").takeIf { it > 0 }?.let { " ($it)" } ?: "")
+        tabsScroll.visibility = View.GONE
+        val page = Page("title") {
+            val col = column()
+            val top = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(top)
+            val metaLine = text(14f, muted = true).apply { text = if (isShow) "TV show" else "Movie" }
+            top.addView(metaLine)
+            val overview = text(15f).apply { visibility = View.GONE; setPadding(0, dp(8), 0, 0) }
+            top.addView(overview)
+            col.addView(sectionTitle(if (isShow) "Watch on" else "Sources"))
+            col.addView(text(13f, muted = true).apply {
+                text = if (isShow) "Pick where to watch it." else "Pick a source to play. Hold it (or press Menu) to play from the start."
+                setPadding(0, 0, 0, dp(6))
+            })
+            val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            var filledTop = false
+            var focused = false
+            fun focusFirst(v: View) {
+                if (isTv && !focused) {
+                    focused = true
+                    v.requestFocus()
+                }
+            }
+            val sources = spec.optJSONArray("sources") ?: JSONArray()
+            for (i in 0 until sources.length()) {
+                val s = sources.optJSONObject(i) ?: continue
+                val k = s.optString("kind")
+                val id = s.optString("id")
+                if (k == MediaServerBadge.SILO) {
+                    val r = sourceRow(MediaServerBadge.SILO, "Silo", "Open in Silo, with its own versions and player") { openInSilo(id) }
+                    list.addView(r, rowLp())
+                    focusFirst(r)
+                    continue
+                }
+                val a = EmbyClient.account(this, k) ?: continue
+                val holder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                holder.addView(text(13f, muted = true).apply { text = "Checking ${EmbyClient.label(k)} · ${a.serverName}…"; setPadding(dp(8), dp(6), 0, dp(6)) })
+                list.addView(holder, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                scope.launch {
+                    val item = try {
+                        MediaApi.item(this@EmbyActivity, a, id)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        holder.removeAllViews()
+                        holder.addView(sourceRow(k, "${EmbyClient.label(k)} · ${a.serverName}", "Couldn't reach it: ${t.message}") {}, rowLp())
+                        return@launch
+                    }
+                    if (!filledTop) {
+                        filledTop = true
+                        val img = backdrop(top, a, item, still = false)
+                        if (img != null) {
+                            top.removeView(img)
+                            top.addView(img, 0)
+                        }
+                        metaLine.text = meta(item, if (isShow) "TV show" else null)
+                        item.optString("Overview").takeIf { it.isNotBlank() }?.let { o ->
+                            overview.text = o.replace(Regex("<[^>]+>"), "")
+                            overview.maxLines = if (isTv) 4 else 6
+                            overview.ellipsize = TextUtils.TruncateAt.END
+                            overview.visibility = View.VISIBLE
+                        }
+                    }
+                    holder.removeAllViews()
+                    val where = "${EmbyClient.label(k)} · ${a.serverName}"
+                    if (isShow) {
+                        val unplayed = item.optJSONObject("UserData")?.optInt("UnplayedItemCount", 0) ?: 0
+                        val r = sourceRow(k, where, if (unplayed > 0) "$unplayed unwatched episodes" else "Seasons and episodes") {
+                            push(Page("series") { seriesView(a, item.optString("Id"), null) })
+                        }
+                        holder.addView(r, rowLp())
+                        focusFirst(r)
+                    } else {
+                        val versions = MediaApi.versions(item)
+                        val resumeMs = (item.optJSONObject("UserData")?.optLong("PlaybackPositionTicks") ?: 0L) / 10_000
+                        val resumeText = if (resumeMs > 0) "  ·  resumes at ${clock(resumeMs)}" else ""
+                        if (versions.isEmpty()) holder.addView(sourceRow(k, where, "No playable file") {}, rowLp())
+                        versions.forEachIndexed { vi, v ->
+                            val r = sourceRow(k, where, MediaApi.versionLabel(a, v) + resumeText) { play(a, item, resume = true, version = vi) }
+                            r.setOnLongClickListener { play(a, item, resume = false, version = vi); true }
+                            menuKey(r) { play(a, item, resume = false, version = vi) }
+                            holder.addView(r, rowLp())
+                            focusFirst(r)
+                        }
+                    }
+                }
+            }
+            scroll(col)
+        }
+        push(page)
+    }
+
+    private fun openInSilo(contentId: String) {
+        runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("silo://item/$contentId")).setPackage(packageName))
+        }.onFailure { Toast.makeText(this, "Couldn't open it in Silo", Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun sectionTitle(t: String) = text(18f, bold = true).apply {
+        text = t
+        setPadding(0, dp(16), 0, dp(4))
+    }
+
+    private fun rowLp() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
+
+    /** One place to watch: server badge, where, and what (version, quality, size). */
+    private fun sourceRow(k: String, title: String, detail: String?, onClick: () -> Unit): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isFocusable = true
+            isClickable = true
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        row.addView(MediaServerBadge.view(this, k, dp(28)), LinearLayout.LayoutParams(dp(28), dp(28)).apply { rightMargin = dp(12) })
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(text(15f, bold = true).apply { text = title; maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        if (!detail.isNullOrBlank()) texts.addView(text(13f, muted = true).apply { text = detail; maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(text(18f, bold = true).apply { text = "›"; setTextColor(p.primary.toArgb()) })
+        val idle = rounded(p.surfaceElevated.toArgb(), p.border.toArgb(), 12)
+        val focus = rounded(withAlpha(p.primary.toArgb(), 0x40), p.primary.toArgb(), 12, 2)
         row.background = idle
         row.setOnFocusChangeListener { v, has -> v.background = if (has) focus else idle }
-        row.setOnClickListener { play(ep, resume = true) }
-        row.setOnLongClickListener { options(ep); true }
-        row.setOnKeyListener { _, code, ev ->
-            if (ev.action == KeyEvent.ACTION_UP && (code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_INFO)) {
-                options(ep)
-                true
-            } else {
-                false
-            }
-        }
+        row.setOnClickListener { onClick() }
         return row
     }
 
     // ---------- playback ----------
 
     /**
-     * Plays [item] in the Silo+ player. An episode brings the rest of its
-     * season along, so Next and the end of an episode carry on to the next one.
+     * Plays [item] (its [version], when it has several) in the Silo+ player.
+     * An episode brings the rest of its season along, so Next and the end of
+     * an episode carry on to the next one.
      */
-    private fun play(item: JSONObject, resume: Boolean) {
-        val a = acc ?: return
+    private fun play(a: Account, item: JSONObject, resume: Boolean, version: Int = 0) {
         Toast.makeText(this, "Starting ${item.optString("Name")}…", Toast.LENGTH_SHORT).show()
         scope.launch {
             try {
                 val id = item.optString("Id")
                 var list: List<JSONObject> = emptyList()
                 if (item.optString("Type") == "Episode" && item.optString("SeriesId").isNotEmpty() && item.optString("SeasonId").isNotEmpty()) {
-                    list = EmbyClient.items(EmbyClient.get(this@EmbyActivity, a,
-                        "/Shows/${item.optString("SeriesId")}/Episodes?UserId=${a.userId}&SeasonId=${item.optString("SeasonId")}&Fields=UserData,MediaSources"))
+                    list = MediaApi.episodes(this@EmbyActivity, a, item.optString("SeriesId"), item.optString("SeasonId"))
                 }
-                if (list.none { it.optString("Id") == id }) list = listOf(EmbyClient.get(this@EmbyActivity, a, "/Users/${a.userId}/Items/$id"))
+                if (list.none { it.optString("Id") == id }) list = listOf(MediaApi.item(this@EmbyActivity, a, id))
                 val items = JSONArray()
                 var index = 0
                 list.forEach { ep ->
-                    val src = ep.optJSONArray("MediaSources")?.optJSONObject(0) ?: return@forEach
-                    val sourceId = src.optString("Id").ifBlank { ep.optString("Id") }
+                    val versions = MediaApi.versions(ep)
+                    if (versions.isEmpty()) return@forEach
                     val isChosen = ep.optString("Id") == id
+                    val v = if (isChosen) versions.getOrElse(version) { versions[0] } else versions[0]
                     if (isChosen) index = items.length()
                     val startMs = if (isChosen && resume) (ep.optJSONObject("UserData")?.optLong("PlaybackPositionTicks") ?: 0L) / 10_000 else 0L
                     val name = if (ep.optString("Type") == "Episode") ep.optString("SeriesName") + " — " + episodeLabel(ep) else ep.optString("Name")
@@ -1082,13 +1349,13 @@ class EmbyActivity : Activity() {
                             .put("type", "movie")
                             .put("id", ep.optString("Id"))
                             .put("name", name)
-                            .put("url", EmbyClient.streamUrl(this@EmbyActivity, a, ep.optString("Id"), sourceId, src.optString("Container")))
+                            .put("url", MediaApi.streamUrl(this@EmbyActivity, a, ep, v))
                             .put("start", startMs)
-                            .put("emby", EmbyClient.reportSpec(a, ep.optString("Id"), sourceId)),
+                            .put("emby", MediaApi.reportSpec(a, ep, v)),
                     )
                 }
                 if (items.length() == 0) {
-                    Toast.makeText(this@EmbyActivity, "Emby has no playable file for this", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this@EmbyActivity, "${EmbyClient.label(a.kind)} has no playable file for this", Toast.LENGTH_LONG).show()
                     return@launch
                 }
                 refreshOnResume = true
@@ -1096,14 +1363,14 @@ class EmbyActivity : Activity() {
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
-                if (isAuthError(t)) expired() else Toast.makeText(this@EmbyActivity, "Can't play: ${t.message}", Toast.LENGTH_LONG).show()
+                if (isAuthError(t) && a.kind == kind && acc != null) expired() else Toast.makeText(this@EmbyActivity, "Can't play: ${t.message}", Toast.LENGTH_LONG).show()
             }
         }
     }
 
     // ---------- images ----------
 
-    private fun loadImage(view: ImageView, url: String, token: String? = acc?.token) {
+    private fun loadImage(view: ImageView, url: String, a: Account) {
         cache.get(url)?.let {
             view.setImageBitmap(it)
             return
@@ -1116,7 +1383,7 @@ class EmbyActivity : Activity() {
                         val c = URL(url).openConnection() as HttpURLConnection
                         c.connectTimeout = 10_000
                         c.readTimeout = 15_000
-                        token?.let { c.setRequestProperty("X-Emby-Token", it) }
+                        if (a.kind != EmbyClient.PLEX) c.setRequestProperty("X-Emby-Token", a.token)
                         try {
                             if (c.responseCode != 200) null else c.inputStream.use { BitmapFactory.decodeStream(it) }
                         } finally {
@@ -1202,16 +1469,18 @@ class EmbyActivity : Activity() {
 
     companion object {
         private const val PAGE = 60
+        private const val ERROR = 0xFFFF8A80.toInt()
         private val HIDDEN_LIBRARIES = setOf("music", "books", "audiobooks", "photos", "livetv", "playlists")
+
+        private const val EXTRA_KIND = "kind"
+        private const val EXTRA_ITEM = "item"
+        private const val EXTRA_TYPE = "type"
+        private const val EXTRA_TITLE = "title"
 
         /** Posters and stills, shared across opens of this screen. */
         private val cache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
             override fun sizeOf(key: String, value: Bitmap) = value.byteCount
         }
-
-        private const val EXTRA_KIND = "kind"
-        private const val EXTRA_ITEM = "item"
-        private const val EXTRA_TYPE = "type"
 
         fun start(context: Context, kind: String = EmbyClient.EMBY) {
             context.startActivity(Intent(context, EmbyActivity::class.java).apply {
@@ -1220,12 +1489,20 @@ class EmbyActivity : Activity() {
             })
         }
 
-        /** Opens one movie or show on a server, from Silo's search. */
+        /** Opens one movie or show on a server. */
         fun open(context: Context, kind: String, itemId: String, type: String) {
             context.startActivity(Intent(context, EmbyActivity::class.java).apply {
                 putExtra(EXTRA_KIND, kind)
                 putExtra(EXTRA_ITEM, itemId)
                 putExtra(EXTRA_TYPE, type)
+                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        }
+
+        /** Opens the title page: one movie or show with every source it has (see [showTitle]). */
+        fun openTitle(context: Context, spec: JSONObject) {
+            context.startActivity(Intent(context, EmbyActivity::class.java).apply {
+                putExtra(EXTRA_TITLE, spec.toString())
                 if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             })
         }

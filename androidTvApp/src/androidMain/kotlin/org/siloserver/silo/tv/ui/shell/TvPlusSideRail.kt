@@ -135,8 +135,8 @@ internal fun TvPlusSideRail(
             RailItem(open, focused, "jellyfin", org.siloserver.silo.common.emby.MediaServerBadge.Jellyfin, "Jellyfin", false) {
                 org.siloserver.silo.common.emby.EmbyActivity.start(context, org.siloserver.silo.common.emby.EmbyClient.JELLYFIN)
             }
-            RailItem(open, focused, "plex", org.siloserver.silo.common.emby.MediaServerBadge.Plex, "Plex (coming soon)", false) {
-                android.widget.Toast.makeText(context, "Plex is coming soon to Silo+", android.widget.Toast.LENGTH_SHORT).show()
+            RailItem(open, focused, "plex", org.siloserver.silo.common.emby.MediaServerBadge.Plex, "Plex", false) {
+                org.siloserver.silo.common.emby.EmbyActivity.start(context, org.siloserver.silo.common.emby.EmbyClient.PLEX)
             }
             RailItem(open, focused, "apps", Icons.Rounded.Apps, "Apps", false) { PluginAppsActivity.start(context) }
             Spacer(Modifier.weight(1f))

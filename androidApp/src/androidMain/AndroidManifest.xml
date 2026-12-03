@@ -245,7 +245,7 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/silo_plus_update_paths" />
         </provider>
-        <!-- Silo+ Emby and Jellyfin: sign in to a server and play its libraries (one screen per server). -->
+        <!-- Silo+ media servers (Emby, Jellyfin, Plex) and the title page with every source of a search result. -->
         <activity
             android:name="org.siloserver.silo.common.emby.EmbyActivity"
             android:exported="false"

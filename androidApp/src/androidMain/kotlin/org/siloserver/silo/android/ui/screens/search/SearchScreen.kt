@@ -208,6 +208,7 @@ fun SearchScreen(
                 org.siloserver.silo.common.emby.MediaServerSearchSection(
                     query = state.query,
                     tv = false,
+                    silo = state.results.map { org.siloserver.silo.common.emby.SiloTitle(it.contentId, it.title, it.year, it.type, it.posterUrl) },
                     textColor = MaterialTheme.colorScheme.onSurface,
                     subtleColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     accent = MaterialTheme.colorScheme.primary,

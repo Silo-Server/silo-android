@@ -178,11 +178,11 @@ fun ProfileMenu(
             },
         )
         SiloMenuItem(
-            label = "Plex (coming soon)",
+            label = "Plex",
             icon = org.siloserver.silo.common.emby.MediaServerBadge.Plex,
             onClick = {
                 onDismissRequest()
-                android.widget.Toast.makeText(context, "Plex is coming soon to Silo+", android.widget.Toast.LENGTH_SHORT).show()
+                org.siloserver.silo.common.emby.EmbyActivity.start(context, org.siloserver.silo.common.emby.EmbyClient.PLEX)
             },
         )
         SiloMenuItem(

@@ -48,18 +48,70 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.abs
+
+/** A movie or show from Silo's own search results, to merge with the servers'. */
+data class SiloTitle(val id: String, val title: String, val year: Int, val type: String, val poster: String?)
+
+private class Source(val kind: String, val account: EmbyClient.Account?, val id: String, val item: JSONObject?, val poster: String?)
+
+private class TitleGroup(val name: String, var year: Int, val show: Boolean, val key: String) {
+    val sources = ArrayList<Source>()
+}
+
+private fun norm(s: String) = s.lowercase().replace("&", "and").filter { it.isLetterOrDigit() }
+
+private fun siloKind(type: String): Boolean? {
+    val t = type.lowercase()
+    return when {
+        "movie" in t || "film" in t -> false
+        "series" in t || "show" in t || t == "tv" -> true
+        else -> null
+    }
+}
+
+/** Puts every source of the same title together: one card per movie or show. */
+private fun merge(silo: List<SiloTitle>, servers: List<Pair<EmbyClient.Account, List<JSONObject>>>): List<TitleGroup> {
+    val groups = ArrayList<TitleGroup>()
+    fun add(name: String, year: Int, show: Boolean, src: Source) {
+        val n = norm(name)
+        if (n.isEmpty()) return
+        val g = groups.firstOrNull { it.key == n && it.show == show && (it.year == 0 || year == 0 || abs(it.year - year) <= 1) }
+            ?: TitleGroup(name, year, show, n).also { groups += it }
+        if (g.year == 0) g.year = year
+        g.sources += src
+    }
+    silo.forEach { t ->
+        val show = siloKind(t.type) ?: return@forEach
+        add(t.title, t.year, show, Source(MediaServerBadge.SILO, null, t.id, null, t.poster))
+    }
+    servers.forEach { (acc, list) ->
+        list.forEach { item ->
+            val show = when (item.optString("Type")) {
+                "Movie" -> false
+                "Series" -> true
+                else -> return@forEach
+            }
+            add(item.optString("Name"), item.optInt("ProductionYear"), show, Source(acc.kind, acc, item.optString("Id"), item, MediaApi.image(acc, item, MediaApi.Img.POSTER)))
+        }
+    }
+    return groups
+}
 
 /**
- * Silo+: the movies and shows that match a Silo search on every Emby and
- * Jellyfin server Silo+ is signed in to, one row per server. Shows nothing
- * when no server is connected. Opening a result opens it on its server.
+ * Silo+: one list of the movies and shows matching a Silo search across Silo
+ * and every Emby, Jellyfin and Plex server Silo+ is signed in to. Each title
+ * shows once; opening it lists every place (and version) it can be watched.
+ * Shows nothing when no server is connected.
  */
 @Composable
 fun MediaServerSearchSection(
     query: String,
     tv: Boolean,
     modifier: Modifier = Modifier,
+    silo: List<SiloTitle> = emptyList(),
     textColor: Color = Color.White,
     subtleColor: Color = Color.White.copy(alpha = 0.6f),
     accent: Color = Color(0xFF6EC6FF),
@@ -80,14 +132,13 @@ fun MediaServerSearchSection(
             coroutineScope {
                 accounts.map { acc ->
                     async {
-                        val list = try {
-                            EmbyClient.searchTitles(context, acc, q)
+                        results[acc.kind] = try {
+                            MediaApi.search(context, acc, q, episodes = false, limit = 30)
                         } catch (c: CancellationException) {
                             throw c
                         } catch (_: Throwable) {
                             emptyList()
                         }
-                        results[acc.kind] = list
                     }
                 }.awaitAll()
             }
@@ -96,35 +147,42 @@ fun MediaServerSearchSection(
         }
     }
     if (q.length < 2) return
+    val groups = merge(silo, accounts.mapNotNull { a -> results[a.kind]?.let { a to it } })
     Column(modifier = modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp)) {
-        accounts.forEach { acc ->
-            val list = results[acc.kind]
-            if (list == null && !searching) return@forEach
-            if (list != null && list.isEmpty()) return@forEach
-            Row(
-                modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+        Row(
+            modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicText(
+                text = "All your libraries",
+                style = TextStyle(color = textColor, fontSize = if (tv) 20.sp else 16.sp, fontWeight = FontWeight.Bold),
+            )
+            Spacer(Modifier.width(10.dp))
+            accounts.forEach { a ->
                 Image(
-                    imageVector = MediaServerBadge.icon(acc.kind),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(accent),
-                    modifier = Modifier.size(if (tv) 24.dp else 20.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                BasicText(
-                    text = "On ${EmbyClient.label(acc.kind)} · ${acc.serverName}" + if (list == null) "  (searching…)" else "",
-                    style = TextStyle(color = textColor, fontSize = if (tv) 20.sp else 16.sp, fontWeight = FontWeight.Bold),
+                    imageVector = MediaServerBadge.icon(a.kind),
+                    contentDescription = EmbyClient.label(a.kind),
+                    colorFilter = ColorFilter.tint(subtleColor),
+                    modifier = Modifier.padding(end = 4.dp).size(if (tv) 18.dp else 16.dp),
                 )
             }
-            if (list != null) {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 10.dp),
-                    contentPadding = PaddingValues(horizontal = horizontalPadding + 4.dp, vertical = 8.dp),
-                ) {
-                    items(list, key = { it.optString("Id") }) { item ->
-                        ServerCard(acc, item, tv, textColor, subtleColor, accent)
-                    }
+        }
+        BasicText(
+            text = when {
+                groups.isEmpty() && searching -> "Searching Silo and your servers…"
+                groups.isEmpty() -> "No movies or shows match on your servers"
+                else -> "Pick a title, then choose where to watch it"
+            },
+            style = TextStyle(color = subtleColor, fontSize = if (tv) 13.sp else 12.sp),
+            modifier = Modifier.padding(horizontal = horizontalPadding),
+        )
+        if (groups.isNotEmpty()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 10.dp),
+                contentPadding = PaddingValues(horizontal = horizontalPadding + 4.dp, vertical = 8.dp),
+            ) {
+                items(groups, key = { (if (it.show) "s:" else "m:") + it.key + ":" + it.year }) { g ->
+                    TitleCard(g, tv, textColor, subtleColor, accent)
                 }
             }
         }
@@ -132,17 +190,34 @@ fun MediaServerSearchSection(
 }
 
 @Composable
-private fun ServerCard(acc: EmbyClient.Account, item: JSONObject, tv: Boolean, textColor: Color, subtleColor: Color, accent: Color) {
+private fun TitleCard(g: TitleGroup, tv: Boolean, textColor: Color, subtleColor: Color, accent: Color) {
     val context = LocalContext.current
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(10.dp)
-    val tag = item.optJSONObject("ImageTags")?.optString("Primary").orEmpty()
+    val poster = g.sources.firstNotNullOfOrNull { it.poster?.takeIf { p -> p.isNotBlank() } }
     Column(
         modifier = Modifier
             .width(if (tv) 132.dp else 108.dp)
             .scale(if (focused) 1.06f else 1f)
             .onFocusChanged { focused = it.isFocused }
-            .clickable { EmbyActivity.open(context, acc.kind, item.optString("Id"), item.optString("Type")) },
+            .clickable {
+                val only = g.sources.singleOrNull()
+                if (only != null && only.kind == MediaServerBadge.SILO) {
+                    runCatching {
+                        context.startActivity(
+                            android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("silo://item/${only.id}"))
+                                .setPackage(context.packageName),
+                        )
+                    }
+                } else {
+                    val spec = JSONObject()
+                        .put("name", g.name)
+                        .put("year", g.year)
+                        .put("type", if (g.show) "show" else "movie")
+                        .put("sources", JSONArray(g.sources.map { JSONObject().put("kind", it.kind).put("id", it.id) }))
+                    EmbyActivity.openTitle(context, spec)
+                }
+            },
     ) {
         Box(
             modifier = Modifier
@@ -154,34 +229,35 @@ private fun ServerCard(acc: EmbyClient.Account, item: JSONObject, tv: Boolean, t
             contentAlignment = Alignment.Center,
         ) {
             BasicText(
-                text = item.optString("Name"),
+                text = g.name,
                 style = TextStyle(color = subtleColor, fontSize = 12.sp),
                 maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(8.dp),
             )
-            if (tag.isNotEmpty()) {
-                AsyncImage(
-                    model = EmbyClient.imageUrl(acc, item.optString("Id"), "Primary", tag),
-                    contentDescription = item.optString("Name"),
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
+            if (poster != null) {
+                AsyncImage(model = poster, contentDescription = g.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             }
         }
         BasicText(
-            text = item.optString("Name"),
+            text = g.name,
             style = TextStyle(color = textColor, fontSize = if (tv) 14.sp else 12.sp, fontWeight = FontWeight.Bold),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 4.dp),
         )
-        val year = item.optInt("ProductionYear").takeIf { it > 0 }?.toString().orEmpty()
-        val type = if (item.optString("Type") == "Series") "Show" else "Movie"
         BasicText(
-            text = listOf(year, type).filter { it.isNotEmpty() }.joinToString(" · "),
+            text = listOfNotNull(g.year.takeIf { it > 0 }?.toString(), if (g.show) "Show" else "Movie").joinToString(" · "),
             style = TextStyle(color = subtleColor, fontSize = if (tv) 12.sp else 11.sp),
             maxLines = 1,
+        )
+        val where = g.sources.groupingBy { if (it.kind == MediaServerBadge.SILO) "Silo" else EmbyClient.label(it.kind) }.eachCount()
+            .entries.joinToString(" · ") { (k, n) -> if (n > 1) "$k ×$n" else k }
+        BasicText(
+            text = where,
+            style = TextStyle(color = accent, fontSize = if (tv) 12.sp else 11.sp, fontWeight = FontWeight.Medium),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
