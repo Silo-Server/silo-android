@@ -772,6 +772,13 @@ class LiveTvPlayerActivity : Activity() {
             hideControls()
             SiloPlusAudio.showSettings(this) { rebuildForAudio() }
         })
+        add(row2, button("Open in another app") {
+            // Silo+: hand this stream to VLC, Kodi, MX Player or another installed player.
+            val url = currentUrl ?: return@button
+            val pos = player?.takeIf { it.isCurrentMediaItemLive != true }?.currentPosition ?: 0L
+            hideControls()
+            if (SiloPlusPlayer.openExternal(this, url, entries.getOrNull(index)?.name ?: "Silo+", pos)) finish()
+        })
         add(row2, button("Stream info") { toggleStats() })
         if (Build.VERSION.SDK_INT >= 26 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
             add(row2, button("Picture-in-picture") { enterPip() })

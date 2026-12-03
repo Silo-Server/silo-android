@@ -155,6 +155,9 @@ object SiloPlusAudio {
      */
     fun showSettings(activity: Activity, onChanged: () -> Unit) {
         val rows = ArrayList<Pair<String, () -> Unit>>()
+        rows += "Emby, Jellyfin and Plex play with: ${SiloPlusPlayer.label(SiloPlusPlayer.setting(activity), activity)} (from the next title)" to {
+            SiloPlusPlayer.showChooser(activity) { showSettings(activity, onChanged) }
+        }
         Codec.entries.forEach { c ->
             rows += "${c.label}: ${modeLabel(mode(activity, c))}" to {
                 val opts = listOf(AUTO, ON, OFF)

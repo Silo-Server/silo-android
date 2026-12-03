@@ -52,6 +52,7 @@ import org.json.JSONObject
 import org.siloserver.silo.common.emby.EmbyClient.Account
 import org.siloserver.silo.common.emby.MediaApi.Img
 import org.siloserver.silo.common.plugins.LiveTvPlayerActivity
+import org.siloserver.silo.common.plugins.SiloPlusPlayer
 import org.siloserver.silo.common.plus.SiloPlusThemes
 import java.net.HttpURLConnection
 import java.net.URL
@@ -450,6 +451,7 @@ class EmbyActivity : Activity() {
         val a = acc ?: return showSignIn()
         headerTitle.text = "$service · ${a.serverName}"
         headerActions.removeAllViews()
+        headerActions.addView(chip("Player") { SiloPlusPlayer.showChooser(this) })
         headerActions.addView(chip("${a.userName} · Sign out") { confirmSignOut() })
         tabsScroll.visibility = View.VISIBLE
         buildTabs()
@@ -1336,6 +1338,8 @@ class EmbyActivity : Activity() {
                 if (list.none { it.optString("Id") == id }) list = listOf(MediaApi.item(this@EmbyActivity, a, id))
                 val items = JSONArray()
                 var index = 0
+                // Silo+: Emby / Plex player (server converts audio), Silo+ player, or another app.
+                val player = SiloPlusPlayer.mode(this@EmbyActivity)
                 list.forEach { ep ->
                     val versions = MediaApi.versions(ep)
                     if (versions.isEmpty()) return@forEach
@@ -1349,7 +1353,11 @@ class EmbyActivity : Activity() {
                             .put("type", "movie")
                             .put("id", ep.optString("Id"))
                             .put("name", name)
-                            .put("url", MediaApi.streamUrl(this@EmbyActivity, a, ep, v))
+                            .put(
+                                "url",
+                                if (player == SiloPlusPlayer.SERVER) MediaApi.convertedUrl(this@EmbyActivity, a, ep, v, versions.indexOf(v))
+                                else MediaApi.streamUrl(this@EmbyActivity, a, ep, v),
+                            )
                             .put("start", startMs)
                             .put("emby", MediaApi.reportSpec(a, ep, v)),
                     )
@@ -1359,6 +1367,11 @@ class EmbyActivity : Activity() {
                     return@launch
                 }
                 refreshOnResume = true
+                if (player == SiloPlusPlayer.EXTERNAL) {
+                    val chosen = items.getJSONObject(index)
+                    SiloPlusPlayer.openExternal(this@EmbyActivity, chosen.optString("url"), chosen.optString("name"), chosen.optLong("start"))
+                    return@launch
+                }
                 LiveTvPlayerActivity.start(this@EmbyActivity, JSONObject().put("base", a.api).put("items", items).put("index", index).toString())
             } catch (c: CancellationException) {
                 throw c

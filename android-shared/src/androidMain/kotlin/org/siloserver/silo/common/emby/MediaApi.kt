@@ -183,6 +183,34 @@ object MediaApi {
             EmbyClient.streamUrl(c, a, item.optString("Id"), version.optString("Id").ifBlank { item.optString("Id") }, version.optString("Container"))
         }
 
+    /**
+     * Silo+ "Emby / Plex player": the server copies the video and converts the
+     * audio to AAC (up to 5.1) over HLS, as the Emby and Plex apps do when a
+     * device can't play the audio. Fixes E-AC3, TrueHD and DTS on Fire TV.
+     */
+    fun convertedUrl(c: Context, a: Account, item: JSONObject, version: JSONObject, versionIndex: Int): String {
+        val session = java.util.UUID.randomUUID().toString().replace("-", "")
+        val id = item.optString("Id")
+        val device = EmbyClient.deviceId(c)
+        return if (plex(a)) {
+            val profile = "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264,hevc&audioCodec=aac)" +
+                "+add-limitation(scope=videoAudioCodec&scopeName=aac&type=upperBound&name=audio.channels&value=6)"
+            a.api + "/video/:/transcode/universal/start.m3u8?path=" + EmbyClient.enc("/library/metadata/$id") +
+                "&mediaIndex=${versionIndex.coerceAtLeast(0)}&partIndex=0&protocol=hls&fastSeek=1" +
+                "&directPlay=0&directStream=1&directStreamAudio=0&videoQuality=100&maxVideoBitrate=200000&videoResolution=3840x2160" +
+                "&audioBoost=100&subtitles=none&session=$session&X-Plex-Session-Identifier=$session" +
+                "&X-Plex-Client-Identifier=${EmbyClient.enc(device)}&X-Plex-Product=${EmbyClient.enc("Silo+")}&X-Plex-Platform=Android" +
+                "&X-Plex-Device=${EmbyClient.enc(android.os.Build.MODEL ?: "Android")}" +
+                "&X-Plex-Client-Profile-Extra=${EmbyClient.enc(profile)}&X-Plex-Token=${EmbyClient.enc(a.token)}"
+        } else {
+            val source = version.optString("Id").ifBlank { id }
+            "${a.api}/Videos/$id/master.m3u8?MediaSourceId=${EmbyClient.enc(source)}&DeviceId=${EmbyClient.enc(device)}" +
+                "&PlaySessionId=$session&api_key=${EmbyClient.enc(a.token)}" +
+                "&VideoCodec=h264,hevc&AudioCodec=aac&AllowVideoStreamCopy=true&AllowAudioStreamCopy=false" +
+                "&MaxAudioChannels=6&TranscodingMaxAudioChannels=6&SegmentContainer=ts&BreakOnNonKeyFrames=true"
+        }
+    }
+
     /** What the player reports playback to, so resume points and watched marks sync. */
     fun reportSpec(a: Account, item: JSONObject, version: JSONObject): JSONObject =
         if (plex(a)) {
