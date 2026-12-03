@@ -219,7 +219,7 @@ class MultiViewActivity : Activity() {
     }
 
     private fun buildPlayer(ua: String?, t: Tile): ExoPlayer {
-        val renderers = DefaultRenderersFactory(this)
+        val renderers = SiloPlusAudio.renderersFactory(this)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
         val http = DefaultHttpDataSource.Factory()

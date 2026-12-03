@@ -73,6 +73,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.siloserver.silo.common.player.HdrDisplayController
 import org.siloserver.silo.common.player.RefreshRateMatcher
+import org.siloserver.silo.common.player.audio.DelayAudioProcessor
 import java.net.CookieHandler
 import java.lang.ref.WeakReference
 import java.net.URLEncoder
@@ -766,6 +767,10 @@ class LiveTvPlayerActivity : Activity() {
             val e = entries.getOrNull(index)
             hideControls()
             MultiViewActivity.start(this, spec.toString(), e?.let { JSONObject().put("type", it.type).put("id", it.id).put("name", it.name).put("ext", it.ext).put("url", it.url).put("resolve", it.resolve) }?.toString(), format)
+        })
+        add(row2, button("Audio") {
+            hideControls()
+            SiloPlusAudio.showSettings(this) { rebuildForAudio() }
         })
         add(row2, button("Stream info") { toggleStats() })
         if (Build.VERSION.SDK_INT >= 26 && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
@@ -2033,6 +2038,35 @@ class LiveTvPlayerActivity : Activity() {
         } else {
             rateMatcher.applyForFrameRate(fps)
         }
+        settleAfterSwitch()
+    }
+
+    /**
+     * Silo+: hold playback while the TV and receiver change frame rate, so HD
+     * audio (DTS-HD, TrueHD, E-AC3) isn't sent into a link that's re-syncing.
+     */
+    private fun settleAfterSwitch() {
+        val wait = SiloPlusAudio.settleMs(this)
+        val p = player ?: return
+        if (wait <= 0 || !p.playWhenReady) return
+        p.pause()
+        showStatus("Matching frame rate…", wait.toLong())
+        val token = ++settleToken
+        ui.postDelayed({
+            if (token == settleToken && player === p && !isFinishing) p.play()
+        }, wait.toLong())
+    }
+
+    private var settleToken = 0
+
+    /** Silo+: rebuild the player so new audio settings apply, keeping the position. */
+    private fun rebuildForAudio() {
+        val url = currentUrl ?: return
+        val p = player
+        val live = p?.isCurrentMediaItemLive == true
+        val pos = p?.currentPosition ?: 0L
+        releasePlayer()
+        startStream(url, currentUa, if (live) 0L else pos)
     }
 
     private fun restoreDisplayMode() {
@@ -2165,7 +2199,9 @@ class LiveTvPlayerActivity : Activity() {
 
     private fun buildPlayer(): ExoPlayer {
         val mode = decoder
-        val renderers = DefaultRenderersFactory(this)
+        // Silo+ audio: passthrough per format, delay, Fire TV DTS-HD handling.
+        val delay = DelayAudioProcessor().apply { setDelayMs(SiloPlusAudio.delayMs(this@LiveTvPlayerActivity)) }
+        val renderers = SiloPlusAudio.renderersFactory(this, delay)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
             .setMediaCodecSelector { mimeType, secure, tunneling ->
