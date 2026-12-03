@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.plugins
 
+import androidx.compose.ui.graphics.toArgb
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.DownloadManager
@@ -119,6 +120,7 @@ class PluginAppsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        org.siloserver.silo.common.plus.SiloPlusThemes.ensureLoaded(this)
         window.decorView.setBackgroundColor(BG)
         buildList()
         setContentView(root)
@@ -482,11 +484,13 @@ class PluginAppsActivity : Activity() {
     }
 
     companion object {
-        private val BG = Color.rgb(7, 9, 18)
-        private val ROW = Color.rgb(22, 26, 48)
-        private val ROW_FOCUSED = Color.rgb(44, 36, 96)
-        private val ACCENT = Color.rgb(124, 92, 255)
-        private val MUTED = Color.rgb(154, 160, 192)
+        // Silo+: the list follows the theme picked in Themes & fonts.
+        private val theme get() = org.siloserver.silo.common.plus.SiloPlusThemes.p
+        private val BG get() = theme.page.toArgb()
+        private val ROW get() = theme.surfaceElevated.toArgb()
+        private val ROW_FOCUSED get() = androidx.core.graphics.ColorUtils.blendARGB(theme.surfaceElevated.toArgb(), theme.primary.toArgb(), 0.35f)
+        private val ACCENT get() = theme.primary.toArgb()
+        private val MUTED get() = theme.secondaryText.toArgb()
 
         private const val EXTRA_TARGET = "org.siloserver.silo.plugins.TARGET"
         private const val EXTRA_HASH = "org.siloserver.silo.plugins.HASH"

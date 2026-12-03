@@ -256,6 +256,10 @@ object SiloPlusThemes {
 
     @Volatile private var loaded = false
 
+    /** Goes up whenever the look changes, so screens built before can rebuild. */
+    @Volatile var version = 0
+        private set
+
     fun ensureLoaded(context: Context) {
         if (loaded) return
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -272,12 +276,14 @@ object SiloPlusThemes {
     }
 
     fun select(context: Context, id: String) {
+        version++
         themeId = id
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("theme", id).apply()
         recompute(context)
     }
 
     fun selectFont(context: Context, id: String) {
+        version++
         fontId = id
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("font", id).apply()
     }
@@ -288,6 +294,7 @@ object SiloPlusThemes {
     }
 
     fun saveCss(context: Context, css: String) {
+        version++
         customCss = css
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("css", css).apply()
         recompute(context)

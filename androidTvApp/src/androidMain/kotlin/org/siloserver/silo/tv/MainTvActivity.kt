@@ -129,8 +129,13 @@ class MainTvActivity : ComponentActivity() {
         TvFocusLog.d { "window focus ${if (hasFocus) "GAINED" else "LOST"}" }
     }
 
+    /** The Silo+ theme this screen was built with; see [onStart]. */
+    private var plusThemeVersion = -1
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        org.siloserver.silo.common.plus.SiloPlusThemes.ensureLoaded(this)
+        plusThemeVersion = org.siloserver.silo.common.plus.SiloPlusThemes.version
 
         // Own our window insets so WindowInsets.ime is dispatched to Compose.
         // The login/server-setup screens already use imePadding()+bringIntoView
@@ -284,6 +289,13 @@ class MainTvActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // Silo+: back from Themes & fonts with a new theme or font. Parts of the
+        // home screen keep the colours they were built with, so rebuild it.
+        val plusVersion = org.siloserver.silo.common.plus.SiloPlusThemes.version
+        if (plusThemeVersion != -1 && plusThemeVersion != plusVersion && !isInPictureInPictureMode) {
+            plusThemeVersion = plusVersion
+            window.decorView.post { recreate() }
+        }
         DiagnosticsLifecycleLogger.state("foreground")
         get<ProfileAwayTracker>(ProfileAwayTracker::class.java).onForeground()
         val refresher = get<ServerDrivenConfigRefresher>(ServerDrivenConfigRefresher::class.java)
