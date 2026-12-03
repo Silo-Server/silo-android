@@ -278,6 +278,7 @@ internal class MobileVideoPlaybackStarter(
                         watchDetail.versions,
                         watchDetail.userData?.lastFileId,
                         preferredQuality,
+                        watchDetail.playbackVariants,
                     ).let { selected ->
                         // A start from the beginning opens a multi-part item at its first part.
                         if (org.siloserver.silo.model.playback.isExplicitStartOver(request.resumePositionOverride)) {
