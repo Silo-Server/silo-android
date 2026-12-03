@@ -186,6 +186,19 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/silo_plus_update_paths" />
         </provider>
+        <!-- Silo+ Set up a TV (phone) and Set up from phone (TV): copies Silo+ settings over the Wi-Fi. -->
+        <activity
+            android:name="org.siloserver.silo.common.plus.SetupTvActivity"
+            android:exported="false"
+            android:label="Set up a TV"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <activity
+            android:name="org.siloserver.silo.common.plus.ReceiveSetupActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|locale|layoutDirection"
+            android:label="Set up from phone"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
         <!-- Silo+ media servers (Emby, Jellyfin, Plex) and the title page with every source of a search result. -->
         <activity
             android:name="org.siloserver.silo.common.emby.EmbyActivity"

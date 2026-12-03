@@ -178,6 +178,14 @@ fun ProfileMenu(
             },
         )
         SiloMenuItem(
+            label = "Set up a TV",
+            icon = androidx.compose.material.icons.Icons.Rounded.Tv,
+            onClick = {
+                onDismissRequest()
+                org.siloserver.silo.common.plus.SetupTvActivity.start(context)
+            },
+        )
+        SiloMenuItem(
             label = "Plex",
             icon = org.siloserver.silo.common.emby.MediaServerBadge.Plex,
             onClick = {

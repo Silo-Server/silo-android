@@ -88,6 +88,20 @@ object SiloPlusLogo {
         loaded = true
     }
 
+    /** The custom picture's bytes (PNG), for Set up a TV. */
+    internal fun customBytes(context: Context): ByteArray? = customFile(context).takeIf { it.exists() }?.readBytes()
+
+    /** Takes a logo sent from a phone: the picture (already a PNG) and the choice. */
+    internal fun importFrom(context: Context, png: ByteArray?, id: String) {
+        if (png != null) {
+            customFile(context).writeBytes(png)
+            customVersion++
+        }
+        loaded = false
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("logo", id).apply()
+        ensureLoaded(context)
+    }
+
     fun name(id: String = logoId) = choices.firstOrNull { it.id == id }?.name ?: "Silo"
 
     fun select(context: Context, id: String) {

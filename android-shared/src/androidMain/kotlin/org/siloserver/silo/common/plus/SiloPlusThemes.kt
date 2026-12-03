@@ -275,6 +275,13 @@ object SiloPlusThemes {
         recompute(context)
     }
 
+    /** Reads the saved look again (after Set up from phone wrote it), and tells built screens to rebuild. */
+    fun reload(context: Context) {
+        loaded = false
+        ensureLoaded(context)
+        version++
+    }
+
     fun select(context: Context, id: String) {
         version++
         themeId = id

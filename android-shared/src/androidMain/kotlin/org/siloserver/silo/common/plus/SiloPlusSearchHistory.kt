@@ -69,6 +69,15 @@ object SiloPlusSearchHistory {
         save(context)
     }
 
+    /** Adds searches sent from a phone, the phone's first. */
+    internal fun importFrom(context: Context, list: List<String>) {
+        ensureLoaded(context)
+        val merged = (list + items.toList()).distinctBy { it.lowercase() }.take(MAX)
+        items.clear()
+        items.addAll(merged)
+        save(context)
+    }
+
     fun remove(context: Context, query: String) {
         items.remove(query)
         save(context)

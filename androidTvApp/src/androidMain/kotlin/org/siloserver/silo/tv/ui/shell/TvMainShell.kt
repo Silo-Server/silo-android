@@ -2261,6 +2261,15 @@ private fun TvProfileDropdown(
                 org.siloserver.silo.tv.plus.TvThemesActivity.start(appsContext)
             },
         )
+        // Silo+: take a phone's Silo+ settings (sign-ins, theme, logo…).
+        ProfileDropdownRow(
+            label = "Set up from phone",
+            icon = androidx.compose.material.icons.Icons.Filled.PhoneAndroid,
+            onClick = {
+                onDismiss()
+                org.siloserver.silo.common.plus.ReceiveSetupActivity.start(appsContext)
+            },
+        )
         ProfileDropdownRow(
             label = "About Silo+",
             icon = Icons.Filled.Info,
