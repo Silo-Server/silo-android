@@ -64,6 +64,7 @@ import androidx.compose.ui.Modifier
 import org.siloserver.silo.common.i18n.AppLanguageStore
 import org.siloserver.silo.common.i18n.appLanguageOptions
 import org.siloserver.silo.common.i18n.displayUppercase
+import org.siloserver.silo.common.player.ArabicSubtitleTypeface
 import org.siloserver.silo.common.settings.profileLaunchDescription
 import org.siloserver.silo.common.settings.profileLaunchTitle
 import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
@@ -95,7 +96,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -2195,11 +2195,7 @@ private fun TvSettingsSubtitlePreview(appearance: SubtitleAppearance) {
         SubtitlePositionPreset.Bottom -> Alignment.BottomCenter
     }
     val bottomPadding = if (safe.position == SubtitlePositionPreset.LowerThird) 18.dp else 7.dp
-    val fontFamily = when (safe.fontFamily.lowercase()) {
-        SubtitleAppearance.SERIF -> FontFamily.Serif
-        SubtitleAppearance.MONOSPACE -> FontFamily.Monospace
-        else -> FontFamily.SansSerif
-    }
+    val fontFamily = ArabicSubtitleTypeface.previewFontFamily(LocalContext.current, safe.fontFamily, previewText)
     val fontSize = (safe.fontSize.pointSize * 0.36).sp
     val foreground = settingsHexColor(safe.fontColor).copy(
         alpha = TvSubtitleAppearanceOptions.previewOpacityAlpha(safe.textOpacity, floor = 1),

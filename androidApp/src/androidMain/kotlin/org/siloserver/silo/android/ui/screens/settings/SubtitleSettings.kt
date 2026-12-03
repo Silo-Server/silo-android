@@ -19,15 +19,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.toColorInt
 import org.siloserver.silo.android.ui.theme.SettingsDimens
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.player.ArabicSubtitleTypeface
 import org.siloserver.silo.model.settings.LanguageOptions
 import org.siloserver.silo.model.settings.SettingKeys
 import org.siloserver.silo.model.settings.SubtitleAppearance
@@ -294,11 +295,7 @@ fun SubtitleLayoutSection(
 private fun SubtitleAppearancePreview(appearance: SubtitleAppearance) {
     val previewText = stringResource(CommonR.string.settings_subtitles_preview)
     val safe = appearance.sanitized()
-    val fontFamily = when (safe.fontFamily.lowercase()) {
-        SubtitleAppearance.SERIF -> FontFamily.Serif
-        SubtitleAppearance.MONOSPACE -> FontFamily.Monospace
-        else -> FontFamily.SansSerif
-    }
+    val fontFamily = ArabicSubtitleTypeface.previewFontFamily(LocalContext.current, safe.fontFamily, previewText)
     val fontSize = (safe.fontSize.pointSize * 0.36).sp
     val foreground = previewColor(safe.fontColor).copy(alpha = safe.textOpacity.coerceIn(1, 100) / 100f)
     val outline = previewColor(safe.textOutlineColor)

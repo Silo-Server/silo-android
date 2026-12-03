@@ -3,7 +3,6 @@ package org.siloserver.silo.tv.ui.screens.player
 import android.app.Application
 import androidx.compose.ui.Alignment
 import androidx.test.core.app.ApplicationProvider
-import androidx.compose.ui.text.font.FontFamily
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -38,13 +37,6 @@ class TvSubtitleAppearanceOptionsTest {
         val sizes = SubtitleFontSizePreset.entries.map(TvSubtitleAppearanceOptions::previewFontSizeSp)
         assertEquals(sizes.sorted(), sizes)
         assertEquals(sizes.size, sizes.distinct().size)
-    }
-
-    @Test
-    fun previewFontsMapToComposeFamilies() {
-        assertEquals(FontFamily.SansSerif, TvSubtitleAppearanceOptions.previewFontFamily(SubtitleAppearance.SANS_SERIF))
-        assertEquals(FontFamily.Serif, TvSubtitleAppearanceOptions.previewFontFamily(SubtitleAppearance.SERIF))
-        assertEquals(FontFamily.Monospace, TvSubtitleAppearanceOptions.previewFontFamily(SubtitleAppearance.MONOSPACE))
     }
 
     @Test

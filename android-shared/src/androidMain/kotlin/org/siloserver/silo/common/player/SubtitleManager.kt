@@ -91,6 +91,13 @@ class SubtitleManager(
             videoRectSyncs.values.forEach { it.appearance = value }
         }
 
+    /** The text styles [applyAppearance] built; the cue forwarding picks one per cue group. */
+    private var captionStyles: SubtitleCaptionStyles? = null
+        set(value) {
+            field = value
+            videoRectSyncs.values.forEach { it.captionStyles = value }
+        }
+
     /**
      * Builds MediaItem.SubtitleConfiguration entries for external subtitle tracks.
      *
@@ -291,6 +298,13 @@ class SubtitleManager(
         subtitleView.setApplyEmbeddedStyles(false)
         subtitleView.setApplyEmbeddedFontSizes(false)
         subtitleView.setStyle(captionStyle)
+        // After setStyle: assigning re-forwards the cue on screen, which picks
+        // the Arabic style when that cue needs it.
+        captionStyles = SubtitleCaptionStyles(
+            text = captionStyle,
+            arabic = ArabicSubtitleTypeface.forFamily(subtitleView.context, safe.fontFamily)
+                ?.let { captionStyle.withTypeface(it) },
+        )
         applyAndroidSubtitleTextSize(
             subtitleView,
             androidSubtitleTextSize(presentation, safe.fontSize),
@@ -336,6 +350,7 @@ class SubtitleManager(
                 it.letterbox = letterbox
                 it.titleSafeFraction = titleSafeFraction
                 it.appearance = appearance
+                it.captionStyles = captionStyles
                 videoRectSyncs[playerView] = it
             }
         } else {
@@ -387,6 +402,9 @@ class SubtitleManager(
             else -> Typeface.create(family, Typeface.NORMAL)
         }
     }
+
+    private fun CaptionStyleCompat.withTypeface(typeface: Typeface) =
+        CaptionStyleCompat(foregroundColor, backgroundColor, windowColor, edgeType, edgeColor, typeface)
 
     private fun bottomPaddingFor(position: SubtitlePositionPreset): Float =
         subtitleBottomPaddingFraction(position, titleSafeFraction)
@@ -1133,6 +1151,20 @@ internal fun neutralizeFullWidthCueSizes(cueGroup: CueGroup): CueGroup {
  */
 private const val MAX_SUBTITLE_RELAYOUT_ATTEMPTS = 3
 
+/**
+ * The text cue styles for one appearance: [arabic] has the bundled Arabic face
+ * ([ArabicSubtitleTypeface]) and draws any cue group with Arabic letters;
+ * [text] draws the rest. [arabic] is null when the family has no Arabic face.
+ */
+@UnstableApi
+private class SubtitleCaptionStyles(
+    val text: CaptionStyleCompat,
+    val arabic: CaptionStyleCompat?,
+) {
+    fun forCues(cues: List<Cue>): CaptionStyleCompat =
+        if (arabic != null && cues.any { ArabicSubtitleTypeface.appliesTo(it.text) }) arabic else text
+}
+
 @UnstableApi
 private class SubtitleVideoRectSync(
     playerView: PlayerView,
@@ -1220,6 +1252,14 @@ private class SubtitleVideoRectSync(
     private var canvasBottomPaddingFraction: Float? = null
         set(value) {
             if (field == value) return
+            field = value
+            reforwardLastCues()
+        }
+
+    /** Set by [SubtitleManager.applyAppearance]; re-forwards so the cue on screen takes the new face. */
+    var captionStyles: SubtitleCaptionStyles? = null
+        set(value) {
+            if (field === value) return
             field = value
             reforwardLastCues()
         }
@@ -1376,6 +1416,7 @@ private class SubtitleVideoRectSync(
                 ?: subtitleBottomPaddingFraction(appearance.position, titleSafeFraction),
         ).cues
         logSubtitleCueGeometry(cues)
+        captionStyles?.let { subtitleView.setStyle(it.forCues(cues)) }
         subtitleView.setCues(cues)
     }
 
