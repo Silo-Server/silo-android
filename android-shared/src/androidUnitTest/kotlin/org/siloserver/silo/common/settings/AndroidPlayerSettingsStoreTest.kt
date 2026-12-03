@@ -1577,7 +1577,7 @@ class AndroidPlayerSettingsStoreTest {
     @Test
     fun `Next Up stays on against a server whose manifest lacks the Off setting`() = runTest {
         var keys: Set<String> = setOf(PlaybackSettingsKeys.PreferredQuality)
-        var contract = capabilitiesAt(30)
+        var contract = capabilitiesAt(31)
         val api = FakeSettingsApi(
             effective = mapOf(stored(PlaybackSettingsKeys.NextUpEnabled, JsonPrimitive(false))),
         )
@@ -1607,7 +1607,7 @@ class AndroidPlayerSettingsStoreTest {
 
         // The server upgrades to a contract with the setting.
         keys = keys + PlaybackSettingsKeys.NextUpEnabled
-        contract = capabilitiesAt(31)
+        contract = capabilitiesAt(32)
         store.refreshFromServer()
         assertTrue(store.nextUpEnabledSupportedFlow.first())
         assertFalse(store.nextUpEnabledFlow.first())
