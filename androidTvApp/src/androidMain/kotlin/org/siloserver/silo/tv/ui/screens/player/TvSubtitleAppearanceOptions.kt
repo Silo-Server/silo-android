@@ -2,7 +2,6 @@ package org.siloserver.silo.tv.ui.screens.player
 
 import android.content.res.Resources
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.text.font.FontFamily
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
@@ -147,12 +146,6 @@ object TvSubtitleAppearanceOptions {
 
     fun previewFontSizeSp(value: SubtitleFontSizePreset): Float =
         (value.pointSize * 0.36).toFloat()
-
-    fun previewFontFamily(value: String): FontFamily = when (value.lowercase()) {
-        SubtitleAppearance.SERIF -> FontFamily.Serif
-        SubtitleAppearance.MONOSPACE -> FontFamily.Monospace
-        else -> FontFamily.SansSerif
-    }
 
     /**
      * Converts a stored opacity percent (0-100 for background, 1-100 for
