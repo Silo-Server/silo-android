@@ -40,6 +40,7 @@ import org.siloserver.silo.network.TokenManagerImpl
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -189,6 +190,27 @@ class SiloPlayerFactoryDirectPassthroughTest {
                 sink.hasPendingData(),
                 "300 ms stale initial head must be absorbed instead of exceeding writtenFrames",
             )
+        } finally {
+            sink.release()
+            player.release()
+        }
+    }
+
+    @Test
+    fun playerAudioSinkReportsOutputCapabilities() {
+        // MediaCodecAudioRenderer picks the IAMF output layout from these; null forces stereo.
+        val (player, sink) = createProductionAudioSink()
+        try {
+            // The renderer queries format support before it configures an IAMF decoder.
+            sink.supportsFormat(
+                Format.Builder()
+                    .setSampleMimeType(MimeTypes.AUDIO_RAW)
+                    .setPcmEncoding(C.ENCODING_PCM_16BIT)
+                    .setChannelCount(2)
+                    .setSampleRate(48_000)
+                    .build(),
+            )
+            assertNotNull(sink.audioCapabilities)
         } finally {
             sink.release()
             player.release()

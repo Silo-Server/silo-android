@@ -278,15 +278,17 @@ class SiloPlayerFactory(
         // across players because Koin gives us a single DelayAudioProcessor
         // instance; in practice SiloPlaybackService creates exactly
         // one ExoPlayer per process so there's no contention.
+        val audioOutputProvider = DirectPassthroughAudioOutputProvider(context)
         val defaultAudioSink = DefaultAudioSink.Builder(context)
             .setAudioProcessorChain(
                 DefaultAudioSink.DefaultAudioProcessorChain(delayProcessor),
             )
-            .setAudioOutputProvider(DirectPassthroughAudioOutputProvider(context))
+            .setAudioOutputProvider(audioOutputProvider)
             .build()
 
         val audioSink: AudioSink = PassthroughSuppressingAudioSink(
             defaultAudioSink,
+            audioCapabilities = { audioOutputProvider.audioCapabilities },
             forceDecode = { format ->
                 val decodeDtsWithFfmpeg = preferFfmpegAudio &&
                     HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(context, format.sampleMimeType)

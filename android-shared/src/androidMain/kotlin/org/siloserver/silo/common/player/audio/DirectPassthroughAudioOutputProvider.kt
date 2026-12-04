@@ -66,6 +66,18 @@ internal class DirectPassthroughAudioOutputProvider(
     private var lastRoutedDevice: AudioDeviceInfo? = null
     private var clock: Clock = Clock.DEFAULT
 
+    /**
+     * The capabilities `DefaultAudioSink.getAudioCapabilities()` would report with the stock
+     * provider, which it only reads from `AudioTrackAudioOutputProvider` directly. Media3 uses them
+     * to pick the IAMF output layout.
+     */
+    val audioCapabilities: AudioCapabilities?
+        get() = if (fallbackToDefaultCapabilities) {
+            AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES
+        } else {
+            delegate.audioCapabilities
+        }
+
     private val capabilityChangeListener = object : AudioTrackAudioOutput.CapabilityChangeListener {
         override fun onRoutedDeviceChanged(routedDevice: AudioDeviceInfo) {
             lastRoutedDevice = routedDevice
@@ -247,7 +259,8 @@ internal class DirectPassthroughAudioOutputProvider(
         } finally {
             suppressingOverrideCallback = false
         }
-        notifyFormatSupportChanged()
+        // Like stock Media3, don't notify here: ExoPlayer's renderer-error recovery reselects
+        // tracks, and that reselection already sees the fallback through getFormatSupport.
     }
 
     private fun notifyFormatSupportChanged() {
@@ -402,7 +415,7 @@ private class DirectPassthroughAudioTrack(
  *   re-anchor smoothly across one poll) until either the pre-drop counter rebounds (preventing
  *   double-counting on direct or staged rebounds) or a new counter epoch advances monotonically.
  * - On API <= 29, passes `0` through while playing so Media3's 200 ms stall workaround stays live.
- * - Shifts [AudioTimestamp.framePosition] by `epochOffsetFrames`, enforces strict monotonicity so
+ * - Shifts [AudioTimestamp.framePosition] by `epochOffsetFrames`, keeps timestamps non-decreasing so
  *   Media3's `AudioTimestampWrapper` cannot permanently wrap by `+2^32`, and validates 64-bit
  *   agreement against `reportedFrames`.
  */

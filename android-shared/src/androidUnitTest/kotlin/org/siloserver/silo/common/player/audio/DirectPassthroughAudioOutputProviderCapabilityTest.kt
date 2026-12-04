@@ -153,10 +153,12 @@ class DirectPassthroughAudioOutputProviderCapabilityTest {
             val listener = extractCapabilityChangeListener(output)
 
             // Simulate transient ERROR_DEAD_OBJECT write failure on the wrapped passthrough track.
+            // Like stock Media3, entering the fallback doesn't notify: ExoPlayer's renderer-error
+            // recovery reselects tracks on its own.
             val notificationsBeforeError = notifications
             listener.onRecoverableWriteError()
 
-            assertTrue(notifications > notificationsBeforeError)
+            assertEquals(notificationsBeforeError, notifications)
             assertEquals(
                 AudioOutputProvider.FORMAT_UNSUPPORTED,
                 provider.getFormatSupport(ac3Config).supportLevel,
