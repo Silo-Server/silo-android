@@ -102,6 +102,12 @@ suspend fun warmAuthenticatedStartup(
      * Must not suspend on the network: it gates every first-row warm.
      */
     showTitleArt: () -> Boolean = { true },
+    /**
+     * Optional best-effort playback warmup (settings, playback capabilities,
+     * active profile store, native codec/subtitle probes) overlapped on IO so
+     * the first Play tap starts immediately.
+     */
+    warmPlayback: (suspend () -> Unit)? = null,
 ) {
     val homeGeneration = identityTransitions.generation.value
     val homeOwner = sectionRepository.captureHomeAuthority()
@@ -138,6 +144,10 @@ suspend fun warmAuthenticatedStartup(
                         warmHomeArtwork(context, sections, plan, mayWarm)
                     }
                 }
+                Unit
+            },
+            async {
+                runCatching { warmPlayback?.invoke() }
                 Unit
             },
         ).awaitAll()

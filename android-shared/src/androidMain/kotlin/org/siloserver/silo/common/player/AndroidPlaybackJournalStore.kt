@@ -30,7 +30,8 @@ class AndroidPlaybackJournalStore(context: Context) : PlaybackJournalStore {
         val output = file.startWrite()
         try {
             output.write(bytes)
-            output.fd.sync()
+            // AtomicFile.finishWrite already fsyncs the stream before renaming;
+            // avoid issuing a duplicate fsync on every playback journal update.
             file.finishWrite(output)
         } catch (failure: Throwable) {
             file.failWrite(output)

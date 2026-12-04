@@ -1,13 +1,29 @@
 package org.siloserver.silo.common.player
 
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.MediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Interceptor
 import okhttp3.Response
+import okhttp3.ResponseBody
+import okio.Buffer
+import okio.BufferedSource
+import okio.ForwardingSource
+import okio.Timeout
+import okio.buffer
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.siloserver.silo.network.CleartextOriginConsent
 import org.siloserver.silo.network.CleartextOriginNotApprovedException
 import org.siloserver.silo.network.isSameHttpOrigin
@@ -101,12 +117,153 @@ internal fun buildPlayerRefreshOkHttpClient(): OkHttpClient =
         .callTimeout(20, TimeUnit.SECONDS)
         .build()
 
-/** Auxiliary GETs must surface denial/redirect/lost response without a transport replay. */
+/**
+ * Auxiliary GETs must surface denial/redirect/lost response without a transport replay.
+ *
+ * Non-auxiliary streaming responses are also wrapped with fast-cancel close handling:
+ * when a progressive extractor (e.g. Matroska/MP4) reads headers at offset 0 and seeks
+ * to EOF for Cues/moov, OkHttp's HTTP/1.1 FixedLengthSource.close() otherwise blocks for
+ * 100ms (DISCARD_STREAM_TIMEOUT_MILLIS) draining megabytes from the socket to preserve
+ * keep-alive. Canceling the call immediately when >256 KiB remain unread avoids both the
+ * 100ms startup/seek stall and the wasted server transfer while keeping connection reuse
+ * intact for normal completed responses (playlists, HLS segments, small Range reads).
+ */
 internal fun auxiliaryAwareCallFactory(client: OkHttpClient): okhttp3.Call.Factory {
     val auxiliary = client.newBuilder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).build()
     return okhttp3.Call.Factory { request ->
-        if (org.siloserver.silo.network.apiv2.isProxyAuxiliaryUrl(request.url.toString())) auxiliary.newCall(request)
-        else client.newCall(request)
+        if (org.siloserver.silo.network.apiv2.isProxyAuxiliaryUrl(request.url.toString())) {
+            auxiliary.newCall(request)
+        } else {
+            FastCancelStreamingCall(client.newCall(request))
+        }
+    }
+}
+
+private const val FAST_CANCEL_REMAINING_BYTES = 256L * 1024L
+
+private class FastCancelStreamingCall(
+    private val delegate: Call,
+) : Call {
+    override fun request(): Request = delegate.request()
+
+    override fun execute(): Response = wrapResponse(delegate.execute())
+
+    override fun enqueue(responseCallback: Callback) {
+        delegate.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = responseCallback.onFailure(this@FastCancelStreamingCall, e)
+
+            override fun onResponse(call: Call, response: Response) =
+                responseCallback.onResponse(this@FastCancelStreamingCall, wrapResponse(response))
+        })
+    }
+
+    override fun cancel() = delegate.cancel()
+    override fun isExecuted(): Boolean = delegate.isExecuted()
+    override fun isCanceled(): Boolean = delegate.isCanceled()
+    override fun timeout(): Timeout = delegate.timeout()
+    override fun clone(): Call = FastCancelStreamingCall(delegate.clone())
+
+    private fun wrapResponse(response: Response): Response {
+        val body = response.body ?: return response
+        val contentLength = body.contentLength()
+        if (contentLength in 0L..FAST_CANCEL_REMAINING_BYTES) return response
+        return response.newBuilder()
+            .body(FastCancelResponseBody(delegate, body, contentLength))
+            .build()
+    }
+}
+
+private class FastCancelResponseBody(
+    private val call: Call,
+    private val delegate: ResponseBody,
+    private val contentLength: Long,
+) : ResponseBody() {
+    @Volatile private var bytesRead: Long = 0L
+    @Volatile private var eofReached: Boolean = false
+    @Volatile private var closed: Boolean = false
+
+    private val wrappedSource: BufferedSource by lazy {
+        val upstream = delegate.source()
+        object : ForwardingSource(upstream) {
+            override fun read(sink: Buffer, byteCount: Long): Long {
+                val n = super.read(sink, byteCount)
+                if (n < 0L) {
+                    eofReached = true
+                } else {
+                    bytesRead += n
+                }
+                return n
+            }
+
+            override fun close() {
+                cancelIfAbortedEarly()
+                super.close()
+            }
+        }.buffer()
+    }
+
+    override fun contentType(): MediaType? = delegate.contentType()
+    override fun contentLength(): Long = contentLength
+    override fun source(): BufferedSource = wrappedSource
+
+    override fun close() {
+        cancelIfAbortedEarly()
+        delegate.close()
+    }
+
+    private fun cancelIfAbortedEarly() {
+        if (closed) return
+        closed = true
+        val abortedEarly = if (contentLength >= 0L) {
+            (contentLength - bytesRead) > FAST_CANCEL_REMAINING_BYTES
+        } else {
+            !eofReached
+        }
+        if (abortedEarly) {
+            call.cancel()
+        }
+    }
+}
+
+/**
+ * Opens up to [count] idle HTTP keep-alive connections in [client]'s pool for
+ * [originUrl] so Media3's first stream/manifest GET and MKV Cues-at-EOF range
+ * seek avoid paying cold TCP/TLS handshake RTTs.
+ */
+suspend fun prewarmMediaConnections(
+    client: OkHttpClient,
+    originUrl: String,
+    count: Int = 2,
+    path: String = "/api/v2/system/info",
+    useHead: Boolean = false,
+) {
+    if (count <= 0 || originUrl.isBlank()) return
+    val base = originUrl.trim().toHttpUrlOrNull() ?: return
+    val probeUrl = base.newBuilder()
+        .encodedPath(if (path.startsWith("/")) path else "/$path")
+        .query(null)
+        .fragment(null)
+        .build()
+    val needed = (count - client.connectionPool.idleConnectionCount()).coerceAtLeast(0)
+    if (needed == 0) return
+    withContext(Dispatchers.IO) {
+        coroutineScope {
+            List(needed) {
+                async {
+                    runCatching {
+                        val reqBuilder = Request.Builder().url(probeUrl)
+                        if (useHead) reqBuilder.head() else reqBuilder.get()
+                        client.newCall(reqBuilder.build()).execute().use { response ->
+                            // Drain tiny probe payload so OkHttp marks EOF and returns
+                            // the socket to the ConnectionPool as reusable.
+                            if (!useHead) {
+                                response.body?.bytes()
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
     }
 }

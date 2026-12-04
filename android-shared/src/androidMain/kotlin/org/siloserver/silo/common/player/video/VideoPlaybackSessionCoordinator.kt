@@ -56,6 +56,7 @@ class VideoPlaybackSessionCoordinator(
                     episodeLabels = result.episodeLabels,
                     airDate = result.airDate,
                     resolvedEpisodeSelection = result.resolvedEpisodeSelection,
+                    watchDetail = result.watchDetail,
                 )
             }
             is VideoPlaybackStartResult.Error -> {

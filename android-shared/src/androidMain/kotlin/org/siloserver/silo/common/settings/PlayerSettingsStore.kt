@@ -291,6 +291,28 @@ interface PlayerSettingsStore {
     suspend fun refreshFromServer()
 
     /**
+     * Refresh from the server only when this scope has not been refreshed
+     * within [maxAgeMs] or has pending local writes to flush. Used on the
+     * playback startup path to avoid blocking every play on settings RTTs.
+     */
+    suspend fun refreshFromServerIfStale(maxAgeMs: Long = 300_000L) {
+        refreshFromServer()
+    }
+
+    /**
+     * Playback startup hook: flushes and refreshes synchronously when local
+     * edits are pending (preserving push-before-pull semantics), otherwise
+     * runs any stale server refresh asynchronously on [backgroundScope] so
+     * playback startup is never blocked on settings network round-trips.
+     */
+    suspend fun refreshBeforePlaybackStart(
+        backgroundScope: kotlinx.coroutines.CoroutineScope,
+        maxAgeMs: Long = 300_000L,
+    ) {
+        refreshFromServerIfStale(maxAgeMs)
+    }
+
+    /**
      * Toggle "Only on This Device" for subtitles. When `enabled` is false,
      * deletes this device's subtitle appearance (and, where the server stores
      * timing per profile, its timing) and refetches the profile's values.
