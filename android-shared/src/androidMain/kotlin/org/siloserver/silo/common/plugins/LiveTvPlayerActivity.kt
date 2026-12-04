@@ -222,6 +222,7 @@ class LiveTvPlayerActivity : Activity() {
     private var alertChannel: JSONObject? = null
     private var digits = ""
     private var guideOnStart = false
+    private var gridOnStart = false
 
     // Lifecycle: picture-in-picture and background handling.
     private var wasInPip = false
@@ -326,7 +327,7 @@ class LiveTvPlayerActivity : Activity() {
         playCurrent()
         restartTicker()
         startClock()
-        if (guideOnStart) root.post { openGuide() }
+        if (gridOnStart) root.post { openGrid() } else if (guideOnStart) root.post { openGuide() }
     }
 
     override fun onDestroy() {
@@ -381,7 +382,7 @@ class LiveTvPlayerActivity : Activity() {
         buildUi()
         setContentView(root)
         playCurrent()
-        if (guideOnStart) root.post { openGuide() }
+        if (gridOnStart) root.post { openGrid() } else if (guideOnStart) root.post { openGuide() }
         restartTicker()
     }
 
@@ -441,6 +442,7 @@ class LiveTvPlayerActivity : Activity() {
         entries = newEntries
         index = spec.optInt("index").coerceIn(0, entries.size - 1)
         guideOnStart = spec.optBoolean("guide")
+        gridOnStart = spec.optBoolean("grid")
         rawSpec = spec
         // Silo+ Multi view can pick from this channel list later, from the menu too.
         if (newEntries.any { it.type == "live" }) MultiViewActivity.saveChannels(this, spec)

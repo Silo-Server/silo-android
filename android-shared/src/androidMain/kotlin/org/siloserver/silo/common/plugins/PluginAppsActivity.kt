@@ -103,6 +103,25 @@ class PluginAppsActivity : Activity() {
         @JavascriptInterface
         fun sportsBase(): String = if (sportsPath.isEmpty() || serverBase.isEmpty()) "" else serverBase + sportsPath
 
+        /**
+         * The page's favourite live channels, as a JSON array of
+         * {id, name, num}, so Live TV's Favourites can open them directly.
+         */
+        @JavascriptInterface
+        fun favourites(base: String, json: String) {
+            // Only the Xtream page on this server can set them.
+            if (origin.isEmpty() || !base.startsWith(origin)) return
+            val arr = runCatching { org.json.JSONArray(json) }.getOrNull() ?: return
+            val items = org.json.JSONArray()
+            for (i in 0 until minOf(arr.length(), 1000)) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.opt("id")?.toString().orEmpty()
+                if (id.isEmpty()) continue
+                items.put(JSONObject().put("type", "live").put("id", id).put("name", o.optString("name")).put("num", o.optLong("num")))
+            }
+            MultiViewActivity.saveFavourites(this@PluginAppsActivity, base.trimEnd('/'), items)
+        }
+
         @JavascriptInterface
         fun play(spec: String) {
             val o = runCatching { JSONObject(spec) }.getOrNull() ?: return
@@ -510,6 +529,34 @@ class PluginAppsActivity : Activity() {
                     .putExtra(EXTRA_HASH, "#edit")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
+        }
+
+        /** Live TV › Recently watched: your last channels, with the guide open. */
+        fun startLiveTvRecent(context: Context) {
+            val latest = runCatching { LiveTvRecents.recent(context) }.getOrDefault(emptyList()).firstOrNull()
+            val spec = latest?.let { LiveTvRecents.specFor(context, it.id, true) }
+            if (spec != null) LiveTvPlayerActivity.start(context, spec) else startLiveTv(context)
+        }
+
+        /** Live TV › Favourites: your favourite channels; the page's Favourites tab until Silo+ has them. */
+        fun startLiveTvFavourites(context: Context) {
+            val spec = MultiViewActivity.favouritesSpec(context)
+            if (spec != null) {
+                LiveTvPlayerActivity.start(context, spec)
+                return
+            }
+            context.startActivity(
+                Intent(context, PluginAppsActivity::class.java)
+                    .putExtra(EXTRA_TARGET, LIVE_TV_ROUTE)
+                    .putExtra(EXTRA_HASH, "#fav")
+                    .apply { if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+            )
+        }
+
+        /** Live TV › TV guide: the full guide for your channel list. */
+        fun startLiveTvGuide(context: Context) {
+            val spec = MultiViewActivity.liveTvSpec(context, grid = true)
+            if (spec != null) LiveTvPlayerActivity.start(context, spec) else startLiveTv(context)
         }
 
         /** Opens the Xtream IPTV plugin's page directly (the Live TV tab). */

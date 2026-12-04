@@ -1817,6 +1817,45 @@ fun TvMainShell(
         // a collapsed panel is just the library list and it grows rightward when
         // the flyout opens, instead of a fixed slab with dead space.
         val maxPanelWidthDp = TvCascadeSelectorMaxPanelWidth
+        // Silo+: Live TV's dropdown, persistently composed like For You's.
+        run {
+            val panel = TvTopMenuPanel.LiveTv
+            val active = focusState.openPanel == panel
+            val anchor = tabAnchors[panel]
+            val panelAlpha by animateFloatAsState(
+                targetValue = if (active) 1f else 0f,
+                animationSpec = tween(durationMillis = if (active) 90 else 70),
+                label = "tvTopMenuLiveTvPanelAlpha",
+            )
+            val openLive: (() -> Unit) -> Unit = { open ->
+                focusState.closePanel()
+                focusState.requestMenuFocus(TvTopMenuPanel.LiveTv, suppressDwellPreview = true)
+                open()
+            }
+            Box(
+                modifier = Modifier
+                    .absoluteOffset {
+                        cascadePanelOffset(
+                            anchor = anchor,
+                            level1WidthPx = with(density) { CascadeLibraryColumnWidth.toPx() },
+                            totalPanelWidthPx = with(density) { CascadeLibraryColumnWidth.toPx() },
+                            safeAreaXPx = with(density) { TvSkyline.safeAreaX.toPx() },
+                            panelTopPx = with(density) { TvSkyline.dropdownTopInset.toPx() },
+                        )
+                    }
+                    .alpha(panelAlpha)
+                    .focusProperties { canFocus = active }
+                    .zIndex(2f),
+            ) {
+                org.siloserver.silo.tv.ui.components.TvLiveTvSelector(
+                    entersPanel = active && focusState.panelEntersFocus,
+                    focusEntryToken = focusState.panelFocusEntryToken,
+                    onRecent = { openLive { org.siloserver.silo.common.plugins.PluginAppsActivity.startLiveTvRecent(context) } },
+                    onFavourites = { openLive { org.siloserver.silo.common.plugins.PluginAppsActivity.startLiveTvFavourites(context) } },
+                    onGuide = { openLive { org.siloserver.silo.common.plugins.PluginAppsActivity.startLiveTvGuide(context) } },
+                )
+            }
+        }
         visibleRoots.forEach { dest ->
             if (dest is TvRootDestination.ForYou) {
                 val panel = TvTopMenuPanel.Root(dest)

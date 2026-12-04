@@ -538,7 +538,7 @@ class MultiViewActivity : Activity() {
          * A player spec for the last Live TV channel list: the most recently
          * watched channel in it, with the guide open. Null before any list.
          */
-        fun liveTvSpec(context: Context): String? {
+        fun liveTvSpec(context: Context, grid: Boolean = false): String? {
             val saved = loadChannels(context) ?: return null
             val base = saved.optString("base").takeIf { it.isNotBlank() } ?: return null
             val items = saved.optJSONArray("items")?.takeIf { it.length() > 0 } ?: return null
@@ -558,6 +558,32 @@ class MultiViewActivity : Activity() {
                 .put("base", base)
                 .put("sports", recents.firstOrNull()?.sports.orEmpty())
                 .put("index", index)
+                .put("items", items)
+                .put("guide", true)
+                .put("grid", grid)
+                .toString()
+        }
+
+        private const val FAVOURITES_FILE = "silo_plus_live_favourites.json"
+
+        /** The Xtream page's favourite channels, handed over through the SiloPlus bridge. */
+        fun saveFavourites(context: Context, base: String, items: JSONArray) {
+            runCatching {
+                File(context.filesDir, FAVOURITES_FILE).writeText(JSONObject().put("base", base).put("items", items).toString())
+            }
+        }
+
+        /** A player spec for the favourite channels, with the guide open. Null when there are none. */
+        fun favouritesSpec(context: Context): String? {
+            val saved = runCatching { JSONObject(File(context.filesDir, FAVOURITES_FILE).readText()) }.getOrNull() ?: return null
+            val base = saved.optString("base").takeIf { it.isNotBlank() } ?: return null
+            val items = saved.optJSONArray("items")?.takeIf { it.length() > 0 } ?: return null
+            val sports = runCatching { LiveTvRecents.recent(context) }.getOrDefault(emptyList())
+                .firstOrNull { it.base.trimEnd('/') == base.trimEnd('/') }?.sports.orEmpty()
+            return JSONObject()
+                .put("base", base)
+                .put("sports", sports)
+                .put("index", 0)
                 .put("items", items)
                 .put("guide", true)
                 .toString()

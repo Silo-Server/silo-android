@@ -1,6 +1,11 @@
 package org.siloserver.silo.tv.ui.shell
 
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -268,6 +273,7 @@ fun TvTopMenuBar(
     fun focusForPanel(panel: TvTopMenuPanel): TvTopMenuFocus? = when (panel) {
         is TvTopMenuPanel.Root -> focusForRoot(panel.dest)
         TvTopMenuPanel.Profile -> TvTopMenuFocus.Profile
+        TvTopMenuPanel.LiveTv -> TvTopMenuFocus.LiveTv
     }
 
     fun requesterForFocus(focus: TvTopMenuFocus): FocusRequester = when (focus) {
@@ -288,6 +294,7 @@ fun TvTopMenuBar(
         is TvTopMenuFocus.Tab ->
             TvTopMenuPanel.Root(TvRootDestination.LibraryType(focus.type))
         TvTopMenuFocus.ForYou -> TvTopMenuPanel.Root(TvRootDestination.ForYou)
+        TvTopMenuFocus.LiveTv -> TvTopMenuPanel.LiveTv
         else -> null
     }
 
@@ -408,6 +415,10 @@ fun TvTopMenuBar(
         } else if (focus is TvTopMenuFocus.ForYou) {
             delay(if (openPanel == null) TopMenuInitialPreviewDelayMillis else TopMenuPanelSwitchDelayMillis)
             onDwell(TvTopMenuPanel.Root(TvRootDestination.ForYou))
+        } else if (focus == TvTopMenuFocus.LiveTv) {
+            // Silo+: Live TV's dropdown shows while the tab is focused.
+            delay(if (openPanel == null) TopMenuInitialPreviewDelayMillis else TopMenuPanelSwitchDelayMillis)
+            onDwell(TvTopMenuPanel.LiveTv)
         } else if (focus == TvTopMenuFocus.Profile) {
             delay(TopMenuInitialPreviewDelayMillis)
             onProfileDwell()
@@ -573,6 +584,7 @@ fun TvTopMenuBar(
                 when (destination) {
                     TvRootDestination.Home -> TvTopMenuTab(
                         label = stringResource(CommonR.string.topBar_home),
+                        icon = Icons.Rounded.Home,
                         isSelected = selectedRoot == TvRootDestination.Home,
                         isFocused = focusedButton == TvTopMenuFocus.Home,
                         canFocus = canFocusButton(TvTopMenuFocus.Home),
@@ -592,6 +604,7 @@ fun TvTopMenuBar(
                         val panel = TvTopMenuPanel.Root(destination)
                         TvTopMenuTab(
                             label = stringResource(type.titleRes),
+                            icon = type.icon,
                             isSelected = selectedRoot == destination,
                             isFocused = focusedButton == TvTopMenuFocus.Tab(type),
                             canFocus = canFocusButton(TvTopMenuFocus.Tab(type)),
@@ -616,6 +629,7 @@ fun TvTopMenuBar(
 
                     TvRootDestination.ForYou -> TvTopMenuTab(
                         label = stringResource(CommonR.string.topBar_forYou),
+                        icon = Icons.Rounded.AutoAwesome,
                         isSelected = selectedRoot == TvRootDestination.ForYou,
                         isFocused = focusedButton == TvTopMenuFocus.ForYou,
                         canFocus = canFocusButton(TvTopMenuFocus.ForYou),
@@ -638,6 +652,7 @@ fun TvTopMenuBar(
 
                     TvRootDestination.Calendar -> TvTopMenuTab(
                         label = stringResource(CommonR.string.topBar_calendar),
+                        icon = Icons.Rounded.CalendarMonth,
                         isSelected = selectedRoot == TvRootDestination.Calendar,
                         isFocused = focusedButton == TvTopMenuFocus.Calendar,
                         canFocus = canFocusButton(TvTopMenuFocus.Calendar),
@@ -654,9 +669,11 @@ fun TvTopMenuBar(
                 }
             }
 
-            // Silo+: Live TV opens the Xtream IPTV plugin's page full screen.
+            // Silo+: Live TV. OK opens it; resting on it (or Down) shows its
+            // dropdown: Recently watched, Favourites, TV guide.
             TvTopMenuTab(
                 label = "Live TV",
+                icon = Icons.Rounded.LiveTv,
                 isSelected = false,
                 isFocused = focusedButton == TvTopMenuFocus.LiveTv,
                 canFocus = canFocusButton(TvTopMenuFocus.LiveTv),
@@ -669,11 +686,13 @@ fun TvTopMenuBar(
                     }
                 },
                 onClick = { PluginAppsActivity.startLiveTv(liveTvContext) },
+                modifier = Modifier.onGloballyPositioned { onTabAnchor(TvTopMenuPanel.LiveTv, it) },
             )
 
             // Silo+: Games (emulators downloaded per console).
             TvTopMenuTab(
                 label = "Games",
+                icon = Icons.Rounded.SportsEsports,
                 isSelected = false,
                 isFocused = focusedButton == TvTopMenuFocus.Games,
                 canFocus = canFocusButton(TvTopMenuFocus.Games),

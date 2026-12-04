@@ -27,6 +27,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -168,6 +170,63 @@ fun TvForYouSelector(
             entersPanel = entersPanel,
             focusRequester = watchlistFocus,
             onSelect = onWatchlist,
+        )
+        CascadePanelFooter(isSingleLibrary = true)
+    }
+}
+
+/**
+ * Silo+: Live TV's dropdown under its top-bar tab. Recently watched opens
+ * your last channels, Favourites your favourite channels, and TV guide the
+ * full guide.
+ */
+@Composable
+fun TvLiveTvSelector(
+    entersPanel: Boolean,
+    focusEntryToken: Int,
+    onRecent: () -> Unit,
+    onFavourites: () -> Unit,
+    onGuide: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val recentFocus = remember { FocusRequester() }
+    val favouritesFocus = remember { FocusRequester() }
+    val guideFocus = remember { FocusRequester() }
+
+    LaunchedEffect(entersPanel, focusEntryToken) {
+        if (entersPanel && focusEntryToken > 0) {
+            runCatching { recentFocus.requestFocus() }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .width(CascadeLibraryColumnWidth)
+            .tvSkylinePanelChrome()
+            .padding(CascadePanelPadding)
+            .focusGroup(),
+    ) {
+        CascadePanelHeader("LIVE TV")
+        CascadeActionRow(
+            title = "Recently watched",
+            icon = Icons.Filled.History,
+            entersPanel = entersPanel,
+            focusRequester = recentFocus,
+            onSelect = onRecent,
+        )
+        CascadeActionRow(
+            title = "Favourites",
+            icon = Icons.Filled.Favorite,
+            entersPanel = entersPanel,
+            focusRequester = favouritesFocus,
+            onSelect = onFavourites,
+        )
+        CascadeActionRow(
+            title = "TV guide",
+            icon = Icons.Filled.GridView,
+            entersPanel = entersPanel,
+            focusRequester = guideFocus,
+            onSelect = onGuide,
         )
         CascadePanelFooter(isSingleLibrary = true)
     }
