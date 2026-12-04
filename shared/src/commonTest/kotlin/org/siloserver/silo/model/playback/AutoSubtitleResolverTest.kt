@@ -440,6 +440,183 @@ class AutoSubtitleResolverTest {
         assertNull(autoSubtitleLanguageKey(" "))
     }
 
+    @Test
+    fun sharedCrossClientSubtitleConformanceSuite() {
+        // Mirrors contracts/playback/subtitle-selection-conformance.json in silo-server.
+        fun candidate(
+            index: Int,
+            language: String,
+            codec: String = "srt",
+            source: AutoSubtitleSource = AutoSubtitleSource.EMBEDDED,
+            title: String? = null,
+            forced: Boolean = false,
+            hearingImpaired: Boolean = false,
+            burnIn: Boolean? = false,
+            unplayable: Boolean = false,
+        ) = AutoSubtitleCandidate(
+            selectionIndex = index,
+            language = language,
+            codec = codec,
+            title = title,
+            forced = forced,
+            hearingImpaired = hearingImpaired,
+            source = source,
+            needsBurnIn = burnIn,
+            label = title,
+            unplayable = unplayable,
+        )
+
+        val sdhSignature = SubtitleTrackSignature(
+            source = "embedded",
+            language = "en",
+            codec = "srt",
+            label = "English (SDH)",
+            forced = false,
+            hearingImpaired = true,
+        )
+
+        // 1. off_without_forced_disables
+        assertNull(
+            resolveAutoSubtitle(
+                listOf(
+                    candidate(0, "en", forced = true),
+                    candidate(1, "en"),
+                ),
+                AutoSubtitleContext(preferredLanguage = "en", mode = "off", showForced = false, audioLanguage = "en"),
+            ).selectedCandidate()?.selectionIndex,
+        )
+        // 2. off_with_show_forced_selects_forced_matching_audio
+        assertEquals(
+            2,
+            resolveAutoSubtitle(
+                listOf(
+                    candidate(0, "fr", forced = true),
+                    candidate(1, "en"),
+                    candidate(2, "en", forced = true),
+                ),
+                AutoSubtitleContext(preferredLanguage = "fr", mode = "off", showForced = true, audioLanguage = "en"),
+            ).selectedCandidate()?.selectionIndex,
+        )
+        // 3. off_with_show_forced_and_unknown_audio_disables
+        assertNull(
+            resolveAutoSubtitle(
+                listOf(candidate(0, "en", forced = true)),
+                AutoSubtitleContext(preferredLanguage = "en", mode = "off", showForced = true, audioLanguage = "und"),
+            ).selectedCandidate()?.selectionIndex,
+        )
+        // 4. auto_same_language_without_forced_disables
+        assertNull(
+            resolveAutoSubtitle(
+                listOf(candidate(0, "en"), candidate(1, "en", forced = true)),
+                AutoSubtitleContext(preferredLanguage = "en", mode = "auto", showForced = false, audioLanguage = "en"),
+            ).selectedCandidate()?.selectionIndex,
+        )
+        // 5. auto_same_language_with_show_forced_selects_forced_not_full
+        assertEquals(
+            1,
+            resolveAutoSubtitle(
+                listOf(candidate(0, "en"), candidate(1, "en", forced = true)),
+                AutoSubtitleContext(preferredLanguage = "en", mode = "auto", showForced = true, audioLanguage = "en"),
+            ).selectedCandidate()?.selectionIndex,
+        )
+        // 6. auto_foreign_audio_selects_full_over_forced_and_sdh
+        assertEquals(
+            3,
+            resolveAutoSubtitle(
+                listOf(
+                    candidate(0, "en", forced = true),
+                    candidate(1, "en", hearingImpaired = true),
+                    candidate(2, "en", source = AutoSubtitleSource.EXTERNAL),
+                    candidate(3, "en", source = AutoSubtitleSource.EMBEDDED),
+                ),
+                AutoSubtitleContext(preferredLanguage = "en", mode = "auto", showForced = true, audioLanguage = "ja"),
+            ).selectedCandidate()?.selectionIndex,
+        )
+        // 7. auto_prefers_non_burn_in_over_burn_in
+        assertEquals(
+            1,
+            resolveAutoSubtitle(
+                listOf(
+                    candidate(0, "en", codec = "dvd_subtitle", source = AutoSubtitleSource.EMBEDDED, burnIn = true),
+                    candidate(1, "en", codec = "srt", source = AutoSubtitleSource.EXTERNAL, burnIn = false),
+                ),
+                AutoSubtitleContext(preferredLanguage = "en", mode = "auto", showForced = false, audioLanguage = "ja"),
+            ).selectedCandidate()?.selectionIndex,
+        )
+        // 8. auto_empty_preferred_language_disables
+        assertNull(
+            resolveAutoSubtitle(
+                listOf(candidate(0, "en", forced = true), candidate(1, "en")),
+                AutoSubtitleContext(preferredLanguage = "", mode = "auto", showForced = true, audioLanguage = "ja"),
+            ).selectedCandidate()?.selectionIndex,
+        )
+        // 9. always_with_show_forced_still_selects_full_dialogue
+        assertEquals(
+            1,
+            resolveAutoSubtitle(
+                listOf(candidate(0, "en", forced = true), candidate(1, "en")),
+                AutoSubtitleContext(preferredLanguage = "en", mode = "always", showForced = true, audioLanguage = "en"),
+            ).selectedCandidate()?.selectionIndex,
+        )
+        // 10. always_exact_track_signature_wins_even_for_forced_or_sdh
+        assertEquals(
+            1,
+            resolveAutoSubtitle(
+                listOf(
+                    candidate(0, "en", title = "English"),
+                    candidate(1, "en", title = "English (SDH)", hearingImpaired = true),
+                ),
+                AutoSubtitleContext(
+                    preferredLanguage = "en",
+                    mode = "always",
+                    showForced = false,
+                    audioLanguage = "en",
+                    trackSignature = sdhSignature,
+                ),
+            ).selectedCandidate()?.selectionIndex,
+        )
+        // 11. auto_exact_track_signature_wins_over_same_language_suppression
+        assertEquals(
+            1,
+            resolveAutoSubtitle(
+                listOf(
+                    candidate(0, "en", title = "English"),
+                    candidate(1, "en", title = "English (SDH)", hearingImpaired = true),
+                ),
+                AutoSubtitleContext(
+                    preferredLanguage = "en",
+                    mode = "auto",
+                    showForced = false,
+                    audioLanguage = "en",
+                    trackSignature = sdhSignature,
+                ),
+            ).selectedCandidate()?.selectionIndex,
+        )
+        // 12. source_priority_embedded_beats_external_beats_downloaded
+        assertEquals(
+            2,
+            resolveAutoSubtitle(
+                listOf(
+                    candidate(0, "en", source = AutoSubtitleSource.DOWNLOADED),
+                    candidate(1, "en", source = AutoSubtitleSource.EXTERNAL),
+                    candidate(2, "en", source = AutoSubtitleSource.EMBEDDED),
+                ),
+                AutoSubtitleContext(preferredLanguage = "en", mode = "always", showForced = false, audioLanguage = "ja"),
+            ).selectedCandidate()?.selectionIndex,
+        )
+        // 13. unplayable_tracks_are_never_selected
+        assertEquals(
+            1,
+            resolveAutoSubtitle(
+                listOf(
+                    candidate(0, "en", codec = "arib_caption", source = AutoSubtitleSource.EMBEDDED, unplayable = true),
+                    candidate(1, "en", codec = "srt", source = AutoSubtitleSource.EXTERNAL),
+                ),
+                AutoSubtitleContext(preferredLanguage = "en", mode = "always", showForced = false, audioLanguage = "ja"),
+            ).selectedCandidate()?.selectionIndex,
+        )
+    }
+
     // ------------------------------------------------------------------
 
     /** Catalog ordinal of the resolved track — no externals, so ordinal == combined. */
