@@ -3412,6 +3412,8 @@ class TvPlayerViewModel(
     private fun failReplacementLoad(message: String, @StringRes messageRes: Int? = null) {
         _uiState.update { failTvReplacementLoad(it, message, messageRes) }
         bufferingPicks.refused(lastVersionPick)
+        // The mounted item plays on; a seek the switch cancelled never moved it.
+        settleEndAfterAbandonedMove()
     }
 
     private fun startIntroAutoSkipObserver() {
@@ -5100,15 +5102,6 @@ class TvPlayerViewModel(
             sameRouteSeekRecoveryAttempted = false
             seekRecoveryRollbackInvalidated = false
             transportMountGate.reset()
-            endedSinceSeek = mediaEnded
-            // An overlay the viewer opened since Off dismissed the automatic one stays theirs.
-            val viewerOverlayShowing = _uiState.value.showNextUp && nextUpOpenedByViewer
-            val closeAtEnd = !closeAtEndRequested && mediaEnded && !viewerOverlayShowing &&
-                !nextUpEnabled.value && shufflePlayback == null && roomId == null
-            // With Off, an end during the seek left a viewer's overlay unmarked
-            // (onApproachingEnd waits for the seek), so mark it here as that end
-            // would have: dismissing it at the end then leaves the player.
-            val markViewerOverlayEnded = viewerOverlayShowing && mediaEnded && !nextUpEnabled.value
             Log.w(TAG, "seek_recovery action=rollback message=$message")
             DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.RolledBack)
             _uiState.update {
@@ -5116,13 +5109,9 @@ class TvPlayerViewModel(
                     position = rollback,
                     isBuffering = false,
                     error = null,
-                    nextUpVideoEnded = it.nextUpVideoEnded || markViewerOverlayEnded,
                 )
             }
-            // The seek failed, so playback never left the end. Off arrived
-            // while it was pending (after the overlay was dismissed, by Off or
-            // by the seek itself), and no close has been asked for at this end.
-            if (closeAtEnd) closeAtEndWithNextUpOff()
+            settleEndAfterAbandonedMove()
             return
         }
         DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.Failed)
@@ -6242,6 +6231,24 @@ class TvPlayerViewModel(
      * Next Up off at the end: drop any overlay or countdown left from before
      * Off arrived and ask the screen to leave the player.
      */
+    /**
+     * A refused seek rolled back, or a failed replacement load kept the mounted
+     * item: playback is wherever that item is, so an end it reached still
+     * stands. With Next Up off, an end that arrived while the move was pending
+     * was left to it (onApproachingEnd skips ends during a re-anchor), so act
+     * on it now: close, or mark an overlay the viewer opened as ended, so
+     * dismissing it at the end leaves the player.
+     */
+    private fun settleEndAfterAbandonedMove() {
+        endedSinceSeek = mediaEnded
+        if (!mediaEnded || nextUpEnabled.value || shufflePlayback != null || roomId != null) return
+        if (_uiState.value.showNextUp && nextUpOpenedByViewer) {
+            _uiState.update { it.copy(nextUpVideoEnded = true) }
+        } else if (!closeAtEndRequested) {
+            closeAtEndWithNextUpOff()
+        }
+    }
+
     private fun closeAtEndWithNextUpOff() {
         nextUpCountdownJob?.cancel()
         nextUpCountdownJob = null
