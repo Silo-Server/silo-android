@@ -5105,6 +5105,10 @@ class TvPlayerViewModel(
             val viewerOverlayShowing = _uiState.value.showNextUp && nextUpOpenedByViewer
             val closeAtEnd = !closeAtEndRequested && mediaEnded && !viewerOverlayShowing &&
                 !nextUpEnabled.value && shufflePlayback == null && roomId == null
+            // With Off, an end during the seek left a viewer's overlay unmarked
+            // (onApproachingEnd waits for the seek), so mark it here as that end
+            // would have: dismissing it at the end then leaves the player.
+            val markViewerOverlayEnded = viewerOverlayShowing && mediaEnded && !nextUpEnabled.value
             Log.w(TAG, "seek_recovery action=rollback message=$message")
             DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.RolledBack)
             _uiState.update {
@@ -5112,6 +5116,7 @@ class TvPlayerViewModel(
                     position = rollback,
                     isBuffering = false,
                     error = null,
+                    nextUpVideoEnded = it.nextUpVideoEnded || markViewerOverlayEnded,
                 )
             }
             // The seek failed, so playback never left the end. Off arrived
