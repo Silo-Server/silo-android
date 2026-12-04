@@ -98,6 +98,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -114,6 +115,7 @@ import androidx.tv.material3.Text
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.player.ArabicSubtitleTypeface
 import org.siloserver.silo.common.player.AudioOutputPath
 import org.siloserver.silo.common.player.PlayerStatsSnapshot
 import org.siloserver.silo.common.player.SleepTimerState
@@ -2192,7 +2194,8 @@ private fun HudSubtitlePreview(
     val safe = appearance.sanitized()
     val decoration = TvSubtitleAppearanceOptions.previewDecoration(safe)
     val fontSize = TvSubtitleAppearanceOptions.previewFontSizeSp(safe.fontSize).coerceAtMost(22f).sp
-    val fontFamily = TvSubtitleAppearanceOptions.previewFontFamily(safe.fontFamily)
+    val previewText = stringResource(CommonR.string.player_hud_subtitlePreview)
+    val fontFamily = ArabicSubtitleTypeface.previewFontFamily(LocalContext.current, safe.fontFamily, previewText)
     val foreground = hexToColor(safe.fontColor).copy(
         alpha = TvSubtitleAppearanceOptions.previewOpacityAlpha(safe.textOpacity, floor = 1),
     )
@@ -2241,7 +2244,7 @@ private fun HudSubtitlePreview(
             if (decoration.outline) {
                 listOf(-1 to -1, -1 to 1, 1 to -1, 1 to 1).forEach { (x, y) ->
                     Text(
-                        text = stringResource(CommonR.string.player_hud_subtitlePreview),
+                        text = previewText,
                         color = outline,
                         style = textStyle.copy(shadow = null),
                         maxLines = 1,
@@ -2250,7 +2253,7 @@ private fun HudSubtitlePreview(
                 }
             }
             Text(
-                text = stringResource(CommonR.string.player_hud_subtitlePreview),
+                text = previewText,
                 color = foreground,
                 style = textStyle,
                 maxLines = 1,
