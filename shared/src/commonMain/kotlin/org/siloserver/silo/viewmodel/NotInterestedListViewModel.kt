@@ -76,7 +76,9 @@ data class NotInterestedListUiState(
     val isLoadingMore: Boolean = false,
     val loadMoreFailed: Boolean = false,
     val hasMore: Boolean = false,
-    /** The last page added no title not already listed. */
+    /** Titles the last page added that weren't already listed; null after a first page. */
+    internal val lastPageAdded: Set<String>? = null,
+    /** The last page added no title that is still shown. */
     internal val lastPageAddedNone: Boolean = false,
     /** Titles whose Show in Recommendations is on its way to the server. */
     val restoring: Set<String> = emptySet(),
@@ -112,6 +114,8 @@ class NotInterestedListViewModel(
         val clearing = own.filter { !it.intent.present && !it.confirmed }
         state.copy(
             items = state.items.filterNot { it.contentId in cleared },
+            // A clear that lands while a page is read can hide everything it added.
+            lastPageAddedNone = state.lastPageAdded?.all { it in cleared } ?: false,
             restoring = clearing.filter { it.busy || it.completion == null }.map { it.intent.key.itemId }.toSet(),
             restoreFailed = clearing.filter { !it.busy && it.completion != null }.map { it.intent.key.itemId }.toSet(),
         )
@@ -191,7 +195,7 @@ class NotInterestedListViewModel(
                             added.associate { it.contentId to witnesses },
                         // A cursor that doesn't move would read the same page forever.
                         hasMore = result.data.nextCursor != null && result.data.nextCursor != after,
-                        lastPageAddedNone = !reset && added.isEmpty(),
+                        lastPageAdded = if (reset) null else added.map { it.contentId }.toSet(),
                         isLoading = false,
                         isLoadingMore = false,
                         loadFailed = false,

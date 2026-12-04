@@ -143,4 +143,60 @@ class NotInterestedListViewModelTest {
             store.clear(); client.close(); Dispatchers.resetMain()
         }
     }
+
+    /**
+     * A page whose new titles a clear hides as it arrives shows nothing new
+     * either, so the list keeps reading rather than wait for a row to reach.
+     */
+    @Test fun aPageHiddenByAClearThatLandsDuringItsReadReadsTheNextOne() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val owner = AuthScopeSnapshot("server", "profile", "https://silo.test", null, identityGeneration = 1)
+        val tokens = object : TokenManager by TokenManagerImpl() { override suspend fun snapshotCurrentScope() = owner }
+        val port = object : MembershipPort {
+            val authority = DurableLoginAuthority("login", AuthScopeSnapshot("s", "p", "https://example.invalid", null))
+            override suspend fun captureAuthority() = authority
+            override suspend fun record(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind, present: Boolean) =
+                MembershipPort.Command(1, authority, itemId, kind, present)
+            override suspend fun send(command: MembershipPort.Command) = MembershipPort.Completion(MembershipPort.Disposition.ACKNOWLEDGED, true)
+            override suspend fun reconcile(command: MembershipPort.Command) = MembershipPort.Completion(MembershipPort.Disposition.RECONCILED, true)
+            override suspend fun read(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): ApiResult<Boolean> = ApiResult.Success(true)
+            override suspend fun pending(authority: DurableLoginAuthority, limit: Int) = emptyList<MembershipPort.Command>()
+            override suspend fun hasLegacyQuarantine() = false
+            override suspend fun dispatch(limit: Int) = emptyList<MembershipPort.Completion>()
+            override suspend fun readyCount() = 0
+            override suspend fun projection(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): MembershipPort.Projection? = null
+        }
+        val identity = DefaultIdentityTransitionBarrier()
+        val memberships = MembershipActions(port, identity)
+        val client = HttpClient(MockEngine(MockEngineConfig().apply {
+            this.dispatcher = dispatcher
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                fun page(id: String, next: String?) =
+                    """{"items":[{"content_id":"$id","type":"movie","title":"$id"}],"page":{"has_more":${next != null},"next_cursor":${next?.let { "\"$it\"" } ?: "null"}}}"""
+                when (request.url.parameters["cursor"]) {
+                    null -> respond(page("movie:a", "c2"), HttpStatusCode.OK, json)
+                    "c2" -> {
+                        // A clear of the page's only title, started elsewhere, lands while it is read.
+                        memberships.perform(memberships.begin("movie:x", MembershipPort.Kind.NOT_INTERESTED, false))
+                        respond(page("movie:x", "c3"), HttpStatusCode.OK, json)
+                    }
+                    else -> respond(page("movie:y", null), HttpStatusCode.OK, json)
+                }
+            }
+        }))
+        val store = ViewModelStore()
+        try {
+            val vm = NotInterestedListViewModel(NotInterestedV2Api(client, tokens, ApiV2Gate.Unrestricted), memberships, identity)
+            store.put("list", vm)
+            runCurrent()
+            assertEquals(listOf("movie:a"), vm.uiState.value.items.map { it.contentId })
+            vm.loadMore(); runCurrent()
+            assertEquals(listOf("movie:a", "movie:y"), vm.uiState.value.items.map { it.contentId })
+            assertFalse(vm.uiState.value.hasMore)
+        } finally {
+            store.clear(); client.close(); Dispatchers.resetMain()
+        }
+    }
 }
