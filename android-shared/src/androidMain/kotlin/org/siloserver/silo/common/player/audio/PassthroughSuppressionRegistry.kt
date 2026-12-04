@@ -2,6 +2,7 @@ package org.siloserver.silo.common.player.audio
 
 import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.audio.AudioCapabilities
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 
@@ -85,8 +86,12 @@ object PassthroughSuppressionRegistry : PassthroughSuppressionScope {
 @UnstableApi
 class PassthroughSuppressingAudioSink(
     private val delegate: AudioSink,
+    private val audioCapabilities: (() -> AudioCapabilities?)? = null,
     private val forceDecode: (Format) -> Boolean = { false },
 ) : ForwardingAudioSink(delegate) {
+    override fun getAudioCapabilities(): AudioCapabilities? =
+        audioCapabilities?.invoke() ?: super.getAudioCapabilities()
+
     override fun supportsFormat(format: Format): Boolean =
         getFormatSupport(format) != AudioSink.SINK_FORMAT_UNSUPPORTED
 
