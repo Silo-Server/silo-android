@@ -3413,7 +3413,9 @@ class TvPlayerViewModel(
         _uiState.update { failTvReplacementLoad(it, message, messageRes) }
         bufferingPicks.refused(lastVersionPick)
         // The mounted item plays on; a seek the switch cancelled never moved it.
-        settleEndAfterAbandonedMove()
+        // A seek queued since the switch started still decides, through its own
+        // adoption or rollback.
+        if (!seekRecoveryQueue.hasInFlight) settleEndAfterAbandonedMove()
     }
 
     private fun startIntroAutoSkipObserver() {
