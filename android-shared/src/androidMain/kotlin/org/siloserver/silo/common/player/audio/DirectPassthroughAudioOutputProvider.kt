@@ -97,7 +97,9 @@ internal class DirectPassthroughAudioOutputProvider(
             ensureReceiver = isNonRaw && support.supportLevel != AudioOutputProvider.FORMAT_UNSUPPORTED,
         )
         if (fallbackToDefaultCapabilities && isNonRaw) {
-            return AudioOutputProvider.FormatSupport.UNSUPPORTED
+            return support.buildUpon()
+                .setFormatSupportLevel(AudioOutputProvider.FORMAT_UNSUPPORTED)
+                .build()
         }
         return support
     }
@@ -107,18 +109,10 @@ internal class DirectPassthroughAudioOutputProvider(
     ): AudioOutputProvider.OutputConfig {
         val isNonRaw = formatConfig.format.sampleMimeType != MimeTypes.AUDIO_RAW
         if (fallbackToDefaultCapabilities && isNonRaw) {
-            if (formatConfig.audioAttributes != lastAudioAttributes ||
-                formatConfig.preferredDevice != null
-            ) {
-                delegate.getFormatSupport(
-                    AudioOutputProvider.FormatConfig.Builder(PCM_PROBE_FORMAT)
-                        .setAudioAttributes(formatConfig.audioAttributes)
-                        .setPreferredDevice(formatConfig.preferredDevice)
-                        .build(),
-                )
-            }
+            val support = delegate.getFormatSupport(formatConfig)
             trackFormatConfig(formatConfig, ensureReceiver = false)
-            if (fallbackToDefaultCapabilities) {
+            val allowOffload = formatConfig.enableOffload && support.isFormatSupportedForOffload
+            if (fallbackToDefaultCapabilities && !allowOffload) {
                 throw AudioOutputProvider.ConfigurationException(
                     "Passthrough temporarily disabled after recoverable write error",
                 )
@@ -431,6 +425,7 @@ internal class DirectPassthroughHeadPositionFilter(
     private var reboundRaw: Long = NO_REBOUND
     private var reboundReported: Long = 0L
     private var reboundPlayNs: Long = 0L
+    private var newEpochStartPlayNs: Long = 0L
     private var lastReportedTimestampFrames: Long = NO_TIMESTAMP
     private var loggedAnomalyCount: Int = 0
     private var pendingAnomaly: String? = null
@@ -490,7 +485,11 @@ internal class DirectPassthroughHeadPositionFilter(
     }
 
     fun filterTimestamp(rawFramePosition: Long): Long? {
-        if (!hasBaseline || pendingResetRaw != NO_PENDING_RESET || rawFramePosition < 0L) {
+        if (!hasBaseline ||
+            pendingResetRaw != NO_PENDING_RESET ||
+            reboundRaw != NO_REBOUND ||
+            rawFramePosition < 0L
+        ) {
             return null
         }
         val adjusted = rawFramePosition + epochOffsetFrames
@@ -528,6 +527,7 @@ internal class DirectPassthroughHeadPositionFilter(
         reboundRaw = NO_REBOUND
         reboundReported = 0L
         reboundPlayNs = 0L
+        newEpochStartPlayNs = 0L
         lastReportedTimestampFrames = NO_TIMESTAMP
         loggedAnomalyCount = 0
         pendingAnomaly = null
@@ -543,11 +543,14 @@ internal class DirectPassthroughHeadPositionFilter(
         val advance = raw - pendingResetRaw
         val maxAdvance = maxPlausibleFrames(playNs - pendingResetPlayNs, toleranceMs = STEP_TOLERANCE_MS)
         if (advance <= maxAdvance) {
-            // Remember the pre-reset anchor so a staged rebound (e.g. 4800 -> 0 -> 240 -> 5040)
-            // reconciles onto the pre-reset timeline instead of double-counting frames.
-            reboundRaw = lastRaw
-            reboundReported = reportedFrames
-            reboundPlayNs = lastRawPlayNs
+            // Keep the highest pre-reset anchor while a staged rebound (e.g. 4800 -> 0 -> 240 -> 5040)
+            // is still plausible; timestamps stay withheld until the selected epoch is confirmed.
+            if (reboundRaw == NO_REBOUND || lastRaw > reboundRaw) {
+                reboundRaw = lastRaw
+                reboundReported = reportedFrames
+                reboundPlayNs = lastRawPlayNs
+            }
+            newEpochStartPlayNs = pendingResetPlayNs
             reportedFrames += advance
             lastRaw = raw
             lastRawPlayNs = playNs
@@ -566,22 +569,31 @@ internal class DirectPassthroughHeadPositionFilter(
     private fun advanceFromLastRaw(raw: Long, playNs: Long, anomalyContext: String): Int {
         val delta = raw - lastRaw
         val stepPlayNs = playNs - lastRawPlayNs
-        if (reboundRaw != NO_REBOUND && raw >= reboundRaw) {
-            val stagedJumpThreshold = maxPlausibleFrames(stepPlayNs, toleranceMs = STAGED_REBOUND_JUMP_MS)
-            val reboundDelta = raw - reboundRaw
-            val maxReboundDelta = maxPlausibleFrames(playNs - reboundPlayNs, toleranceMs = STEP_TOLERANCE_MS)
-            if (delta > stagedJumpThreshold &&
-                reboundDelta <= maxReboundDelta &&
-                (reportedFrames - reboundReported) < reboundRaw
-            ) {
-                reportedFrames = maxOf(reportedFrames, reboundReported + reboundDelta)
-                epochOffsetFrames = reportedFrames - raw
+        if (reboundRaw != NO_REBOUND) {
+            if (raw >= reboundRaw) {
+                val stagedJumpThreshold = maxPlausibleFrames(stepPlayNs, toleranceMs = STAGED_REBOUND_JUMP_MS)
+                val reboundDelta = raw - reboundRaw
+                val maxReboundDelta = maxPlausibleFrames(playNs - reboundPlayNs, toleranceMs = STEP_TOLERANCE_MS)
+                if (delta > stagedJumpThreshold &&
+                    reboundDelta <= maxReboundDelta &&
+                    (reportedFrames - reboundReported) < reboundRaw
+                ) {
+                    reportedFrames = maxOf(reportedFrames, reboundReported + reboundDelta)
+                    epochOffsetFrames = reportedFrames - raw
+                    reboundRaw = NO_REBOUND
+                    lastRaw = raw
+                    lastRawPlayNs = playNs
+                    return toUnsignedInt(reportedFrames)
+                }
                 reboundRaw = NO_REBOUND
-                lastRaw = raw
-                lastRawPlayNs = playNs
-                return toUnsignedInt(reportedFrames)
+            } else if (delta > 0L &&
+                playNs - newEpochStartPlayNs >= NEW_EPOCH_CONFIRM_NS &&
+                (reportedFrames - reboundReported) + delta >= (safeSampleRate() * NEW_EPOCH_CONFIRM_FRAMES_MS) / 1_000L
+            ) {
+                // New epoch advanced monotonically past the rebound window; confirm it so
+                // hardware timestamps resume cleanly.
+                reboundRaw = NO_REBOUND
             }
-            reboundRaw = NO_REBOUND
         }
 
         val maxDelta = maxPlausibleFrames(stepPlayNs, toleranceMs = STEP_TOLERANCE_MS)
@@ -643,7 +655,10 @@ internal class DirectPassthroughHeadPositionFilter(
         const val INITIAL_TOLERANCE_MS = 100L
         const val MAX_INITIAL_HEAD_MS = 200L
         const val STEP_TOLERANCE_MS = 200L
-        const val STAGED_REBOUND_JUMP_MS = 50L
+        const val STAGED_REBOUND_JUMP_MS = 20L
+        const val NEW_EPOCH_CONFIRM_MS = 200L
+        const val NEW_EPOCH_CONFIRM_NS = NEW_EPOCH_CONFIRM_MS * 1_000_000L
+        const val NEW_EPOCH_CONFIRM_FRAMES_MS = 100L
         const val MAX_TIMESTAMP_SKEW_MS = 2_000L
         const val NANOS_PER_SECOND = 1_000_000_000L
         const val DRIFT_DIVISOR = 200L // +0.5% clock drift margin

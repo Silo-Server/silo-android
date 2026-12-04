@@ -24,9 +24,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import org.robolectric.shadows.AudioDeviceInfoBuilder
+import org.robolectric.shadows.ShadowAudioManager
 import org.robolectric.shadows.ShadowAudioTrack
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
@@ -35,7 +39,7 @@ import kotlin.test.assertTrue
  */
 @UnstableApi
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [30], qualifiers = "television")
+@Config(sdk = [30], qualifiers = "television", shadows = [OffloadAwareAudioManagerShadow::class])
 class DirectPassthroughAudioOutputProviderCapabilityTest {
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
 
@@ -80,6 +84,7 @@ class DirectPassthroughAudioOutputProviderCapabilityTest {
 
     @After
     fun tearDown() {
+        OffloadAwareAudioManagerShadow.offloadSupported = false
         ShadowAudioTrack.clearAllowedNonPcmEncodings()
         ShadowAudioTrack.clearDirectPlaybackSupportedFormats()
     }
@@ -194,11 +199,66 @@ class DirectPassthroughAudioOutputProviderCapabilityTest {
         }
     }
 
+    @Test
+    fun recoverableWriteErrorPreservesAudioOffloadSupportAndConfig() {
+        OffloadAwareAudioManagerShadow.offloadSupported = true
+        val provider = DirectPassthroughAudioOutputProvider(context)
+        try {
+            val ac3DirectConfig = AudioOutputProvider.FormatConfig.Builder(ac3Format)
+                .setAudioAttributes(movieAudioAttributes)
+                .setEnableOffload(false)
+                .build()
+            val ac3OffloadConfig = AudioOutputProvider.FormatConfig.Builder(ac3Format)
+                .setAudioAttributes(movieAudioAttributes)
+                .setEnableOffload(true)
+                .build()
+
+            val directOutput = provider.getAudioOutput(
+                provider.getOutputConfig(ac3DirectConfig),
+            ) as AudioTrackAudioOutput
+            extractCapabilityChangeListener(directOutput).onRecoverableWriteError()
+
+            // Direct passthrough must fall back, while platform audio offload flags and offload
+            // output configuration remain intact (matching Media3's AudioTrackAudioOutputProvider).
+            val supportDuringFallback = provider.getFormatSupport(ac3OffloadConfig)
+            assertEquals(AudioOutputProvider.FORMAT_UNSUPPORTED, supportDuringFallback.supportLevel)
+            assertTrue(
+                supportDuringFallback.isFormatSupportedForOffload,
+                "Recoverable direct write error must not clear independent offload support",
+            )
+            assertFailsWith<AudioOutputProvider.ConfigurationException> {
+                provider.getOutputConfig(ac3DirectConfig)
+            }
+            val offloadOutputConfig = provider.getOutputConfig(ac3OffloadConfig)
+            assertTrue(
+                offloadOutputConfig.isOffload,
+                "Offload output configuration must still succeed during direct passthrough fallback",
+            )
+            directOutput.release()
+        } finally {
+            provider.release()
+        }
+    }
+
     private fun extractCapabilityChangeListener(
         output: AudioTrackAudioOutput,
     ): AudioTrackAudioOutput.CapabilityChangeListener {
         val field = AudioTrackAudioOutput::class.java.getDeclaredField("capabilityChangeListener")
         field.isAccessible = true
         return field.get(output) as AudioTrackAudioOutput.CapabilityChangeListener
+    }
+}
+
+@Implements(AudioManager::class)
+class OffloadAwareAudioManagerShadow : ShadowAudioManager() {
+    companion object {
+        @Volatile var offloadSupported: Boolean = false
+
+        @Implementation
+        @JvmStatic
+        fun isOffloadedPlaybackSupported(
+            format: AudioFormat,
+            attributes: PlatformAudioAttributes,
+        ): Boolean = offloadSupported
     }
 }

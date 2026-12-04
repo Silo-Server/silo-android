@@ -64,16 +64,23 @@ class DirectPassthroughHeadPositionFilterTest {
         assertNull(filter.filterTimestamp(0L))
         assertNull(filter.filterTimestamp(1_047_359L))
 
-        // New epoch starts advancing: commit epoch seamlessly and align timestamps.
+        // New epoch starts advancing: commit epoch seamlessly and withhold timestamps until
+        // the new epoch confirms past the rebound ambiguity window.
         nowNs += 5 * msToNs
         assertEquals(345, filter.filterHeadPosition(105, isPlaying = true))
-        assertEquals(345L, filter.filterTimestamp(105L))
+        assertNull(filter.filterTimestamp(105L))
         // Stale timestamp from the pre-reset epoch must be rejected.
         assertNull(filter.filterTimestamp(1_047_359L))
 
         nowNs += 32 * msToNs
         assertEquals(1_881, filter.filterHeadPosition(1_641, isPlaying = true))
-        assertEquals(1_881L, filter.filterTimestamp(1_641L))
+
+        // Once the new epoch advances monotonically past the 200 ms confirmation window,
+        // hardware timestamps resume cleanly and stale pre-reset timestamps remain rejected.
+        nowNs += 200 * msToNs
+        assertEquals(11_481, filter.filterHeadPosition(11_241, isPlaying = true))
+        assertEquals(11_481L, filter.filterTimestamp(11_241L))
+        assertNull(filter.filterTimestamp(1_047_359L))
     }
 
     @Test
@@ -128,23 +135,29 @@ class DirectPassthroughHeadPositionFilterTest {
         assertEquals(5_040, directReboundFilter.filterHeadPosition(5_040, isPlaying = true))
 
         // Staged recovery (4_800 -> 0 -> 240 -> 5_040) reconciles onto the pre-reset timeline
-        // instead of double-counting into 9_840.
-        var stagedNs = 0L
-        val stagedFilter = DirectPassthroughHeadPositionFilter(
-            sampleRate = sampleRate,
-            passThroughZeroWhilePlaying = false,
-            nanoClock = NanoClock { stagedNs },
-        )
-        stagedFilter.onPlay()
-        stagedNs += 100 * msToNs
-        assertEquals(4_800, stagedFilter.filterHeadPosition(4_800, isPlaying = true))
-        stagedNs += 5 * msToNs
-        assertEquals(4_800, stagedFilter.filterHeadPosition(0, isPlaying = true))
-        stagedNs += 5 * msToNs
-        assertEquals(5_040, stagedFilter.filterHeadPosition(240, isPlaying = true))
-        stagedNs += 5 * msToNs
-        assertEquals(5_040, stagedFilter.filterHeadPosition(5_040, isPlaying = true))
-        assertEquals(5_040L, stagedFilter.filterTimestamp(5_040L))
+        // instead of double-counting into 9_840, even when the final poll is delayed 60 ms,
+        // and withholds stale old-epoch timestamps while the epoch is ambiguous.
+        for (finalPollDelayMs in longArrayOf(5L, 60L)) {
+            var stagedNs = 0L
+            val stagedFilter = DirectPassthroughHeadPositionFilter(
+                sampleRate = sampleRate,
+                passThroughZeroWhilePlaying = false,
+                nanoClock = NanoClock { stagedNs },
+            )
+            stagedFilter.onPlay()
+            stagedNs += 100 * msToNs
+            assertEquals(4_800, stagedFilter.filterHeadPosition(4_800, isPlaying = true))
+            stagedNs += 5 * msToNs
+            assertEquals(4_800, stagedFilter.filterHeadPosition(0, isPlaying = true))
+            stagedNs += 5 * msToNs
+            assertEquals(5_040, stagedFilter.filterHeadPosition(240, isPlaying = true))
+            // Old-epoch timestamp (4_800) must not be shifted by +4_800 into 9_600 while both
+            // epochs remain plausible.
+            assertNull(stagedFilter.filterTimestamp(4_800L))
+            stagedNs += finalPollDelayMs * msToNs
+            assertEquals(5_040, stagedFilter.filterHeadPosition(5_040, isPlaying = true))
+            assertEquals(5_040L, stagedFilter.filterTimestamp(5_040L))
+        }
 
         // Genuine HAL reset that advances steadily past the old pre-reset value (4_800) must
         // keep counting in the new epoch without snapping back.
@@ -180,23 +193,30 @@ class DirectPassthroughHeadPositionFilterTest {
         filter.onPlay()
         nowNs += 100 * msToNs
         assertEquals(4_800, filter.filterHeadPosition(4_800, isPlaying = true))
-        // Pre-reset timestamp slightly leads head (5,200 > 4,800).
-        assertEquals(5_200L, filter.filterTimestamp(5_200L))
+        // Pre-reset timestamp leads head (9_800 > 4_800) so we can verify the monotonic guard
+        // even after the new epoch confirms past reboundRaw (4_800).
+        assertEquals(9_800L, filter.filterTimestamp(9_800L))
 
-        // HAL resets to 0 then starts advancing at 105 (reported=4,905, offset=+4,800).
+        // HAL resets to 0 then starts advancing at 105 (reported=4_905, offset=+4_800).
         nowNs += 10 * msToNs
         assertEquals(4_800, filter.filterHeadPosition(0, isPlaying = true))
         nowNs += 10 * msToNs
         assertEquals(4_905, filter.filterHeadPosition(105, isPlaying = true))
-
-        // Adjusted 4,905 < lastReportedTimestampFrames (5,200): must withhold rather than
-        // feeding a decreasing value into Media3's AudioTimestampWrapper (+2^32 wrap).
         assertNull(filter.filterTimestamp(105L))
 
-        // Once new-epoch timestamp catches up past 5,200, timestamps resume cleanly.
+        // Advance steadily past reboundRaw (4_800) so the new epoch confirms, while adjusted
+        // position (9_648) is still below lastReportedTimestampFrames (9_800): monotonic guard
+        // must still withhold rather than feeding a decreasing value into AudioTimestampWrapper.
+        nowNs += 40 * msToNs
+        assertEquals(6_825, filter.filterHeadPosition(2_025, isPlaying = true))
+        nowNs += 60 * msToNs
+        assertEquals(9_648, filter.filterHeadPosition(4_848, isPlaying = true))
+        assertNull(filter.filterTimestamp(4_848L))
+
+        // Once new-epoch timestamp catches up past 9_800, timestamps resume cleanly.
         nowNs += 20 * msToNs
-        assertEquals(5_400, filter.filterHeadPosition(600, isPlaying = true))
-        assertEquals(5_400L, filter.filterTimestamp(600L))
+        assertEquals(10_000, filter.filterHeadPosition(5_200, isPlaying = true))
+        assertEquals(10_000L, filter.filterTimestamp(5_200L))
     }
 
     @Test
@@ -268,17 +288,17 @@ class DirectPassthroughHeadPositionFilterTest {
         assertEquals(nearTop.toInt(), filter.filterHeadPosition(nearTop.toInt(), isPlaying = true))
         assertEquals(nearTop, filter.filterTimestamp(nearTop))
 
-        // Hardware wraps across 2^32 (0xFFFF_F000 -> 704 -> 1_664 -> 6_464): generic hold-then-advance
+        // Hardware wraps across 2^32 (0xFFFF_F000 -> 704 -> 1_664 -> 11_264): generic hold-then-advance
         // path keeps reportedFrames monotonic across 2^32 without a dedicated wrap branch.
         nowNs += 100 * msToNs
         assertEquals(nearTop.toInt(), filter.filterHeadPosition(704, isPlaying = true))
         nowNs += 20 * msToNs
         assertEquals((nearTop + 960).toInt(), filter.filterHeadPosition(1_664, isPlaying = true))
-        nowNs += 100 * msToNs
-        val expectedPostWrap = (nearTop + 960 + 4_800) and 0xFFFFFFFFL
-        assertEquals(expectedPostWrap.toInt(), filter.filterHeadPosition(6_464, isPlaying = true))
-        // 32-bit wrapped timestamp shifts cleanly past 2^32 without wrapping AudioTimestampWrapper.
-        assertEquals(nearTop + 960 + 4_800, filter.filterTimestamp(6_464L))
+        nowNs += 200 * msToNs
+        val expectedPostWrap = (nearTop + 960 + 9_600) and 0xFFFFFFFFL
+        assertEquals(expectedPostWrap.toInt(), filter.filterHeadPosition(11_264, isPlaying = true))
+        // 32-bit wrapped timestamp shifts cleanly past 2^32 once the post-wrap epoch confirms.
+        assertEquals(nearTop + 960 + 9_600, filter.filterTimestamp(11_264L))
 
         // Corrupt -1 (0xFFFF_FFFF) error return near startup followed by small raw must NOT wrap.
         val startupErrorFilter = DirectPassthroughHeadPositionFilter(
