@@ -122,6 +122,8 @@ class NotInterestedListViewModel(
     }.stateIn(viewModelScope, SharingStarted.Eagerly, NotInterestedListUiState())
 
     private var owner: AuthScopeSnapshot? = null
+    /** The identity generation the listed rows were read under. */
+    private var rowsIdentity: Long? = null
     private var cursor: String? = null
     private var generation = 0
 
@@ -165,8 +167,14 @@ class NotInterestedListViewModel(
         load(reset = false)
     }
 
-    /** Show in Recommendations: clears the title's mark through the membership outbox. */
+    /**
+     * Show in Recommendations: clears the title's mark through the membership
+     * outbox. A row can still be on screen, and tapped, after a profile switch
+     * has begun; its clear would then go out as the new profile. So it acts
+     * only while the listed rows belong to the current identity.
+     */
     fun restore(itemId: String) {
+        if (rowsIdentity != identity.generation.value || state.value.items.none { it.contentId == itemId }) return
         val intent = memberships.begin(itemId, MembershipPort.Kind.NOT_INTERESTED, false)
         viewModelScope.launch { memberships.perform(intent) }
     }
@@ -179,12 +187,14 @@ class NotInterestedListViewModel(
             else it.copy(isLoadingMore = true, loadMoreFailed = false)
         }
         viewModelScope.launch {
+            val pageIdentity = identity.generation.value
             val pageOwner = if (reset) api.capture() else owner
             val witnesses = memberships.readWitnesses()
             val result = if (pageOwner == null) null else api.list(pageOwner, after, pageSize)
             if (requestGeneration != generation) return@launch
             if (result is ApiResult.Success) {
                 owner = pageOwner
+                if (reset) rowsIdentity = pageIdentity
                 cursor = result.data.nextCursor
                 state.update { current ->
                     val known = if (reset) emptyList() else current.items

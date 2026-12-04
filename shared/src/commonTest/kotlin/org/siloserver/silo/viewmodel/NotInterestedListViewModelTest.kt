@@ -19,6 +19,7 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
 import org.siloserver.silo.network.DurableLoginAuthority
+import org.siloserver.silo.network.IdentityTransitionKind
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.network.apiv2.ApiV2Gate
@@ -195,6 +196,63 @@ class NotInterestedListViewModelTest {
             vm.loadMore(); runCurrent()
             assertEquals(listOf("movie:a", "movie:y"), vm.uiState.value.items.map { it.contentId })
             assertFalse(vm.uiState.value.hasMore)
+        } finally {
+            store.clear(); client.close(); Dispatchers.resetMain()
+        }
+    }
+
+    /**
+     * A row from the profile before a switch can still be tapped once the
+     * switch begins. Its Show in Recommendations must not clear the same
+     * title's mark for the profile that takes over.
+     */
+    @Test fun restoreFromARowAProfileSwitchLeftBehindSendsNothing() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val owner = AuthScopeSnapshot("server", "profile", "https://silo.test", null, identityGeneration = 1)
+        val tokens = object : TokenManager by TokenManagerImpl() { override suspend fun snapshotCurrentScope() = owner }
+        val client = HttpClient(MockEngine(MockEngineConfig().apply {
+            this.dispatcher = dispatcher
+            addHandler {
+                respond(
+                    """{"items":[{"content_id":"movie:a","type":"movie","title":"A"}],"page":{"has_more":false}}""",
+                    HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            }
+        }))
+        val identity = DefaultIdentityTransitionBarrier()
+        val recorded = mutableListOf<String>()
+        val port = object : MembershipPort {
+            // The real port speaks for whichever identity is installed when asked.
+            override suspend fun captureAuthority() = DurableLoginAuthority(
+                "login", AuthScopeSnapshot("s", "p", "https://example.invalid", null, identityGeneration = identity.generation.value),
+            )
+            override suspend fun record(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind, present: Boolean): MembershipPort.Command {
+                recorded += itemId
+                return MembershipPort.Command(1, authority, itemId, kind, present)
+            }
+            override suspend fun send(command: MembershipPort.Command) = MembershipPort.Completion(MembershipPort.Disposition.ACKNOWLEDGED, true)
+            override suspend fun reconcile(command: MembershipPort.Command) = MembershipPort.Completion(MembershipPort.Disposition.RECONCILED, true)
+            override suspend fun read(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): ApiResult<Boolean> = ApiResult.Success(true)
+            override suspend fun pending(authority: DurableLoginAuthority, limit: Int) = emptyList<MembershipPort.Command>()
+            override suspend fun hasLegacyQuarantine() = false
+            override suspend fun dispatch(limit: Int) = emptyList<MembershipPort.Completion>()
+            override suspend fun readyCount() = 0
+            override suspend fun projection(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): MembershipPort.Projection? = null
+        }
+        val store = ViewModelStore()
+        try {
+            val vm = NotInterestedListViewModel(NotInterestedV2Api(client, tokens, ApiV2Gate.Unrestricted), MembershipActions(port, identity), identity)
+            store.put("list", vm)
+            runCurrent()
+            assertEquals(listOf("movie:a"), vm.uiState.value.items.map { it.contentId })
+
+            // Tapped while the switch is under way, and again once it is done
+            // but before the list has caught up with it.
+            identity.changing(IdentityTransitionKind.PROFILE_SWITCH) { vm.restore("movie:a") }
+            vm.restore("movie:a")
+            runCurrent()
+            assertEquals(emptyList(), recorded)
         } finally {
             store.clear(); client.close(); Dispatchers.resetMain()
         }
