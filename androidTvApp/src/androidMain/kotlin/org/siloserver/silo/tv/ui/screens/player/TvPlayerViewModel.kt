@@ -6235,10 +6235,6 @@ class TvPlayerViewModel(
     }
 
     /**
-     * Next Up off at the end: drop any overlay or countdown left from before
-     * Off arrived and ask the screen to leave the player.
-     */
-    /**
      * A refused seek rolled back, or a failed replacement load kept the mounted
      * item: playback is wherever that item is, so an end it reached still
      * stands. With Next Up off, an end that arrived while the move was pending
@@ -6256,6 +6252,10 @@ class TvPlayerViewModel(
         }
     }
 
+    /**
+     * Next Up off at the end: drop any overlay or countdown left from before
+     * Off arrived and ask the screen to leave the player.
+     */
     private fun closeAtEndWithNextUpOff() {
         nextUpCountdownJob?.cancel()
         nextUpCountdownJob = null
