@@ -25,23 +25,22 @@ fun selectPlaybackVersion(
         versions.firstOrNull { it.fileId == lastFileId }?.let { return it }
     }
 
-    val candidates = if (variants.isNotEmpty()) {
-        playbackEditions(versions, variants).firstOrNull()?.versions?.takeIf { it.isNotEmpty() } ?: versions
-    } else {
-        versions
-    }
+    val candidates = playbackEditions(versions, variants)
+        .firstOrNull()?.versions?.takeIf { it.isNotEmpty() }
+        ?: versions
+
+    val known = candidates.filter { playbackResolutionRank(it.resolution) > 0 }
+    if (known.isEmpty()) return candidates.first()
 
     val target = videoQualityPreference(preferredQuality) ?: PLAYBACK_QUALITY_AUTO
     if (target == PLAYBACK_QUALITY_AUTO) {
-        return candidates.first()
+        return known.first()
     }
 
     val preferredRank = playbackResolutionRank(target)
     if (preferredRank <= 0) {
-        return candidates.first()
+        return known.first()
     }
-    val known = candidates.filter { playbackResolutionRank(it.resolution) > 0 }
-    if (known.isEmpty()) return candidates.first()
     known.firstOrNull { playbackResolutionRank(it.resolution) <= preferredRank }?.let { return it }
     val closest = known.minOf { playbackResolutionRank(it.resolution) }
     return known.first { playbackResolutionRank(it.resolution) == closest }

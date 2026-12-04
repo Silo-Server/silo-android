@@ -101,4 +101,32 @@ class PlaybackVersionSelectorTest {
 
         assertEquals(720, selected.fileId)
     }
+
+    @Test
+    fun qualityCapWithoutVariantsStaysInFirstEdition() {
+        val standard4k = FileVersion(fileId = 10, resolution = "2160p", editionKey = "standard", editionRaw = "Standard")
+        val extended1080 = FileVersion(fileId = 20, resolution = "1080p", editionKey = "extended", editionRaw = "Extended")
+
+        val selected = selectPlaybackVersion(
+            versions = listOf(standard4k, extended1080),
+            lastFileId = null,
+            preferredQuality = "1080p",
+        )
+
+        assertEquals(10, selected.fileId)
+    }
+
+    @Test
+    fun autoSkipsUnknownResolutionWhenKnownResolutionExists() {
+        val unknown = FileVersion(fileId = 1, resolution = "")
+        val hd = FileVersion(fileId = 2, resolution = "1080p")
+
+        val selected = selectPlaybackVersion(
+            versions = listOf(unknown, hd),
+            lastFileId = null,
+            preferredQuality = "auto",
+        )
+
+        assertEquals(2, selected.fileId)
+    }
 }

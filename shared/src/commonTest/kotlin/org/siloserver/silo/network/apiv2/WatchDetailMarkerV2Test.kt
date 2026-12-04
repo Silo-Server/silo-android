@@ -50,4 +50,27 @@ class WatchDetailMarkerV2Test {
         )
         assertNull(detail.versions.last().markerSegments)
     }
+
+    @Test fun watchPlaybackVariantsDecodeWatchFileVersionDurationSeconds() {
+        val body = SiloJson.parseToJsonElement("""{
+            "content_id":"m1","type":"movie","title":"Film",
+            "versions":[
+                {"file_id":"10","duration_seconds":7200,"edition_key":"theatrical","edition_raw":"Theatrical"},
+                {"file_id":"20","duration_seconds":8400,"edition_key":"extended","edition_raw":"Extended"}
+            ],
+            "playback_variants":[
+                {
+                    "variant_id":"theatrical||","edition_key":"theatrical","edition_raw":"Theatrical",
+                    "part_count":1,"default_file_id":"10",
+                    "parts":[{"part_index":1,"default_file_id":"10","versions":[
+                        {"file_id":"10","duration_seconds":7200,"edition_key":"theatrical","edition_raw":"Theatrical"}
+                    ]}]
+                }
+            ]
+        }""").jsonObject
+        val detail = decodeWatchDetail(body, "m1")
+        assertEquals(1, detail.playbackVariants.size)
+        assertEquals(10, detail.playbackVariants.first().defaultFileId)
+        assertEquals(7200.0, detail.playbackVariants.first().parts.first().versions.first().duration)
+    }
 }
