@@ -4342,6 +4342,11 @@ class PlayerViewModel(
         retainedOwnedSessionId = decision.session.sessionId
         if (!isCurrentServerSeek(request, recoveryGeneration)) return
         currentCoroutineContext().ensureActive()
+        // The adopted stream replaces the item an end belonged to, so that end
+        // no longer stands, even before Media3 mounts the new item.
+        endedSinceSeek = false
+        mediaEnded = false
+        closeAtEndRequested = false
         val mountGeneration = expectNextMediaMount()
         _uiState.update { current ->
             current.copy(

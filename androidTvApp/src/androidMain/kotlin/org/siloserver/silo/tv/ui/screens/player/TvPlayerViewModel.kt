@@ -5039,6 +5039,11 @@ class TvPlayerViewModel(
         if (!adopted) return
         lastAdoptedSessionId = decision.session.sessionId
         if (!isCurrentSeekRecovery(request)) return
+        // The adopted stream replaces the item an end belonged to, so that end
+        // no longer stands, even before Media3 mounts the new item.
+        endedSinceSeek = false
+        mediaEnded = false
+        closeAtEndRequested = false
         val transportMountNonce = nextTypedSubtitleMountNonce(returnedSubtitleIdentity)
         _uiState.update {
             if (!isCurrentSeekRecovery(request)) return@update it
