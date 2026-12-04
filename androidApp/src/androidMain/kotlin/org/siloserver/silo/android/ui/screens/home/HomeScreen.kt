@@ -463,6 +463,7 @@ fun HomeScreen(
                                 onSetWatched = viewModel::setWatched,
                                 onToggleFavorite = viewModel::toggleFavorite,
                                 onToggleWatchlist = viewModel::toggleWatchlist,
+                                onToggleNotInterested = viewModel::toggleNotInterested,
                                 onRemoveFromHome = viewModel::dismissFromHome,
                                 onExploreAllClick = onExploreSection?.let { open -> { open(section) } },
                                 onCollectionClick = onCollectionClick,

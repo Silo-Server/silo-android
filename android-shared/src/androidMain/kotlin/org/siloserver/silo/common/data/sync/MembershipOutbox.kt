@@ -8,6 +8,7 @@ import org.siloserver.silo.common.data.db.entity.DirtyOperationEntity
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.TokenManager
+import org.siloserver.silo.network.map
 import org.siloserver.silo.network.apiv2.MembershipV2Api
 
 /**
@@ -24,7 +25,7 @@ class MembershipOutbox(
     private val processOwner: String,
 ) {
     data class Authority(val key: String, val scope: AuthScopeSnapshot)
-    enum class ListKind { FAVORITE, WATCHLIST }
+    enum class ListKind { FAVORITE, WATCHLIST, NOT_INTERESTED }
     enum class Resolution { ACKNOWLEDGED, RECONCILED, NEEDS_RECONCILIATION, PAUSED, NOT_CLAIMED }
     data class Result(val resolution: Resolution, val mayPublish: Boolean = false)
 
@@ -66,6 +67,8 @@ class MembershipOutbox(
                     else api.removeFavorite(command.targetContentId, authority.scope)
                 "MEMBERSHIP_WATCHLIST" -> if (present) api.addToWatchlist(command.targetContentId, authority.scope)
                     else api.removeFromWatchlist(command.targetContentId, authority.scope)
+                "MEMBERSHIP_NOT_INTERESTED" -> if (present) api.markNotInterested(command.targetContentId, authority.scope)
+                    else api.clearNotInterested(command.targetContentId, authority.scope)
                 else -> error("Invalid membership operation")
             }
             if (response is ApiResult.Success) {
@@ -91,14 +94,15 @@ class MembershipOutbox(
             command.profileId != authority.scope.profileId.orEmpty() || command.state !in listOf(RECONCILE, PAUSED) ||
             authority.scope != tokens.snapshotCurrentScope()) return Result(Resolution.NOT_CLAIMED)
         val claim = command.membershipClaim ?: return Result(Resolution.NOT_CLAIMED)
-        val response = when (command.opKind) {
-            "MEMBERSHIP_FAVORITE" -> api.favorite(command.targetContentId, authority.scope)
-            "MEMBERSHIP_WATCHLIST" -> api.watchlist(command.targetContentId, authority.scope)
+        val response: ApiResult<Boolean> = when (command.opKind) {
+            "MEMBERSHIP_FAVORITE" -> api.favorite(command.targetContentId, authority.scope).map { it != null }
+            "MEMBERSHIP_WATCHLIST" -> api.watchlist(command.targetContentId, authority.scope).map { it != null }
+            "MEMBERSHIP_NOT_INTERESTED" -> api.notInterested(command.targetContentId, authority.scope).map { it != null }
             else -> return Result(Resolution.PAUSED)
         }
         if (authority.scope != tokens.snapshotCurrentScope()) return Result(Resolution.NEEDS_RECONCILIATION)
         if (response !is ApiResult.Success) return Result(Resolution.NEEDS_RECONCILIATION)
-        if ((response.data != null) == command.payloadJson.toBooleanStrict()) {
+        if (response.data == command.payloadJson.toBooleanStrict()) {
             val removed = dao.resolveMembership(id, claim, authority.key, command.state) == 1
             // Observed state is not an acknowledgement that mutation side effects were replayed.
             return Result(if (removed) Resolution.RECONCILED else Resolution.NOT_CLAIMED)

@@ -287,6 +287,9 @@ fun TvSkylineSectionFeed(
     // The focused card's return identity (see tvReturnItemId). Differs from
     // focusedContentId on progress rows, where it names the show, not the episode.
     var focusedReturnItemId by remember { mutableStateOf<String?>(null) }
+    // The focused card's row, by identity: a card can leave one row while the
+    // same title stays in another (Not interested leaves Recently Added alone).
+    var focusedSectionId by remember { mutableStateOf<String?>(null) }
     var removalFocusRequest by remember { mutableIntStateOf(0) }
 
     val priorityPrefetchRequest = remember(
@@ -421,17 +424,28 @@ fun TvSkylineSectionFeed(
     LaunchedEffect(rows) {
         val previousContentId = focusedContentId
         val previousReturnItemId = focusedReturnItemId
+        // The focused card's row, by identity; its index moves when a row above leaves.
+        val focusedRow = rows.firstOrNull { it.id == focusedSectionId }
+        val exploreAllRow = if (focusedSectionId != null) focusedRow else rows.getOrNull(focusedRowIndex)
         // The "Explore all" card is still there while its row still offers it.
         val focusedItemWasRemoved = previousContentId != null &&
             if (previousContentId == TvExploreAllItemId) {
-                rows.getOrNull(focusedRowIndex)?.showsExploreAll() != true
+                exploreAllRow?.showsExploreAll() != true
             } else if (isTvCollectionMarqueeId(previousContentId)) {
                 rows.none { row ->
                     row.collections.any { TvCollectionMarqueeIdPrefix + it.rowKey == previousContentId }
                 }
             } else {
-                rows.none { row -> row.items.any { it.contentId == previousContentId } }
+                // Gone from the row it was focused in, even if another row
+                // still shows the title; a row that left takes its card along.
+                when {
+                    focusedRow != null -> focusedRow.items.none { it.contentId == previousContentId }
+                    focusedSectionId != null -> true
+                    else -> rows.none { row -> row.items.any { it.contentId == previousContentId } }
+                }
             }
+        // Rows above it can leave too; the focused row keeps its own place.
+        rows.indexOfFirst { it.id == focusedSectionId }.takeIf { it >= 0 }?.let { focusedRowIndex = it }
         if (focusedRowIndex >= rows.size) {
             focusedRowIndex = (rows.size - 1).coerceAtLeast(-1)
         }
@@ -475,6 +489,7 @@ fun TvSkylineSectionFeed(
         focusedRowIndex = rowIndex
         focusedItemIndex = itemIndex
         focusedContentId = item.contentId
+        focusedSectionId = section.id
         focusedReturnItemId = returnItemId
         // Continuously mirror the browse position into the saveable return
         // slot and keep the restore armed. Any round trip that disposes this
@@ -516,6 +531,7 @@ fun TvSkylineSectionFeed(
         focusedRowIndex = rowIndex
         focusedItemIndex = section.items.size
         focusedContentId = TvExploreAllItemId
+        focusedSectionId = section.id
         focusedReturnItemId = TvExploreAllItemId
         if (restorationsInFlight == 0) armExploreAllReturn(section, rowIndex)
     }

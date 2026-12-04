@@ -292,6 +292,7 @@ fun MediaCard(
             isPlayed = userState?.played == true,
             isFavorite = userState?.isFavorite == true,
             isInWatchlist = userState?.inWatchlist == true,
+            isNotInterested = userState?.notInterested,
         )
     }
 }

@@ -114,6 +114,9 @@ fun MovieDetailContent(
     onDownloadTapped: (() -> Unit)? = null,
     /** The Watch Party overflow action (host, add, or suggest), when one applies. */
     partyAction: org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction? = null,
+    /** Null hides Not Interested: not a movie, or the server sent no state. */
+    isNotInterested: Boolean? = null,
+    onNotInterestedClick: () -> Unit = {},
     translation: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -130,7 +133,7 @@ fun MovieDetailContent(
     val audioTracks = selectedVersion?.audioTracks.orEmpty()
     val subtitleTracks = selectedVersion?.subtitleTracks.orEmpty()
     val hasTrackSelectors = detail.versions.isNotEmpty()
-    val hasOverflow = onSeriesClick != null || partyAction != null
+    val hasOverflow = onSeriesClick != null || partyAction != null || isNotInterested != null
 
     val resources = localizedResources()
     val eyebrow = if (detail.type == "episode") {
@@ -270,6 +273,9 @@ fun MovieDetailContent(
                                         partyAction.onClick()
                                     },
                                 )
+                            }
+                            if (isNotInterested != null) {
+                                DetailNotInterestedMenuItem(isNotInterested, onNotInterestedClick, dismiss)
                             }
                         }
                     } else {

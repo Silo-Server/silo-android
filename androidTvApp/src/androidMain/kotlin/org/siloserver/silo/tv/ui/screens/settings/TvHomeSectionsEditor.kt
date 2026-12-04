@@ -436,7 +436,7 @@ private fun HomeSectionEditorRow(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun HomeSectionsControlButton(
+internal fun HomeSectionsControlButton(
     onClick: () -> Unit,
     label: String? = null,
     icon: ImageVector? = null,

@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.collect
+import org.siloserver.silo.model.catalog.MediaItemUserState
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.IdentityTransitionBarrier
 import org.siloserver.silo.repository.port.MembershipPort
@@ -197,4 +198,11 @@ class MembershipActions(private val port: MembershipPort?, private val identity:
             }
         }
     }
+}
+
+/** This state with one membership field set: what a confirmed [MembershipActions.Action.baseline] shows on a card. */
+fun MediaItemUserState.withMembership(kind: MembershipPort.Kind, present: Boolean): MediaItemUserState = when (kind) {
+    MembershipPort.Kind.FAVORITE -> copy(isFavorite = present)
+    MembershipPort.Kind.WATCHLIST -> copy(inWatchlist = present)
+    MembershipPort.Kind.NOT_INTERESTED -> copy(notInterested = present)
 }

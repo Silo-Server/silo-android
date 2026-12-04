@@ -51,6 +51,8 @@ import androidx.compose.material.icons.rounded.HeartBroken
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.RemoveDone
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.ThumbDown
+import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
@@ -2346,6 +2348,21 @@ private fun HeroActionRow(
                         onClick = {
                             moreOpen = false
                             viewModel.onSetSeasonWatched(season, !seasonWatched)
+                        },
+                    ),
+                )
+            }
+            state.isNotInterested?.let { notInterested ->
+                add(
+                    TvDialogOption(
+                        key = "not-interested",
+                        title = resources.getString(
+                            if (notInterested) CommonR.string.cardMenu_showInRecommendations else CommonR.string.cardMenu_notInterested,
+                        ),
+                        icon = if (notInterested) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbDown,
+                        onClick = {
+                            moreOpen = false
+                            viewModel.onToggleNotInterested()
                         },
                     ),
                 )

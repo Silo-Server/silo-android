@@ -11,6 +11,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
+import org.siloserver.silo.model.catalog.NotInterested
+import org.siloserver.silo.model.catalog.withoutNotInterested
 import org.siloserver.silo.model.catalog.withEpisodeDescription
 import org.siloserver.silo.model.catalog.withTranslatedDescription
 import org.siloserver.silo.model.catalog.EpisodeListItem
@@ -132,6 +134,12 @@ data class ItemDetailUiState(
     val allEpisodeIdsComplete: Boolean = false,
     val isFavorite: Boolean = false,
     val isInWatchlist: Boolean = false,
+    /**
+     * The movie's or series' Not interested mark, from the page's
+     * `user_state` with the profile's confirmed changes laid over it. Null
+     * hides the action: another type, or a server that predates the mark.
+     */
+    val isNotInterested: Boolean? = null,
     val userRating: Int? = null,
     val error: UiText? = null,
     val selectedVersionIndex: Int = 0,
@@ -228,10 +236,17 @@ class ItemDetailViewModel(
         },
     )
     val uiState: StateFlow<ItemDetailUiState> = kotlinx.coroutines.flow.combine(_uiState, personalDataRepository.memberships.actions) { state, actions ->
-        var projected = state
+        var projected = state.copy(
+            isNotInterested = state.detail?.takeIf { it.contentId == contentId && NotInterested.canMark(it.type) }?.userState?.notInterested,
+        )
         actions.values.filter { it.baseline != null && it.intent.key.itemId == contentId && personalDataRepository.memberships.current(it.intent) }.forEach {
-            projected = if (it.intent.key.kind == org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE)
-                projected.copy(isFavorite = it.baseline!!.present) else projected.copy(isInWatchlist = it.baseline!!.present)
+            val present = it.baseline!!.present
+            projected = when (it.intent.key.kind) {
+                org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE -> projected.copy(isFavorite = present)
+                org.siloserver.silo.repository.port.MembershipPort.Kind.WATCHLIST -> projected.copy(isInWatchlist = present)
+                org.siloserver.silo.repository.port.MembershipPort.Kind.NOT_INTERESTED ->
+                    if (projected.isNotInterested == null) projected else projected.copy(isNotInterested = present)
+            }
         }
         projected
     }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, _uiState.value)
@@ -293,7 +308,9 @@ class ItemDetailViewModel(
             personalDataRepository.memberships.generation.collect { generation ->
                 if (generation != previous) {
                     previous = generation
-                    _uiState.update { it.copy(isFavorite = false, isInWatchlist = false) }
+                    // The page's Not interested mark is the previous profile's;
+                    // hide the action rather than offer the wrong one.
+                    _uiState.update { it.copy(isFavorite = false, isInWatchlist = false, detail = it.detail?.withoutNotInterested()) }
                     loadUserState()
                 }
             }
@@ -782,6 +799,7 @@ class ItemDetailViewModel(
                 _uiState.update { it.copy(isInWatchlist = wlResult.data) }
             }
         }
+        viewModelScope.launch { personalDataRepository.refreshNotInterested(contentId) }
     }
 
     private fun loadSeasons(seriesId: String) {
@@ -1753,6 +1771,13 @@ class ItemDetailViewModel(
      */
     fun toggleWatchlist() {
         val intent = personalDataRepository.memberships.begin(contentId, org.siloserver.silo.repository.port.MembershipPort.Kind.WATCHLIST, !uiState.value.isInWatchlist)
+        viewModelScope.launch { personalDataRepository.memberships.perform(intent) }
+    }
+
+    /** Not Interested, or Show in Recommendations on a marked title. */
+    fun toggleNotInterested() {
+        val marked = uiState.value.isNotInterested ?: return
+        val intent = personalDataRepository.memberships.begin(contentId, org.siloserver.silo.repository.port.MembershipPort.Kind.NOT_INTERESTED, !marked)
         viewModelScope.launch { personalDataRepository.memberships.perform(intent) }
     }
 
