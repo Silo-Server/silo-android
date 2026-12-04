@@ -125,6 +125,34 @@ fun AccountsScreen(
                 )
             }
         }
+        // Silo+: sign in to Emby, Jellyfin and Plex from here too.
+        item(key = "media-servers") {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val changes = org.siloserver.silo.common.emby.EmbyClient.changes.intValue
+            SettingsSection(title = "Media Servers") {
+                org.siloserver.silo.common.emby.EmbyClient.KINDS.forEach { kind ->
+                    val status = remember(changes, kind) {
+                        if (org.siloserver.silo.common.emby.EmbyClient.account(context, kind) == null) {
+                            "Sign in"
+                        } else {
+                            org.siloserver.silo.common.emby.MediaServersActivity.status(context, kind)
+                        }
+                    }
+                    SettingsNavigationRow(
+                        label = org.siloserver.silo.common.emby.EmbyClient.label(kind),
+                        value = status,
+                        onClick = {
+                            val activity = context as? android.app.Activity
+                            if (activity != null) {
+                                org.siloserver.silo.common.emby.MediaServersActivity.manage(activity, kind)
+                            } else {
+                                org.siloserver.silo.common.emby.MediaServersActivity.open(context, kind)
+                            }
+                        },
+                    )
+                }
+            }
+        }
     }
 
     renameTarget?.let { target ->

@@ -203,10 +203,10 @@ object LiveTvRecents {
 
     // ---------- poster cards ----------
 
-    private const val ART_PREFIX = "tv2_"
+    private const val ART_PREFIX = "tv3_"
 
-    /** Backdrops with the family on the sofa (Silo+ 1.9). Older ones are redrawn. */
-    private const val BACKDROP_PREFIX = "bd3_"
+    /** Backdrops with the family on the sofa, in blue (Silo+ 2.10). Older ones are redrawn. */
+    private const val BACKDROP_PREFIX = "bd4_"
 
     private fun safeId(id: String) = id.replace(Regex("[^A-Za-z0-9_-]"), "_").take(60)
     private fun artDir(context: Context) = File(context.filesDir, "silo_plus_live").apply { mkdirs() }

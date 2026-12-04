@@ -10,10 +10,10 @@ object SiloPlusAbout {
         AlertDialog.Builder(context, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("About Silo+ $version")
             .setMessage(
-                "Silo+ is a personal build of Silo, created by Pedrod86.\n\n" +
-                    "A huge thank you to the Silo developers for their top-class workmanship in creating Silo. " +
-                    "Everything great about this app is their work; Silo+ just makes it personal with a few extras " +
-                    "(Live TV, Games, themes and more).\n\n" +
+                "A huge thank you to the Silo development team for their work on this project.\n\n" +
+                    "I personally wanted a few extra bits included, so I decided to make Silo+. " +
+                    "It's Silo, with a few extras included (Live TV, Games and more).\n\n" +
+                    "Silo+ is made by Pedrod86.\n\n" +
                     "Silo is free software under the GNU AGPL-3.0, and so is Silo+. Source code:\n" +
                     "github.com/Pedrod86/silo-android (silo-plus branch)\n" +
                     "Silo: github.com/Silo-Server",

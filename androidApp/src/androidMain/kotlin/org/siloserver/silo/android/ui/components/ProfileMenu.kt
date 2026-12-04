@@ -9,6 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.GridView
@@ -164,19 +165,11 @@ fun ProfileMenu(
             },
         )
         SiloMenuItem(
-            label = "Emby",
-            icon = org.siloserver.silo.common.emby.MediaServerBadge.Emby,
+            label = "Media Servers",
+            icon = Icons.Rounded.Dns,
             onClick = {
                 onDismissRequest()
-                org.siloserver.silo.common.emby.EmbyActivity.start(context, org.siloserver.silo.common.emby.EmbyClient.EMBY)
-            },
-        )
-        SiloMenuItem(
-            label = "Jellyfin",
-            icon = org.siloserver.silo.common.emby.MediaServerBadge.Jellyfin,
-            onClick = {
-                onDismissRequest()
-                org.siloserver.silo.common.emby.EmbyActivity.start(context, org.siloserver.silo.common.emby.EmbyClient.JELLYFIN)
+                org.siloserver.silo.common.emby.MediaServersActivity.start(context)
             },
         )
         SiloMenuItem(
@@ -193,14 +186,6 @@ fun ProfileMenu(
             onClick = {
                 onDismissRequest()
                 org.siloserver.silo.common.plus.SetupTvActivity.start(context)
-            },
-        )
-        SiloMenuItem(
-            label = "Plex",
-            icon = org.siloserver.silo.common.emby.MediaServerBadge.Plex,
-            onClick = {
-                onDismissRequest()
-                org.siloserver.silo.common.emby.EmbyActivity.start(context, org.siloserver.silo.common.emby.EmbyClient.PLEX)
             },
         )
         SiloMenuItem(

@@ -414,9 +414,8 @@ internal enum class TvSettingsCategory(
  * may not manage diagnostics (a kids profile, or a server that hides it).
  */
 internal fun tvSettingsVisibleCategories(diagnosticsEligible: Boolean): List<TvSettingsCategory> =
-    TvSettingsCategory.entries.filter {
-        it != TvSettingsCategory.Diagnostics || diagnosticsEligible
-    }
+    // Silo+: no Diagnostics category.
+    TvSettingsCategory.entries.filter { it != TvSettingsCategory.Diagnostics }
 
 /**
  * tvOS `.onChange(of: shouldShowSettings)`: if the category being shown stops
@@ -2269,7 +2268,6 @@ private fun TvServerSettingsPane(
     firstFocusRequester: FocusRequester,
     onManageServers: () -> Unit,
 ) {
-    var showPrivacyPolicy by remember { mutableStateOf(false) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -2293,28 +2291,35 @@ private fun TvServerSettingsPane(
                 )
             }
         }
-        // Diagnostics used to hang off this pane as a "Diagnostics & Crash
-        // Reports" drill-in to a route outside the shell. It is its own
-        // category now (tvOS parity), so nothing here points at it.
+        // Silo+: sign in to Emby, Jellyfin and Plex from here (address,
+        // username and password; Plex also takes a link code).
         item {
-            SettingsGroup(title = stringResource(CommonR.string.settings_about_title)) {
-                // Same "1.0.0 (5)" form as the phone About row, so a TV support
-                // report names the build the server's admin Activity page shows.
-                SettingsInfoRow(
-                    label = stringResource(CommonR.string.settings_about_appVersion),
-                    value = clientVersionLabel(BuildConfig.VERSION_NAME, BuildConfig.BUILD_NUMBER),
-                )
-                // tvOS About: the policy as a QR code, for a device with a browser.
-                SettingsActionRow(
-                    label = stringResource(CommonR.string.settings_about_privacyPolicy),
-                    onClick = { showPrivacyPolicy = true },
-                )
+            val context = androidx.compose.ui.platform.LocalContext.current
+            // Read so the rows refresh after a sign-in or sign-out.
+            @Suppress("UNUSED_VARIABLE")
+            val changes = org.siloserver.silo.common.emby.EmbyClient.changes.intValue
+            SettingsGroup(title = "Media Servers") {
+                org.siloserver.silo.common.emby.EmbyClient.KINDS.forEach { kind ->
+                    val signedIn = org.siloserver.silo.common.emby.EmbyClient.account(context, kind) != null
+                    SettingsValueRow(
+                        label = org.siloserver.silo.common.emby.EmbyClient.label(kind),
+                        value = if (signedIn) {
+                            org.siloserver.silo.common.emby.MediaServersActivity.status(context, kind)
+                        } else {
+                            "Sign in"
+                        },
+                        onClick = {
+                            val activity = context as? android.app.Activity
+                            if (activity != null) {
+                                org.siloserver.silo.common.emby.MediaServersActivity.manage(activity, kind)
+                            } else {
+                                org.siloserver.silo.common.emby.MediaServersActivity.open(context, kind)
+                            }
+                        },
+                    )
+                }
             }
         }
-    }
-
-    if (showPrivacyPolicy) {
-        TvPrivacyPolicyDialog(onDismiss = { showPrivacyPolicy = false })
     }
 }
 

@@ -534,6 +534,35 @@ class MultiViewActivity : Activity() {
             }
         }
 
+        /**
+         * A player spec for the last Live TV channel list: the most recently
+         * watched channel in it, with the guide open. Null before any list.
+         */
+        fun liveTvSpec(context: Context): String? {
+            val saved = loadChannels(context) ?: return null
+            val base = saved.optString("base").takeIf { it.isNotBlank() } ?: return null
+            val items = saved.optJSONArray("items")?.takeIf { it.length() > 0 } ?: return null
+            val recents = runCatching { LiveTvRecents.recent(context) }.getOrDefault(emptyList()).filter { it.base.trimEnd('/') == base.trimEnd('/') }
+            var index = 0
+            run {
+                for (r in recents) {
+                    for (i in 0 until items.length()) {
+                        if (items.optJSONObject(i)?.opt("id")?.toString() == r.id) {
+                            index = i
+                            return@run
+                        }
+                    }
+                }
+            }
+            return JSONObject()
+                .put("base", base)
+                .put("sports", recents.firstOrNull()?.sports.orEmpty())
+                .put("index", index)
+                .put("items", items)
+                .put("guide", true)
+                .toString()
+        }
+
         private fun loadChannels(context: Context): JSONObject? =
             runCatching { JSONObject(File(context.filesDir, CHANNELS_FILE).readText()) }.getOrNull()
     }

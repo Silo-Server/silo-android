@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PanTool
@@ -135,7 +136,9 @@ fun SettingsScreen(
     val search = SettingsSearch(query)
     val versionLabel = clientVersionLabel(BuildConfig.VERSION_NAME, BuildConfig.BUILD_NUMBER)
     val serverLabel = state.serverName.ifBlank { serverHost(state.serverUrl) ?: stringResource(CommonR.string.settings_overview_notConnected) }
-    val showDiagnostics = shouldShowDiagnosticsEntry(diagnosticsState) &&
+    // Silo+: no Diagnostics in settings.
+    val showDiagnostics = false &&
+        shouldShowDiagnosticsEntry(diagnosticsState) &&
         search.matches(*searchTerms(CommonR.string.settings_search_terms_diagnostics, "diagnostics", "support", "reports", "debug", "crash"))
 
     val matchesInterface = search.matches(*searchTerms(CommonR.string.settings_search_terms_interface, "interface", "appearance", "cards", "posters", "home", "sections", "title art", "logos", "language"))
@@ -371,6 +374,20 @@ fun SettingsScreen(
                                 icon = Icons.Filled.Dns,
                                 value = serverLabel,
                                 onClick = onNavigateToServers,
+                            )
+                        }
+                        if (matchesServer) {
+                            // Silo+: Emby, Jellyfin and Plex in one folder.
+                            val ctx = androidx.compose.ui.platform.LocalContext.current
+                            val changes = org.siloserver.silo.common.emby.EmbyClient.changes.intValue
+                            val signedIn = remember(changes) {
+                                org.siloserver.silo.common.emby.EmbyClient.accounts(ctx).map { org.siloserver.silo.common.emby.EmbyClient.label(it.kind) }
+                            }
+                            SettingsNavigationRow(
+                                label = "Media Servers",
+                                icon = Icons.Filled.VideoLibrary,
+                                value = signedIn.joinToString(", ").ifEmpty { "Emby, Jellyfin, Plex" },
+                                onClick = { org.siloserver.silo.common.emby.MediaServersActivity.start(ctx) },
                             )
                         }
                         if (matchesPairDevice) {

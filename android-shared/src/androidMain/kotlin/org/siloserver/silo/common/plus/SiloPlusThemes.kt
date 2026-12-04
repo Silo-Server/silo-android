@@ -269,7 +269,8 @@ object SiloPlusThemes {
         // TVs often cut a little off each edge; start them a touch in.
         val tv = context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
         screenInset = prefs.getInt("inset", if (tv) 3 else 0).coerceIn(0, MAX_INSET)
-        tvMenu = prefs.getString("tv_menu", "top") ?: "top"
+        // The sidebar layout was removed (the remote couldn't leave it): always the top bar.
+        tvMenu = "top"
         showForYouCalendar = prefs.getBoolean("tv_foryou_calendar", false)
         loaded = true
         recompute(context)

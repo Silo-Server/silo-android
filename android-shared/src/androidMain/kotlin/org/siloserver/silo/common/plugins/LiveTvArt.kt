@@ -22,7 +22,7 @@ import android.text.TextUtils
  */
 internal object LiveTvArt {
 
-    private val ACCENT = Color.rgb(124, 92, 255)
+    private val ACCENT = Color.rgb(64, 150, 255)
     private val LIVE_RED = Color.rgb(240, 20, 90)
 
     /** The 400×600 poster: a TV playing the channel, the number and name under it. */
@@ -32,11 +32,11 @@ internal object LiveTvArt {
         val bmp = Bitmap.createBitmap(w.toInt(), h.toInt(), Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.drawRect(0f, 0f, w, h, Paint().apply {
-            shader = LinearGradient(0f, 0f, 0f, h, Color.rgb(26, 22, 70), Color.rgb(6, 8, 20), Shader.TileMode.CLAMP)
+            shader = LinearGradient(0f, 0f, 0f, h, Color.rgb(14, 32, 72), Color.rgb(4, 10, 22), Shader.TileMode.CLAMP)
         })
         // Light from the screen spilling onto the background.
         c.drawCircle(w / 2, 230f, 230f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = RadialGradient(w / 2, 230f, 230f, Color.argb(90, 124, 92, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            shader = RadialGradient(w / 2, 230f, 230f, Color.argb(90, 64, 150, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP)
         })
         television(c, RectF(34f, 92f, w - 34f, 92f + (w - 68f) * 0.66f), name, logo, 1f)
 
@@ -77,16 +77,16 @@ internal object LiveTvArt {
         val c = Canvas(bmp)
         // A dark living room, lit by the TV.
         c.drawRect(0f, 0f, w, h, Paint().apply {
-            shader = LinearGradient(0f, 0f, w, h, Color.rgb(8, 10, 24), Color.rgb(26, 20, 66), Shader.TileMode.CLAMP)
+            shader = LinearGradient(0f, 0f, w, h, Color.rgb(6, 12, 26), Color.rgb(12, 34, 74), Shader.TileMode.CLAMP)
         })
         val cx = w * 0.66f
         val cy = h * 0.34f
         c.drawCircle(cx, cy, 620f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = RadialGradient(cx, cy, 620f, Color.argb(130, 124, 92, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            shader = RadialGradient(cx, cy, 620f, Color.argb(130, 64, 150, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP)
         })
         // The wall and floor meet behind the sofa.
         c.drawRect(0f, h * 0.60f, w, h, Paint().apply {
-            shader = LinearGradient(0f, h * 0.60f, 0f, h, Color.argb(70, 40, 30, 110), Color.argb(200, 4, 4, 12), Shader.TileMode.CLAMP)
+            shader = LinearGradient(0f, h * 0.60f, 0f, h, Color.argb(70, 22, 54, 120), Color.argb(200, 4, 4, 12), Shader.TileMode.CLAMP)
         })
         val tvW = 520f
         val tvH = tvW * 0.6f
@@ -105,11 +105,11 @@ internal object LiveTvArt {
         val aa = Paint.ANTI_ALIAS_FLAG
         val body = Paint(aa).apply { color = Color.rgb(6, 6, 14) }
         val rim = Paint(aa).apply {
-            color = Color.argb(150, 160, 130, 255)
+            color = Color.argb(150, 130, 190, 255)
             style = Paint.Style.STROKE
             strokeWidth = 3f * s
         }
-        val glowFill = Paint(aa).apply { color = Color.argb(45, 140, 110, 255) }
+        val glowFill = Paint(aa).apply { color = Color.argb(45, 110, 170, 255) }
 
         // People first (heads and shoulders above the sofa back), then the sofa over their lower half.
         data class Person(val x: Float, val head: Float, val shoulders: Float, val height: Float)
@@ -146,15 +146,15 @@ internal object LiveTvArt {
         val sofaW = 600f * s
         val back = RectF(cx - sofaW / 2, top, cx + sofaW / 2, top + 150f * s)
         val sofa = Paint(aa).apply {
-            shader = LinearGradient(0f, top, 0f, top + 150f * s, Color.rgb(28, 24, 58), Color.rgb(8, 8, 18), Shader.TileMode.CLAMP)
+            shader = LinearGradient(0f, top, 0f, top + 150f * s, Color.rgb(22, 44, 86), Color.rgb(6, 12, 24), Shader.TileMode.CLAMP)
         }
         c.drawRoundRect(back, 34f * s, 34f * s, sofa)
         val armW = 62f * s
         c.drawRoundRect(RectF(back.left - armW * 0.6f, top + 46f * s, back.left + armW * 0.4f, top + 190f * s), 26f * s, 26f * s, sofa)
         c.drawRoundRect(RectF(back.right - armW * 0.4f, top + 46f * s, back.right + armW * 0.6f, top + 190f * s), 26f * s, 26f * s, sofa)
-        c.drawRoundRect(RectF(back.left, top + 110f * s, back.right, top + 200f * s), 22f * s, 22f * s, Paint(aa).apply { color = Color.rgb(10, 9, 22) })
+        c.drawRoundRect(RectF(back.left, top + 110f * s, back.right, top + 200f * s), 22f * s, 22f * s, Paint(aa).apply { color = Color.rgb(10, 20, 40) })
         c.drawRoundRect(RectF(back.left + 10f * s, top, back.right - 10f * s, top + 6f * s), 3f * s, 3f * s,
-            Paint(aa).apply { color = Color.argb(120, 170, 140, 255) })
+            Paint(aa).apply { color = Color.argb(120, 140, 200, 255) })
         // Cushion seams on the back.
         val seam = Paint(aa).apply { color = Color.argb(60, 0, 0, 0); strokeWidth = 3f * s }
         c.drawLine(cx - sofaW / 6, top + 14f * s, cx - sofaW / 6, top + 108f * s, seam)
@@ -189,7 +189,7 @@ internal object LiveTvArt {
         // Bezel, with a soft glow round it.
         val r = 14f * scale
         c.drawRoundRect(RectF(frame.left - 6f, frame.top - 6f, frame.right + 6f, frame.bottom + 6f), r + 6f, r + 6f,
-            Paint(aa).apply { color = Color.argb(70, 124, 92, 255) })
+            Paint(aa).apply { color = Color.argb(70, 64, 150, 255) })
         c.drawRoundRect(frame, r, r, Paint(aa).apply { color = Color.rgb(18, 19, 28) })
         val bezel = 10f * scale
         val screen = RectF(frame.left + bezel, frame.top + bezel, frame.right - bezel, frame.bottom - bezel * 1.6f)
@@ -197,7 +197,7 @@ internal object LiveTvArt {
         // The picture: the channel's colours behind its logo.
         c.drawRoundRect(screen, r * 0.5f, r * 0.5f, Paint(aa).apply {
             shader = LinearGradient(screen.left, screen.top, screen.right, screen.bottom,
-                Color.rgb(44, 34, 120), Color.rgb(12, 60, 92), Shader.TileMode.CLAMP)
+                Color.rgb(24, 74, 160), Color.rgb(12, 60, 92), Shader.TileMode.CLAMP)
         })
         if (logo != null && logo.width > 0 && logo.height > 0) {
             val inner = RectF(screen.left + screen.width() * 0.16f, screen.top + screen.height() * 0.16f,

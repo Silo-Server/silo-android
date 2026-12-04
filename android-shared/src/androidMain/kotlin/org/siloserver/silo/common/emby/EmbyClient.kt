@@ -51,6 +51,9 @@ object EmbyClient {
     const val PLEX = "plex"
     val KINDS = listOf(EMBY, JELLYFIN, PLEX)
 
+    /** Bumps on every sign-in and sign-out, so Compose screens showing the accounts refresh. */
+    val changes = androidx.compose.runtime.mutableIntStateOf(0)
+
     fun label(kind: String) = when (kind) {
         JELLYFIN -> "Jellyfin"
         PLEX -> "Plex"
@@ -163,6 +166,7 @@ object EmbyClient {
         listOf("token", "api", "user_id", "server_id", "server_name").forEach { e.remove(k(kind, it)) }
         e.apply()
         synchronized(cached) { cached[kind] = null }
+        changes.intValue++
     }
 
     internal fun save(context: Context, acc: Account, typed: String) {
@@ -174,6 +178,7 @@ object EmbyClient {
             .putString(k(kind, "typed"), typed).apply()
         // If the keystore failed, the account still works until Silo+ closes.
         synchronized(cached) { cached[kind] = acc }
+        changes.intValue++
     }
 
     /** Every address worth trying for what was typed, most likely first. */

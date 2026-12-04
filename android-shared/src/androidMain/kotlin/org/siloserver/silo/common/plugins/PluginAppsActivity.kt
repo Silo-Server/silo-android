@@ -516,6 +516,14 @@ class PluginAppsActivity : Activity() {
         fun startLiveTv(context: Context) {
             // A channel already playing (full screen or in PiP) comes back to the front.
             if (LiveTvPlayerActivity.resumeIfRunning(context)) return
+            // Silo+: straight into Live TV (the last channel list, the last
+            // channel, with the TV guide open). The plugin page only opens the
+            // first time, before there is a list; it stays under Apps.
+            val spec = MultiViewActivity.liveTvSpec(context)
+            if (spec != null) {
+                LiveTvPlayerActivity.start(context, spec)
+                return
+            }
             context.startActivity(Intent(context, PluginAppsActivity::class.java).putExtra(EXTRA_TARGET, LIVE_TV_ROUTE))
         }
     }

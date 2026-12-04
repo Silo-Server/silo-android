@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.shell
 
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -687,10 +688,10 @@ fun TvTopMenuBar(
                 onClick = { org.siloserver.silo.common.games.GamesActivity.start(liveTvContext) },
             )
 
-            // Silo+: media servers (Emby, Jellyfin, Plex).
+            // Silo+: Emby, Jellyfin and Plex in one Media Servers page.
             TvTopMenuTab(
-                label = "Emby",
-                icon = org.siloserver.silo.common.emby.MediaServerBadge.Emby,
+                label = "Media Servers",
+                icon = androidx.compose.material.icons.Icons.Rounded.Dns,
                 isSelected = false,
                 isFocused = focusedButton == TvTopMenuFocus.Emby,
                 canFocus = canFocusButton(TvTopMenuFocus.Emby),
@@ -702,43 +703,7 @@ fun TvTopMenuBar(
                         focusedButton.takeUnless { it == TvTopMenuFocus.Emby }
                     }
                 },
-                onClick = { org.siloserver.silo.common.emby.EmbyActivity.start(liveTvContext, org.siloserver.silo.common.emby.EmbyClient.EMBY) },
-            )
-
-            // Silo+: Jellyfin.
-            TvTopMenuTab(
-                label = "Jellyfin",
-                icon = org.siloserver.silo.common.emby.MediaServerBadge.Jellyfin,
-                isSelected = false,
-                isFocused = focusedButton == TvTopMenuFocus.Jellyfin,
-                canFocus = canFocusButton(TvTopMenuFocus.Jellyfin),
-                focusRequester = jellyfinFocusRequester,
-                onFocusChanged = { hasFocus ->
-                    focusedButton = if (hasFocus) {
-                        TvTopMenuFocus.Jellyfin
-                    } else {
-                        focusedButton.takeUnless { it == TvTopMenuFocus.Jellyfin }
-                    }
-                },
-                onClick = { org.siloserver.silo.common.emby.EmbyActivity.start(liveTvContext, org.siloserver.silo.common.emby.EmbyClient.JELLYFIN) },
-            )
-
-            // Silo+: Plex.
-            TvTopMenuTab(
-                label = "Plex",
-                icon = org.siloserver.silo.common.emby.MediaServerBadge.Plex,
-                isSelected = false,
-                isFocused = focusedButton == TvTopMenuFocus.Plex,
-                canFocus = canFocusButton(TvTopMenuFocus.Plex),
-                focusRequester = plexFocusRequester,
-                onFocusChanged = { hasFocus ->
-                    focusedButton = if (hasFocus) {
-                        TvTopMenuFocus.Plex
-                    } else {
-                        focusedButton.takeUnless { it == TvTopMenuFocus.Plex }
-                    }
-                },
-                onClick = { org.siloserver.silo.common.emby.EmbyActivity.start(liveTvContext, org.siloserver.silo.common.emby.EmbyClient.PLEX) },
+                onClick = { org.siloserver.silo.common.emby.MediaServersActivity.start(liveTvContext) },
             )
 
             // Invisible twin of the search button so the tab group stays

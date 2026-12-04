@@ -53,8 +53,12 @@ class TvSettingsCategoryTest {
                 diagnosticsEligible = false,
             ),
         )
+    }
+
+    @Test
+    fun siloPlusNeverShowsDiagnostics() {
         assertEquals(
-            TvSettingsCategory.Diagnostics,
+            TvSettingsCategory.General,
             tvSettingsCategoryForEligibility(
                 current = TvSettingsCategory.Diagnostics,
                 diagnosticsEligible = true,

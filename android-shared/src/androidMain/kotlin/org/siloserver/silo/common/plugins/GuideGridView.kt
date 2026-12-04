@@ -62,10 +62,10 @@ class GuideGridView(context: Context, private val tv: Boolean) : View(context) {
     private fun px(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)
     private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
 
-    private val rowH = px(if (tv) 50f else 44f)
-    private val headerH = px(if (tv) 32f else 28f)
-    private val chanW = px(if (tv) 180f else 100f)
-    private val pxPerSec = px(if (tv) 6.5f else 4f) / 60f // dp per minute
+    private val rowH = px(if (tv) 38f else 36f)
+    private val headerH = px(if (tv) 26f else 24f)
+    private val chanW = px(if (tv) 150f else 92f)
+    private val pxPerSec = px(if (tv) 5.5f else 3.6f) / 60f // dp per minute
     private val gap = px(2f)
 
     private var scrollSec = 0L // time at the left edge of the programme area
@@ -100,17 +100,17 @@ class GuideGridView(context: Context, private val tv: Boolean) : View(context) {
     }
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = minOf(sp(if (tv) 15f else 12.5f), rowH * 0.32f)
+        textSize = minOf(sp(if (tv) 14f else 12f), rowH * 0.36f)
         face?.let { typeface = it }
     }
     private val subText = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(168, 206, 240)
-        textSize = minOf(sp(if (tv) 12f else 10.5f), rowH * 0.25f)
+        textSize = minOf(sp(if (tv) 11f else 10f), rowH * 0.28f)
         face?.let { typeface = it }
     }
     private val badge = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(130, 214, 255)
-        textSize = minOf(sp(if (tv) 11f else 9.5f), rowH * 0.22f)
+        textSize = minOf(sp(if (tv) 10f else 9f), rowH * 0.25f)
         isFakeBoldText = true
     }
     private val rect = RectF()
@@ -221,6 +221,9 @@ class GuideGridView(context: Context, private val tv: Boolean) : View(context) {
         notifyFocus()
         invalidate()
     }
+
+    /** The remote's keys for the grid; true when used. Called by the player whatever has focus. */
+    fun handleKey(keyCode: Int, event: KeyEvent): Boolean = onKeyDown(keyCode, event)
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         when (keyCode) {

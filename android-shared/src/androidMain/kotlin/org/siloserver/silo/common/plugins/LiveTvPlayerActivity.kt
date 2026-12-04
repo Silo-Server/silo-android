@@ -1246,6 +1246,7 @@ class LiveTvPlayerActivity : Activity() {
         grid.setChannels(entries.map { GuideGridView.Channel(it.id, it.name, it.num) }, GRID_PAST_HOURS, GRID_AHEAD_HOURS, start)
         grid.playingRow = index
         grid.requestFocus()
+        grid.post { if (gridVisible) grid.requestFocus() }
     }
 
     /** Back from the grid: the channel list again. */
@@ -2414,8 +2415,12 @@ class LiveTvPlayerActivity : Activity() {
             }
             return true
         }
-        // The grid handles its own D-pad.
-        if (gridVisible) return super.dispatchKeyEvent(event)
+        // The grid takes the remote's keys straight, whatever holds focus
+        // (the small video or the channel list behind it could keep it).
+        if (gridVisible) {
+            if (code != KeyEvent.KEYCODE_BACK && grid.handleKey(code, event)) return true
+            return super.dispatchKeyEvent(event)
+        }
         if (sportsVisible) return super.dispatchKeyEvent(event)
         val inList = guide.visibility == View.VISIBLE && guideList.hasFocus()
         if (inList && code == KeyEvent.KEYCODE_DPAD_RIGHT) {
