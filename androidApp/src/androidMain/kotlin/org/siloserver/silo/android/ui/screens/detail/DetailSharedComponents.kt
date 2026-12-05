@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.OndemandVideo
@@ -1584,6 +1585,9 @@ fun VersionPillButton(
     }
 }
 
+/** Silo+: the detail page's "Missing metadata" action; null hides the button. */
+val LocalMissingMetadata = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
+
 /**
  * Full action stack: Play pill on top, circle row below, optional version pill.
  *
@@ -1700,6 +1704,16 @@ fun HeroActionStack(
                 currentValue = versionLabel,
                 onClick = onVersionClick,
             )
+        }
+        LocalMissingMetadata.current?.let { fix ->
+            androidx.compose.material3.OutlinedButton(
+                onClick = fix,
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
+            ) {
+                Icon(Icons.Filled.Search, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                androidx.compose.foundation.layout.Spacer(Modifier.width(8.dp))
+                Text("Missing metadata", color = Color.White, fontWeight = FontWeight.Medium)
+            }
         }
     }
 

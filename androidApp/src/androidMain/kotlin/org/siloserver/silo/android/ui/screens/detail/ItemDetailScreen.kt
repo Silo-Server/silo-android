@@ -53,6 +53,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -489,6 +490,19 @@ fun ItemDetailScreen(
             state.error != null -> "error"
             else -> "loading"
         }
+        // Silo+: "Missing metadata" on movie and series pages, for admins.
+        val canFixMetadata by produceState(false) { value = org.siloserver.silo.common.plus.MissingMetadata.canUse() }
+        val metadataDetail = state.detail
+        val fixMetadata: (() -> Unit)? = metadataDetail
+            ?.takeIf { canFixMetadata && (it.type == "movie" || it.type == "series") }
+            ?.let { d ->
+                {
+                    (context as? android.app.Activity)?.let { activity ->
+                        org.siloserver.silo.common.plus.MissingMetadata.run(activity, d.contentId, d.title, d.year) { viewModel.refreshOnReturn() }
+                    }
+                }
+            }
+        CompositionLocalProvider(LocalMissingMetadata provides fixMetadata) {
         Crossfade(
             targetState = loadedBranch,
             animationSpec = tween(durationMillis = 180),
@@ -1279,6 +1293,7 @@ fun ItemDetailScreen(
             )
         }
 
+        }
         }
         }
 

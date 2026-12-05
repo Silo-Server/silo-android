@@ -1962,6 +1962,11 @@ private fun HeroActionRow(
     // higher-frequency Watchlist toggle is visible in the stable action row.
     val hasSeriesNavigation = detail.type in setOf("episode", "season") && detail.seriesId != null
     val hasOverflowNavigation = hasSeriesNavigation
+    // Silo+: "Missing metadata" in More, for admins, on movies and series.
+    val canFixMetadata by androidx.compose.runtime.produceState(false) {
+        value = org.siloserver.silo.common.plus.MissingMetadata.canUse()
+    }
+    val metadataContext = androidx.compose.ui.platform.LocalContext.current
 
     // Version set + selection state driving the selector row / Play file id.
     // Series/season use the next-up episode's versions + the next-up selection;
@@ -2316,6 +2321,23 @@ private fun HeroActionRow(
                     },
                 ),
             )
+            if (canFixMetadata && (detail.type == "movie" || detail.type == "series")) {
+                add(
+                    TvDialogOption(
+                        key = "missing-metadata",
+                        title = "Missing metadata",
+                        icon = Icons.Rounded.Info,
+                        onClick = {
+                            moreOpen = false
+                            (metadataContext as? android.app.Activity)?.let { activity ->
+                                org.siloserver.silo.common.plus.MissingMetadata.run(activity, detail.contentId, detail.title, detail.year) {
+                                    viewModel.refreshOnReturn()
+                                }
+                            }
+                        },
+                    ),
+                )
+            }
             add(
                 TvDialogOption(
                     key = "watched",
