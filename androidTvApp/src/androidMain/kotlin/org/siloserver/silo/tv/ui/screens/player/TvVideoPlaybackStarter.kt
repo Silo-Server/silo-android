@@ -149,6 +149,7 @@ class TvVideoPlaybackStarter(
                 targetLastFileId = watchDetail.userData?.lastFileId,
                 preferredQuality = preferredQuality,
                 fromBeginning = isExplicitStartOver(request.resumePositionOverride),
+                targetVariants = watchDetail.playbackVariants,
             )
             val version = watchDetail.versions.first { it.fileId == resolvedEpisodeSelection.fileId }
             // The server rejects -1, while the Ready result retains it for the
@@ -564,6 +565,7 @@ fun resolveTvPlaybackStartSelection(
     preferredQuality: String?,
     /** A start from the beginning opens a multi-part item at its first part. */
     fromBeginning: Boolean = false,
+    targetVariants: List<org.siloserver.silo.model.catalog.PlaybackVariant> = emptyList(),
 ): ResolvedEpisodeSelection {
     require(targetVersions.isNotEmpty()) { "targetVersions must not be empty" }
 
@@ -575,7 +577,7 @@ fun resolveTvPlaybackStartSelection(
         ?.let { preferredId -> targetVersions.firstOrNull { it.fileId == preferredId } }
         ?: semanticFileId
             ?.let { handoffFileId -> targetVersions.firstOrNull { it.fileId == handoffFileId } }
-        ?: selectPlaybackVersion(targetVersions, targetLastFileId, preferredQuality).let { selected ->
+        ?: selectPlaybackVersion(targetVersions, targetLastFileId, preferredQuality, targetVariants).let { selected ->
             if (fromBeginning) firstPlaybackPart(targetVersions, selected) else selected
         }
     val resolvedSubtitle = resolveEpisodeSubtitleIntent(

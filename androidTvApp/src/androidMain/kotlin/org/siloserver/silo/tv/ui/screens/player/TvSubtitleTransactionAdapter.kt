@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.player
 
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -424,6 +425,7 @@ internal class TvSubtitleTransactionAdapter(
     private var adoptionGeneration = 0L
     private var committedOutputRouteGeneration = 0L
     private var desiredOutputRouteGeneration = 0L
+    private var syncedUnchangedOutputRouteGeneration: Long? = null
     private var subtitleRefreshNonce = 0L
     private var compensatingGeneration: Long? = null
     private var publicationSettlement: PublicationSettlement? = null
@@ -572,6 +574,7 @@ internal class TvSubtitleTransactionAdapter(
         this.context = context
         committedOutputRouteGeneration = context.outputRouteGeneration
         desiredOutputRouteGeneration = context.outputRouteGeneration
+        syncedUnchangedOutputRouteGeneration = null
         subtitleRefreshNonce = 0L
         invalidateLocalMount()
         pendingFreshRestore = null
@@ -599,6 +602,7 @@ internal class TvSubtitleTransactionAdapter(
         adoptionGeneration += 1
         refreshGeneration += 1
         subtitleIntentGeneration += 1
+        syncedUnchangedOutputRouteGeneration = null
         invalidateLocalMount()
         pendingFreshRestore = null
         context = current.copy(
@@ -827,8 +831,37 @@ internal class TvSubtitleTransactionAdapter(
         onBufferingQualityReplanFailed()
     }
 
+    val hasPendingOutputRouteChange: Boolean
+        get() = desiredOutputRouteGeneration != committedOutputRouteGeneration
+
+    fun syncUnchangedOutputRouteGeneration(generation: Long) {
+        if (desiredOutputRouteGeneration != committedOutputRouteGeneration) return
+        if (context != null && context?.outputRouteGeneration != generation) return
+        if (committedOutputRouteGeneration == generation) return
+        committedOutputRouteGeneration = generation
+        desiredOutputRouteGeneration = generation
+        syncedUnchangedOutputRouteGeneration = generation
+        pendingLocalSelection = pendingLocalSelection?.let { pending ->
+            pending.copy(rollbackOutputRouteGeneration = generation)
+        }
+        publish()
+    }
+
+    private fun settledCommittedOutputRouteGeneration(playbackGeneration: Long): Long {
+        val synced = syncedUnchangedOutputRouteGeneration ?: return playbackGeneration
+        return if (
+            desiredOutputRouteGeneration == synced &&
+            context?.outputRouteGeneration == synced
+        ) {
+            synced
+        } else {
+            playbackGeneration
+        }
+    }
+
     fun updateOutputRouteGeneration(generation: Long) {
         if (generation == desiredOutputRouteGeneration) return
+        syncedUnchangedOutputRouteGeneration = null
         desiredOutputRouteGeneration = generation
         val identity = snapshot.pendingIdentity ?: transition.committed.identity
         mutate(SelectSubtitle(identity), explicit = true)
@@ -895,6 +928,7 @@ internal class TvSubtitleTransactionAdapter(
         contentGeneration += 1
         refreshGeneration += 1
         subtitleIntentGeneration += 1
+        syncedUnchangedOutputRouteGeneration = null
         desiredOutputRouteGeneration = committedOutputRouteGeneration
         invalidateLocalMount()
         pendingFreshRestore = null
@@ -1665,7 +1699,9 @@ internal class TvSubtitleTransactionAdapter(
             qualityPreference = validatedState.committed.qualityPreference,
         )
         transition = priorState
-        committedOutputRouteGeneration = playback.outputRouteGeneration
+        committedOutputRouteGeneration = settledCommittedOutputRouteGeneration(
+            playback.outputRouteGeneration,
+        )
         commitInFlight = false
         resetDuringCommit = false
         invalidateLocalMount()
@@ -1709,9 +1745,12 @@ internal class TvSubtitleTransactionAdapter(
         } else {
             validatedState
         }
-        committedOutputRouteGeneration = playback.outputRouteGeneration
+        val settledOutputRouteGeneration = settledCommittedOutputRouteGeneration(
+            playback.outputRouteGeneration,
+        )
+        committedOutputRouteGeneration = settledOutputRouteGeneration
         if (queuedMutations.isEmpty()) {
-            desiredOutputRouteGeneration = playback.outputRouteGeneration
+            desiredOutputRouteGeneration = settledOutputRouteGeneration
         }
         val liveContext = context
             ?.takeIf {
@@ -1893,7 +1932,9 @@ internal class TvSubtitleTransactionAdapter(
             }
             if (confirmed) {
                 transition = currentOwner.proposedState.reconcileMaterialisedIdentity(playback)
-                committedOutputRouteGeneration = playback.outputRouteGeneration
+                committedOutputRouteGeneration = settledCommittedOutputRouteGeneration(
+                    playback.outputRouteGeneration,
+                )
                 invalidateLocalMount()
                 failureMessage = null
                 drainSettledPublication(
@@ -2482,18 +2523,42 @@ internal class TvSubtitleTransactionAdapter(
             // the onTracksChanged callback may not arrive inside the window at
             // all, so ask rather than wait to be told. The window starts at the
             // first check that finds tracks (or now, if they are already
-            // there), so tracks published just before a check still get a
-            // whole window for their selection to confirm.
+            // there), so tracks published just before a check — including just
+            // before the overall wait cap — still get a whole window for their
+            // selection to confirm.
             var tracksSeen = hasMountableTracks()
             while (true) {
                 delay(LOCAL_MOUNT_TIMEOUT_MS)
                 waited += LOCAL_MOUNT_TIMEOUT_MS
-                if (tracksSeen || waited >= MAX_LOCAL_MOUNT_WAIT_MS) break
+                if (tracksSeen) break
                 tracksSeen = hasMountableTracks()
+                if (!tracksSeen && waited >= MAX_LOCAL_MOUNT_WAIT_MS) break
             }
-            SubDiag.log("mountDeadline FAIL gen=$generation")
+            val selection = pendingLocalSelection?.takeIf { it.generation == generation }
+            val restore = pendingLocalRestore?.takeIf { it.generation == generation }
+            val kind = when {
+                selection != null -> "selection"
+                restore != null -> "restore"
+                else -> "none"
+            }
+            val target = (selection?.identity ?: restore?.identity)?.let(::formatSubtitleIdentityForDiagnostic) ?: "none"
+            val summary = "Subtitle mount deadline expired: gen=$generation kind=$kind target=$target " +
+                "tracksSeen=$tracksSeen hasTracksNow=${hasMountableTracks()} waitedMs=$waited " +
+                "inPlace=${selection?.inPlaceSwitch == true} committedPlayback=${selection?.committedPlayback != null}"
+            SubDiag.log("mountDeadline FAIL $summary")
+            runCatching { Log.w("TvSubtitleTx", summary) }
             failLocalMount(generation)
         }
+    }
+
+    private fun formatSubtitleIdentityForDiagnostic(identity: SubtitleIdentity): String = when (identity) {
+        SubtitleIdentity.Off -> "Off"
+        is SubtitleIdentity.ServerSidecar -> "ServerSidecar(idx=${identity.serverIndex})"
+        is SubtitleIdentity.ServerBurnIn -> "ServerBurnIn(idx=${identity.serverIndex})"
+        is SubtitleIdentity.Embedded ->
+            "Embedded(idx=${identity.serverIndex},cid=${identity.containerTrackId},hls=${identity.hlsRendition != null})"
+        is SubtitleIdentity.Downloaded -> "Downloaded(id=${identity.downloadId})"
+        is SubtitleIdentity.LocalMedia3 -> "LocalMedia3(tid=${identity.media.trackId})"
     }
 
     private fun invalidateLocalMount() {

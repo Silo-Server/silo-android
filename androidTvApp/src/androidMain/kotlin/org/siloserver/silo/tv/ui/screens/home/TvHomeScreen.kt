@@ -63,13 +63,19 @@ internal fun shouldShowHomeEmptyState(
  */
 @Composable
 fun TvHomeScreen(
-    onItemClick: (contentId: String) -> Unit,
+    /**
+     * Opens a title's detail, in the row's library when the row names one
+     * ([ResolvedSection.libraryIdInt]), as that library's page does.
+     */
+    onItemClick: (contentId: String, libraryId: Int?) -> Unit,
     onItemDetailSelection: (
         contentId: String,
         seasonNumber: Int?,
         episodeContentId: String?,
-    ) -> Unit = { contentId, _, _ -> onItemClick(contentId) },
-    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?) -> Unit = { _, _, _ -> },
+        libraryId: Int?,
+    ) -> Unit = { contentId, _, _, libraryId -> onItemClick(contentId, libraryId) },
+    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?, libraryId: Int?) -> Unit =
+        { _, _, _, _ -> },
     onSeeAll: () -> Unit = {},
     onOpenForYou: () -> Unit = {},
     /** Opens a row's full page from its "Explore all" card. */
@@ -246,9 +252,9 @@ private fun TvHomeEmptyState(
 @Composable
 private fun TvHomeContent(
     sections: List<ResolvedSection>,
-    onItemClick: (String) -> Unit,
-    onItemDetailSelection: (String, Int?, String?) -> Unit,
-    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?) -> Unit,
+    onItemClick: (contentId: String, libraryId: Int?) -> Unit,
+    onItemDetailSelection: (String, Int?, String?, Int?) -> Unit,
+    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?, libraryId: Int?) -> Unit,
     onSeeAll: () -> Unit = {},
     onOpenForYou: () -> Unit = {},
     onExploreSection: ((ResolvedSection) -> Unit)? = null,
@@ -278,7 +284,7 @@ private fun TvHomeContent(
         contentVerticalOffset = 28.dp,
         sections = sections,
         sectionsComplete = sectionsFullyResolved,
-        onItemClick = onItemClick,
+        onItemClick = { contentId -> onItemClick(contentId, null) },
         focusRequest = focusRequest,
         detailReturnFocusRequest = detailReturnFocusRequest,
         detailReturnCardFocusRequester = detailReturnCardFocusRequester,
@@ -300,6 +306,7 @@ private fun TvHomeContent(
             section.tvHomeRowStyle()
         },
         clickActionForSection = { section, item ->
+            val libraryId = section.libraryIdInt
             if (section.isTvContinueWatchingRow()) {
                 {
                     val target = item.tvContinueWatchingDetailTarget()
@@ -307,14 +314,17 @@ private fun TvHomeContent(
                         target.contentId,
                         target.seasonNumber,
                         target.episodeContentId,
+                        libraryId,
                     )
                 }
             } else {
-                null
+                libraryId?.let { { onItemClick(item.contentId, it) } }
             }
         },
         priorityDetailPrefetchTargetForSection = { section, item ->
-            if (section.isTvContinueWatchingRow()) {
+            // A row in one library opens its detail there, which skips the
+            // unscoped reads this prefetch warms.
+            if (section.isTvContinueWatchingRow() && section.libraryIdInt == null) {
                 item.tvContinueWatchingPrefetchTarget()
             } else {
                 null
@@ -330,6 +340,7 @@ private fun TvHomeContent(
                             item.contentId,
                             item.type,
                             item.positionSeconds,
+                            section.libraryIdInt,
                         )
                     }
                 } else {

@@ -320,20 +320,38 @@ class BufferingQualityPlayerAdapter(
             (transportTroubleActive || (isReceivingData(nowMs) && !loadingReplacement()))
 
     /**
-     * A new plan or mount, delivered as [delivery]. Forgets the seek and
-     * reload flags and the data-arrival history; for a same-plan remount call
-     * [markReload] after this. Transport trouble ends too: a new plan's
-     * transport starts with no outage. Player state is kept, so the
-     * controller's view stays in step; [seed] again when the player instance
-     * changes.
+     * A newly adopted plan, delivered as [delivery]. Forgets the seek and
+     * reload flags, the data-arrival history, and load trouble from the prior
+     * plan. Device offline state is preserved because connectivity belongs to
+     * the device rather than the plan, and while offline, trouble is
+     * re-announced to the sink (since `BufferingQualityController.onPlanAdopted`
+     * clears per-plan trouble before calling [reset]). Player state is kept, so
+     * the controller's view stays in step; [seed] again when the player
+     * instance changes.
      *
      * Call it after `BufferingQualityController.onPlanAdopted`: it re-announces
      * the player's current phase to the new plan. A player that was already
      * buffering when the new media item went in makes no state transition, so
      * without this the new plan would never see its first wait, and a slow
-     * start would go unnoticed.
+     * start would go unnoticed. For a same-plan remount, call [reload] instead.
      */
     fun reset(delivery: PlaybackDelivery?) {
+        resetTransport(delivery, reannounceOffline = true)
+    }
+
+    /**
+     * A same-plan remount, delivered as [delivery], where
+     * `BufferingQualityController.onPlanAdopted` was not called. Resets
+     * per-mount history and load trouble while preserving offline state without
+     * emitting a duplicate `transport_error_start`, then marks the coming wait
+     * as [BufferingWaitCause.RELOAD].
+     */
+    fun reload(delivery: PlaybackDelivery?) {
+        resetTransport(delivery, reannounceOffline = false)
+        markReload()
+    }
+
+    private fun resetTransport(delivery: PlaybackDelivery?, reannounceOffline: Boolean) {
         val segmented =
             delivery == PlaybackDelivery.SERVER_REMUX_HLS || delivery == PlaybackDelivery.SERVER_TRANSCODE_HLS
         outageNoDataMs = if (segmented) OUTAGE_NO_DATA_SEGMENTED_MS else OUTAGE_NO_DATA_MS
@@ -342,7 +360,8 @@ class BufferingQualityPlayerAdapter(
         lastBufferedPositionMs = null
         lastDataAtMs = null
         silenceFloorMs = clock()
-        setTrouble(load = false, offline = false)
+        setTrouble(load = false, offline = offline)
+        if (offline && reannounceOffline) sink.onTransportErrorStart()
         when (phase) {
             Phase.STARVED -> announceWait(BufferingWaitCause.NETWORK)
             Phase.RUNNING -> sink.onPlaying()

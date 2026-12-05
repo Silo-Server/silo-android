@@ -267,9 +267,12 @@ internal fun TvPlaybackSpeedEffect(
 ) {
     val correctionRate by viewModel.roomCorrectionRate.collectAsState()
     val speed = if (inWatchParty) correctionRate ?: 1.0 else savedSpeed
+    // Media3 replaces a speed the audio path could not play with 1x, and keeps
+    // 1x when a new path could: apply it again whenever a new AudioTrack starts.
+    val audioOutput by viewModel.audioOutput.collectAsState()
     // PlaybackParameters because MediaController has no setter that keeps
     // pitch correction defaults.
-    LaunchedEffect(player, speed) {
+    LaunchedEffect(player, speed, audioOutput) {
         player?.playbackParameters = PlaybackParameters(speed.toFloat())
     }
 }
@@ -434,8 +437,23 @@ private fun org.siloserver.silo.model.watchtogether.RoomSnapshot?.isPlayingRoom(
 
 internal const val TV_WATCH_PARTY_LAUNCH_REFUSAL = "Leave the Watch Party to play something else."
 
-/** Whether a freshly published session starts paused: always in a Watch Party, where only the room plays. */
-internal fun tvPausedWhenReady(inWatchParty: Boolean): Boolean = inWatchParty
+/**
+ * Whether a freshly published session starts paused: always in a Watch Party,
+ * where only the room plays; otherwise preserves [preservePaused] across
+ * renewals unless the viewer explicitly changed play/pause intent while the
+ * load was in flight.
+ */
+internal fun tvPausedWhenReady(
+    inWatchParty: Boolean,
+    preservePaused: Boolean? = null,
+    playIntentChangedDuringLoad: Boolean = false,
+    currentPaused: Boolean = false,
+): Boolean = when {
+    inWatchParty -> true
+    playIntentChangedDuringLoad -> currentPaused
+    preservePaused != null -> preservePaused
+    else -> false
+}
 
 /**
  * The context a room start sends. The first start of a revision uses the room

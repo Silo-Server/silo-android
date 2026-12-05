@@ -91,6 +91,13 @@ class SubtitleManager(
             videoRectSyncs.values.forEach { it.appearance = value }
         }
 
+    /** The text styles [applyAppearance] built; the cue forwarding picks one per cue group. */
+    private var captionStyles: SubtitleCaptionStyles? = null
+        set(value) {
+            field = value
+            videoRectSyncs.values.forEach { it.captionStyles = value }
+        }
+
     /**
      * Builds MediaItem.SubtitleConfiguration entries for external subtitle tracks.
      *
@@ -291,6 +298,13 @@ class SubtitleManager(
         subtitleView.setApplyEmbeddedStyles(false)
         subtitleView.setApplyEmbeddedFontSizes(false)
         subtitleView.setStyle(captionStyle)
+        // After setStyle: assigning re-forwards the cue on screen, which picks
+        // the Arabic style when that cue needs it.
+        captionStyles = SubtitleCaptionStyles(
+            text = captionStyle,
+            arabic = ArabicSubtitleTypeface.forFamily(subtitleView.context, safe.fontFamily)
+                ?.let { captionStyle.withTypeface(it) },
+        )
         applyAndroidSubtitleTextSize(
             subtitleView,
             androidSubtitleTextSize(presentation, safe.fontSize),
@@ -302,6 +316,20 @@ class SubtitleManager(
         // past the picture, which only the sync knows.
         subtitleView.setBottomPaddingFraction(bottomPaddingFor(safe.position))
         syncSubtitleVideoBounds(playerView)
+    }
+
+    /**
+     * Pads the cue canvas's bottom by [liftPx] so Media3's text cues sit above
+     * on-screen controls; 0 removes the lift. The libass overlay is scaled
+     * evenly to fit above the padding instead, so the whole ASS script stays
+     * readable and in proportion rather than having its bottom dialogue
+     * clipped away while the controls show.
+     */
+    fun liftTextCues(subtitleView: SubtitleView, liftPx: Int) {
+        if (subtitleView.paddingBottom != liftPx) {
+            subtitleView.setPadding(subtitleView.paddingLeft, subtitleView.paddingTop, subtitleView.paddingRight, liftPx)
+        }
+        libassBridge?.fitOverlayAboveHostPadding(subtitleView)
     }
 
     /**
@@ -322,6 +350,7 @@ class SubtitleManager(
                 it.letterbox = letterbox
                 it.titleSafeFraction = titleSafeFraction
                 it.appearance = appearance
+                it.captionStyles = captionStyles
                 videoRectSyncs[playerView] = it
             }
         } else {
@@ -373,6 +402,9 @@ class SubtitleManager(
             else -> Typeface.create(family, Typeface.NORMAL)
         }
     }
+
+    private fun CaptionStyleCompat.withTypeface(typeface: Typeface) =
+        CaptionStyleCompat(foregroundColor, backgroundColor, windowColor, edgeType, edgeColor, typeface)
 
     private fun bottomPaddingFor(position: SubtitlePositionPreset): Float =
         subtitleBottomPaddingFraction(position, titleSafeFraction)
@@ -1119,6 +1151,20 @@ internal fun neutralizeFullWidthCueSizes(cueGroup: CueGroup): CueGroup {
  */
 private const val MAX_SUBTITLE_RELAYOUT_ATTEMPTS = 3
 
+/**
+ * The text cue styles for one appearance: [arabic] has the bundled Arabic face
+ * ([ArabicSubtitleTypeface]) and draws any cue group with Arabic letters;
+ * [text] draws the rest. [arabic] is null when the family has no Arabic face.
+ */
+@UnstableApi
+private class SubtitleCaptionStyles(
+    val text: CaptionStyleCompat,
+    val arabic: CaptionStyleCompat?,
+) {
+    fun forCues(cues: List<Cue>): CaptionStyleCompat =
+        if (arabic != null && cues.any { ArabicSubtitleTypeface.appliesTo(it.text) }) arabic else text
+}
+
 @UnstableApi
 private class SubtitleVideoRectSync(
     playerView: PlayerView,
@@ -1206,6 +1252,21 @@ private class SubtitleVideoRectSync(
     private var canvasBottomPaddingFraction: Float? = null
         set(value) {
             if (field == value) return
+            field = value
+            reforwardLastCues()
+        }
+
+    /**
+     * The style this sync last applied. [SubtitleManager.applyAppearance] also
+     * sets the text style directly, but each call builds new style objects, so
+     * the identity check below can't skip a style the view doesn't have.
+     */
+    private var appliedCaptionStyle: CaptionStyleCompat? = null
+
+    /** Set by [SubtitleManager.applyAppearance]; re-forwards so the cue on screen takes the new face. */
+    var captionStyles: SubtitleCaptionStyles? = null
+        set(value) {
+            if (field === value) return
             field = value
             reforwardLastCues()
         }
@@ -1362,6 +1423,14 @@ private class SubtitleVideoRectSync(
                 ?: subtitleBottomPaddingFraction(appearance.position, titleSafeFraction),
         ).cues
         logSubtitleCueGeometry(cues)
+        // setStyle re-renders the cues on screen, so skip it when the style
+        // the group needs is already applied.
+        captionStyles?.forCues(cues)?.let { style ->
+            if (style !== appliedCaptionStyle) {
+                subtitleView.setStyle(style)
+                appliedCaptionStyle = style
+            }
+        }
         subtitleView.setCues(cues)
     }
 

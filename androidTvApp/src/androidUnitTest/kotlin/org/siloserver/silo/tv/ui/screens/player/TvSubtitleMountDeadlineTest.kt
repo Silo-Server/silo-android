@@ -98,6 +98,38 @@ class TvSubtitleMountDeadlineTest {
     }
 
     @Test
+    fun `tracks published just before the overall cap still get a full confirmation window`() = runTest {
+        var tracksPublished = false
+        val port = DeadlineStagedPort()
+        val adapter = TvSubtitleTransactionAdapter(
+            scope = backgroundScope,
+            stagedPort = port,
+            persistencePort = DeadlinePersistence(),
+            durablePersistenceScope = backgroundScope,
+            onCommittedPlayback = { TvSubtitleAdoptionResult.Adopted },
+            hasMountableTracks = { tracksPublished },
+        )
+        adapter.resetContent(deadlineContext(), committedIdentity = SubtitleIdentity.Off)
+        val target = SubtitleIdentity.ServerSidecar(serverIndex = 3)
+        adapter.select(target)
+        runCurrent()
+        port.completeStage(deadlineCandidate(index = 3))
+        runCurrent()
+
+        // Published 100 ms before the 30 s cap: the check at 30 s observes the
+        // tracks and grants a full 5 s confirmation window instead of aborting.
+        advanceTimeBy(29_900)
+        runCurrent()
+        tracksPublished = true
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(target, adapter.snapshot.localMountIdentity)
+        advanceTimeBy(100)
+        runCurrent()
+        assertNull(adapter.snapshot.localMountIdentity)
+    }
+
+    @Test
     fun `deadline still fails a stream that never publishes text tracks`() = runTest {
         val port = DeadlineStagedPort()
         val adapter = TvSubtitleTransactionAdapter(

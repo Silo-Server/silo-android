@@ -17,7 +17,11 @@ class PlaybackMetadataMutexTest {
         try {
             val stopped = mutableListOf<String>()
             val manager = object : PlaybackSessionManager(PlaybackRepository(testSequencedPlayback(client, TokenManagerImpl())), TokenManagerImpl()) {
-                override suspend fun stopSession(sessionId: String): ApiResult<Unit> { stopped += sessionId; return ApiResult.Success(Unit) }
+                override suspend fun stopSession(
+                    sessionId: String,
+                    finalPosition: Double?,
+                    finalIsPaused: Boolean?,
+                ): ApiResult<Unit> { stopped += sessionId; return ApiResult.Success(Unit) }
             }
             val lifecycle = PlaybackSessionLifecycle(manager, org.siloserver.silo.network.api.HealthApi(client),
                 org.siloserver.silo.repository.PersonalDataRepository(org.siloserver.silo.network.api.PersonalDataApi(client)), backgroundScope)

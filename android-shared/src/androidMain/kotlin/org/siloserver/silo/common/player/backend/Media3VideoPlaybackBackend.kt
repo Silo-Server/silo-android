@@ -3,6 +3,7 @@ package org.siloserver.silo.common.player.backend
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import org.siloserver.silo.common.player.AudioTrackManager
+import org.siloserver.silo.common.player.BaseLayerDecoderMismatch
 import org.siloserver.silo.common.player.SiloPlayerFactory
 import org.siloserver.silo.common.player.VideoPlayerMediaSpec
 import org.siloserver.silo.common.player.mountVideoMedia
@@ -25,9 +26,14 @@ class Media3VideoPlaybackBackend(
     override val capabilities: VideoBackendCapabilities = VideoBackendCapabilities.media3()
 
     private var mountedSpec: VideoPlayerMediaSpec? = null
+    @Volatile
+    private var currentMountInstanceId: Long? = null
 
-    override val baseLayerDecoderMismatch: kotlinx.coroutines.flow.StateFlow<String?>
-        get() = playerFactory.baseLayerDecoderMismatch
+    override val activeMountInstanceId: Long?
+        get() = currentMountInstanceId
+
+    override val baseLayerDecoderMismatch: kotlinx.coroutines.flow.StateFlow<BaseLayerDecoderMismatch?>
+        get() = playerFactory.baseLayerDecoderMismatch(player)
 
     override fun mount(
         spec: VideoPlayerMediaSpec,
@@ -35,7 +41,7 @@ class Media3VideoPlaybackBackend(
         playWhenReady: Boolean,
     ) {
         mountedSpec = spec
-        mountVideoMedia(
+        currentMountInstanceId = mountVideoMedia(
             player = player,
             playerFactory = playerFactory,
             spec = spec,
@@ -46,7 +52,7 @@ class Media3VideoPlaybackBackend(
 
     override fun refresh(spec: VideoPlayerMediaSpec) {
         mountedSpec = spec
-        refreshMountedVideoMedia(
+        currentMountInstanceId = refreshMountedVideoMedia(
             player = player,
             playerFactory = playerFactory,
             spec = spec,
@@ -60,6 +66,7 @@ class Media3VideoPlaybackBackend(
             playerFactory = playerFactory,
             mediaSpec = mountedSpec,
             selectedTrack = track,
+            onRemounted = { currentMountInstanceId = it },
         )
     }
 
@@ -93,6 +100,7 @@ class Media3VideoPlaybackBackend(
         preferredAudioLanguage: String?,
         preferredTextLanguage: String?,
         hdrEnabled: Boolean,
+        decodedAudioForSpeed: Boolean,
     ): Boolean =
         playerFactory.applyTrackSelectionPresets(
             player = player,
@@ -101,9 +109,13 @@ class Media3VideoPlaybackBackend(
             preferredAudioLanguage = preferredAudioLanguage,
             preferredTextLanguage = preferredTextLanguage,
             hdrEnabled = hdrEnabled,
+            decodedAudioForSpeed = decodedAudioForSpeed,
         )
 
+    override fun needsRemountForDecodedAudio(): Boolean = playerFactory.needsRemountForDecodedAudio()
+
     override fun release() {
+        currentMountInstanceId = null
         playerFactory.releasePlayer(player)
     }
 

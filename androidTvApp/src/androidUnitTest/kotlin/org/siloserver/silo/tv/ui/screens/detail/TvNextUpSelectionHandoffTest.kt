@@ -658,8 +658,8 @@ class TvNextUpSelectionHandoffTest {
     @Test
     fun returnRefreshShowsTheServerResumePointOnceTheStopHasSettled() = runDetailTest {
         val versions = listOf(
-            version(101, "1080p", subtitles = listOf(subtitle(0, "eng"), subtitle(1, "spa"))),
             version(102, "2160p", subtitles = listOf(subtitle(0, "eng"))),
+            version(101, "1080p", subtitles = listOf(subtitle(0, "eng"), subtitle(1, "spa"))),
         )
         val scenario = Scenario(suffix = "-settled-return", oldVersions = versions)
         val fixture = createFixture(scenario, contentId = scenario.episodeOneId)

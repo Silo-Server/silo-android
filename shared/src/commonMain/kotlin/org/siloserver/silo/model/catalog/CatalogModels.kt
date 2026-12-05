@@ -728,6 +728,7 @@ data class WatchDetail(
     val year: Int? = null,
     val overview: String? = null,
     val versions: List<FileVersion> = emptyList(),
+    @SerialName("playback_variants") val playbackVariants: List<PlaybackVariant> = emptyList(),
     val subtitles: List<SubtitleInfo> = emptyList(),
     val intro: TimeRange? = null,
     val credits: TimeRange? = null,

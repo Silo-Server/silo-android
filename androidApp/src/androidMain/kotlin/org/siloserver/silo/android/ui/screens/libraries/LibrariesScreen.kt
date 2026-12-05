@@ -145,6 +145,7 @@ import org.siloserver.silo.android.ui.screens.browse.CatalogGrid
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.android.ui.screens.browse.CatalogViewDensity
 import org.siloserver.silo.android.ui.screens.browse.FilterSheet
+import org.siloserver.silo.android.ui.screens.browse.rememberCatalogGridState
 import org.siloserver.silo.android.ui.screens.browse.facetValueLabel
 import org.siloserver.silo.android.ui.screens.browse.CatalogLetterJump
 import org.siloserver.silo.android.ui.screens.browse.CatalogLetterJumpState
@@ -1204,7 +1205,7 @@ fun LibrariesScreen(
     // its top. The keys are saved with the positions, so returning to the
     // screen is not mistaken for a change. requestScrollToItem waits for no
     // layout, so a page not on screen moves too.
-    val browseGridState = rememberLazyGridState()
+    val browseGridState = rememberCatalogGridState()
     val collectionsGridState = rememberLazyGridState()
     val pagesKey = "${state.selectedLibraryId}|${state.mediaScope}"
     val browseListKey = "$pagesKey|${state.filterState}"

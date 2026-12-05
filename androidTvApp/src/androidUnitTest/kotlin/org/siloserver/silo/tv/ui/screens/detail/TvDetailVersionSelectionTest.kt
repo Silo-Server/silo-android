@@ -14,7 +14,7 @@ class TvDetailVersionSelectionTest {
         contentId = "m1",
         type = "movie",
         title = "Movie",
-        versions = listOf(version1080, version4k),
+        versions = listOf(version4k, version1080),
         userData = LeafItemUserData(lastFileId = lastFileId),
     )
 
