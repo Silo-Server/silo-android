@@ -70,6 +70,10 @@ import dev.chrisbanes.haze.rememberHazeState
 import org.siloserver.silo.android.ui.navigation.Route
 import org.siloserver.silo.android.ui.navigation.routeAfterSignOut
 import org.siloserver.silo.android.ui.navigation.Tab
+import org.siloserver.silo.android.ui.navigation.LocalOpenTab
+import org.siloserver.silo.android.ui.navigation.isPlusScreen
+import org.siloserver.silo.android.ui.navigation.openPlusScreen
+import org.siloserver.silo.android.ui.navigation.plusBarTabs
 import org.siloserver.silo.android.ui.navigation.tabForRoute
 import org.siloserver.silo.android.ui.navigation.tabSwitchNavOptions
 import org.siloserver.silo.android.ui.navigation.bottomMostTabRoute
@@ -541,6 +545,15 @@ fun MainScreen(
         )
         else -> null
     }
+    val plusContext = androidx.compose.ui.platform.LocalContext.current
+    val openTab: (Tab) -> Unit = { tab ->
+        if (tab.isPlusScreen) {
+            tab.openPlusScreen(plusContext)
+        } else if (tab != currentTab) {
+            navController.navigate(tab.route) { tabSwitchNavOptions(navController.bottomMostTabRoute()) }
+        }
+    }
+    CompositionLocalProvider(LocalOpenTab provides openTab) {
     Scaffold(
         bottomBar = {
             // The slot's holder rests above the nav menu (iOS
@@ -551,7 +564,9 @@ fun MainScreen(
                 currentTab = currentTab,
                 minimizedToCurrentTab = bottomNavMinimized,
                 onTabSelected = { tab ->
-                    if (tab == currentTab) {
+                    if (tab.isPlusScreen) {
+                        tab.openPlusScreen(plusContext)
+                    } else if (tab == currentTab) {
                         // The minimized control remains tappable. A tap on
                         // the current tab expands the full capsule without
                         // navigating or moving the page's scroll position.
@@ -569,7 +584,7 @@ fun MainScreen(
                         }
                     }
                 },
-                tabs = visibleTabs,
+                tabs = plusBarTabs(currentTab),
                 accessory = bottomNavAccessory,
             )
         },
@@ -619,6 +634,8 @@ fun MainScreen(
                     .siloPageBackdrop(),
             ) {
                 when (currentTab) {
+                    // Silo+ screen tabs open their own activity; never a page here.
+                    Tab.LiveTv, Tab.MediaServers, Tab.Games -> Unit
                     Tab.Home -> {
                         val homeViewModel = koinViewModel<HomeViewModel>()
                         HomeScreen(
@@ -832,6 +849,7 @@ fun MainScreen(
 
             WatchPartySoloGuardDialog(soloGuard)
         }
+    }
     }
     }
 }

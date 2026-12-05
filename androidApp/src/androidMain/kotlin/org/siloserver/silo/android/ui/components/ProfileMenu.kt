@@ -8,6 +8,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.LiveTv
@@ -26,6 +29,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.koin.compose.koinInject
 import org.siloserver.silo.android.ui.navigation.LocalAddProfile
+import org.siloserver.silo.android.ui.navigation.LocalOpenTab
+import org.siloserver.silo.android.ui.navigation.Tab
 import org.siloserver.silo.android.ui.screens.profiles.ProfileAvatar
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.plugins.PluginAppsActivity
@@ -109,6 +114,9 @@ fun ProfileMenu(
     // Apps (the server's plugin pages) is always listed, so the group always has a row.
     val hasFeatureGroup = true
     val context = LocalContext.current
+    // In the tab shell, Live TV, Servers and Games are on the bottom bar and
+    // For You, Calendar and Downloads live here instead.
+    val openTab = LocalOpenTab.current
 
     SiloDropdownMenu(
         expanded = expanded,
@@ -148,30 +156,57 @@ fun ProfileMenu(
                 },
             )
         }
-        SiloMenuItem(
-            label = "Live TV",
-            icon = Icons.Rounded.LiveTv,
-            onClick = {
-                onDismissRequest()
-                PluginAppsActivity.startLiveTv(context)
-            },
-        )
-        SiloMenuItem(
-            label = "Games",
-            icon = Icons.Rounded.SportsEsports,
-            onClick = {
-                onDismissRequest()
-                org.siloserver.silo.common.games.GamesActivity.start(context)
-            },
-        )
-        SiloMenuItem(
-            label = "Media Servers",
-            icon = Icons.Rounded.Dns,
-            onClick = {
-                onDismissRequest()
-                org.siloserver.silo.common.emby.MediaServersActivity.start(context)
-            },
-        )
+        if (openTab != null) {
+            SiloMenuItem(
+                label = stringResource(CommonR.string.topBar_forYou),
+                icon = Icons.Rounded.AutoAwesome,
+                onClick = {
+                    onDismissRequest()
+                    openTab(Tab.ForYou)
+                },
+            )
+            SiloMenuItem(
+                label = stringResource(CommonR.string.topBar_calendar),
+                icon = Icons.Rounded.CalendarMonth,
+                onClick = {
+                    onDismissRequest()
+                    openTab(Tab.Calendar)
+                },
+            )
+            SiloMenuItem(
+                label = stringResource(CommonR.string.tab_downloads),
+                icon = Icons.Rounded.Download,
+                onClick = {
+                    onDismissRequest()
+                    openTab(Tab.Downloads)
+                },
+            )
+        } else {
+            SiloMenuItem(
+                label = "Live TV",
+                icon = Icons.Rounded.LiveTv,
+                onClick = {
+                    onDismissRequest()
+                    PluginAppsActivity.startLiveTv(context)
+                },
+            )
+            SiloMenuItem(
+                label = "Games",
+                icon = Icons.Rounded.SportsEsports,
+                onClick = {
+                    onDismissRequest()
+                    org.siloserver.silo.common.games.GamesActivity.start(context)
+                },
+            )
+            SiloMenuItem(
+                label = "Media Servers",
+                icon = Icons.Rounded.Dns,
+                onClick = {
+                    onDismissRequest()
+                    org.siloserver.silo.common.emby.MediaServersActivity.start(context)
+                },
+            )
+        }
         SiloMenuItem(
             label = "Multi view",
             icon = Icons.Rounded.GridView,

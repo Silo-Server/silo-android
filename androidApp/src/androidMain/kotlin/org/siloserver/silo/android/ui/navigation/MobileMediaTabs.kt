@@ -1,6 +1,43 @@
 package org.siloserver.silo.android.ui.navigation
 
+import android.content.Context
+import androidx.compose.runtime.staticCompositionLocalOf
+import org.siloserver.silo.common.emby.MediaServersActivity
+import org.siloserver.silo.common.games.GamesActivity
+import org.siloserver.silo.common.plugins.PluginAppsActivity
 import org.siloserver.silo.model.navigation.MediaModeCapabilities
+
+/** Silo+ tabs that open their own screen instead of a tab page. */
+val Tab.isPlusScreen: Boolean
+    get() = this == Tab.LiveTv || this == Tab.MediaServers || this == Tab.Games
+
+/** Opens a Silo+ screen tab. */
+fun Tab.openPlusScreen(context: Context) {
+    when (this) {
+        Tab.LiveTv -> PluginAppsActivity.startLiveTv(context)
+        Tab.MediaServers -> MediaServersActivity.start(context)
+        Tab.Games -> GamesActivity.start(context)
+        else -> Unit
+    }
+}
+
+/**
+ * Silo+ bottom bar: Home · Libraries · Live TV · Servers · Games. For You,
+ * Calendar and Downloads move to the profile menu; while one of them is open
+ * (or the app starts offline on Downloads) it shows in the bar too, so the
+ * bar always has the current page.
+ */
+fun plusBarTabs(current: Tab): List<Tab> = buildList {
+    add(Tab.Home)
+    add(Tab.Libraries)
+    add(Tab.LiveTv)
+    add(Tab.MediaServers)
+    add(Tab.Games)
+    if (current == Tab.ForYou || current == Tab.Calendar || current == Tab.Downloads) add(current)
+}
+
+/** Opens a tab page (For You, Calendar, Downloads) from outside the bar; null outside the tab shell. */
+val LocalOpenTab = staticCompositionLocalOf<((Tab) -> Unit)?> { null }
 
 val Tab.isUtilityTab: Boolean
     get() = this == Tab.Downloads

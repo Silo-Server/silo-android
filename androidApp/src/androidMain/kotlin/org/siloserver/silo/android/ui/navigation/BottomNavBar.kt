@@ -46,6 +46,12 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.LiveTv
+import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Download
@@ -199,6 +205,12 @@ enum class Tab(
         Icons.Outlined.Download,
         Icons.Filled.Download,
     ),
+
+    // Silo+: tabs that open their own screens rather than a page in the
+    // tab shell (see [isPlusScreen]). Their routes aren't destinations.
+    LiveTv("plus/live-tv", CommonR.string.plus_tab_live_tv, Icons.Outlined.LiveTv, Icons.Filled.LiveTv),
+    MediaServers("plus/media-servers", CommonR.string.plus_tab_media_servers, Icons.Outlined.Dns, Icons.Filled.Dns),
+    Games("plus/games", CommonR.string.plus_tab_games, Icons.Outlined.SportsEsports, Icons.Filled.SportsEsports),
 }
 
 /**

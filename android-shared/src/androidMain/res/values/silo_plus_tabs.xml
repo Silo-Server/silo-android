@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Silo+ bottom bar tabs that open their own screens. -->
+<resources>
+    <string name="plus_tab_live_tv" translatable="false">Live TV</string>
+    <string name="plus_tab_media_servers" translatable="false">Servers</string>
+    <string name="plus_tab_games" translatable="false">Games</string>
+</resources>
