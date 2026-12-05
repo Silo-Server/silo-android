@@ -200,14 +200,15 @@ fun SeriesDetailContent(
         shownSeasonContentId = selectedSeason?.contentId,
         translatingContentId = translatingSeasonContentId,
     )
+    val shownEpisodeMachineTranslated =
+        partTabs?.isMachineTranslated(selectedEpisodeOverviewMachineTranslated)
+            ?: selectedEpisodeOverviewMachineTranslated
     val episodeTranslationLabel: (@Composable () -> Unit)? = when {
         hidesSelectedEpisodeOverview -> null
-        // The label describes the first episode's description.
-        shownPartIndex > 0 -> null
-        selectedEpisodeTranslating -> {
+        shownPartIndex == 0 && selectedEpisodeTranslating -> {
             { TranslatingDescriptionLabel() }
         }
-        selectedEpisodeOverviewMachineTranslated -> {
+        shownEpisodeMachineTranslated -> {
             { DetailMachineTranslatedLabel() }
         }
         else -> null

@@ -351,8 +351,9 @@ internal data class SpannedEpisodeReadV2(
     @SerialName("episode_number") val episodeNumber: Int,
     val title: String? = null,
     val overview: String? = null,
+    @SerialName("machine_translated_fields") val machineTranslatedFields: List<String> = emptyList(),
 ) {
-    fun toDomain() = SpannedEpisode(contentId, episodeNumber, title, overview)
+    fun toDomain() = SpannedEpisode(contentId, episodeNumber, title, overview, machineTranslatedFields)
 }
 
 @Serializable

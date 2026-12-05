@@ -17,6 +17,7 @@ object EpisodeRange {
         val episodeNumber: Int,
         val title: String?,
         val overview: String?,
+        val machineTranslatedFields: List<String> = emptyList(),
     )
 
     /** The last episode number [row] plays (S01E02-E03 gives 3), or null for a single episode. */
@@ -33,8 +34,10 @@ object EpisodeRange {
 
     /** Every episode [row]'s video plays, in order, starting with the row itself. */
     fun parts(row: EpisodeListItem): List<Part> =
-        listOf(Part(row.contentId, row.episodeNumber, row.title, row.overview)) +
-            row.spannedEpisodes.map { Part(it.contentId, it.episodeNumber, it.title, it.overview) }
+        listOf(Part(row.contentId, row.episodeNumber, row.title, row.overview, row.machineTranslatedFields)) +
+            row.spannedEpisodes.map {
+                Part(it.contentId, it.episodeNumber, it.title, it.overview, it.machineTranslatedFields)
+            }
 
     /** The row in [rows] whose video also plays [contentId], when that episode is folded into another. */
     fun anchorOf(rows: List<EpisodeListItem>, contentId: String?): EpisodeListItem? =
@@ -78,7 +81,7 @@ object EpisodeRange {
             episodeNumberEnd = null,
             spannedEpisodes = emptyList(),
             pendingTranslationLanguage = null,
-            machineTranslatedFields = emptyList(),
+            machineTranslatedFields = part.machineTranslatedFields,
         )
     }
 
@@ -114,6 +117,18 @@ object EpisodeRange {
          */
         fun overview(rowOverview: String?): String? =
             if (selectedIndex > 0) selected.overview?.takeIf { it.isNotBlank() } else rowOverview
+
+        /**
+         * Whether the description shown under the tabs was machine-translated:
+         * [rowMachineTranslated] on the first tab, else the selected episode's
+         * own provenance (only when that episode has an overview to show).
+         */
+        fun isMachineTranslated(rowMachineTranslated: Boolean): Boolean =
+            if (selectedIndex > 0) {
+                !selected.overview.isNullOrBlank() && hasMachineTranslatedOverview(selected.machineTranslatedFields)
+            } else {
+                rowMachineTranslated
+            }
     }
 
     /** "Season 1, Episodes 4 to 5", how a screen reader says a range code. */

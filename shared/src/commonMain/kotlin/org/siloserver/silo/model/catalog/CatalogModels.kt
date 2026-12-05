@@ -666,6 +666,7 @@ data class SpannedEpisode(
     @SerialName("episode_number") val episodeNumber: Int,
     val title: String? = null,
     val overview: String? = null,
+    @SerialName("machine_translated_fields") val machineTranslatedFields: List<String> = emptyList(),
 )
 
 @Serializable

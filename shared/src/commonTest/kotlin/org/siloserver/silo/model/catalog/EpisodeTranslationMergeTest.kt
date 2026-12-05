@@ -22,9 +22,9 @@ class EpisodeTranslationMergeTest {
         val current = EpisodeListItem("e4", 1, 4, overview = "Original", episodeNumberEnd = 5,
             spannedEpisodes = listOf(SpannedEpisode("e5", 5, "Five", "Second")))
         val translated = current.copy(overview = "Localized",
-            spannedEpisodes = listOf(SpannedEpisode("e5", 5, "Five", "Zweite")))
+            spannedEpisodes = listOf(SpannedEpisode("e5", 5, "Five", "Zweite", listOf("overview"))))
         val merged = current.withTranslatedDescription(translated)
-        assertEquals(listOf(SpannedEpisode("e5", 5, "Five", "Zweite")), merged.spannedEpisodes)
+        assertEquals(listOf(SpannedEpisode("e5", 5, "Five", "Zweite", listOf("overview"))), merged.spannedEpisodes)
         assertEquals(true, EpisodeRange.partsDiffer(merged))
     }
 

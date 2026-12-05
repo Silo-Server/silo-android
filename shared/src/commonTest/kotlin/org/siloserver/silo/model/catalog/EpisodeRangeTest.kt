@@ -76,6 +76,34 @@ class EpisodeRangeTest {
         assertNull(EpisodeRange.partTabs(null, hidesOverview = false, selectedIndex = 0))
     }
 
+    @Test fun eachTabAndFoldedRowUsesItsOwnMachineTranslationProvenance() {
+        val anchor = EpisodeListItem(
+            contentId = "e1",
+            seasonNumber = 1,
+            episodeNumber = 1,
+            title = "One",
+            overview = "Provider first",
+            episodeNumberEnd = 3,
+            spannedEpisodes = listOf(
+                SpannedEpisode("e2", 2, "Two", "AI second", listOf("overview")),
+                SpannedEpisode("e3", 3, "Three", "", listOf("overview")),
+            ),
+        )
+        val firstTab = EpisodeRange.partTabs(anchor, hidesOverview = false, selectedIndex = 0)!!
+        assertFalse(firstTab.isMachineTranslated(rowMachineTranslated = false))
+        assertTrue(firstTab.isMachineTranslated(rowMachineTranslated = true))
+
+        val secondTab = EpisodeRange.partTabs(anchor, hidesOverview = false, selectedIndex = 1)!!
+        assertTrue(secondTab.isMachineTranslated(rowMachineTranslated = false))
+
+        // Blank overview shows no AI label even when flagged.
+        val thirdTab = EpisodeRange.partTabs(anchor, hidesOverview = false, selectedIndex = 2)!!
+        assertFalse(thirdTab.isMachineTranslated(rowMachineTranslated = true))
+
+        val folded = EpisodeRange.foldedRow(anchor, "e2")!!
+        assertEquals(listOf("overview"), folded.machineTranslatedFields)
+    }
+
     @Test fun aMultiEpisodeRowsCodeNamesItsRangeInEachSpelling() {
         val twoPart = row("A", "B" to null).copy(episodeNumber = 4, episodeNumberEnd = 5)
         assertEquals(
