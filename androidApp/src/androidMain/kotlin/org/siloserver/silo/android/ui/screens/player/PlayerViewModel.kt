@@ -7273,6 +7273,7 @@ class PlayerViewModel(
             versions = watchDetail.versions,
             lastFileId = watchDetail.userData?.lastFileId,
             preferredQuality = preferredQuality,
+            variants = watchDetail.playbackVariants,
         )
         return watchDetail.versions.indexOfFirst { it.fileId == selected.fileId }.takeIf { it >= 0 } ?: 0
     }
