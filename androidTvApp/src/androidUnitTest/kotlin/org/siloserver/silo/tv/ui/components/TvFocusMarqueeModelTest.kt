@@ -399,6 +399,7 @@ class TvFocusMarqueeModelTest {
             is TvHeroFactToken.ExternalRating -> "${token.rating.name} ${token.rating.display}"
             is TvHeroFactToken.Rating -> token.value
             is TvHeroFactToken.Chip -> token.value
+            is TvHeroFactToken.EpisodeCount -> token.count.toString()
         }
     }
 }
