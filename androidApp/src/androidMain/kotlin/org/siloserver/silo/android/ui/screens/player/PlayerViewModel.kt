@@ -1095,6 +1095,17 @@ class PlayerViewModel(
     // Seconds before the end of the file to surface Up Next (0 = only at end).
     private val nextUpPromptSeconds: StateFlow<Int> = playerSettingsStore.nextUpPromptSecondsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, 30)
+    // Show Next Up: Off means no card, and the player closes at the end.
+    private val nextUpEnabled: StateFlow<Boolean> = playerSettingsStore.nextUpEnabledFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    private val _closeAtEndRequests = MutableSharedFlow<Unit>(
+        replay = 0,
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    /** PlayerScreen leaves the player the way Back does: playback ended with Next Up off. */
+    val closeAtEndRequests: SharedFlow<Unit> = _closeAtEndRequests.asSharedFlow()
 
     /**
      * Video relative-seek intervals every phone surface uses (buttons,
@@ -1131,10 +1142,38 @@ class PlayerViewModel(
     // End point fired before the next episode resolved — remember it (and the
     // strongest videoEnded flag seen) so resolveNextEpisode can commit the card.
     private var pendingApproachingEndVideoEnded: Boolean? = null
+    // Playback reached STATE_ENDED and no seek has moved it since. The card's
+    // upNextVideoEnded outlives a seek back, so closing at the end reads this.
+    private var endedSinceSeek = false
+    // Media3 is in STATE_ENDED: set with [endedSinceSeek] but cleared only
+    // when Media3 leaves that state. A rolled-back re-anchor never touched the
+    // Media3 item, so it restores [endedSinceSeek] from this.
+    private var mediaEnded = false
+    // This end already asked the screen to close; cleared with [mediaEnded].
+    private var closeAtEndRequested = false
     private var upNextCountdownJob: Job? = null
     private val nextUpTransitionGate = NextUpTransitionGate()
     // The running shuffle this player plays picks from; null outside a shuffle.
     private var shufflePlayback: org.siloserver.silo.playback.ShufflePlayback? = null
+
+    init {
+        // Next Up turned off while a card shows: one before the end goes
+        // away as Keep Watching would, and one at the end was all that held
+        // the player open, so close as Off would have at the end. Playback
+        // still at the end closes even when its finished card is already gone.
+        viewModelScope.launch {
+            nextUpEnabled.collect { enabled ->
+                val state = _uiState.value
+                if (enabled || shufflePlayback != null || remoteTransportSuppressed) return@collect
+                if (state.isNextUpTransitioning) return@collect
+                if (state.showUpNext) {
+                    applyNextUpOffToCard(state)
+                } else if (!closeAtEndRequested && isAtEndOfPlayback(state)) {
+                    closeAtEndWithNextUpOff()
+                }
+            }
+        }
+    }
     // The later part of a multi-part pick that plays before the shuffle moves on.
     private var shuffleNextPartFileId: Int? = null
     // Once per item: the server re-checks the next pick when the card opens.
@@ -1850,6 +1889,9 @@ class PlayerViewModel(
         // AutoPlayGuard streak intentionally PERSISTS across episodes.)
         autoAdvanceHandled = false
         pendingApproachingEndVideoEnded = null
+        endedSinceSeek = false
+        mediaEnded = false
+        closeAtEndRequested = false
         shuffleNextPartFileId = null
         shuffleRefreshedForPostRoll = false
         resetPlaybackRecoveryState()
@@ -3648,6 +3690,17 @@ class PlayerViewModel(
         _uiState.update { it.copy(isBuffering = isBuffering || outageRecoveryJob?.isActive == true) }
     }
 
+    /**
+     * Media3 left STATE_ENDED (buffering or ready again): a seek moved playback
+     * off the end, including one from the system media controls that never
+     * reached this ViewModel.
+     */
+    fun onPlaybackLeftEnd() {
+        endedSinceSeek = false
+        mediaEnded = false
+        closeAtEndRequested = false
+    }
+
     /** Toggle play/pause — tracks user intent; PlayerScreen mirrors this to playWhenReady. */
     fun onPlayPause() {
         autoPlayGuard.recordUserAction() // deliberate interaction resets the pass-out streak
@@ -3690,6 +3743,7 @@ class PlayerViewModel(
     fun onSkipBy(deltaSeconds: Double) {
         autoPlayGuard.recordUserAction()
         pendingApproachingEndVideoEnded = null
+        endedSinceSeek = false
         if (_uiState.value.showUpNext) dismissUpNext()
         val state = _uiState.value
         val nowMs = SystemClock.elapsedRealtime()
@@ -3781,6 +3835,7 @@ class PlayerViewModel(
         immediate: Boolean = false,
         mountedSeekableSourceRange: ClosedRange<Double>? = null,
     ) {
+        endedSinceSeek = false
         val state = _uiState.value
         val mountPending = positionReportsBlockedForPendingLoad || awaitingMediaMountGeneration != null
         if (mountPending && (state.sessionId == null || state.playbackPlan == null)) {
@@ -4188,6 +4243,9 @@ class PlayerViewModel(
             seekRecoveryRollbackInvalidated = false
             positionReportsBlockedForPendingLoad = false
             awaitingMediaMountGeneration = null
+            endedSinceSeek = mediaEnded
+            val closeAtEnd = !closeAtEndRequested && mediaEnded &&
+                !nextUpEnabled.value && shufflePlayback == null && !remoteTransportSuppressed
             Log.w(TAG, "seek_recovery action=rollback message=${message.debugText}")
             DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.RolledBack)
             _uiState.update {
@@ -4197,6 +4255,10 @@ class PlayerViewModel(
                     error = null,
                 )
             }
+            // The seek failed, so playback never left the end. Off arrived
+            // while it was pending (after the card was dismissed, by Off or by
+            // the seek itself), and no close has been asked for at this end.
+            if (closeAtEnd) closeAtEndWithNextUpOff()
             return
         }
         DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.Failed)
@@ -4280,6 +4342,11 @@ class PlayerViewModel(
         retainedOwnedSessionId = decision.session.sessionId
         if (!isCurrentServerSeek(request, recoveryGeneration)) return
         currentCoroutineContext().ensureActive()
+        // The adopted stream replaces the item an end belonged to, so that end
+        // no longer stands, even before Media3 mounts the new item.
+        endedSinceSeek = false
+        mediaEnded = false
+        closeAtEndRequested = false
         val mountGeneration = expectNextMediaMount()
         _uiState.update { current ->
             current.copy(
@@ -6442,9 +6509,17 @@ class PlayerViewModel(
             // If the before-end/end point already fired while we were still
             // resolving, the card couldn't arm — commit it now with the
             // strongest video-ended flag observed.
+            // Next Up turned off while it was resolving: arm no card or countdown.
             if (!autoAdvanceHandled) {
                 pendingApproachingEndVideoEnded?.let { videoEnded ->
-                    commitApproachingEnd(info, videoEnded)
+                    if (shufflePlayback == null && !nextUpEnabled.value) {
+                        pendingApproachingEndVideoEnded = null
+                        // The end already showed the finished card: close
+                        // instead, unless a seek has since moved playback off it.
+                        if (videoEnded && isAtEndOfPlayback(_uiState.value)) closeAtEndWithNextUpOff()
+                    } else {
+                        commitApproachingEnd(info, videoEnded)
+                    }
                 }
             }
         }
@@ -6464,6 +6539,10 @@ class PlayerViewModel(
      */
     fun onApproachingEnd(videoEnded: Boolean = false) {
         if (nextUpTransitionGate.isActive) return
+        if (videoEnded) {
+            endedSinceSeek = true
+            mediaEnded = true
+        }
         // Watch Party is authoritative — never auto-advance a room member.
         if (remoteTransportSuppressed) return
         if (shufflePlayback != null) {
@@ -6476,6 +6555,13 @@ class PlayerViewModel(
                 shuffleRefreshedForPostRoll = true
                 refreshShuffleNext()
             }
+        } else if (!nextUpEnabled.value) {
+            // Next Up off: nothing before the end, and the player closes at the
+            // end. A shuffle still moves on; the viewer asked for one. While
+            // a seek's server re-anchor is pending, the end belongs to the old
+            // stream: the seek either moves playback or rolls back and closes.
+            if (videoEnded && !serverSeekRecoveryInFlight) closeAtEndWithNextUpOff()
+            return
         }
         if (autoAdvanceHandled) {
             if (videoEnded) {
@@ -6505,6 +6591,46 @@ class PlayerViewModel(
             return
         }
         commitApproachingEnd(next, videoEnded)
+    }
+
+    /**
+     * Next Up off at the end: drop any card or countdown left from before Off
+     * arrived (picture-in-picture can keep the player open a while) and ask
+     * the screen to leave the player.
+     */
+    private fun closeAtEndWithNextUpOff() {
+        upNextCountdownJob?.cancel()
+        upNextCountdownJob = null
+        // A later end sets it again; a stale one must not close resumed playback.
+        pendingApproachingEndVideoEnded = null
+        _uiState.update { it.copy(showUpNext = false, upNextCountdownSeconds = null) }
+        closeAtEndRequested = true
+        _closeAtEndRequests.tryEmit(Unit)
+    }
+
+    /**
+     * The stream ended and nothing has moved it since: [endedSinceSeek] is set
+     * only by STATE_ENDED and cleared by every seek (a rolled-back re-anchor
+     * restores it) and by Media3 leaving the ended state. The position isn't
+     * compared with the duration: the plan's duration can run past where the
+     * stream really ends, and the position ticker stops in the background.
+     * Not while a seek's server re-anchor is pending: that seek decides.
+     */
+    private fun isAtEndOfPlayback(state: PlayerUiState): Boolean =
+        state.upNextVideoEnded && endedSinceSeek && !serverSeekRecoveryInFlight
+
+    /**
+     * Next Up is off while an automatic card shows. At the end, close. Before
+     * it, dismiss as Keep Watching would; when a seek from the finished card
+     * is still pending, the rollback closes if that seek fails. The settings
+     * collector and the countdown both land here, whichever sees Off first.
+     */
+    private fun applyNextUpOffToCard(state: PlayerUiState) {
+        if (isAtEndOfPlayback(state)) {
+            closeAtEndWithNextUpOff()
+        } else {
+            dismissUpNext()
+        }
     }
 
     private fun commitApproachingEnd(next: NextEpisodeInfo, videoEnded: Boolean) {
@@ -6567,6 +6693,15 @@ class PlayerViewModel(
                 val playbackEnded =
                     if (startedAtEnd) wallRemaining <= 0 else _uiState.value.upNextVideoEnded
                 if (!playbackEnded) continue
+                // Next Up turned off while this countdown ran: the end closes
+                // the player instead of starting the next episode. A seek that
+                // left the end first (from the system media controls, say)
+                // keeps playing, as Keep Watching would.
+                if (shufflePlayback == null && !nextUpEnabled.value) {
+                    upNextCountdownJob = null
+                    applyNextUpOffToCard(_uiState.value)
+                    return@launch
+                }
                 // Unattended countdown-expiry advance: increment the pass-out streak
                 // so a long unattended binge eventually trips the gate. An explicit
                 // Play Now (below) resets the streak instead.

@@ -662,6 +662,18 @@ fun TvPlayerScreen(
             stopPlaybackAndExit()
         }
     }
+    // With Next Up off, the end of playback leaves the player like Back. The
+    // close can come before the next position poll (a credits skip that lands
+    // on the end), and the stop journals the last reported position, so
+    // report the end position first.
+    LaunchedEffect(Unit) {
+        viewModel.closeAtEndRequests.collect {
+            mediaController?.takeIf { it.mediaItemCount > 0 }?.let { controller ->
+                viewModel.onPositionChanged(controller.currentPosition, controller.duration.coerceAtLeast(0L))
+            }
+            stopPlaybackAndExit()
+        }
+    }
     val latestOnReturnToWatchPartyLobby by rememberUpdatedState(onReturnToWatchPartyLobby)
     val latestOnWatchPartyEnded by rememberUpdatedState(onWatchPartyEnded)
     if (watchParty != null && roomId != null) {
@@ -2012,6 +2024,9 @@ fun TvPlayerScreen(
                     // state which the player can't observe (server-outage
                     // probe loop runs out-of-band).
                     viewModel.onBufferingChanged(playbackState == Player.STATE_BUFFERING)
+                    if (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY) {
+                        viewModel.onPlaybackLeftEnd()
+                    }
                     // F2 fallback: if the stream ends without a credits marker
                     // having fired the trigger, auto-advance / prompt now.
                     // A deliberate exit also stops the controller, which can
