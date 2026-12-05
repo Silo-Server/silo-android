@@ -26,6 +26,7 @@ import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleAppearanceProjection
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.SettingsRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -36,6 +37,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -69,6 +72,9 @@ class AndroidPlayerSettingsStore(
 
     private val storeCache = mutableMapOf<String, DataStore<Preferences>>()
     private val migrationDone = mutableSetOf<String>()
+    private val refreshMutex = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var lastRefreshScopeKey: String? = null
+    @Volatile private var lastRefreshElapsedMs: Long = 0L
 
     /**
      * Tuple identifying which device-scope settings file applies right now.
@@ -841,6 +847,44 @@ class AndroidPlayerSettingsStore(
         refreshFromServerConfirmed()
     }
 
+    override suspend fun refreshFromServerIfStale(maxAgeMs: Long) {
+        val scope = currentScope() ?: return
+        val key = "${scope.storeName}|${scope.keyPrefix}"
+        val now = android.os.SystemClock.elapsedRealtime()
+        val hasPendingWrites = serverSettingsFlusher.pendingKeys(scope.profileId).isNotEmpty()
+        if (!hasPendingWrites && key == lastRefreshScopeKey && now - lastRefreshElapsedMs < maxAgeMs) {
+            return
+        }
+        refreshMutex.withLock {
+            val lockedNow = android.os.SystemClock.elapsedRealtime()
+            val lockedPending = serverSettingsFlusher.pendingKeys(scope.profileId).isNotEmpty()
+            if (!lockedPending && key == lastRefreshScopeKey && lockedNow - lastRefreshElapsedMs < maxAgeMs) {
+                return
+            }
+            refreshFromServerConfirmed(skipKnownRevisionReprobe = !lockedPending)
+        }
+    }
+
+    override suspend fun refreshBeforePlaybackStart(
+        backgroundScope: kotlinx.coroutines.CoroutineScope,
+        maxAgeMs: Long,
+    ) {
+        val scope = currentScope() ?: return
+        val key = "${scope.storeName}|${scope.keyPrefix}"
+        val hasPendingWrites = serverSettingsFlusher.pendingKeys(scope.profileId).isNotEmpty()
+        if (hasPendingWrites) {
+            refreshFromServerIfStale(maxAgeMs)
+            return
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (key == lastRefreshScopeKey && now - lastRefreshElapsedMs < maxAgeMs) {
+            return
+        }
+        backgroundScope.launch(Dispatchers.IO) {
+            runCatching { refreshFromServerIfStale(maxAgeMs) }
+        }
+    }
+
     /**
      * [refreshFromServer], answering whether the server's effective values
      * were read and applied.
@@ -851,7 +895,10 @@ class AndroidPlayerSettingsStore(
      * change) makes it apply nothing and answer false. Without it the refresh
      * follows whichever scope is active when it runs.
      */
-    private suspend fun refreshFromServerConfirmed(pinned: Scope? = null): Boolean {
+    private suspend fun refreshFromServerConfirmed(
+        pinned: Scope? = null,
+        skipKnownRevisionReprobe: Boolean = false,
+    ): Boolean {
         val repo = settingsRepository ?: return false
         // Push before pull. Local writes sit in the flusher's debounce for
         // ~750ms; a refresh inside that window read the server's OLD value and
@@ -865,14 +912,28 @@ class AndroidPlayerSettingsStore(
         // gates revision-dependent fields on a current answer and a server
         // upgraded while the app ran is noticed.
         contractRevision?.let { revision ->
-            (pinned?.serverUrl ?: getServerUrl())?.takeIf { it.isNotBlank() }?.let { url -> runCatching { revision.refresh(url) } }
+            (pinned?.serverUrl ?: getServerUrl())?.takeIf { it.isNotBlank() }?.let { url ->
+                runCatching {
+                    if (skipKnownRevisionReprobe) {
+                        revision.revisionFor(url)
+                    } else {
+                        revision.refresh(url)
+                    }
+                }
+            }
         }
         runCatching { serverSettingsFlusher.flushNow() }
         if (pinned != null) {
             return applyServerEffective(repo, pinned, storeFor(pinned), pinned.authority) { isStillCurrent(pinned) }
         }
         var applied = false
-        withScope { scope, store -> applied = applyServerEffective(repo, scope, store, authority = null) { true } }
+        withScope { scope, store ->
+            applied = applyServerEffective(repo, scope, store, authority = null) { true }
+            if (applied) {
+                lastRefreshScopeKey = "${scope.storeName}|${scope.keyPrefix}"
+                lastRefreshElapsedMs = android.os.SystemClock.elapsedRealtime()
+            }
+        }
         return applied
     }
 

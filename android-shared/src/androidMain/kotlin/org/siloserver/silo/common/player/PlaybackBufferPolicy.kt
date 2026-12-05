@@ -76,7 +76,7 @@ data class PlaybackBufferPolicy(
          */
         const val MAX_DEPTH_MS = 180_000
 
-        private const val START_MS = 2_000
+        private const val START_MS = 500
 
         /**
          * After a stall the viewer is watching a spinner, so the cushion we

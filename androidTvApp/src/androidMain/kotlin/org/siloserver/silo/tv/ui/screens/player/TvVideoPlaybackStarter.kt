@@ -1,5 +1,9 @@
 package org.siloserver.silo.tv.ui.screens.player
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import androidx.annotation.StringRes
 import org.siloserver.silo.common.settings.reconcileStart
 import org.siloserver.silo.common.settings.audioResetToAutoPending
@@ -49,11 +53,14 @@ import org.siloserver.silo.repository.ProfileRepository
 import org.siloserver.silo.repository.port.UserItemStatePort
 import org.siloserver.silo.tv.BuildConfig
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
+import org.siloserver.silo.model.profile.ActiveProfileStore
 
 @UnstableApi
 class TvVideoPlaybackStarter(
@@ -67,6 +74,10 @@ class TvVideoPlaybackStarter(
     private val userItemStatePort: UserItemStatePort,
     /** Lays a series subtitle choice that has not landed yet over the server's answer. */
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
+    /** Optional in-memory active profile cache to avoid a live `/profiles` round-trip per play. */
+    private val activeProfileStore: ActiveProfileStore? = null,
+    /** Optional media OkHttp client to pre-warm idle TCP/TLS sockets in parallel with start. */
+    private val mediaTransportClient: okhttp3.OkHttpClient? = null,
 ) : VideoPlaybackStarter {
 
     override suspend fun start(request: VideoPlaybackStartRequest): VideoPlaybackStartResult {
@@ -87,9 +98,44 @@ class TvVideoPlaybackStarter(
         var unpublishedSessionId: String? = null
         var lifecycleAdopted = false
         return try {
+            mediaTransportClient?.let { client ->
+                val warmUrl = expectedMetadataOwner.serverUrl
+                if (warmUrl.isNotBlank()) {
+                    tvPrewarmScope.launch {
+                        runCatching {
+                            org.siloserver.silo.common.player.prewarmMediaConnections(
+                                client = client,
+                                originUrl = warmUrl,
+                                count = 2,
+                            )
+                        }
+                    }
+                }
+            }
             var audioResetToAuto = false
             val landedBefore = seriesTrackChoiceWriter?.landedWrites ?: 0L
-            val watchDetail = when (val r = catalogRepository.getWatchDetail(request.contentId, expectedMetadataOwner, request.libraryId)) {
+            val activeProfileIdHint = profileRepository.getActiveProfileId()
+            val cachedProfile = activeProfileIdHint?.let { id ->
+                activeProfileStore?.activeProfile?.value?.takeIf { it.id == id }
+            }
+            val (watchResult, activeProfile, dolbyVision, precomputedCapabilities) = coroutineScope {
+                val watchDeferred = async {
+                    catalogRepository.getWatchDetail(request.contentId, expectedMetadataOwner, request.libraryId)
+                }
+                val profileDeferred = async {
+                    cachedProfile ?: profileRepository.getActiveProfile()
+                }
+                val capsDeferred = async {
+                    val dv = playerSettingsStore.dolbyVisionPolicySnapshot()
+                    val forceHdr = playerSettingsStore.forceHdrPassthroughFlow.first()
+                    val caps = request.recoveryStartParams?.capabilities
+                        ?: capabilityDetector.detect(dolbyVision = dv, forceHdrPassthrough = forceHdr)
+                    dv to caps
+                }
+                val (dv, caps) = capsDeferred.await()
+                TvStartQuad(watchDeferred.await(), profileDeferred.await(), dv, caps)
+            }
+            val watchDetail = when (val r = watchResult) {
                 is ApiResult.Success -> {
                     // An Auto set here and not landed: checked before and after
                     // the flush, which can land it after its overlay is taken.
@@ -159,8 +205,7 @@ class TvVideoPlaybackStarter(
                 resolvedEpisodeSelection = resolvedEpisodeSelection,
                 requestedSubtitleTrackIndex = request.subtitleTrackIndex,
             )
-            val activeProfile = profileRepository.getActiveProfile()
-            val profileId = activeProfile?.id ?: profileRepository.getActiveProfileId()
+            val profileId = activeProfile?.id ?: activeProfileIdHint ?: profileRepository.getActiveProfileId()
                 ?: return failure(
                     request.contentId,
                     TvPlayerErrors.NO_PROFILE,
@@ -191,10 +236,7 @@ class TvVideoPlaybackStarter(
                     diagnosticsCode = PlaybackDiagnosticsCode.NOT_AUTHENTICATED,
                 )
 
-            val dolbyVision = playerSettingsStore.dolbyVisionPolicySnapshot()
-            val forceHdrPassthrough = playerSettingsStore.forceHdrPassthroughFlow.first()
-            val capabilities = request.recoveryStartParams?.capabilities
-                ?: capabilityDetector.detect(dolbyVision = dolbyVision, forceHdrPassthrough = forceHdrPassthrough)
+            val capabilities = precomputedCapabilities
             val playbackContext = request.recoveryStartParams?.clientPlaybackContext
                 ?: capabilityDetector.detectPlaybackContext(
                     formFactor = "tv",
@@ -329,6 +371,23 @@ class TvVideoPlaybackStarter(
             val resolvedStreamUrl = resolved.playbackPlan?.stream?.url
                 ?.takeIf { it.isNotBlank() }
                 ?: resolved.streamUrl
+            mediaTransportClient?.let { client ->
+                if ((resolvedStreamUrl.startsWith("http://") || resolvedStreamUrl.startsWith("https://")) &&
+                    !org.siloserver.silo.network.isSameHttpOrigin(serverUrl, resolvedStreamUrl)
+                ) {
+                    tvPrewarmScope.launch {
+                        runCatching {
+                            org.siloserver.silo.common.player.prewarmMediaConnections(
+                                client = client,
+                                originUrl = resolvedStreamUrl,
+                                count = 2,
+                                path = "/",
+                                useHead = true,
+                            )
+                        }
+                    }
+                }
+            }
 
             // The server may reanchor an HLS stream at a non-zero movie time
             // while exposing a player timeline that begins at zero. Preserve
@@ -623,3 +682,7 @@ fun resolveTvServerSubtitleTrackIndex(
 } else {
     requestedSubtitleTrackIndex?.takeIf { it >= 0 }
 }
+
+private data class TvStartQuad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+private val tvPrewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

@@ -782,6 +782,66 @@ class MainActivity : ComponentActivity() {
                 ),
                 serverUrl = get<ServerRegistry>(ServerRegistry::class.java).activeEntry.value?.url,
                 artworkPlan = StartupArtworkPlan.phone(),
+                warmPlayback = {
+                    kotlinx.coroutines.supervisorScope {
+                        launch {
+                            runCatching {
+                                get<org.siloserver.silo.model.profile.ActiveProfileStore>(
+                                    org.siloserver.silo.model.profile.ActiveProfileStore::class.java,
+                                ).refresh()
+                            }
+                        }
+                        launch {
+                            runCatching {
+                                get<org.siloserver.silo.common.settings.PlayerSettingsStore>(
+                                    org.siloserver.silo.common.settings.PlayerSettingsStore::class.java,
+                                ).refreshFromServerIfStale()
+                            }
+                        }
+                        launch {
+                            runCatching {
+                                get<org.siloserver.silo.repository.PlaybackRepository>(
+                                    org.siloserver.silo.repository.PlaybackRepository::class.java,
+                                ).warmStartupMetadata()
+                            }
+                        }
+                        launch {
+                            runCatching {
+                                get<org.siloserver.silo.common.player.PlaybackCapabilityDetector>(
+                                    org.siloserver.silo.common.player.PlaybackCapabilityDetector::class.java,
+                                ).warmStaticProbes()
+                            }
+                        }
+                        launch {
+                            runCatching {
+                                val registry = get<ServerRegistry>(ServerRegistry::class.java)
+                                val entry = registry.activeEntry.value
+                                get<org.siloserver.silo.common.downloads.OfflineMediaResolver>(
+                                    org.siloserver.silo.common.downloads.OfflineMediaResolver::class.java,
+                                ).warm(
+                                    serverId = entry?.id.orEmpty(),
+                                    accountId = entry?.accountId.orEmpty(),
+                                    profileId = entry?.profileId.orEmpty(),
+                                )
+                            }
+                        }
+                        launch {
+                            runCatching {
+                                val url = get<ServerRegistry>(ServerRegistry::class.java).activeEntry.value?.url.orEmpty()
+                                if (url.isNotBlank()) {
+                                    org.siloserver.silo.common.player.prewarmMediaConnections(
+                                        client = get(
+                                            okhttp3.OkHttpClient::class.java,
+                                            org.siloserver.silo.common.di.PLAYER_TRANSPORT_OKHTTP_QUALIFIER,
+                                        ),
+                                        originUrl = url,
+                                        count = 2,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
             )
         }
     }

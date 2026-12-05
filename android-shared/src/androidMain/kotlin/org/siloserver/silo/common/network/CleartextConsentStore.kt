@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import java.net.URI
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.first
 import org.siloserver.silo.network.CleartextOriginConsent
 
@@ -19,6 +20,9 @@ interface CleartextConsentStore : CleartextOriginConsent {
 class DataStoreCleartextConsentStore(
     private val dataStore: DataStore<Preferences>,
 ) : CleartextConsentStore {
+    @Volatile private var cachedDigests: Set<String>? = null
+    private val digestCache = ConcurrentHashMap<String, String>()
+
     constructor(context: Context) : this(
         PreferenceDataStoreFactory.create {
             context.preferencesDataStoreFile(DATA_STORE_NAME)
@@ -27,18 +31,26 @@ class DataStoreCleartextConsentStore(
 
     override suspend fun isApproved(origin: String): Boolean {
         val normalized = cleartextOrigin(origin) ?: return false
-        return originDigest(normalized) in dataStore.data.first()[APPROVED_ORIGIN_DIGESTS].orEmpty()
+        val digest = digestCache.computeIfAbsent(normalized, ::originDigest)
+        val cached = cachedDigests
+        if (cached != null) {
+            return digest in cached
+        }
+        val loaded = dataStore.data.first()[APPROVED_ORIGIN_DIGESTS].orEmpty()
+        cachedDigests = loaded
+        return digest in loaded
     }
 
     override suspend fun approve(origin: String) {
         val normalized = requireNotNull(cleartextOrigin(origin)) {
             "Cleartext approval requires a valid HTTP origin"
         }
-        val digest = originDigest(normalized)
-        dataStore.edit { preferences ->
+        val digest = digestCache.computeIfAbsent(normalized, ::originDigest)
+        val updated = dataStore.edit { preferences ->
             preferences[APPROVED_ORIGIN_DIGESTS] =
                 preferences[APPROVED_ORIGIN_DIGESTS].orEmpty() + digest
         }
+        cachedDigests = updated[APPROVED_ORIGIN_DIGESTS].orEmpty()
     }
 
     private companion object {

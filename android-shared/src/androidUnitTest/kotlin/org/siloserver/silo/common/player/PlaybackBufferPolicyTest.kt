@@ -67,7 +67,7 @@ class PlaybackBufferPolicyTest {
     @Test
     fun `playback starts on a small cushion and recovers quickly after a stall`() {
         val policy = PlaybackBufferPolicy.forConditions(roomy)
-        assertEquals(2_000, policy.bufferForPlaybackMs)
+        assertEquals(500, policy.bufferForPlaybackMs)
         assertEquals(5_000, policy.bufferForPlaybackAfterRebufferMs)
     }
 

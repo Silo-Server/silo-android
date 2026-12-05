@@ -1,5 +1,9 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.settings.reconcileStart
 import org.siloserver.silo.common.settings.audioResetToAutoPending
@@ -49,10 +53,13 @@ import org.siloserver.silo.repository.ProfileRepository
 import org.siloserver.silo.repository.port.LocalTrackSelection
 import org.siloserver.silo.repository.port.UserItemStatePort
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import org.siloserver.silo.model.profile.ActiveProfileStore
 
 internal data class MobileVideoSessionAllocation(
     val fileId: Int,
@@ -161,6 +168,10 @@ internal class MobileVideoPlaybackStarter(
     private val networkEvidenceProvider: PlaybackNetworkEvidenceProvider = PlaybackNetworkEvidenceProvider.None,
     /** Lays a series subtitle choice that has not landed yet over the server's answer. */
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
+    /** Optional in-memory active profile cache to avoid a live `/profiles` round-trip per play. */
+    private val activeProfileStore: ActiveProfileStore? = null,
+    /** Optional media OkHttp client to pre-warm idle TCP/TLS sockets in parallel with start. */
+    private val mediaTransportClient: okhttp3.OkHttpClient? = null,
 ) : VideoPlaybackStarter {
 
     private suspend fun subtitleResetToAuto(detail: WatchDetail): Boolean {
@@ -187,9 +198,43 @@ internal class MobileVideoPlaybackStarter(
         var allocatedButUnpublishedSessionId: String? = null
         var lifecycleAdopted = false
         return try {
+            mediaTransportClient?.let { client ->
+                val warmUrl = expectedMetadataOwner.serverUrl
+                if (warmUrl.isNotBlank()) {
+                    prewarmScope.launch {
+                        runCatching {
+                            org.siloserver.silo.common.player.prewarmMediaConnections(
+                                client = client,
+                                originUrl = warmUrl,
+                                count = 2,
+                            )
+                        }
+                    }
+                }
+            }
             var audioResetToAuto = false
             val landedBefore = seriesTrackChoiceWriter?.landedWrites ?: 0L
-            val watchDetail = when (val r = catalogRepository.getWatchDetail(request.contentId, expectedMetadataOwner, request.libraryId)) {
+            val activeProfileIdHint = profileRepository.getActiveProfileId()
+            val cachedProfile = activeProfileIdHint?.let { id ->
+                activeProfileStore?.activeProfile?.value?.takeIf { it.id == id }
+            }
+            val (watchResult, activeProfile, dolbyVision, precomputedCapabilities) = coroutineScope {
+                val watchDeferred = async {
+                    catalogRepository.getWatchDetail(request.contentId, expectedMetadataOwner, request.libraryId)
+                }
+                val profileDeferred = async {
+                    cachedProfile ?: profileRepository.getActiveProfile()
+                }
+                val capsDeferred = async {
+                    val dv = playerSettingsStore.dolbyVisionPolicySnapshot()
+                    val caps = request.recoveryStartParams?.capabilities
+                        ?: capabilityDetector.detect(dolbyVision = dv)
+                    dv to caps
+                }
+                val (dv, caps) = capsDeferred.await()
+                Quad(watchDeferred.await(), profileDeferred.await(), dv, caps)
+            }
+            val watchDetail = when (val r = watchResult) {
                 is ApiResult.Success -> {
                     // An Auto set here and not landed: checked before and after
                     // the flush, which can land it after its overlay is taken.
@@ -321,8 +366,7 @@ internal class MobileVideoPlaybackStarter(
             } else {
                 null
             }
-            val activeProfile = profileRepository.getActiveProfile()
-            val profileId = activeProfile?.id ?: profileRepository.getActiveProfileId()
+            val profileId = activeProfile?.id ?: activeProfileIdHint ?: profileRepository.getActiveProfileId()
                 ?: return failure(
                     request.contentId,
                     MobilePlayerStartErrors.NO_PROFILE,
@@ -336,9 +380,7 @@ internal class MobileVideoPlaybackStarter(
                     MobilePlayerStartErrors.NOT_AUTHENTICATED,
                     diagnosticsCode = PlaybackDiagnosticsCode.NOT_AUTHENTICATED,
                 )
-            val dolbyVision = playerSettingsStore.dolbyVisionPolicySnapshot()
-            val capabilities = request.recoveryStartParams?.capabilities
-                ?: capabilityDetector.detect(dolbyVision = dolbyVision)
+            val capabilities = precomputedCapabilities
             val playbackContext = request.recoveryStartParams?.clientPlaybackContext
                 ?: capabilityDetector.detectPlaybackContext(
                     formFactor = "mobile",
@@ -471,6 +513,23 @@ internal class MobileVideoPlaybackStarter(
             val resolvedStreamUrl = resolved.playbackPlan?.stream?.url
                 ?.takeIf { it.isNotBlank() }
                 ?: resolved.streamUrl
+            mediaTransportClient?.let { client ->
+                if ((resolvedStreamUrl.startsWith("http://") || resolvedStreamUrl.startsWith("https://")) &&
+                    !org.siloserver.silo.network.isSameHttpOrigin(serverUrl, resolvedStreamUrl)
+                ) {
+                    prewarmScope.launch {
+                        runCatching {
+                            org.siloserver.silo.common.player.prewarmMediaConnections(
+                                client = client,
+                                originUrl = resolvedStreamUrl,
+                                count = 2,
+                                path = "/",
+                                useHead = true,
+                            )
+                        }
+                    }
+                }
+            }
 
             // V3 distinguishes full movie time from the mounted player time.
             // In particular, a copy-mode HLS stream may begin at movie time
@@ -597,6 +656,7 @@ internal class MobileVideoPlaybackStarter(
                 seriesTitle = watchDetail.seriesTitle,
                 seasonNumber = watchDetail.seasonNumber,
                 episodeNumber = watchDetail.episodeNumber,
+                watchDetail = watchDetail,
             )
             allocatedButUnpublishedSessionId = null
             result
@@ -651,6 +711,8 @@ internal class MobileVideoPlaybackStarter(
             watchDetail.year?.toString() ?: ""
         }
     }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     private companion object {
         const val TAG = "MobileVideoPlaybackStarter"
@@ -714,3 +776,5 @@ internal object MobilePlayerStartErrors {
         return if (code != null) PlayerMessage.Coded(code, res) else res
     }
 }
+
+private val prewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

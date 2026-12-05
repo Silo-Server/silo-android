@@ -589,6 +589,53 @@ class MainTvActivity : ComponentActivity() {
                 // What Home will draw right now (cached answer, else logos on);
                 // never waits on the title art request.
                 showTitleArt = { get<TitleArtStore>(TitleArtStore::class.java).state.value.showTitleArt },
+                warmPlayback = {
+                    kotlinx.coroutines.supervisorScope {
+                        launch {
+                            runCatching {
+                                get<org.siloserver.silo.model.profile.ActiveProfileStore>(
+                                    org.siloserver.silo.model.profile.ActiveProfileStore::class.java,
+                                ).refresh()
+                            }
+                        }
+                        launch {
+                            runCatching {
+                                get<org.siloserver.silo.common.settings.PlayerSettingsStore>(
+                                    org.siloserver.silo.common.settings.PlayerSettingsStore::class.java,
+                                ).refreshFromServerIfStale()
+                            }
+                        }
+                        launch {
+                            runCatching {
+                                get<org.siloserver.silo.repository.PlaybackRepository>(
+                                    org.siloserver.silo.repository.PlaybackRepository::class.java,
+                                ).warmStartupMetadata()
+                            }
+                        }
+                        launch {
+                            runCatching {
+                                get<org.siloserver.silo.common.player.PlaybackCapabilityDetector>(
+                                    org.siloserver.silo.common.player.PlaybackCapabilityDetector::class.java,
+                                ).warmStaticProbes()
+                            }
+                        }
+                        launch {
+                            runCatching {
+                                val url = get<ServerRegistry>(ServerRegistry::class.java).activeEntry.value?.url.orEmpty()
+                                if (url.isNotBlank()) {
+                                    org.siloserver.silo.common.player.prewarmMediaConnections(
+                                        client = get(
+                                            okhttp3.OkHttpClient::class.java,
+                                            org.siloserver.silo.common.di.PLAYER_TRANSPORT_OKHTTP_QUALIFIER,
+                                        ),
+                                        originUrl = url,
+                                        count = 2,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
             )
         }
     }
