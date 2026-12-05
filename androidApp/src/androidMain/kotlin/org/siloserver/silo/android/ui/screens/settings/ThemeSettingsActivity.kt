@@ -118,6 +118,28 @@ private fun FontRow(name: String, description: String, family: FontFamily, selec
     }
 }
 
+@Composable
+private fun MenuOption(name: String, description: String, selected: Boolean, onClick: () -> Unit) {
+    val p = SiloPlusThemes.p
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) p.primary.copy(alpha = 0.16f) else p.surfaceElevated)
+            .border(1.dp, if (selected) p.primary else p.border, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(name, color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+            Text(description, color = p.secondaryText, fontSize = 13.sp)
+        }
+        if (selected) Icon(Icons.Filled.Check, contentDescription = "Selected", tint = p.primary)
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ThemeSettingsScreen(onBack: () -> Unit) {
@@ -151,6 +173,21 @@ private fun ThemeSettingsScreen(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
+            SectionTitle("Menu", p.secondaryText)
+            MenuOption(
+                name = "Bottom bar",
+                description = "Home, Libraries, Live TV, Servers and Games along the bottom",
+                selected = SiloPlusThemes.phoneMenu != "side",
+                onClick = { SiloPlusThemes.setPhoneMenu(context, "bottom") },
+            )
+            MenuOption(
+                name = "Side bar",
+                description = "Every section down the left, including For You, Calendar and Downloads",
+                selected = SiloPlusThemes.phoneMenu == "side",
+                onClick = { SiloPlusThemes.setPhoneMenu(context, "side") },
+            )
+
+            Spacer(Modifier.height(28.dp))
             SectionTitle("Theme", p.secondaryText)
             Text(
                 "Recolours the whole app: Home, Movies, Libraries, Settings and the rest.",

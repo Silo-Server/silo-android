@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.ConnectedTv
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Favorite
@@ -224,7 +225,7 @@ fun SettingsScreen(
             }
 
             val siloPlusQuery = query.trim().lowercase()
-            if (siloPlusQuery.isEmpty() || listOf("theme", "css", "colour", "color", "silo+", "update", "version").any { it.contains(siloPlusQuery) || siloPlusQuery.contains(it) }) {
+            if (siloPlusQuery.isEmpty() || listOf("theme", "css", "colour", "color", "silo+", "update", "version", "menu", "sidebar", "side bar", "bottom bar").any { it.contains(siloPlusQuery) || siloPlusQuery.contains(it) }) {
                 item(key = "silo-plus") {
                     val ctx = androidx.compose.ui.platform.LocalContext.current
                     SettingsSection(title = "Silo+") {
@@ -234,6 +235,14 @@ fun SettingsScreen(
                             value = SiloPlusThemes.all
                                 .firstOrNull { it.id == SiloPlusThemes.themeId }?.name,
                             onClick = { ThemeSettingsActivity.start(ctx) },
+                        )
+                        SettingsNavigationRow(
+                            label = "Menu",
+                            icon = Icons.Filled.Menu,
+                            value = if (SiloPlusThemes.phoneMenu == "side") "Side bar" else "Bottom bar",
+                            onClick = {
+                                SiloPlusThemes.setPhoneMenu(ctx, if (SiloPlusThemes.phoneMenu == "side") "bottom" else "side")
+                            },
                         )
                         SettingsNavigationRow(
                             label = "Check for updates",

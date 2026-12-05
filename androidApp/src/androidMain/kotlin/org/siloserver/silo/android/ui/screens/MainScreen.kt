@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
@@ -74,6 +76,8 @@ import org.siloserver.silo.android.ui.navigation.LocalOpenTab
 import org.siloserver.silo.android.ui.navigation.isPlusScreen
 import org.siloserver.silo.android.ui.navigation.openPlusScreen
 import org.siloserver.silo.android.ui.navigation.plusBarTabs
+import org.siloserver.silo.android.ui.navigation.PlusSideAccessory
+import org.siloserver.silo.android.ui.navigation.PlusSideRail
 import org.siloserver.silo.android.ui.navigation.tabForRoute
 import org.siloserver.silo.android.ui.navigation.tabSwitchNavOptions
 import org.siloserver.silo.android.ui.navigation.bottomMostTabRoute
@@ -546,6 +550,8 @@ fun MainScreen(
         else -> null
     }
     val plusContext = androidx.compose.ui.platform.LocalContext.current
+    // Silo+: the menu down the left instead of the bottom bar (Settings › Silo+ › Menu).
+    val plusSideMenu = org.siloserver.silo.common.plus.SiloPlusThemes.phoneMenu == "side"
     val openTab: (Tab) -> Unit = { tab ->
         if (tab.isPlusScreen) {
             tab.openPlusScreen(plusContext)
@@ -560,6 +566,9 @@ fun MainScreen(
             // tabViewBottomAccessory placement) and moves inline beside the
             // minimized control; the Scaffold pads tab content past the whole
             // chrome.
+            if (plusSideMenu) {
+                PlusSideAccessory(bottomNavAccessory)
+            } else {
             SiloBottomNavBar(
                 currentTab = currentTab,
                 minimizedToCurrentTab = bottomNavMinimized,
@@ -587,6 +596,7 @@ fun MainScreen(
                 tabs = plusBarTabs(currentTab),
                 accessory = bottomNavAccessory,
             )
+            }
         },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
@@ -604,9 +614,18 @@ fun MainScreen(
             configuration.screenHeightDp,
             value = liveChrome,
         )
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+        if (plusSideMenu) {
+            PlusSideRail(currentTab = currentTab, onTabSelected = { tab -> if (tab != currentTab) openTab(tab) })
+        }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
                 .background(MaterialTheme.colorScheme.background)
                 .consumeWindowInsets(padding),
         ) {
@@ -850,6 +869,7 @@ fun MainScreen(
             WatchPartySoloGuardDialog(soloGuard)
         }
     }
+        }
     }
     }
 }

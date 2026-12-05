@@ -221,6 +221,15 @@ object SiloPlusThemes {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("tv_menu", tvMenu).apply()
     }
 
+    /** Phone menu layout: "bottom" (the tab bar) or "side" (a sidebar on the left). */
+    var phoneMenu: String by mutableStateOf("bottom")
+        private set
+
+    fun setPhoneMenu(context: Context, value: String) {
+        phoneMenu = if (value == "side") "side" else "bottom"
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("phone_menu", phoneMenu).apply()
+    }
+
     fun setShowForYouCalendar(context: Context, value: Boolean) {
         showForYouCalendar = value
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("tv_foryou_calendar", value).apply()
@@ -272,6 +281,7 @@ object SiloPlusThemes {
         // The sidebar layout was removed (the remote couldn't leave it): always the top bar.
         tvMenu = "top"
         showForYouCalendar = prefs.getBoolean("tv_foryou_calendar", false)
+        phoneMenu = if (prefs.getString("phone_menu", "bottom") == "side") "side" else "bottom"
         loaded = true
         recompute(context)
     }
