@@ -30,6 +30,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -180,13 +181,13 @@ fun SiloPlusLogoImage(
     val id = show ?: SiloPlusLogo.logoId
     val version = SiloPlusLogo.customVersion
     when (id) {
-        SiloPlusLogo.SILO -> Image(painter = silo, contentDescription = contentDescription, contentScale = ContentScale.Fit, modifier = modifier)
+        SiloPlusLogo.SILO -> Image(painter = silo, contentDescription = contentDescription, contentScale = ContentScale.Fit, modifier = with(SiloPlusHat) { modifier.santaHatOnWordmark() })
         SiloPlusLogo.CUSTOM -> {
             val bmp = remember(version) { SiloPlusLogo.customBitmap(context, version) }
             if (bmp != null) {
                 Image(bitmap = bmp, contentDescription = contentDescription, contentScale = ContentScale.Fit, modifier = modifier)
             } else {
-                Image(painter = silo, contentDescription = contentDescription, contentScale = ContentScale.Fit, modifier = modifier)
+                Image(painter = silo, contentDescription = contentDescription, contentScale = ContentScale.Fit, modifier = with(SiloPlusHat) { modifier.santaHatOnWordmark() })
             }
         }
         else -> DrawnLogo(id, modifier)
@@ -202,6 +203,10 @@ private fun DrawnLogo(id: String, modifier: Modifier) {
         val h = maxHeight
         val size = with(density) { (h * 0.62f).toSp() }
         val bold = FontWeight.Bold
+        // Christmas: a Santa hat on the first letter (see SiloPlusHat).
+        var layout by remember(id) { mutableStateOf<TextLayoutResult?>(null) }
+        val hat = with(SiloPlusHat) { Modifier.santaHatOnFirstLetter({ layout }, lowercase = id == "gradient") }
+        val onLayout: (TextLayoutResult) -> Unit = { layout = it }
         when (id) {
             "plus" -> BasicText(
                 text = buildAnnotatedString {
@@ -211,6 +216,8 @@ private fun DrawnLogo(id: String, modifier: Modifier) {
                 style = TextStyle(fontSize = size, fontWeight = bold, letterSpacing = (-0.02).em),
                 maxLines = 1,
                 overflow = TextOverflow.Clip,
+                modifier = hat,
+                onTextLayout = onLayout,
             )
             "outline" -> Box(
                 Modifier
@@ -224,6 +231,8 @@ private fun DrawnLogo(id: String, modifier: Modifier) {
                     style = TextStyle(color = p.text, fontSize = with(density) { (h * 0.42f).toSp() }, fontWeight = bold, letterSpacing = 0.12.em),
                     maxLines = 1,
                     overflow = TextOverflow.Clip,
+                    modifier = hat,
+                    onTextLayout = onLayout,
                 )
             }
             "gradient" -> BasicText(
@@ -236,6 +245,8 @@ private fun DrawnLogo(id: String, modifier: Modifier) {
                 ),
                 maxLines = 1,
                 overflow = TextOverflow.Clip,
+                modifier = hat,
+                onTextLayout = onLayout,
             )
             else -> Box(
                 Modifier
@@ -248,6 +259,8 @@ private fun DrawnLogo(id: String, modifier: Modifier) {
                     text = "S+",
                     style = TextStyle(color = p.onPrimary, fontSize = with(density) { (h * 0.48f).toSp() }, fontWeight = FontWeight.ExtraBold),
                     maxLines = 1,
+                    modifier = hat,
+                    onTextLayout = onLayout,
                 )
             }
         }

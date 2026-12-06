@@ -1948,6 +1948,8 @@ fun TvAppNavigation(
             remember(earlyPlaybackDisplayId, capabilityDetector) {
                 capabilityDetector.bindPlaybackDisplay(earlyPlaybackDisplayId)
             }
+            // Silo+: no seasonal decorations over the video.
+            org.siloserver.silo.common.plus.SiloPlusSeasons.HideWhilePlaying()
             TvPlayerScreen(
                 libraryId = backStack.arguments?.getString("libraryId")?.toIntOrNull(),
                 contentId = contentId,

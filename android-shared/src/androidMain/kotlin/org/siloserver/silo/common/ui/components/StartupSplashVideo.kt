@@ -61,7 +61,7 @@ fun StartupSplashVideo(
     // Tier the asset to what this device's decoder actually sustains — a 4K60
     // splash decoded into garbled half-frames on an onn 4K stick. See
     // [startupSplashRes].
-    val splashRes = remember { startupSplashRes() }
+    val splashRes = remember { startupSplashRes(context) }
     val player = remember(context, splashRes) {
         ExoPlayer.Builder(context).build().apply {
             repeatMode = Player.REPEAT_MODE_OFF

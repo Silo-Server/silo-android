@@ -2283,6 +2283,8 @@ fun AppNavigation(
                     }
                 }
             }
+            // Silo+: no seasonal decorations over the video.
+            org.siloserver.silo.common.plus.SiloPlusSeasons.HideWhilePlaying()
             PlayerScreen(
                 libraryId = backStackEntry.arguments?.getString("libraryId")?.toIntOrNull(),
                 contentId = backStackEntry.arguments?.getString("contentId") ?: "",

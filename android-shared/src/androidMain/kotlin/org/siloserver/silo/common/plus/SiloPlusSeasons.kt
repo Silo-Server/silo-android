@@ -11,6 +11,8 @@ import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -24,7 +26,9 @@ import kotlin.random.Random
 /**
  * Silo+ seasonal decorations: snow and lights at Christmas, confetti at New
  * Year, hearts for Valentine's, and so on, drawn lightly over the app's main
- * screens. Automatic by date, a chosen season, or off. Never over the player.
+ * screens. Automatic by date, a chosen season, or off. Never over the player:
+ * the player screens call [HideWhilePlaying], and Live TV / Multi view run in
+ * their own activities, which have no decorations.
  */
 object SiloPlusSeasons {
 
@@ -41,6 +45,19 @@ object SiloPlusSeasons {
     const val AUTO = "auto"
     const val OFF = "off"
     private const val PREFS = "silo_plus_theme"
+
+    /** How many player screens are open; decorations hide while any is. */
+    @Volatile var playersOpen: Int = 0
+        private set
+
+    /** Hides the decorations while the calling screen (a video player) is showing. */
+    @Composable
+    fun HideWhilePlaying() {
+        DisposableEffect(Unit) {
+            playersOpen++
+            onDispose { playersOpen = (playersOpen - 1).coerceAtLeast(0) }
+        }
+    }
 
     /** auto, off, or a season's id. */
     var mode: String by mutableStateOf(AUTO)
@@ -210,6 +227,13 @@ private class DecorationsView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (SiloPlusSeasons.playersOpen > 0) {
+            // A video is playing: draw nothing, and look again shortly.
+            if (bits.isNotEmpty()) bits.clear()
+            last = 0L
+            postInvalidateDelayed(400)
+            return
+        }
         val s = SiloPlusSeasons.current()
         if (s != season) {
             season = s

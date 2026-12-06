@@ -1,11 +1,13 @@
 package org.siloserver.silo.common.ui.components
 
+import android.content.Context
 import android.media.MediaCodecInfo.VideoCapabilities
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
 import androidx.annotation.RawRes
 import org.siloserver.silo.common.R
+import org.siloserver.silo.common.plus.SiloPlusSeasons
 
 /**
  * The startup splash ships at two tiers because weak TV boxes garble anything
@@ -21,8 +23,15 @@ import org.siloserver.silo.common.R
  * ceiling we've seen and still oversized for the box the splash draws into.
  */
 @RawRes
-fun startupSplashRes(): Int =
-    if (supportsAvc1080p60()) R.raw.startup_splash_hd else R.raw.startup_splash
+fun startupSplashRes(context: Context): Int {
+    // Silo+: at Christmas the S wears a Santa hat (same timing and sizes).
+    SiloPlusSeasons.ensureLoaded(context)
+    val christmas = SiloPlusSeasons.current() == SiloPlusSeasons.Season.CHRISTMAS
+    return when {
+        supportsAvc1080p60() -> if (christmas) R.raw.startup_splash_christmas_hd else R.raw.startup_splash_hd
+        else -> if (christmas) R.raw.startup_splash_christmas else R.raw.startup_splash
+    }
+}
 
 private const val HD_WIDTH = 1920
 private const val HD_HEIGHT = 1080
