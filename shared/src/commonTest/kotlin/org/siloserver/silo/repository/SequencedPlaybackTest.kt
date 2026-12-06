@@ -323,9 +323,9 @@ class SequencedPlaybackTest {
     }
 
     @Test fun validationRejectionNeitherFallsBackNorBlocksTheNextAttempt() = runTest {
-        val identity = Identity(); val store = Store(); var starts = 0
+        val identity = Identity(); val store = Store(); var starts = 0; var probes = 0
         val c = client { req -> when (req.url.encodedPath) {
-            "/api/v2/playback/capabilities" -> reply(caps())
+            "/api/v2/playback/capabilities" -> { probes++; reply(caps()) }
             "/api/v2/account/me" -> reply(account)
             "/api/v2/playback/start" -> { starts++; reply("""{"code":"validation_failed"}""", HttpStatusCode.UnprocessableEntity) }
             else -> error("No fallback allowed")
@@ -338,6 +338,9 @@ class SequencedPlaybackTest {
             // The refused attempt is dropped, not replayed; the next one goes straight to the server.
             assertEquals(422, assertIs<ApiResult.Error>(repository.startPlaybackV3(request().copy(playbackAttemptId = "attempt-2"))).code)
             assertEquals(2, starts)
+            // A refusal can mean the server changed (a rollback drops a feature the body was
+            // gated on), so the next start reads the capabilities again instead of a cached copy.
+            assertEquals(2, probes)
         } finally { c.close() }
     }
 

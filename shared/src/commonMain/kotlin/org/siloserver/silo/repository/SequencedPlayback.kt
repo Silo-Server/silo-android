@@ -388,9 +388,13 @@ class SequencedPlayback(
         }
     }
 
-    /** Whether a cache entry fetched at [fetchedAtMs] is still fresh at [now]. */
+    /**
+     * Whether a cache entry fetched at [fetchedAtMs] is still fresh at [now]. A
+     * clock set back counts like one set forward, so a clock change never
+     * stretches the window.
+     */
     private fun isFresh(fetchedAtMs: Long, now: Long): Boolean =
-        now - fetchedAtMs < STARTUP_METADATA_CACHE_TTL_MS
+        abs(now - fetchedAtMs) < STARTUP_METADATA_CACHE_TTL_MS
 
     private fun freshCapability(current: AuthScopeSnapshot, now: Long): PlaybackCapabilitiesV2? =
         cachedCapability?.takeIf { current.isSameIdentityAs(it.scope) && isFresh(it.fetchedAtMs, now) }?.value
@@ -514,9 +518,10 @@ class SequencedPlayback(
                 }
                 // Preserve uncertain starts, including validation responses until pre-admission is proven.
                 is ApiResult.Error -> {
-                    if (result.error == "installation_changed" || result.code == 401 || result.code == 403 || result.code == 409) {
-                        cachedCapability = null
-                    }
+                    // Any refusal may mean the server changed under the cached answers (a rollback
+                    // drops a feature the body was gated on), so the next start asks again.
+                    cachedCapability = null
+                    cachedAccount = null
                     result
                 }
                 is ApiResult.NetworkError -> result
