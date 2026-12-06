@@ -1,9 +1,5 @@
 package org.siloserver.silo.tv.ui.screens.player
 
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 import androidx.annotation.StringRes
 import org.siloserver.silo.common.settings.reconcileStart
 import org.siloserver.silo.common.settings.audioResetToAutoPending
@@ -61,6 +57,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import org.siloserver.silo.model.profile.ActiveProfileStore
+import org.siloserver.silo.common.player.launchMediaPrewarm
 
 @UnstableApi
 class TvVideoPlaybackStarter(
@@ -98,19 +95,10 @@ class TvVideoPlaybackStarter(
         var unpublishedSessionId: String? = null
         var lifecycleAdopted = false
         return try {
+            // Beside /watch and admission: the player pool keeps its own
+            // sockets, which age out while the user browses.
             mediaTransportClient?.let { client ->
-                val warmUrl = expectedMetadataOwner.serverUrl
-                if (warmUrl.isNotBlank()) {
-                    tvPrewarmScope.launch {
-                        runCatching {
-                            org.siloserver.silo.common.player.prewarmMediaConnections(
-                                client = client,
-                                originUrl = warmUrl,
-                                count = 2,
-                            )
-                        }
-                    }
-                }
+                launchMediaPrewarm(client = client, originUrl = expectedMetadataOwner.serverUrl)
             }
             var audioResetToAuto = false
             val landedBefore = seriesTrackChoiceWriter?.landedWrites ?: 0L
@@ -378,17 +366,7 @@ class TvVideoPlaybackStarter(
                 if ((resolvedStreamUrl.startsWith("http://") || resolvedStreamUrl.startsWith("https://")) &&
                     !org.siloserver.silo.network.isSameHttpOrigin(serverUrl, resolvedStreamUrl)
                 ) {
-                    tvPrewarmScope.launch {
-                        runCatching {
-                            org.siloserver.silo.common.player.prewarmMediaConnections(
-                                client = client,
-                                originUrl = resolvedStreamUrl,
-                                count = 2,
-                                path = "/",
-                                useHead = true,
-                            )
-                        }
-                    }
+                    launchMediaPrewarm(client = client, originUrl = resolvedStreamUrl, path = "/", useHead = true)
                 }
             }
 
@@ -687,5 +665,3 @@ fun resolveTvServerSubtitleTrackIndex(
 }
 
 private data class TvStartQuad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
-
-private val tvPrewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

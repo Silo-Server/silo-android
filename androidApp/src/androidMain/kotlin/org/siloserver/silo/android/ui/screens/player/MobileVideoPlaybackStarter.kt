@@ -1,9 +1,5 @@
 package org.siloserver.silo.android.ui.screens.player
 
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.settings.reconcileStart
 import org.siloserver.silo.common.settings.audioResetToAutoPending
@@ -60,6 +56,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.siloserver.silo.model.profile.ActiveProfileStore
+import org.siloserver.silo.common.player.launchMediaPrewarm
 
 internal data class MobileVideoSessionAllocation(
     val fileId: Int,
@@ -198,19 +195,10 @@ internal class MobileVideoPlaybackStarter(
         var allocatedButUnpublishedSessionId: String? = null
         var lifecycleAdopted = false
         return try {
+            // Beside /watch and admission: the player pool keeps its own
+            // sockets, which age out while the user browses.
             mediaTransportClient?.let { client ->
-                val warmUrl = expectedMetadataOwner.serverUrl
-                if (warmUrl.isNotBlank()) {
-                    prewarmScope.launch {
-                        runCatching {
-                            org.siloserver.silo.common.player.prewarmMediaConnections(
-                                client = client,
-                                originUrl = warmUrl,
-                                count = 2,
-                            )
-                        }
-                    }
-                }
+                launchMediaPrewarm(client = client, originUrl = expectedMetadataOwner.serverUrl)
             }
             var audioResetToAuto = false
             val landedBefore = seriesTrackChoiceWriter?.landedWrites ?: 0L
@@ -520,17 +508,7 @@ internal class MobileVideoPlaybackStarter(
                 if ((resolvedStreamUrl.startsWith("http://") || resolvedStreamUrl.startsWith("https://")) &&
                     !org.siloserver.silo.network.isSameHttpOrigin(serverUrl, resolvedStreamUrl)
                 ) {
-                    prewarmScope.launch {
-                        runCatching {
-                            org.siloserver.silo.common.player.prewarmMediaConnections(
-                                client = client,
-                                originUrl = resolvedStreamUrl,
-                                count = 2,
-                                path = "/",
-                                useHead = true,
-                            )
-                        }
-                    }
+                    launchMediaPrewarm(client = client, originUrl = resolvedStreamUrl, path = "/", useHead = true)
                 }
             }
 
@@ -779,5 +757,3 @@ internal object MobilePlayerStartErrors {
         return if (code != null) PlayerMessage.Coded(code, res) else res
     }
 }
-
-private val prewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

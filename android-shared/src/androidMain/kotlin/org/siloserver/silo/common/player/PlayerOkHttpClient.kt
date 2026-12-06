@@ -20,11 +20,15 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -299,6 +303,35 @@ suspend fun prewarmMediaConnections(
         // the origin back, so the next start tries again.
         if (!warmed.get()) prewarmedOrigins.remove(origin, now)
     }
+}
+
+/** Runs the prewarms [launchMediaPrewarm] starts; each is tied to its caller's job instead. */
+private val mediaPrewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+/**
+ * Starts [prewarmMediaConnections] beside the calling coroutine without making
+ * it wait. Cancelling the caller cancels the prewarm, so an abandoned playback
+ * start stops opening connections for a stream nobody will play.
+ */
+suspend fun launchMediaPrewarm(
+    client: OkHttpClient,
+    originUrl: String,
+    count: Int = 2,
+    path: String = "/api/v2/system/info",
+    useHead: Boolean = false,
+) {
+    val caller = currentCoroutineContext().job
+    val prewarm = mediaPrewarmScope.launch {
+        try {
+            prewarmMediaConnections(client, originUrl, count, path, useHead)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best effort: the player opens its own connection.
+        }
+    }
+    val link = caller.invokeOnCompletion { cause -> if (cause != null) prewarm.cancel() }
+    prewarm.invokeOnCompletion { link.dispose() }
 }
 
 /**
