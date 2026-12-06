@@ -840,6 +840,19 @@ class AndroidPlayerSettingsStoreTest {
     }
 
     @Test
+    fun `the first playback start of a scope waits for its refresh`() = runTest {
+        val repo = SettingsRepository(
+            FakeSettingsApi(effective = mapOf(stored(PlaybackSettingsKeys.PreferredQuality, JsonPrimitive("720p")))),
+        )
+        val store = newStore(repository = repo)
+        // Nothing launched here ever runs, so only an awaited refresh can land:
+        // a start on a never-refreshed scope must not read the file's defaults.
+        val neverRuns = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Job().apply { cancel() })
+        store.refreshBeforePlaybackStart(neverRuns)
+        assertEquals("720p", store.preferredQualityFlow.first())
+    }
+
+    @Test
     fun `refreshFromServer requests only server-stored keys`() = runTest {
         val api = FakeSettingsApi()
         val store = newStore(repository = SettingsRepository(api))

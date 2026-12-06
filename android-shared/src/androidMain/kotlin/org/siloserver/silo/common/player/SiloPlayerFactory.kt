@@ -694,6 +694,7 @@ class SiloPlayerFactory(
                     dolbyVisionBaseLayerRoute =
                         org.siloserver.silo.model.playback.CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM in activeClaims,
                     plannedBitrateBps = plannedBitrateBps?.takeIf { it > 0L },
+                    isServerTranscode = playMethod == PlayMethod.TRANSCODE,
                     runtimeCorrections = effectiveRuntimeCorrections,
                 ),
             )

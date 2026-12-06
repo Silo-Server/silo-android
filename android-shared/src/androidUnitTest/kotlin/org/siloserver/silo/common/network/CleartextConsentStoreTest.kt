@@ -1,8 +1,19 @@
 package org.siloserver.silo.common.network
 
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -46,6 +57,42 @@ class CleartextConsentStoreTest {
         assertFalse(store.isApproved("http://silo.lan:8091"))
         assertFalse(store.isApproved("http://other.lan:8090"))
         assertFalse(store.isApproved("https://silo.lan:8090"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun anApprovalDuringTheFirstReadOutlivesThatReadsOlderSnapshot() = runTest {
+        // In memory, so the approval's write lands on the test scheduler.
+        val saved = MutableStateFlow(emptyPreferences())
+        val readTaken = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var firstRead = true
+        // The first read takes its snapshot, then stalls until released.
+        val stalling = object : DataStore<Preferences> {
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences) =
+                transform(saved.value).also { saved.value = it }
+
+            override val data: Flow<Preferences> = flow {
+                val snapshot = saved.value
+                if (firstRead) {
+                    firstRead = false
+                    readTaken.complete(Unit)
+                    release.await()
+                }
+                emit(snapshot)
+            }
+        }
+        val store = DataStoreCleartextConsentStore(stalling)
+
+        val coldRead = async { store.isApproved("http://silo.lan") }
+        readTaken.await()
+        val approval = launch { store.approve("http://silo.lan") }
+        advanceUntilIdle()
+        release.complete(Unit)
+        coldRead.await()
+        approval.join()
+
+        assertTrue(store.isApproved("http://silo.lan"))
     }
 
     @Test

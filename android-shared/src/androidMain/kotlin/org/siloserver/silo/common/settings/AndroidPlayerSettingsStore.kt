@@ -26,6 +26,7 @@ import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleAppearanceProjection
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.SettingsRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -36,6 +37,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -69,6 +72,9 @@ class AndroidPlayerSettingsStore(
 
     private val storeCache = mutableMapOf<String, DataStore<Preferences>>()
     private val migrationDone = mutableSetOf<String>()
+    private val refreshMutex = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var lastRefreshScopeKey: String? = null
+    @Volatile private var lastRefreshElapsedMs: Long = 0L
 
     /**
      * Tuple identifying which device-scope settings file applies right now.
@@ -841,6 +847,56 @@ class AndroidPlayerSettingsStore(
         refreshFromServerConfirmed()
     }
 
+    override suspend fun refreshFromServerIfStale(maxAgeMs: Long) {
+        val scope = currentScope() ?: return
+        val key = "${scope.storeName}|${scope.keyPrefix}"
+        val now = android.os.SystemClock.elapsedRealtime()
+        val hasPendingWrites = serverSettingsFlusher.pendingKeys(scope.profileId).isNotEmpty()
+        if (!hasPendingWrites && key == lastRefreshScopeKey && now - lastRefreshElapsedMs < maxAgeMs) {
+            return
+        }
+        refreshMutex.withLock {
+            val lockedNow = android.os.SystemClock.elapsedRealtime()
+            val lockedPending = serverSettingsFlusher.pendingKeys(scope.profileId).isNotEmpty()
+            if (!lockedPending && key == lastRefreshScopeKey && lockedNow - lastRefreshElapsedMs < maxAgeMs) {
+                return
+            }
+            refreshFromServerConfirmed()
+        }
+    }
+
+    override suspend fun refreshBeforePlaybackStart(
+        backgroundScope: kotlinx.coroutines.CoroutineScope,
+        maxAgeMs: Long,
+    ) {
+        val scope = currentScope() ?: return
+        val key = "${scope.storeName}|${scope.keyPrefix}"
+        // Waits when local edits are pending (push before pull), and when this
+        // process has not refreshed the scope yet: after a sign-in, a profile
+        // or server switch, or a Play tap that beat the startup warmup, the
+        // file holds defaults or another session's answer, and the start would
+        // read them for the whole playback. Only a copy this process already
+        // refreshed plays while a stale refresh runs in the background.
+        val hasPendingWrites = serverSettingsFlusher.pendingKeys(scope.profileId).isNotEmpty()
+        if (hasPendingWrites || key != lastRefreshScopeKey) {
+            refreshFromServerIfStale(maxAgeMs)
+            return
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastRefreshElapsedMs < maxAgeMs) {
+            return
+        }
+        backgroundScope.launch(Dispatchers.IO) {
+            try {
+                refreshFromServerIfStale(maxAgeMs)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best effort: the next start or foreground refresh tries again.
+            }
+        }
+    }
+
     /**
      * [refreshFromServer], answering whether the server's effective values
      * were read and applied.
@@ -872,7 +928,13 @@ class AndroidPlayerSettingsStore(
             return applyServerEffective(repo, pinned, storeFor(pinned), pinned.authority) { isStillCurrent(pinned) }
         }
         var applied = false
-        withScope { scope, store -> applied = applyServerEffective(repo, scope, store, authority = null) { true } }
+        withScope { scope, store ->
+            applied = applyServerEffective(repo, scope, store, authority = null) { true }
+            if (applied) {
+                lastRefreshScopeKey = "${scope.storeName}|${scope.keyPrefix}"
+                lastRefreshElapsedMs = android.os.SystemClock.elapsedRealtime()
+            }
+        }
         return applied
     }
 

@@ -38,6 +38,8 @@ internal data class SiloMediaTransformTag(
      * original-file routes where container tracks do not expose bitrates.
      */
     val plannedBitrateBps: Long? = null,
+    /** The server transcodes this stream, so playback starts on a larger cushion; see [SiloLoadControl]. */
+    val isServerTranscode: Boolean = false,
     /**
      * Immutable per-mount runtime corrections and plan-scoped claims read by
      * [org.siloserver.silo.common.player.video.SiloMediaCodecVideoRenderer]

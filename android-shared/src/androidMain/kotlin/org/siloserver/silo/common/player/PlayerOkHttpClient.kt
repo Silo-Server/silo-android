@@ -1,13 +1,39 @@
 package org.siloserver.silo.common.player
 
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.MediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Interceptor
 import okhttp3.Response
+import okhttp3.ResponseBody
+import okio.Buffer
+import okio.BufferedSource
+import okio.ForwardingSource
+import okio.Timeout
+import okio.buffer
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.siloserver.silo.network.CleartextOriginConsent
 import org.siloserver.silo.network.CleartextOriginNotApprovedException
 import org.siloserver.silo.network.isSameHttpOrigin
@@ -101,12 +127,240 @@ internal fun buildPlayerRefreshOkHttpClient(): OkHttpClient =
         .callTimeout(20, TimeUnit.SECONDS)
         .build()
 
-/** Auxiliary GETs must surface denial/redirect/lost response without a transport replay. */
+/**
+ * Auxiliary GETs must surface denial/redirect/lost response without a transport replay.
+ *
+ * Non-auxiliary streaming responses are also wrapped with fast-cancel close handling:
+ * when a progressive extractor (e.g. Matroska/MP4) reads headers at offset 0 and seeks
+ * to EOF for Cues/moov, OkHttp's HTTP/1.1 FixedLengthSource.close() otherwise blocks for
+ * 100ms (DISCARD_STREAM_TIMEOUT_MILLIS) draining megabytes from the socket to preserve
+ * keep-alive. Canceling the call immediately when >256 KiB remain unread avoids both the
+ * 100ms startup/seek stall and the wasted server transfer while keeping connection reuse
+ * intact for normal completed responses (playlists, HLS segments, small Range reads).
+ */
 internal fun auxiliaryAwareCallFactory(client: OkHttpClient): okhttp3.Call.Factory {
     val auxiliary = client.newBuilder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).build()
     return okhttp3.Call.Factory { request ->
-        if (org.siloserver.silo.network.apiv2.isProxyAuxiliaryUrl(request.url.toString())) auxiliary.newCall(request)
-        else client.newCall(request)
+        if (org.siloserver.silo.network.apiv2.isProxyAuxiliaryUrl(request.url.toString())) {
+            auxiliary.newCall(request)
+        } else {
+            FastCancelStreamingCall(client.newCall(request))
+        }
+    }
+}
+
+private const val FAST_CANCEL_REMAINING_BYTES = 256L * 1024L
+
+private class FastCancelStreamingCall(
+    private val delegate: Call,
+) : Call {
+    override fun request(): Request = delegate.request()
+
+    override fun execute(): Response = wrapResponse(delegate.execute())
+
+    override fun enqueue(responseCallback: Callback) {
+        delegate.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = responseCallback.onFailure(this@FastCancelStreamingCall, e)
+
+            override fun onResponse(call: Call, response: Response) =
+                responseCallback.onResponse(this@FastCancelStreamingCall, wrapResponse(response))
+        })
+    }
+
+    override fun cancel() = delegate.cancel()
+    override fun isExecuted(): Boolean = delegate.isExecuted()
+    override fun isCanceled(): Boolean = delegate.isCanceled()
+    override fun timeout(): Timeout = delegate.timeout()
+    override fun clone(): Call = FastCancelStreamingCall(delegate.clone())
+
+    private fun wrapResponse(response: Response): Response {
+        val body = response.body ?: return response
+        val contentLength = body.contentLength()
+        if (contentLength in 0L..FAST_CANCEL_REMAINING_BYTES) return response
+        return response.newBuilder()
+            .body(FastCancelResponseBody(delegate, body, contentLength))
+            .build()
+    }
+}
+
+private class FastCancelResponseBody(
+    private val call: Call,
+    private val delegate: ResponseBody,
+    private val contentLength: Long,
+) : ResponseBody() {
+    @Volatile private var bytesRead: Long = 0L
+    @Volatile private var eofReached: Boolean = false
+    @Volatile private var closed: Boolean = false
+
+    private val wrappedSource: BufferedSource by lazy {
+        val upstream = delegate.source()
+        object : ForwardingSource(upstream) {
+            override fun read(sink: Buffer, byteCount: Long): Long {
+                val n = super.read(sink, byteCount)
+                if (n < 0L) {
+                    eofReached = true
+                } else {
+                    bytesRead += n
+                }
+                return n
+            }
+
+            override fun close() {
+                cancelIfAbortedEarly()
+                super.close()
+            }
+        }.buffer()
+    }
+
+    override fun contentType(): MediaType? = delegate.contentType()
+    override fun contentLength(): Long = contentLength
+    override fun source(): BufferedSource = wrappedSource
+
+    override fun close() {
+        cancelIfAbortedEarly()
+        delegate.close()
+    }
+
+    private fun cancelIfAbortedEarly() {
+        if (closed) return
+        closed = true
+        val abortedEarly = if (contentLength >= 0L) {
+            (contentLength - bytesRead) > FAST_CANCEL_REMAINING_BYTES
+        } else {
+            !eofReached
+        }
+        if (abortedEarly) {
+            call.cancel()
+        }
+    }
+}
+
+/**
+ * How long after warming an origin a later call skips it. Shorter than the
+ * pool's keep-alive and common server idle timeouts, so a skipped origin still
+ * has its sockets; a call after it only sends the tiny probes again.
+ */
+private const val PREWARM_REPEAT_WINDOW_NANOS = 30_000_000_000L
+
+/** Bounds each probe end to end, so a dead origin never holds a thread for the full read timeout. */
+private const val PREWARM_CALL_TIMEOUT_SECONDS = 10L
+
+/** When each origin (`scheme://host:port`) was last warmed, by [System.nanoTime]. */
+private val prewarmedOrigins = ConcurrentHashMap<String, Long>()
+
+/**
+ * Opens up to [count] idle HTTP keep-alive connections in [client]'s pool for
+ * [originUrl] so Media3's first stream/manifest GET and MKV Cues-at-EOF range
+ * seek avoid paying cold TCP/TLS handshake RTTs.
+ *
+ * Skips an origin warmed within [PREWARM_REPEAT_WINDOW_NANOS]. The pool's own
+ * idle count covers every origin, so it cannot say whether this one is warm.
+ */
+suspend fun prewarmMediaConnections(
+    client: OkHttpClient,
+    originUrl: String,
+    count: Int = 2,
+    path: String = "/api/v2/system/info",
+    useHead: Boolean = false,
+) {
+    if (count <= 0 || originUrl.isBlank()) return
+    val base = originUrl.trim().toHttpUrlOrNull() ?: return
+    val probeUrl = base.newBuilder()
+        .encodedPath(if (path.startsWith("/")) path else "/$path")
+        .query(null)
+        .fragment(null)
+        .build()
+    val now = System.nanoTime()
+    val origin = "${base.scheme}://${base.host}:${base.port}"
+    var claimed = false
+    prewarmedOrigins.compute(origin) { _, last ->
+        if (last != null && now - last < PREWARM_REPEAT_WINDOW_NANOS) last else now.also { claimed = true }
+    }
+    if (!claimed) return
+    val warmed = AtomicBoolean(false)
+    try {
+        withContext(Dispatchers.IO) {
+            coroutineScope {
+                List(count) {
+                    async {
+                        try {
+                            val reqBuilder = Request.Builder().url(probeUrl)
+                            if (useHead) reqBuilder.head() else reqBuilder.get()
+                            if (executeProbe(client.newCall(reqBuilder.build()), drainBody = !useHead)) warmed.set(true)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Best effort: the player opens its own connection.
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+    } finally {
+        // A warmup that reached nothing (offline, refused, or cancelled) gives
+        // the origin back, so the next start tries again.
+        if (!warmed.get()) prewarmedOrigins.remove(origin, now)
+    }
+}
+
+/** Runs the prewarms [launchMediaPrewarm] starts; each is tied to its caller's job instead. */
+private val mediaPrewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+/**
+ * Starts [prewarmMediaConnections] beside the calling coroutine without making
+ * it wait. Cancelling the caller cancels the prewarm, so an abandoned playback
+ * start stops opening connections for a stream nobody will play.
+ */
+suspend fun launchMediaPrewarm(
+    client: OkHttpClient,
+    originUrl: String,
+    count: Int = 2,
+    path: String = "/api/v2/system/info",
+    useHead: Boolean = false,
+) {
+    val caller = currentCoroutineContext().job
+    val prewarm = mediaPrewarmScope.launch {
+        try {
+            prewarmMediaConnections(client, originUrl, count, path, useHead)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best effort: the player opens its own connection.
+        }
+    }
+    val link = caller.invokeOnCompletion { cause -> if (cause != null) prewarm.cancel() }
+    prewarm.invokeOnCompletion { link.dispose() }
+}
+
+/**
+ * Runs [call] on this thread, canceling it when the calling coroutine is
+ * canceled: a blocking [Call.execute] does not notice cancellation on its own.
+ * Returns whether the response left a reusable connection in the pool: a
+ * 5xx or a `Connection: close` answer warms nothing.
+ * Not [Call.enqueue]: an interceptor failure that is not an IOException, such
+ * as an unapproved cleartext origin, is rethrown on OkHttp's dispatcher thread
+ * there and crashes the app.
+ */
+private suspend fun executeProbe(call: Call, drainBody: Boolean): Boolean = coroutineScope {
+    call.timeout().timeout(PREWARM_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+    val finished = AtomicBoolean(false)
+    val canceller = launch(start = CoroutineStart.UNDISPATCHED) {
+        try {
+            awaitCancellation()
+        } finally {
+            if (!finished.get()) call.cancel()
+        }
+    }
+    try {
+        call.execute().use { response ->
+            // Drain tiny probe payload so OkHttp marks EOF and returns
+            // the socket to the ConnectionPool as reusable.
+            if (drainBody) response.body?.bytes()
+            response.code < 500 && !response.header("Connection").equals("close", ignoreCase = true)
+        }
+    } finally {
+        finished.set(true)
+        canceller.cancel()
     }
 }
