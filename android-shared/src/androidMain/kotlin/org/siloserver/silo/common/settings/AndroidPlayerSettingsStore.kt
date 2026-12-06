@@ -871,17 +871,29 @@ class AndroidPlayerSettingsStore(
     ) {
         val scope = currentScope() ?: return
         val key = "${scope.storeName}|${scope.keyPrefix}"
+        // Waits when local edits are pending (push before pull), and when this
+        // process has not refreshed the scope yet: after a sign-in, a profile
+        // or server switch, or a Play tap that beat the startup warmup, the
+        // file holds defaults or another session's answer, and the start would
+        // read them for the whole playback. Only a copy this process already
+        // refreshed plays while a stale refresh runs in the background.
         val hasPendingWrites = serverSettingsFlusher.pendingKeys(scope.profileId).isNotEmpty()
-        if (hasPendingWrites) {
+        if (hasPendingWrites || key != lastRefreshScopeKey) {
             refreshFromServerIfStale(maxAgeMs)
             return
         }
         val now = android.os.SystemClock.elapsedRealtime()
-        if (key == lastRefreshScopeKey && now - lastRefreshElapsedMs < maxAgeMs) {
+        if (now - lastRefreshElapsedMs < maxAgeMs) {
             return
         }
         backgroundScope.launch(Dispatchers.IO) {
-            runCatching { refreshFromServerIfStale(maxAgeMs) }
+            try {
+                refreshFromServerIfStale(maxAgeMs)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best effort: the next start or foreground refresh tries again.
+            }
         }
     }
 
