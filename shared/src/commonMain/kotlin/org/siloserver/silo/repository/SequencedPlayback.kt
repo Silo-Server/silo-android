@@ -113,6 +113,9 @@ class SequencedPlayback(
 
     private var cachedCapability: CachedCapability? = null
     private var cachedAccount: CachedAccount? = null
+    // Bumped under [mutex] whenever a start fills or drops the caches, so a
+    // warmup whose fetches began before cannot publish older answers over them.
+    private var cacheGeneration = 0L
 
     /**
      * Admitted under a phone's temporary remote-playback identity. Those
@@ -357,9 +360,9 @@ class SequencedPlayback(
             live != null && current.isSameIdentityAs(live.scope) && live.scope.credentialGenerationId == null -> live.loginId
             else -> null
         } ?: return
-        val (cachedCap, cachedAccountId) = mutex.withLock {
+        val (generation, cachedCap, cachedAccountId) = mutex.withLock {
             val now = wallClockMs()
-            freshCapability(current, now) to freshAccountId(current, loginId, now)
+            Triple(cacheGeneration, freshCapability(current, now), freshAccountId(current, loginId, now))
         }
         val (capResult, accResult) = coroutineScope {
             val capDeferred = if (cachedCap == null) async { api.capabilities(current) } else null
@@ -368,6 +371,8 @@ class SequencedPlayback(
         }
         mutex.withLock {
             if (!current.isSameIdentityAs(tokens.snapshotCurrentScope())) return
+            // A start ran meanwhile and refreshed or dropped these answers.
+            if (cacheGeneration != generation) return
             val capability = cachedCap ?: (capResult as? ApiResult.Success)?.data
                 ?.takeIf { data ->
                     SEQUENCED_PROGRESS_FEATURE in data.features &&
@@ -432,6 +437,7 @@ class SequencedPlayback(
                 return@withStableIdentity failure("playback_unavailable", "Sequenced playback is unavailable for this profile.")
             if (freshCap == null) {
                 cachedCapability = CachedCapability(current, wallClockMs(), capability)
+                cacheGeneration++
             }
             val loginId = when {
                 current.profileId != request.profileId -> null
@@ -443,6 +449,7 @@ class SequencedPlayback(
             val accountId = freshAccountId(current, loginId, nowMs) ?: when (val result = api.account(current)) {
                 is ApiResult.Success -> {
                     cachedAccount = CachedAccount(current, loginId, wallClockMs(), result.data.id)
+                    cacheGeneration++
                     result.data.id
                 }
                 is ApiResult.Error -> return@withStableIdentity result
@@ -522,6 +529,7 @@ class SequencedPlayback(
                     // drops a feature the body was gated on), so the next start asks again.
                     cachedCapability = null
                     cachedAccount = null
+                    cacheGeneration++
                     result
                 }
                 is ApiResult.NetworkError -> result
