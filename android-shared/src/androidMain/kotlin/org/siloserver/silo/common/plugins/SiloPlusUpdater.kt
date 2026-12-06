@@ -84,7 +84,37 @@ object SiloPlusUpdater {
         }
     }
 
-    private fun latest(tv: Boolean): Release? {
+    /**
+     * The latest release. GitHub's API allows only 60 checks an hour from one
+     * home connection (every phone and TV on the Wi-Fi shares it), so when it
+     * refuses or can't be reached, the release page's redirect is used instead:
+     * it isn't limited, and the APK's link follows from the version.
+     */
+    private fun latest(tv: Boolean): Release? =
+        runCatching { latestFromApi(tv) }.getOrNull()
+            ?: runCatching { latestFromWeb(tv) }.getOrNull()
+            ?: runCatching { Thread.sleep(1500); latestFromWeb(tv) }.getOrNull()
+
+    /** github.com/…/releases/latest redirects to …/releases/tag/plus-vX.Y.Z. */
+    private fun latestFromWeb(tv: Boolean): Release? {
+        val conn = URL("https://github.com/$REPO/releases/latest").openConnection() as HttpURLConnection
+        val tag = try {
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 10_000
+            conn.readTimeout = 15_000
+            conn.setRequestProperty("User-Agent", "SiloPlus-Updater")
+            if (conn.responseCode !in 300..399) return null
+            conn.getHeaderField("Location")?.substringAfterLast("/tag/", "")?.substringBefore('?').orEmpty()
+        } finally {
+            conn.disconnect()
+        }
+        if (!tag.startsWith("plus-v")) return null
+        val version = tag.removePrefix("plus-v")
+        val apk = (if (tv) "silo-plus-tv-" else "silo-plus-phone-") + version + ".apk"
+        return Release(version, "", "https://github.com/$REPO/releases/download/$tag/$apk", 0L)
+    }
+
+    private fun latestFromApi(tv: Boolean): Release? {
         val conn = URL("https://api.github.com/repos/$REPO/releases/latest").openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 10_000
