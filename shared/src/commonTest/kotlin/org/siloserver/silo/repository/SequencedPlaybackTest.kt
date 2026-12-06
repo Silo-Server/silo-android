@@ -7,7 +7,12 @@ import io.ktor.client.engine.mock.*
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.*
 import org.siloserver.silo.model.playback.*
 import org.siloserver.silo.network.*
@@ -334,6 +339,30 @@ class SequencedPlaybackTest {
             assertEquals(422, assertIs<ApiResult.Error>(repository.startPlaybackV3(request().copy(playbackAttemptId = "attempt-2"))).code)
             assertEquals(2, starts)
         } finally { c.close() }
+    }
+
+    @Test fun aSlowStartupWarmupNeverHoldsAPlayTapBack() = runTest {
+        val identity = Identity(); val warmupProbe = CompletableDeferred<Unit>()
+        val warmupInFlight = CompletableDeferred<Unit>(); var probes = 0
+        val c = client { req -> when (req.url.encodedPath) {
+            "/api/v2/playback/capabilities" -> {
+                if (++probes == 1) { warmupInFlight.complete(Unit); warmupProbe.await() }
+                reply(caps())
+            }
+            "/api/v2/account/me" -> reply(account)
+            "/api/v2/playback/start" -> reply(decision("session-1"), HttpStatusCode.Created)
+            else -> error("Unexpected request ${req.url}")
+        } }
+        try {
+            val runtime = SequencedPlayback(PlaybackV2Api(c, ApiV2Gate.Unrestricted), identity, identity, Store()) { stopId }
+            val warmup = launch { runtime.warmStartupMetadata() }
+            warmupInFlight.await()
+            // Real time: the mock engine answers on its own threads, which virtual time would skip past.
+            val started = withContext(Dispatchers.Default) { withTimeout(10_000) { runtime.start(request()) } }
+            assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(started)
+            warmupProbe.complete(Unit)
+            warmup.join()
+        } finally { warmupProbe.complete(Unit); c.close() }
     }
 
     @Test fun stopThatCannotBeJournaledIsRetriedByALaterStart() = runTest {

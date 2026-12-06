@@ -344,60 +344,61 @@ class SequencedPlayback(
      * session cleanup for the currently active authenticated scope. Keeps the
      * first Play tap off `/api/v2/playback/capabilities`, `/api/v2/account/me`,
      * and stale-session `DELETE` round-trips.
+     *
+     * The metadata is fetched outside [mutex], so a Play tap during a slow
+     * warmup never waits on it; only publishing the answers and the
+     * settlement, which every start runs anyway, take the lock.
      */
-    suspend fun warmStartupMetadata() = mutex.withLock {
-        val current = tokens.snapshotCurrentScope() ?: return@withLock
+    suspend fun warmStartupMetadata() {
+        val current = tokens.snapshotCurrentScope() ?: return
         val live = authorities.snapshotDurableLoginAuthority()
         val loginId = when {
             current.credentialGenerationId != null -> TEMPORARY_LOGIN_PREFIX + current.credentialGenerationId
             live != null && current.isSameIdentityAs(live.scope) && live.scope.credentialGenerationId == null -> live.loginId
             else -> null
-        } ?: return@withLock
-        val nowMs = wallClockMs()
-        val freshCap = cachedCapability?.takeIf {
-            current.isSameIdentityAs(it.scope) &&
-                nowMs - it.fetchedAtMs < STARTUP_METADATA_CACHE_TTL_MS
-        }?.value
-        val freshAccountId = cachedAccount?.takeIf {
-            current.isSameIdentityAs(it.scope) &&
-                it.loginId == loginId &&
-                nowMs - it.fetchedAtMs < STARTUP_METADATA_CACHE_TTL_MS
-        }?.accountId
-        var capability = freshCap
-        var accountId = freshAccountId
-        if (capability == null || accountId == null) {
-            coroutineScope {
-                val capDeferred = if (capability == null) async { api.capabilities(current) } else null
-                val accDeferred = if (accountId == null) async { api.account(current) } else null
-                val capResult = capDeferred?.await()
-                val accResult = accDeferred?.await()
-                if (!current.isSameIdentityAs(tokens.snapshotCurrentScope())) return@coroutineScope
-                if (capResult is ApiResult.Success) {
-                    val data = capResult.data
-                    if (SEQUENCED_PROGRESS_FEATURE in data.features &&
+        } ?: return
+        val (cachedCap, cachedAccountId) = mutex.withLock {
+            val now = wallClockMs()
+            freshCapability(current, now) to freshAccountId(current, loginId, now)
+        }
+        val (capResult, accResult) = coroutineScope {
+            val capDeferred = if (cachedCap == null) async { api.capabilities(current) } else null
+            val accDeferred = if (cachedAccountId == null) async { api.account(current) } else null
+            capDeferred?.await() to accDeferred?.await()
+        }
+        mutex.withLock {
+            if (!current.isSameIdentityAs(tokens.snapshotCurrentScope())) return
+            val capability = cachedCap ?: (capResult as? ApiResult.Success)?.data
+                ?.takeIf { data ->
+                    SEQUENCED_PROGRESS_FEATURE in data.features &&
                         data.allowed &&
                         data.state == PlaybackCapabilityStateV2.AVAILABLE &&
                         !data.installationId.isNullOrBlank() &&
                         3 in data.protocolVersions
-                    ) {
-                        cachedCapability = CachedCapability(current, wallClockMs(), data)
-                        capability = data
-                    }
                 }
-                if (accResult is ApiResult.Success) {
-                    cachedAccount = CachedAccount(current, loginId, wallClockMs(), accResult.data.id)
-                    accountId = accResult.data.id
-                }
-            }
+                ?.also { cachedCapability = CachedCapability(current, wallClockMs(), it) }
+            val accountId = cachedAccountId ?: (accResult as? ApiResult.Success)?.data?.id
+                ?.also { cachedAccount = CachedAccount(current, loginId, wallClockMs(), it) }
+            val instId = capability?.installationId?.takeIf { it.isNotBlank() } ?: return
+            val accId = accountId ?: return
+            try {
+                if (current.credentialGenerationId != null) settleTemporary(current, loginId)
+                else live?.let { settleDurable(it, accId, instId) }
+            } catch (e: CancellationException) { throw e } catch (_: Exception) {}
         }
-        val instId = capability?.installationId?.takeIf { it.isNotBlank() } ?: return@withLock
-        val accId = accountId ?: return@withLock
-        if (!current.isSameIdentityAs(tokens.snapshotCurrentScope())) return@withLock
-        try {
-            if (current.credentialGenerationId != null) settleTemporary(current, loginId)
-            else live?.let { settleDurable(it, accId, instId) }
-        } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }
+
+    /** Whether a cache entry fetched at [fetchedAtMs] is still fresh at [now]. */
+    private fun isFresh(fetchedAtMs: Long, now: Long): Boolean =
+        now - fetchedAtMs < STARTUP_METADATA_CACHE_TTL_MS
+
+    private fun freshCapability(current: AuthScopeSnapshot, now: Long): PlaybackCapabilitiesV2? =
+        cachedCapability?.takeIf { current.isSameIdentityAs(it.scope) && isFresh(it.fetchedAtMs, now) }?.value
+
+    private fun freshAccountId(current: AuthScopeSnapshot, loginId: String, now: Long): String? =
+        cachedAccount?.takeIf {
+            current.isSameIdentityAs(it.scope) && it.loginId == loginId && isFresh(it.fetchedAtMs, now)
+        }?.accountId
 
     /**
      * Admission requires v2; unavailable capabilities never select a legacy transport.
@@ -411,10 +412,7 @@ class SequencedPlayback(
             // Probe availability and resolve account identity; reuse recently cached
             // playable capabilities and account ID for the same scope.
             val nowMs = wallClockMs()
-            val freshCap = cachedCapability?.takeIf {
-                current.isSameIdentityAs(it.scope) &&
-                    nowMs - it.fetchedAtMs < STARTUP_METADATA_CACHE_TTL_MS
-            }?.value
+            val freshCap = freshCapability(current, nowMs)
             val capability = freshCap ?: when (val result = api.capabilities(current)) {
                 is ApiResult.Success -> result.data
                 is ApiResult.Error -> if (result.code == 404) null else return@withStableIdentity result
@@ -438,12 +436,7 @@ class SequencedPlayback(
                 live != null && current.isSameIdentityAs(live.scope) && live.scope.credentialGenerationId == null -> live.loginId
                 else -> null
             } ?: return@withStableIdentity failure("identity_unavailable", "Sequenced playback needs a saved login and matching profile.")
-            val cachedAccForLogin = cachedAccount?.takeIf {
-                current.isSameIdentityAs(it.scope) &&
-                    it.loginId == loginId &&
-                    nowMs - it.fetchedAtMs < STARTUP_METADATA_CACHE_TTL_MS
-            }?.accountId
-            val accountId = cachedAccForLogin ?: when (val result = api.account(current)) {
+            val accountId = freshAccountId(current, loginId, nowMs) ?: when (val result = api.account(current)) {
                 is ApiResult.Success -> {
                     cachedAccount = CachedAccount(current, loginId, wallClockMs(), result.data.id)
                     result.data.id
