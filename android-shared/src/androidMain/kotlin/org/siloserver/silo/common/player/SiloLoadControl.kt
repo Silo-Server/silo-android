@@ -126,11 +126,13 @@ class SiloLoadControl(
      * built with the smaller direct-play cushion and knows nothing of the play
      * method, which arrives per media item on its [SiloMediaTransformTag].
      * Rebuffering keeps its own threshold, and a buffer already at its byte
-     * target starts as it would in Media3, so a full buffer never waits.
+     * target starts as it would in Media3, so a full buffer never waits. A
+     * live-style window gets the same cushion: the server leaves some remounts
+     * of a transcode without an end tag.
      */
     override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
         if (!super.shouldStartPlayback(parameters)) return false
-        if (parameters.rebuffering || parameters.targetLiveOffsetUs != C.TIME_UNSET) return true
+        if (parameters.rebuffering) return true
         val tag = mediaTransformTagForPeriod(
             timeline = parameters.timeline,
             periodUid = parameters.mediaPeriodId?.periodUid,
