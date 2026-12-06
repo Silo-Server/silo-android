@@ -592,7 +592,6 @@ class MainTvActivity : ComponentActivity() {
                 showTitleArt = { get<TitleArtStore>(TitleArtStore::class.java).state.value.showTitleArt },
                 warmPlayback = {
                     warmPlaybackStartup(
-                        activeProfileStore = get(org.siloserver.silo.model.profile.ActiveProfileStore::class.java),
                         playerSettingsStore = get(org.siloserver.silo.common.settings.PlayerSettingsStore::class.java),
                         playbackRepository = get(org.siloserver.silo.repository.PlaybackRepository::class.java),
                         capabilityDetector = get(org.siloserver.silo.common.player.PlaybackCapabilityDetector::class.java),

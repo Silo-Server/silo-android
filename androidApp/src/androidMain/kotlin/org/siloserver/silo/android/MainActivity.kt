@@ -786,7 +786,6 @@ class MainActivity : ComponentActivity() {
                 warmPlayback = {
                     val entry = get<ServerRegistry>(ServerRegistry::class.java).activeEntry.value
                     warmPlaybackStartup(
-                        activeProfileStore = get(org.siloserver.silo.model.profile.ActiveProfileStore::class.java),
                         playerSettingsStore = get(org.siloserver.silo.common.settings.PlayerSettingsStore::class.java),
                         playbackRepository = get(org.siloserver.silo.repository.PlaybackRepository::class.java),
                         capabilityDetector = get(org.siloserver.silo.common.player.PlaybackCapabilityDetector::class.java),

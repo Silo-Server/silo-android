@@ -27,7 +27,6 @@ import okhttp3.OkHttpClient
 import org.siloserver.silo.common.player.PlaybackCapabilityDetector
 import org.siloserver.silo.common.player.prewarmMediaConnections
 import org.siloserver.silo.common.settings.PlayerSettingsStore
-import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.repository.PlaybackRepository
 import kotlin.math.roundToInt
 
@@ -112,8 +111,8 @@ suspend fun warmAuthenticatedStartup(
     showTitleArt: () -> Boolean = { true },
     /**
      * Optional best-effort playback warmup (settings, playback capabilities,
-     * active profile store, native codec/subtitle probes) overlapped on IO so
-     * the first Play tap starts immediately.
+     * native codec/subtitle probes) overlapped on IO so the first Play tap
+     * starts immediately.
      */
     warmPlayback: (suspend () -> Unit)? = null,
 ) {
@@ -163,14 +162,13 @@ suspend fun warmAuthenticatedStartup(
 }
 
 /**
- * The playback half of [warmAuthenticatedStartup] (its `warmPlayback`): the
- * active profile, stale player settings, playback admission metadata, the
- * device's codec and subtitle probes, and idle media connections to
- * [serverUrl], so the first Play tap pays for none of them. Every step is best
+ * The playback half of [warmAuthenticatedStartup] (its `warmPlayback`): stale
+ * player settings, playback admission metadata, the device's codec and
+ * subtitle probes, and idle media connections to [serverUrl], so the first
+ * Play tap pays for none of them. Every step is best
  * effort and runs on its own; one failing never stops the others.
  */
 suspend fun warmPlaybackStartup(
-    activeProfileStore: ActiveProfileStore,
     playerSettingsStore: PlayerSettingsStore,
     playbackRepository: PlaybackRepository,
     capabilityDetector: PlaybackCapabilityDetector,
@@ -189,7 +187,6 @@ suspend fun warmPlaybackStartup(
                 // Best effort: the first start does this work itself.
             }
         }
-        step { activeProfileStore.refresh() }
         step { playerSettingsStore.refreshFromServerIfStale() }
         step { playbackRepository.warmStartupMetadata() }
         step { capabilityDetector.warmStaticProbes() }
