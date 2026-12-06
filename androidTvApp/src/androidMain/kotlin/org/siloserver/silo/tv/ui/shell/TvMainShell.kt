@@ -1853,6 +1853,7 @@ fun TvMainShell(
                     onRecent = { openLive { org.siloserver.silo.common.plugins.PluginAppsActivity.startLiveTvRecent(context) } },
                     onFavourites = { openLive { org.siloserver.silo.common.plugins.PluginAppsActivity.startLiveTvFavourites(context) } },
                     onGuide = { openLive { org.siloserver.silo.common.plugins.PluginAppsActivity.startLiveTvGuide(context) } },
+                    onPage = { openLive { org.siloserver.silo.common.plugins.PluginAppsActivity.startLiveTvPage(context) } },
                 )
             }
         }

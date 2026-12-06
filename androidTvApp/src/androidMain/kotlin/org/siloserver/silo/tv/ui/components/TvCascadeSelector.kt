@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -187,8 +188,10 @@ fun TvLiveTvSelector(
     onRecent: () -> Unit,
     onFavourites: () -> Unit,
     onGuide: () -> Unit,
+    onPage: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val pageFocus = remember { FocusRequester() }
     val recentFocus = remember { FocusRequester() }
     val favouritesFocus = remember { FocusRequester() }
     val guideFocus = remember { FocusRequester() }
@@ -227,6 +230,15 @@ fun TvLiveTvSelector(
             entersPanel = entersPanel,
             focusRequester = guideFocus,
             onSelect = onGuide,
+        )
+        // Silo+: the IPTV plugin's own page, for playlists, the channel
+        // editor, settings and the IPTV panel.
+        CascadeActionRow(
+            title = "IPTV page & editor",
+            icon = Icons.Filled.Edit,
+            entersPanel = entersPanel,
+            focusRequester = pageFocus,
+            onSelect = onPage,
         )
         CascadePanelFooter(isSingleLibrary = true)
     }

@@ -553,6 +553,15 @@ class PluginAppsActivity : Activity() {
             )
         }
 
+        /** Live TV › IPTV page: the Xtream plugin's own page (categories, playlists, channel editor, IPTV panel). */
+        fun startLiveTvPage(context: Context) {
+            context.startActivity(
+                Intent(context, PluginAppsActivity::class.java)
+                    .putExtra(EXTRA_TARGET, LIVE_TV_ROUTE)
+                    .apply { if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+            )
+        }
+
         /** Live TV › TV guide: the full guide for your channel list. */
         fun startLiveTvGuide(context: Context) {
             val spec = MultiViewActivity.liveTvSpec(context, grid = true)
