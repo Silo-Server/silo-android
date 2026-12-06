@@ -287,8 +287,7 @@ suspend fun prewarmMediaConnections(
                         try {
                             val reqBuilder = Request.Builder().url(probeUrl)
                             if (useHead) reqBuilder.head() else reqBuilder.get()
-                            executeProbe(client.newCall(reqBuilder.build()), drainBody = !useHead)
-                            warmed.set(true)
+                            if (executeProbe(client.newCall(reqBuilder.build()), drainBody = !useHead)) warmed.set(true)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -337,11 +336,13 @@ suspend fun launchMediaPrewarm(
 /**
  * Runs [call] on this thread, canceling it when the calling coroutine is
  * canceled: a blocking [Call.execute] does not notice cancellation on its own.
+ * Returns whether the response left a reusable connection in the pool: a
+ * 5xx or a `Connection: close` answer warms nothing.
  * Not [Call.enqueue]: an interceptor failure that is not an IOException, such
  * as an unapproved cleartext origin, is rethrown on OkHttp's dispatcher thread
  * there and crashes the app.
  */
-private suspend fun executeProbe(call: Call, drainBody: Boolean) = coroutineScope {
+private suspend fun executeProbe(call: Call, drainBody: Boolean): Boolean = coroutineScope {
     call.timeout().timeout(PREWARM_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
     val finished = AtomicBoolean(false)
     val canceller = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -356,6 +357,7 @@ private suspend fun executeProbe(call: Call, drainBody: Boolean) = coroutineScop
             // Drain tiny probe payload so OkHttp marks EOF and returns
             // the socket to the ConnectionPool as reusable.
             if (drainBody) response.body?.bytes()
+            response.code < 500 && !response.header("Connection").equals("close", ignoreCase = true)
         }
     } finally {
         finished.set(true)
