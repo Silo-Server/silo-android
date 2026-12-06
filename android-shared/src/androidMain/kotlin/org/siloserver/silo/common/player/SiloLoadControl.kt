@@ -7,6 +7,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.analytics.PlayerId
@@ -117,6 +118,29 @@ class SiloLoadControl(
             )
         }
         return true
+    }
+
+    /**
+     * Holds a server transcode's first start until it has
+     * [PlaybackBufferPolicy.transcodeBufferForPlaybackMs] buffered. Media3 is
+     * built with the smaller direct-play cushion and knows nothing of the play
+     * method, which arrives per media item on its [SiloMediaTransformTag].
+     * Rebuffering keeps its own threshold, and a buffer already at its byte
+     * target starts as it would in Media3, so a full buffer never waits.
+     */
+    override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
+        if (!super.shouldStartPlayback(parameters)) return false
+        if (parameters.rebuffering || parameters.targetLiveOffsetUs != C.TIME_UNSET) return true
+        val tag = mediaTransformTagForPeriod(
+            timeline = parameters.timeline,
+            periodUid = parameters.mediaPeriodId?.periodUid,
+            period = timelinePeriod,
+            window = timelineWindow,
+        )
+        if (tag?.isServerTranscode != true) return true
+        val playoutUs = Util.getPlayoutDurationForMediaDuration(parameters.bufferedDurationUs, parameters.playbackSpeed)
+        return playoutUs >= policy.transcodeBufferForPlaybackMs * 1_000L ||
+            getAllocator(parameters.playerId).totalBytesAllocated >= targetBytes
     }
 
     override fun calculateTargetBufferBytes(
@@ -290,16 +314,23 @@ internal fun plannedBitrateBpsForPeriod(
     periodUid: Any?,
     period: Timeline.Period = Timeline.Period(),
     window: Timeline.Window = Timeline.Window(),
-): Long? {
+): Long? = mediaTransformTagForPeriod(timeline, periodUid, period, window)
+    ?.plannedBitrateBps
+    ?.takeIf { it > 0L }
+
+/** The [SiloMediaTransformTag] on the media item that owns [periodUid], if any. */
+private fun mediaTransformTagForPeriod(
+    timeline: Timeline,
+    periodUid: Any?,
+    period: Timeline.Period,
+    window: Timeline.Window,
+): SiloMediaTransformTag? {
     if (periodUid == null || timeline.isEmpty) return null
     val periodIndex = timeline.getIndexOfPeriod(periodUid)
     if (periodIndex == C.INDEX_UNSET) return null
     val windowIndex = timeline.getPeriod(periodIndex, period).windowIndex
     if (windowIndex < 0 || windowIndex >= timeline.windowCount) return null
-    val mediaItem = timeline.getWindow(windowIndex, window).mediaItem
-    return (mediaItem.localConfiguration?.tag as? SiloMediaTransformTag)
-        ?.plannedBitrateBps
-        ?.takeIf { it > 0L }
+    return timeline.getWindow(windowIndex, window).mediaItem.localConfiguration?.tag as? SiloMediaTransformTag
 }
 
 /**

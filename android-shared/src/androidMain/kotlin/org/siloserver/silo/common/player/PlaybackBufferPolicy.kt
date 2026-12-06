@@ -10,6 +10,12 @@ data class PlaybackBufferPolicy(
     val maxBufferMs: Int,
     val bufferForPlaybackMs: Int,
     val bufferForPlaybackAfterRebufferMs: Int,
+    /**
+     * [bufferForPlaybackMs] for a server transcode. A transcoder that has just
+     * started stays only a little ahead of real time, so a start on the
+     * direct-play cushion would stall again within seconds.
+     */
+    val transcodeBufferForPlaybackMs: Int = bufferForPlaybackMs,
     val targetBufferBytes: Int,
     val prioritizeTimeOverSizeThresholds: Boolean,
     /** Process ART heap limit in bytes, or 0 when unknown. Used for Dolby Vision heap reserve. */
@@ -76,7 +82,11 @@ data class PlaybackBufferPolicy(
          */
         const val MAX_DEPTH_MS = 180_000
 
+        /** Start cushion for direct play and server remux. */
         private const val START_MS = 500
+
+        /** Start cushion for a server transcode; see [transcodeBufferForPlaybackMs]. */
+        private const val TRANSCODE_START_MS = 1_500
 
         /**
          * After a stall the viewer is watching a spinner, so the cushion we
@@ -93,6 +103,7 @@ data class PlaybackBufferPolicy(
                 maxBufferMs = depthMs + MAX_LOAD_IDLE_MS,
                 bufferForPlaybackMs = START_MS,
                 bufferForPlaybackAfterRebufferMs = REBUFFER_MS,
+                transcodeBufferForPlaybackMs = TRANSCODE_START_MS,
                 targetBufferBytes = memoryBudgetBytes(deviceProfile),
                 prioritizeTimeOverSizeThresholds = false,
                 heapLimitBytes = deviceProfile.heapLimitMb.toLong().coerceAtLeast(0L) * MIB,
