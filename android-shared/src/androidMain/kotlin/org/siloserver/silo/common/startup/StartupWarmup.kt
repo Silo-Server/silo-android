@@ -18,9 +18,17 @@ import org.siloserver.silo.network.AuthScopeSnapshot
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import org.siloserver.silo.viewmodel.hydrateHomeSections
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import okhttp3.OkHttpClient
+import org.siloserver.silo.common.player.PlaybackCapabilityDetector
+import org.siloserver.silo.common.player.prewarmMediaConnections
+import org.siloserver.silo.common.settings.PlayerSettingsStore
+import org.siloserver.silo.model.profile.ActiveProfileStore
+import org.siloserver.silo.repository.PlaybackRepository
 import kotlin.math.roundToInt
 
 /**
@@ -151,6 +159,43 @@ suspend fun warmAuthenticatedStartup(
                 Unit
             },
         ).awaitAll()
+    }
+}
+
+/**
+ * The playback half of [warmAuthenticatedStartup] (its `warmPlayback`): the
+ * active profile, stale player settings, playback admission metadata, the
+ * device's codec and subtitle probes, and idle media connections to
+ * [serverUrl], so the first Play tap pays for none of them. Every step is best
+ * effort and runs on its own; one failing never stops the others.
+ */
+suspend fun warmPlaybackStartup(
+    activeProfileStore: ActiveProfileStore,
+    playerSettingsStore: PlayerSettingsStore,
+    playbackRepository: PlaybackRepository,
+    capabilityDetector: PlaybackCapabilityDetector,
+    mediaClient: OkHttpClient,
+    serverUrl: String?,
+    /** Phone only: opens the downloads database a first online Play would otherwise open. */
+    warmOfflineMedia: (suspend () -> Unit)? = null,
+) {
+    supervisorScope {
+        fun step(block: suspend () -> Unit) = launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Best effort: the first start does this work itself.
+            }
+        }
+        step { activeProfileStore.refresh() }
+        step { playerSettingsStore.refreshFromServerIfStale() }
+        step { playbackRepository.warmStartupMetadata() }
+        step { capabilityDetector.warmStaticProbes() }
+        if (warmOfflineMedia != null) step(warmOfflineMedia)
+        val url = serverUrl?.takeIf { it.isNotBlank() }
+        if (url != null) step { prewarmMediaConnections(client = mediaClient, originUrl = url, count = 2) }
     }
 }
 

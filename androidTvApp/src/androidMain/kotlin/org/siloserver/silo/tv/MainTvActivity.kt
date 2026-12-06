@@ -44,6 +44,7 @@ import org.siloserver.silo.common.settings.ServerDrivenConfigRefresher
 import org.siloserver.silo.common.settings.TitleArtStore
 import org.siloserver.silo.common.startup.StartupArtworkPlan
 import org.siloserver.silo.common.startup.warmAuthenticatedStartup
+import org.siloserver.silo.common.startup.warmPlaybackStartup
 import org.siloserver.silo.common.startup.warmProfileSelectionStartup
 import org.siloserver.silo.common.ui.components.StartupSplashVideo
 import org.siloserver.silo.common.ui.components.StartupSplashResizeMode
@@ -590,51 +591,17 @@ class MainTvActivity : ComponentActivity() {
                 // never waits on the title art request.
                 showTitleArt = { get<TitleArtStore>(TitleArtStore::class.java).state.value.showTitleArt },
                 warmPlayback = {
-                    kotlinx.coroutines.supervisorScope {
-                        launch {
-                            runCatching {
-                                get<org.siloserver.silo.model.profile.ActiveProfileStore>(
-                                    org.siloserver.silo.model.profile.ActiveProfileStore::class.java,
-                                ).refresh()
-                            }
-                        }
-                        launch {
-                            runCatching {
-                                get<org.siloserver.silo.common.settings.PlayerSettingsStore>(
-                                    org.siloserver.silo.common.settings.PlayerSettingsStore::class.java,
-                                ).refreshFromServerIfStale()
-                            }
-                        }
-                        launch {
-                            runCatching {
-                                get<org.siloserver.silo.repository.PlaybackRepository>(
-                                    org.siloserver.silo.repository.PlaybackRepository::class.java,
-                                ).warmStartupMetadata()
-                            }
-                        }
-                        launch {
-                            runCatching {
-                                get<org.siloserver.silo.common.player.PlaybackCapabilityDetector>(
-                                    org.siloserver.silo.common.player.PlaybackCapabilityDetector::class.java,
-                                ).warmStaticProbes()
-                            }
-                        }
-                        launch {
-                            runCatching {
-                                val url = get<ServerRegistry>(ServerRegistry::class.java).activeEntry.value?.url.orEmpty()
-                                if (url.isNotBlank()) {
-                                    org.siloserver.silo.common.player.prewarmMediaConnections(
-                                        client = get(
-                                            okhttp3.OkHttpClient::class.java,
-                                            org.siloserver.silo.common.di.PLAYER_TRANSPORT_OKHTTP_QUALIFIER,
-                                        ),
-                                        originUrl = url,
-                                        count = 2,
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    warmPlaybackStartup(
+                        activeProfileStore = get(org.siloserver.silo.model.profile.ActiveProfileStore::class.java),
+                        playerSettingsStore = get(org.siloserver.silo.common.settings.PlayerSettingsStore::class.java),
+                        playbackRepository = get(org.siloserver.silo.repository.PlaybackRepository::class.java),
+                        capabilityDetector = get(org.siloserver.silo.common.player.PlaybackCapabilityDetector::class.java),
+                        mediaClient = get(
+                            okhttp3.OkHttpClient::class.java,
+                            org.siloserver.silo.common.di.PLAYER_TRANSPORT_OKHTTP_QUALIFIER,
+                        ),
+                        serverUrl = get<ServerRegistry>(ServerRegistry::class.java).activeEntry.value?.url,
+                    )
                 },
             )
         }
