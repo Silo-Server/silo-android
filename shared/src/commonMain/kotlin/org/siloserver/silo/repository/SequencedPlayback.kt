@@ -118,8 +118,9 @@ class SequencedPlayback(
 
     private var cachedCapability: CachedCapability? = null
     private var cachedAccount: CachedAccount? = null
-    // Bumped under [mutex] whenever a start fills or drops the caches, so a
-    // warmup whose fetches began before cannot publish older answers over them.
+    // Bumped under [mutex] whenever a start reads capabilities fresh, fills the
+    // account cache, or drops the caches, so a warmup whose fetches began before
+    // cannot publish older answers over them.
     private var cacheGeneration = 0L
 
     /**
@@ -413,10 +414,15 @@ class SequencedPlayback(
             // Probe availability and resolve account identity; reuse recently cached
             // playable capabilities and account ID for the same scope.
             val freshCap = freshCapability(current)
-            val capability = freshCap ?: when (val result = api.capabilities(current)) {
-                is ApiResult.Success -> result.data
-                is ApiResult.Error -> if (result.code == 404) null else return@withStableIdentity result
-                is ApiResult.NetworkError -> return@withStableIdentity result
+            val capability = freshCap ?: run {
+                // Any fresh read supersedes a warmup fetched earlier, including one this start
+                // refuses on: the warmup must not publish an older `allowed` answer afterwards.
+                cacheGeneration++
+                when (val result = api.capabilities(current)) {
+                    is ApiResult.Success -> result.data
+                    is ApiResult.Error -> if (result.code == 404) null else return@withStableIdentity result
+                    is ApiResult.NetworkError -> return@withStableIdentity result
+                }
             }
             if (!current.isSameIdentityAs(tokens.snapshotCurrentScope())) throw IdentityChanged()
             val live = authorities.snapshotDurableLoginAuthority()
@@ -426,10 +432,7 @@ class SequencedPlayback(
             if (!capability.allowed || capability.state != PlaybackCapabilityStateV2.AVAILABLE || capability.installationId.isNullOrBlank() ||
                 3 !in capability.protocolVersions)
                 return@withStableIdentity failure("playback_unavailable", "Sequenced playback is unavailable for this profile.")
-            if (freshCap == null) {
-                cachedCapability = CachedCapability(current, monotonicTime.markNow(), capability)
-                cacheGeneration++
-            }
+            if (freshCap == null) cachedCapability = CachedCapability(current, monotonicTime.markNow(), capability)
             val loginId = when {
                 current.profileId != request.profileId -> null
                 // A phone launched this title on the TV under its own profile.

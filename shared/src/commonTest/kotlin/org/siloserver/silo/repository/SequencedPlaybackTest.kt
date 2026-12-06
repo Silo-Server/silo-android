@@ -368,6 +368,32 @@ class SequencedPlaybackTest {
         } finally { warmupProbe.complete(Unit); c.close() }
     }
 
+    @Test fun aWarmupThatFetchedBeforeARefusedStartNeverPublishesItsAnswer() = runTest {
+        val identity = Identity(); val warmupProbe = CompletableDeferred<Unit>()
+        val warmupInFlight = CompletableDeferred<Unit>(); var probes = 0; var starts = 0
+        val c = client { req -> when (req.url.encodedPath) {
+            "/api/v2/playback/capabilities" -> when (++probes) {
+                1 -> { warmupInFlight.complete(Unit); warmupProbe.await(); reply(caps()) }
+                else -> reply(caps().replace("\"allowed\":true", "\"allowed\":false"))
+            }
+            "/api/v2/account/me" -> reply(account)
+            "/api/v2/playback/start" -> { starts++; reply(decision("session-1"), HttpStatusCode.Created) }
+            else -> error("Unexpected request ${req.url}")
+        } }
+        try {
+            val runtime = SequencedPlayback(PlaybackV2Api(c, ApiV2Gate.Unrestricted), identity, identity, Store()) { stopId }
+            val warmup = launch { runtime.warmStartupMetadata() }
+            warmupInFlight.await()
+            val refused = withContext(Dispatchers.Default) { withTimeout(10_000) { runtime.start(request()) } }
+            assertEquals("playback_unavailable", assertIs<ApiResult.Error>(refused).error)
+            // The warmup's older `allowed` answer lands after the refusal and must be dropped.
+            warmupProbe.complete(Unit)
+            warmup.join()
+            assertIs<ApiResult.Error>(runtime.start(request().copy(playbackAttemptId = "attempt-2")))
+            assertEquals(3, probes); assertEquals(0, starts)
+        } finally { warmupProbe.complete(Unit); c.close() }
+    }
+
     @Test fun stopThatCannotBeJournaledIsRetriedByALaterStart() = runTest {
         val identity = Identity()
         val store = Store().apply { entries = listOf(entry()); failStop = true }
