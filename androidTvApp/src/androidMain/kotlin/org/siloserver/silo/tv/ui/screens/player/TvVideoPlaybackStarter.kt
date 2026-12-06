@@ -74,7 +74,7 @@ class TvVideoPlaybackStarter(
     private val userItemStatePort: UserItemStatePort,
     /** Lays a series subtitle choice that has not landed yet over the server's answer. */
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
-    /** Optional in-memory active profile cache to avoid a live `/profiles` round-trip per play. */
+    /** Optional in-memory active profile, used when the live `/profiles` read fails. */
     private val activeProfileStore: ActiveProfileStore? = null,
     /** Optional media OkHttp client to pre-warm idle TCP/TLS sockets in parallel with start. */
     private val mediaTransportClient: okhttp3.OkHttpClient? = null,
@@ -122,8 +122,11 @@ class TvVideoPlaybackStarter(
                 val watchDeferred = async {
                     catalogRepository.getWatchDetail(request.contentId, expectedMetadataOwner, request.libraryId)
                 }
+                // Fresh every start: the profile's language and subtitle
+                // preferences may have been edited on another client. It runs
+                // beside /watch, so the cached copy is only a fallback.
                 val profileDeferred = async {
-                    cachedProfile ?: profileRepository.getActiveProfile()
+                    profileRepository.getActiveProfile() ?: cachedProfile
                 }
                 val capsDeferred = async {
                     val dv = playerSettingsStore.dolbyVisionPolicySnapshot()
