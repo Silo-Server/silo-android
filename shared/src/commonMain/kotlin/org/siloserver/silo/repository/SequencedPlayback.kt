@@ -22,6 +22,9 @@ import org.siloserver.silo.network.*
 import org.siloserver.silo.network.apiv2.*
 import org.siloserver.silo.util.wallClockMillis
 import kotlin.math.abs
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /** Atomic durable writes must complete before returning; failure prevents dispatch. No credentials. */
 interface PlaybackJournalStore {
@@ -79,6 +82,8 @@ class SequencedPlayback(
     private val log: (String) -> Unit = {},
     /** Epoch milliseconds, for the age of journaled route events. */
     private val wallClockMs: () -> Long = ::wallClockMillis,
+    /** Ages the cached startup metadata; a wall-clock step never stretches it. */
+    private val monotonicTime: TimeSource = TimeSource.Monotonic,
     private val newId: () -> String,
 ) {
     private companion object {
@@ -95,19 +100,19 @@ class SequencedPlayback(
         const val TEMPORARY_LOGIN_PREFIX = "temporary:"
 
         /** Freshness window for cached playback capabilities and account identity per scope. */
-        const val STARTUP_METADATA_CACHE_TTL_MS = 10L * 60 * 1000
+        val STARTUP_METADATA_CACHE_TTL = 10.minutes
     }
 
     private data class CachedCapability(
         val scope: AuthScopeSnapshot,
-        val fetchedAtMs: Long,
+        val fetchedAt: TimeMark,
         val value: PlaybackCapabilitiesV2,
     )
 
     private data class CachedAccount(
         val scope: AuthScopeSnapshot,
         val loginId: String,
-        val fetchedAtMs: Long,
+        val fetchedAt: TimeMark,
         val accountId: String,
     )
 
@@ -361,8 +366,7 @@ class SequencedPlayback(
             else -> null
         } ?: return
         val (generation, cachedCap, cachedAccountId) = mutex.withLock {
-            val now = wallClockMs()
-            Triple(cacheGeneration, freshCapability(current, now), freshAccountId(current, loginId, now))
+            Triple(cacheGeneration, freshCapability(current), freshAccountId(current, loginId))
         }
         val (capResult, accResult) = coroutineScope {
             val capDeferred = if (cachedCap == null) async { api.capabilities(current) } else null
@@ -381,9 +385,9 @@ class SequencedPlayback(
                         !data.installationId.isNullOrBlank() &&
                         3 in data.protocolVersions
                 }
-                ?.also { cachedCapability = CachedCapability(current, wallClockMs(), it) }
+                ?.also { cachedCapability = CachedCapability(current, monotonicTime.markNow(), it) }
             val accountId = cachedAccountId ?: (accResult as? ApiResult.Success)?.data?.id
-                ?.also { cachedAccount = CachedAccount(current, loginId, wallClockMs(), it) }
+                ?.also { cachedAccount = CachedAccount(current, loginId, monotonicTime.markNow(), it) }
             val instId = capability?.installationId?.takeIf { it.isNotBlank() } ?: return
             val accId = accountId ?: return
             try {
@@ -393,20 +397,14 @@ class SequencedPlayback(
         }
     }
 
-    /**
-     * Whether a cache entry fetched at [fetchedAtMs] is still fresh at [now]. A
-     * clock set back counts like one set forward, so a clock change never
-     * stretches the window.
-     */
-    private fun isFresh(fetchedAtMs: Long, now: Long): Boolean =
-        abs(now - fetchedAtMs) < STARTUP_METADATA_CACHE_TTL_MS
+    private fun isFresh(fetchedAt: TimeMark): Boolean = fetchedAt.elapsedNow() < STARTUP_METADATA_CACHE_TTL
 
-    private fun freshCapability(current: AuthScopeSnapshot, now: Long): PlaybackCapabilitiesV2? =
-        cachedCapability?.takeIf { current.isSameIdentityAs(it.scope) && isFresh(it.fetchedAtMs, now) }?.value
+    private fun freshCapability(current: AuthScopeSnapshot): PlaybackCapabilitiesV2? =
+        cachedCapability?.takeIf { current.isSameIdentityAs(it.scope) && isFresh(it.fetchedAt) }?.value
 
-    private fun freshAccountId(current: AuthScopeSnapshot, loginId: String, now: Long): String? =
+    private fun freshAccountId(current: AuthScopeSnapshot, loginId: String): String? =
         cachedAccount?.takeIf {
-            current.isSameIdentityAs(it.scope) && it.loginId == loginId && isFresh(it.fetchedAtMs, now)
+            current.isSameIdentityAs(it.scope) && it.loginId == loginId && isFresh(it.fetchedAt)
         }?.accountId
 
     /**
@@ -420,8 +418,7 @@ class SequencedPlayback(
                 ?: return@withStableIdentity failure("identity_unavailable", "Playback needs an authenticated profile.")
             // Probe availability and resolve account identity; reuse recently cached
             // playable capabilities and account ID for the same scope.
-            val nowMs = wallClockMs()
-            val freshCap = freshCapability(current, nowMs)
+            val freshCap = freshCapability(current)
             val capability = freshCap ?: when (val result = api.capabilities(current)) {
                 is ApiResult.Success -> result.data
                 is ApiResult.Error -> if (result.code == 404) null else return@withStableIdentity result
@@ -436,7 +433,7 @@ class SequencedPlayback(
                 3 !in capability.protocolVersions)
                 return@withStableIdentity failure("playback_unavailable", "Sequenced playback is unavailable for this profile.")
             if (freshCap == null) {
-                cachedCapability = CachedCapability(current, wallClockMs(), capability)
+                cachedCapability = CachedCapability(current, monotonicTime.markNow(), capability)
                 cacheGeneration++
             }
             val loginId = when {
@@ -446,9 +443,9 @@ class SequencedPlayback(
                 live != null && current.isSameIdentityAs(live.scope) && live.scope.credentialGenerationId == null -> live.loginId
                 else -> null
             } ?: return@withStableIdentity failure("identity_unavailable", "Sequenced playback needs a saved login and matching profile.")
-            val accountId = freshAccountId(current, loginId, nowMs) ?: when (val result = api.account(current)) {
+            val accountId = freshAccountId(current, loginId) ?: when (val result = api.account(current)) {
                 is ApiResult.Success -> {
-                    cachedAccount = CachedAccount(current, loginId, wallClockMs(), result.data.id)
+                    cachedAccount = CachedAccount(current, loginId, monotonicTime.markNow(), result.data.id)
                     cacheGeneration++
                     result.data.id
                 }
