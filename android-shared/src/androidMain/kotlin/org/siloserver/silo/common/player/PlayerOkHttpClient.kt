@@ -268,27 +268,36 @@ suspend fun prewarmMediaConnections(
         .fragment(null)
         .build()
     val now = System.nanoTime()
+    val origin = "${base.scheme}://${base.host}:${base.port}"
     var claimed = false
-    prewarmedOrigins.compute("${base.scheme}://${base.host}:${base.port}") { _, last ->
+    prewarmedOrigins.compute(origin) { _, last ->
         if (last != null && now - last < PREWARM_REPEAT_WINDOW_NANOS) last else now.also { claimed = true }
     }
     if (!claimed) return
-    withContext(Dispatchers.IO) {
-        coroutineScope {
-            List(count) {
-                async {
-                    try {
-                        val reqBuilder = Request.Builder().url(probeUrl)
-                        if (useHead) reqBuilder.head() else reqBuilder.get()
-                        executeProbe(client.newCall(reqBuilder.build()), drainBody = !useHead)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        // Best effort: the player opens its own connection.
+    val warmed = AtomicBoolean(false)
+    try {
+        withContext(Dispatchers.IO) {
+            coroutineScope {
+                List(count) {
+                    async {
+                        try {
+                            val reqBuilder = Request.Builder().url(probeUrl)
+                            if (useHead) reqBuilder.head() else reqBuilder.get()
+                            executeProbe(client.newCall(reqBuilder.build()), drainBody = !useHead)
+                            warmed.set(true)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Best effort: the player opens its own connection.
+                        }
                     }
-                }
-            }.awaitAll()
+                }.awaitAll()
+            }
         }
+    } finally {
+        // A warmup that reached nothing (offline, refused, or cancelled) gives
+        // the origin back, so the next start tries again.
+        if (!warmed.get()) prewarmedOrigins.remove(origin, now)
     }
 }
 
