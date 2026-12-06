@@ -60,7 +60,7 @@ class PlaybackRepository(private val sequenced: SequencedPlayback) {
     suspend fun replayRouteEventsV3(): ApiResult<Unit> =
         guarded { sequenced.replayRouteEvents(); ApiResult.Success(Unit) }
 
-    /** Best-effort cold-start warmup of capabilities, account ID, and stale-session settlement. */
+    /** Best-effort cold-start warmup of playback capabilities and the account ID. */
     suspend fun warmStartupMetadata() {
         try {
             sequenced.warmStartupMetadata()
