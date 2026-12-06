@@ -2874,7 +2874,13 @@ class TvPlayerViewModel(
             try {
                 exitSessionId?.let(playbackSessionManager::interruptReplanRetriesForSession)
                 if (!subtitleTransactions.invalidateAndAwaitSettlement()) return@launch
-                runCatching { playerSettingsStore.refreshBeforePlaybackStart(viewModelScope) }
+                try {
+                    playerSettingsStore.refreshBeforePlaybackStart(viewModelScope)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // The start reads the values stored here.
+                }
                 if (!loadOwners.owns(loadOwner)) return@launch
                 episodeSelectionHandoffLease = episodeSelectionHandoffSlot.leaseForStart(
                     ownerGeneration = loadOwner.generation,
