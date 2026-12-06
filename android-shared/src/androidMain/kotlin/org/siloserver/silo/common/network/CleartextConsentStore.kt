@@ -11,6 +11,8 @@ import java.net.URI
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.siloserver.silo.network.CleartextOriginConsent
 
 interface CleartextConsentStore : CleartextOriginConsent {
@@ -20,7 +22,9 @@ interface CleartextConsentStore : CleartextOriginConsent {
 class DataStoreCleartextConsentStore(
     private val dataStore: DataStore<Preferences>,
 ) : CleartextConsentStore {
+    /** Written only under [cacheMutex], so a cold read can never replace a newer approval. */
     @Volatile private var cachedDigests: Set<String>? = null
+    private val cacheMutex = Mutex()
     private val digestCache = ConcurrentHashMap<String, String>()
 
     constructor(context: Context) : this(
@@ -32,13 +36,10 @@ class DataStoreCleartextConsentStore(
     override suspend fun isApproved(origin: String): Boolean {
         val normalized = cleartextOrigin(origin) ?: return false
         val digest = digestCache.computeIfAbsent(normalized, ::originDigest)
-        val cached = cachedDigests
-        if (cached != null) {
-            return digest in cached
+        cachedDigests?.let { return digest in it }
+        return digest in cacheMutex.withLock {
+            cachedDigests ?: dataStore.data.first()[APPROVED_ORIGIN_DIGESTS].orEmpty().also { cachedDigests = it }
         }
-        val loaded = dataStore.data.first()[APPROVED_ORIGIN_DIGESTS].orEmpty()
-        cachedDigests = loaded
-        return digest in loaded
     }
 
     override suspend fun approve(origin: String) {
@@ -46,11 +47,13 @@ class DataStoreCleartextConsentStore(
             "Cleartext approval requires a valid HTTP origin"
         }
         val digest = digestCache.computeIfAbsent(normalized, ::originDigest)
-        val updated = dataStore.edit { preferences ->
-            preferences[APPROVED_ORIGIN_DIGESTS] =
-                preferences[APPROVED_ORIGIN_DIGESTS].orEmpty() + digest
+        cacheMutex.withLock {
+            val updated = dataStore.edit { preferences ->
+                preferences[APPROVED_ORIGIN_DIGESTS] =
+                    preferences[APPROVED_ORIGIN_DIGESTS].orEmpty() + digest
+            }
+            cachedDigests = updated[APPROVED_ORIGIN_DIGESTS].orEmpty()
         }
-        cachedDigests = updated[APPROVED_ORIGIN_DIGESTS].orEmpty()
     }
 
     private companion object {
