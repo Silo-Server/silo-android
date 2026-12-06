@@ -861,7 +861,7 @@ class AndroidPlayerSettingsStore(
             if (!lockedPending && key == lastRefreshScopeKey && lockedNow - lastRefreshElapsedMs < maxAgeMs) {
                 return
             }
-            refreshFromServerConfirmed(skipKnownRevisionReprobe = !lockedPending)
+            refreshFromServerConfirmed()
         }
     }
 
@@ -907,10 +907,7 @@ class AndroidPlayerSettingsStore(
      * change) makes it apply nothing and answer false. Without it the refresh
      * follows whichever scope is active when it runs.
      */
-    private suspend fun refreshFromServerConfirmed(
-        pinned: Scope? = null,
-        skipKnownRevisionReprobe: Boolean = false,
-    ): Boolean {
+    private suspend fun refreshFromServerConfirmed(pinned: Scope? = null): Boolean {
         val repo = settingsRepository ?: return false
         // Push before pull. Local writes sit in the flusher's debounce for
         // ~750ms; a refresh inside that window read the server's OLD value and
@@ -924,15 +921,7 @@ class AndroidPlayerSettingsStore(
         // gates revision-dependent fields on a current answer and a server
         // upgraded while the app ran is noticed.
         contractRevision?.let { revision ->
-            (pinned?.serverUrl ?: getServerUrl())?.takeIf { it.isNotBlank() }?.let { url ->
-                runCatching {
-                    if (skipKnownRevisionReprobe) {
-                        revision.revisionFor(url)
-                    } else {
-                        revision.refresh(url)
-                    }
-                }
-            }
+            (pinned?.serverUrl ?: getServerUrl())?.takeIf { it.isNotBlank() }?.let { url -> runCatching { revision.refresh(url) } }
         }
         runCatching { serverSettingsFlusher.flushNow() }
         if (pinned != null) {
