@@ -17,10 +17,16 @@ import okio.ForwardingSource
 import okio.Timeout
 import okio.buffer
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -227,9 +233,25 @@ private class FastCancelResponseBody(
 }
 
 /**
+ * How long after warming an origin a later call skips it. Shorter than the
+ * pool's keep-alive and common server idle timeouts, so a skipped origin still
+ * has its sockets; a call after it only sends the tiny probes again.
+ */
+private const val PREWARM_REPEAT_WINDOW_NANOS = 30_000_000_000L
+
+/** Bounds each probe end to end, so a dead origin never holds a thread for the full read timeout. */
+private const val PREWARM_CALL_TIMEOUT_SECONDS = 10L
+
+/** When each origin (`scheme://host:port`) was last warmed, by [System.nanoTime]. */
+private val prewarmedOrigins = ConcurrentHashMap<String, Long>()
+
+/**
  * Opens up to [count] idle HTTP keep-alive connections in [client]'s pool for
  * [originUrl] so Media3's first stream/manifest GET and MKV Cues-at-EOF range
  * seek avoid paying cold TCP/TLS handshake RTTs.
+ *
+ * Skips an origin warmed within [PREWARM_REPEAT_WINDOW_NANOS]. The pool's own
+ * idle count covers every origin, so it cannot say whether this one is warm.
  */
 suspend fun prewarmMediaConnections(
     client: OkHttpClient,
@@ -245,25 +267,56 @@ suspend fun prewarmMediaConnections(
         .query(null)
         .fragment(null)
         .build()
-    val needed = (count - client.connectionPool.idleConnectionCount()).coerceAtLeast(0)
-    if (needed == 0) return
+    val now = System.nanoTime()
+    var claimed = false
+    prewarmedOrigins.compute("${base.scheme}://${base.host}:${base.port}") { _, last ->
+        if (last != null && now - last < PREWARM_REPEAT_WINDOW_NANOS) last else now.also { claimed = true }
+    }
+    if (!claimed) return
     withContext(Dispatchers.IO) {
         coroutineScope {
-            List(needed) {
+            List(count) {
                 async {
-                    runCatching {
+                    try {
                         val reqBuilder = Request.Builder().url(probeUrl)
                         if (useHead) reqBuilder.head() else reqBuilder.get()
-                        client.newCall(reqBuilder.build()).execute().use { response ->
-                            // Drain tiny probe payload so OkHttp marks EOF and returns
-                            // the socket to the ConnectionPool as reusable.
-                            if (!useHead) {
-                                response.body?.bytes()
-                            }
-                        }
+                        executeProbe(client.newCall(reqBuilder.build()), drainBody = !useHead)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Best effort: the player opens its own connection.
                     }
                 }
             }.awaitAll()
         }
+    }
+}
+
+/**
+ * Runs [call] on this thread, canceling it when the calling coroutine is
+ * canceled: a blocking [Call.execute] does not notice cancellation on its own.
+ * Not [Call.enqueue]: an interceptor failure that is not an IOException, such
+ * as an unapproved cleartext origin, is rethrown on OkHttp's dispatcher thread
+ * there and crashes the app.
+ */
+private suspend fun executeProbe(call: Call, drainBody: Boolean) = coroutineScope {
+    call.timeout().timeout(PREWARM_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+    val finished = AtomicBoolean(false)
+    val canceller = launch(start = CoroutineStart.UNDISPATCHED) {
+        try {
+            awaitCancellation()
+        } finally {
+            if (!finished.get()) call.cancel()
+        }
+    }
+    try {
+        call.execute().use { response ->
+            // Drain tiny probe payload so OkHttp marks EOF and returns
+            // the socket to the ConnectionPool as reusable.
+            if (drainBody) response.body?.bytes()
+        }
+    } finally {
+        finished.set(true)
+        canceller.cancel()
     }
 }
