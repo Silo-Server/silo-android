@@ -35,6 +35,9 @@ class Media3VideoPlaybackBackend(
     override val baseLayerDecoderMismatch: kotlinx.coroutines.flow.StateFlow<BaseLayerDecoderMismatch?>
         get() = playerFactory.baseLayerDecoderMismatch(player)
 
+    override val decodedDynamicRange: kotlinx.coroutines.flow.StateFlow<org.siloserver.silo.common.player.DecodedVideoDynamicRangeSample>
+        get() = playerFactory.decodedDynamicRange(player)
+
     override fun mount(
         spec: VideoPlayerMediaSpec,
         startPositionMs: Long,

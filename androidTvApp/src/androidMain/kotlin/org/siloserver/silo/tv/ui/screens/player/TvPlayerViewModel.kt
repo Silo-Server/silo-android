@@ -2077,6 +2077,22 @@ class TvPlayerViewModel(
     /** False when the server is known to discard subtitle text opacity. */
     val subtitleTextOpacitySupported: StateFlow<Boolean> = playerSettingsStore.subtitleTextOpacitySupportedFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    /**
+     * Per-dynamic-range subtitle brightness: the range on screen, the
+     * brightness the subtitle layer draws at, and the in-player edits. The
+     * decoder's reading only counts for the mount it was taken on.
+     */
+    val subtitleBrightnessState = org.siloserver.silo.common.player.SubtitleBrightnessController(
+        scope = viewModelScope,
+        store = playerSettingsStore,
+        mount = _uiState.map {
+            org.siloserver.silo.common.player.SubtitleBrightnessController.Mount(
+                key = it.transportMountNonce,
+                plannedHdrFormat = it.playbackPlan?.source?.hdrFormat,
+            )
+        },
+    )
     /** The AudioTrack's real output path, for the HUD's Mode row and delay gating. */
     val audioOutputPath: StateFlow<AudioOutputPath?> get() = playbackAnalytics.audioOutputPath
 

@@ -16,6 +16,8 @@ import org.siloserver.silo.model.settings.SettingKeys
 import org.siloserver.silo.model.settings.SettingScope
 import org.siloserver.silo.model.settings.SettingScopeIdentity
 import org.siloserver.silo.model.settings.SubtitleAppearance
+import org.siloserver.silo.model.settings.SubtitleDynamicRange
+import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.api.SettingsApi
@@ -1297,6 +1299,135 @@ class AndroidPlayerSettingsStoreTest {
         val flushed = fakeFlusher.calls.filterNot { it.isDelete }.associate { it.key to it.value }
         assertEquals("true", flushed[SettingKeys.UI_THEME_MUSIC_ENABLED])
         assertEquals("true", flushed[SettingKeys.UI_THEME_MUSIC_LOOP])
+    }
+
+    // ---- Subtitle brightness (revision 32) -----------------------------
+
+    private fun brightnessStore(
+        revision: () -> ApiResult<org.siloserver.silo.model.settings.SettingsContractCapabilities>,
+        api: FakeSettingsApi,
+        file: String,
+    ) = AndroidPlayerSettingsStore(
+        context = mockContextStub(),
+        legacyCache = fakeLegacyCache,
+        getActiveProfileId = { activeProfileId },
+        getServerUrl = { serverUrl },
+        serverSettingsFlusher = fakeFlusher,
+        settingsRepository = SettingsRepository(api),
+        getDeviceId = { null },
+        contractRevision = SettingsContractRevision({ revision() }, { serverUrl }),
+        dataStoreFactory = { _, id ->
+            PreferenceDataStoreFactory.create(produceFile = { File(tempFolder.root, "ds_${file}_$id.preferences_pb") })
+        },
+    )
+
+    @Test
+    fun `subtitle brightness is read from a revision 32 server and left out for an older one`() = runTest {
+        var revision = capabilitiesAt(31)
+        val api = FakeSettingsApi(
+            effective = mapOf(
+                stored(
+                    PlaybackSettingsKeys.SubtitleBrightness,
+                    Json.parseToJsonElement("""{"sdr":100,"hdr":70,"dolbyVision":50}"""),
+                    scope = SettingScope.PROFILE.wire,
+                ),
+            ),
+        )
+        val store = brightnessStore({ revision }, api, "brightness_read")
+
+        store.refreshFromServer()
+        assertTrue(PlaybackSettingsKeys.SubtitleBrightness !in api.requestedKeys, "a revision 31 server would 404 the batch")
+        assertEquals(SubtitleBrightness.DEFAULT, store.subtitleBrightnessFlow.first())
+        assertFalse(store.subtitleBrightnessSupportedFlow.first())
+
+        revision = capabilitiesAt(32)
+        store.refreshFromServer()
+        assertTrue(PlaybackSettingsKeys.SubtitleBrightness in api.requestedKeys)
+        assertEquals(SubtitleBrightness(sdr = 100, hdr = 70, dolbyVision = 50), store.subtitleBrightnessFlow.first())
+        assertTrue(store.subtitleBrightnessSupportedFlow.first())
+        assertFalse(store.subtitleBrightnessDeviceOverrideFlow.first(), "resolved from the profile")
+    }
+
+    @Test
+    fun `a brightness edit saves to the profile as a JSON object string`() = runTest {
+        val store = newStore()
+
+        store.updateSubtitleBrightness { it.withRange(SubtitleDynamicRange.Hdr, 70) }
+
+        val call = fakeFlusher.calls.last { it.key == PlaybackSettingsKeys.SubtitleBrightness }
+        assertEquals(SettingWriteScope.Profile(clearDevice = false), call.scope)
+        assertEquals("""{"sdr":100,"hdr":70,"dolbyVision":100}""", call.value)
+        assertEquals(70, store.subtitleBrightnessFlow.first().hdr)
+        assertFalse(store.subtitleBrightnessDeviceOverrideFlow.first())
+    }
+
+    @Test
+    fun `the brightness device toggle is independent of the appearance toggle`() = runTest {
+        val store = newStore()
+        store.updateSubtitleBrightness { it.withRange(SubtitleDynamicRange.DolbyVision, 40) }
+
+        store.setSubtitleBrightnessDeviceOverrideEnabled(true)
+
+        val pin = fakeFlusher.calls.last { it.key == PlaybackSettingsKeys.SubtitleBrightness }
+        assertEquals(SettingWriteScope.Device, pin.scope)
+        assertEquals(40, SubtitleBrightness.decode(pin.value).dolbyVision, "pins the brightness on screen")
+        assertTrue(store.subtitleBrightnessDeviceOverrideFlow.first())
+        assertFalse(store.subtitleUsesDeviceOverrideFlow.first(), "the appearance still follows the profile")
+
+        store.updateSubtitleBrightness { it.withRange(SubtitleDynamicRange.Hdr, 60) }
+        assertEquals(SettingWriteScope.Device, fakeFlusher.calls.last { it.key == PlaybackSettingsKeys.SubtitleBrightness }.scope)
+
+        store.updateSubtitleAppearance { it.copy(fontSize = SubtitleFontSizePreset.Small) }
+        assertEquals(
+            SettingWriteScope.Profile(clearDevice = false),
+            fakeFlusher.calls.last { it.key == PlaybackSettingsKeys.SubtitleAppearance }.scope,
+            "a device brightness does not pull the appearance onto this device",
+        )
+
+        store.setSubtitleBrightnessDeviceOverrideEnabled(false)
+        val clear = fakeFlusher.calls.last { it.key == PlaybackSettingsKeys.SubtitleBrightness }
+        assertTrue(clear.isDelete)
+        assertFalse(store.subtitleBrightnessDeviceOverrideFlow.first())
+        assertTrue(fakeFlusher.calls.none { it.key == PlaybackSettingsKeys.SubtitleAppearance && it.isDelete })
+    }
+
+    @Test
+    fun `turning the appearance toggle on leaves brightness on the profile`() = runTest {
+        val store = newStore()
+
+        store.setSubtitleDeviceOverrideEnabled(true)
+        store.updateSubtitleBrightness { it.withRange(SubtitleDynamicRange.Sdr, 80) }
+
+        assertEquals(
+            SettingWriteScope.Profile(clearDevice = false),
+            fakeFlusher.calls.last { it.key == PlaybackSettingsKeys.SubtitleBrightness }.scope,
+        )
+        assertFalse(store.subtitleBrightnessDeviceOverrideFlow.first())
+    }
+
+    @Test
+    fun `a refresh records a device brightness row as this device's own`() = runTest {
+        val api = FakeSettingsApi(
+            effective = mapOf(
+                stored(
+                    PlaybackSettingsKeys.SubtitleBrightness,
+                    Json.parseToJsonElement("""{"hdr":55}"""),
+                    scope = SettingScope.PROFILE_DEVICE.wire,
+                ),
+            ),
+        )
+        val store = brightnessStore({ capabilitiesAt(32) }, api, "brightness_device")
+
+        store.refreshFromServer()
+
+        assertTrue(store.subtitleBrightnessDeviceOverrideFlow.first())
+        assertFalse(store.subtitleUsesDeviceOverrideFlow.first())
+        assertEquals(SubtitleBrightness(sdr = 100, hdr = 55, dolbyVision = 100), store.subtitleBrightnessFlow.first())
+
+        store.resetSubtitleBrightness()
+        val reset = fakeFlusher.calls.last { it.key == PlaybackSettingsKeys.SubtitleBrightness }
+        assertEquals(SettingWriteScope.Device, reset.scope, "the reset stays where the value lives")
+        assertEquals(SubtitleBrightness.DEFAULT, SubtitleBrightness.decode(reset.value))
     }
 
     @Test

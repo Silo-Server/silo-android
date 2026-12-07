@@ -281,6 +281,9 @@ fun SettingsSubtitlesScreen(viewModel: SettingsViewModel, onBackClick: () -> Uni
         item(key = "appearance") {
             SubtitleAppearanceSection(
                 previewAppearance = state.effectiveSubtitleAppearance,
+                // The preview stands for SDR video, the range a settings page
+                // is drawn in; captions that follow the system are never dimmed.
+                previewBrightness = if (state.subtitleMatchesDevice) 100 else state.subtitleBrightness.sdr,
                 subtitleMatchesDevice = state.subtitleMatchesDevice,
                 onSubtitleMatchesDeviceChanged = viewModel::setSubtitleMatchesDevice,
                 subtitleUsesDeviceOverride = state.subtitleUsesDeviceOverride,
@@ -308,6 +311,18 @@ fun SettingsSubtitlesScreen(viewModel: SettingsViewModel, onBackClick: () -> Uni
                 enabled = customAppearance,
                 onEdit = viewModel::editSubtitleAppearance,
             )
+        }
+        if (state.subtitleBrightnessSupported) {
+            item(key = "brightness") {
+                SubtitleBrightnessSection(
+                    brightness = state.subtitleBrightness,
+                    enabled = customAppearance,
+                    deviceOverride = state.subtitleBrightnessDeviceOverride,
+                    onBrightnessChanged = viewModel::setSubtitleBrightness,
+                    onDeviceOverrideChanged = viewModel::setSubtitleBrightnessDeviceOverrideEnabled,
+                    onReset = viewModel::resetSubtitleBrightness,
+                )
+            }
         }
     }
 }

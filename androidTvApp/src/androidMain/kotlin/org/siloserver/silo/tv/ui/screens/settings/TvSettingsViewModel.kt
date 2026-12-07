@@ -12,6 +12,8 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.common.player.AudiobookSettingsStore
+import org.siloserver.silo.model.settings.SubtitleBrightness
+import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.CardPresentation
 import org.siloserver.silo.model.auth.User
 import org.siloserver.silo.domain.player.BufferingQualityMode
@@ -138,6 +140,13 @@ class TvSettingsViewModel(
         val subtitleUsesDeviceOverride: Boolean = false,
         /** False when the server is known to discard subtitle text opacity. */
         val subtitleTextOpacitySupported: Boolean = true,
+        /** `playback.subtitle_brightness` as this TV resolves it. */
+        val subtitleBrightness: SubtitleBrightness =
+            SubtitleBrightness.DEFAULT,
+        /** Brightness's own "Only on This Device", independent of the appearance's. */
+        val subtitleBrightnessDeviceOverride: Boolean = false,
+        /** False when the server is known to predate subtitle brightness (revision 32). */
+        val subtitleBrightnessSupported: Boolean = true,
         val autoPlayNext: Boolean = true,
         val introSkipMode: IntroSkipMode = IntroSkipMode.Default,
         val bufferingQualityMode: BufferingQualityMode = BufferingQualityMode.Default,
@@ -513,6 +522,21 @@ class TvSettingsViewModel(
                 _uiState.update { it.copy(subtitleTextOpacitySupported = supported) }
             }
         }
+        viewModelScope.launch {
+            playerSettingsStore.subtitleBrightnessFlow.collect { brightness ->
+                _uiState.update { it.copy(subtitleBrightness = brightness) }
+            }
+        }
+        viewModelScope.launch {
+            playerSettingsStore.subtitleBrightnessDeviceOverrideFlow.collect { enabled ->
+                _uiState.update { it.copy(subtitleBrightnessDeviceOverride = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            playerSettingsStore.subtitleBrightnessSupportedFlow.collect { supported ->
+                _uiState.update { it.copy(subtitleBrightnessSupported = supported) }
+            }
+        }
     }
 
     /** Mirror the spoiler store into UI state and re-read it from the server. */
@@ -739,6 +763,19 @@ class TvSettingsViewModel(
         viewModelScope.launch {
             playerSettingsStore.setSubtitleAppearance(SubtitleAppearance.DEFAULT)
         }
+    }
+
+    fun setSubtitleBrightness(range: SubtitleDynamicRange, percent: Int) {
+        viewModelScope.launch { playerSettingsStore.updateSubtitleBrightness { it.withRange(range, percent) } }
+    }
+
+    /** Brightness's own "Only on This Device"; leaves the appearance's alone. */
+    fun setSubtitleBrightnessDeviceOverrideEnabled(enabled: Boolean) {
+        viewModelScope.launch { playerSettingsStore.setSubtitleBrightnessDeviceOverrideEnabled(enabled) }
+    }
+
+    fun resetSubtitleBrightness() {
+        viewModelScope.launch { playerSettingsStore.resetSubtitleBrightness() }
     }
 
     /** "Only on This Device": keep this TV's own subtitle appearance and timing. */

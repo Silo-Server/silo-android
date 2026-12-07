@@ -29,10 +29,13 @@ import androidx.core.graphics.toColorInt
 import org.siloserver.silo.android.ui.theme.SettingsDimens
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.player.ArabicSubtitleTypeface
+import org.siloserver.silo.common.ui.withSubtitleBrightness
 import org.siloserver.silo.model.settings.LanguageOptions
 import org.siloserver.silo.model.settings.SettingKeys
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
+import org.siloserver.silo.model.settings.SubtitleBrightness
+import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
 import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import org.siloserver.silo.model.settings.pointSize
@@ -137,6 +140,7 @@ fun SubtitleMetadataSection(
 @Composable
 fun SubtitleAppearanceSection(
     previewAppearance: SubtitleAppearance,
+    previewBrightness: Int,
     subtitleMatchesDevice: Boolean,
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
     subtitleUsesDeviceOverride: Boolean,
@@ -145,7 +149,7 @@ fun SubtitleAppearanceSection(
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         SettingsSectionHeader(stringResource(CommonR.string.settings_subtitles_appearance))
-        SubtitleAppearancePreview(previewAppearance)
+        SubtitleAppearancePreview(previewAppearance, previewBrightness)
         Spacer(modifier = Modifier.height(SettingsDimens.sectionGap))
         SettingsSection(
             title = null,
@@ -288,22 +292,85 @@ fun SubtitleLayoutSection(
 
 
 /**
- * The Apple page's live preview: sample text over a dark gradient, drawn with
- * the current font, colour, opacity, outline, background, and position.
+ * Subtitles → Brightness: SDR, HDR and Dolby Vision brightness, with their own
+ * "Only on This Device" (independent of the appearance's) and a reset.
+ * Disabled while captions follow the system style, which is never dimmed.
  */
 @Composable
-private fun SubtitleAppearancePreview(appearance: SubtitleAppearance) {
+fun SubtitleBrightnessSection(
+    brightness: SubtitleBrightness,
+    enabled: Boolean,
+    deviceOverride: Boolean,
+    onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit,
+    onDeviceOverrideChanged: (Boolean) -> Unit,
+    onReset: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scope = stringResource(
+        if (deviceOverride) {
+            CommonR.string.settings_subtitles_brightnessScopeDeviceOnly
+        } else {
+            CommonR.string.settings_subtitles_brightnessScopeProfile
+        },
+    )
+    SettingsSection(
+        title = stringResource(CommonR.string.settings_subtitles_brightness),
+        footer = stringResource(CommonR.string.settings_subtitles_brightnessFooter) + " " + scope,
+        modifier = modifier,
+    ) {
+        SubtitleBrightnessLabels.ROWS.forEach { (range, label) ->
+            val current = brightness.forRange(range)
+            val steps = (SubtitleBrightness.STEPS + current).distinct().sortedDescending()
+            SettingsIndexedDropdownRow(
+                label = stringResource(label),
+                value = stringResource(CommonR.string.settings_subtitles_percent, current),
+                options = steps.map { stringResource(CommonR.string.settings_subtitles_percent, it) },
+                selectedIndex = steps.indexOf(current),
+                enabled = enabled,
+                onIndexSelected = { onBrightnessChanged(range, steps[it]) },
+            )
+        }
+        SettingsSwitchRow(
+            label = stringResource(CommonR.string.settings_subtitles_onlyOnThisDevice),
+            checked = deviceOverride,
+            onCheckedChange = onDeviceOverrideChanged,
+            enabled = enabled,
+        )
+        SettingsDestructiveRow(
+            label = stringResource(CommonR.string.settings_subtitles_resetBrightness),
+            onClick = onReset,
+            enabled = enabled && brightness != SubtitleBrightness.DEFAULT,
+        )
+    }
+}
+
+private object SubtitleBrightnessLabels {
+    val ROWS = listOf(
+        SubtitleDynamicRange.Sdr to CommonR.string.settings_subtitles_brightnessSdr,
+        SubtitleDynamicRange.Hdr to CommonR.string.settings_subtitles_brightnessHdr,
+        SubtitleDynamicRange.DolbyVision to CommonR.string.settings_subtitles_brightnessDolbyVision,
+    )
+}
+
+/**
+ * The Apple page's live preview: sample text over a dark gradient, drawn with
+ * the current font, colour, opacity, outline, background, and position, dimmed
+ * to [brightness] percent the way the player dims it.
+ */
+@Composable
+private fun SubtitleAppearancePreview(appearance: SubtitleAppearance, brightness: Int = SubtitleBrightness.MAX) {
     val previewText = stringResource(CommonR.string.settings_subtitles_preview)
     val safe = appearance.sanitized()
     val fontFamily = ArabicSubtitleTypeface.previewFontFamily(LocalContext.current, safe.fontFamily, previewText)
     val fontSize = (safe.fontSize.pointSize * 0.36).sp
     val foreground = previewColor(safe.fontColor).copy(alpha = safe.textOpacity.coerceIn(1, 100) / 100f)
-    val outline = previewColor(safe.textOutlineColor)
+        .withSubtitleBrightness(brightness)
+    val outline = previewColor(safe.textOutlineColor).withSubtitleBrightness(brightness)
     val showOutline = safe.textOutline || safe.backgroundStyle == SubtitleBackgroundStylePreset.Outline
     val boxed = safe.backgroundStyle == SubtitleBackgroundStylePreset.Box
     val boxColor = previewColor(safe.backgroundColor).copy(
         alpha = if (boxed) safe.backgroundOpacity.coerceIn(0, 100) / 100f else 0f,
-    )
+    ).withSubtitleBrightness(brightness)
     val shadow = if (safe.backgroundStyle == SubtitleBackgroundStylePreset.Shadow) {
         Shadow(color = Color.Black, blurRadius = 6f)
     } else {

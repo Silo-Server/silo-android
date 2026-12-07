@@ -348,6 +348,13 @@ fun PlayerScreen(
     val displayHdr = remember(outputRouteGeneration) {
         DisplayHdrProbe.probe(context, capabilityDetector.playbackDisplayId)
     }
+    // Subtitle brightness checks the decoded range against the panel, with
+    // the evidence tier kept so an unanswered probe is not read as SDR.
+    LaunchedEffect(outputRouteGeneration, currentPlaybackDisplayId) {
+        viewModel.subtitleBrightnessState.onDisplayHdrProbe(
+            DisplayHdrProbe.probeDetailed(context, capabilityDetector.playbackDisplayId),
+        )
+    }
     val refreshRateMatcher = remember { RefreshRateMatcher() }
     val audioCaps by audioCapabilityManager.capabilities.collectAsState()
     var exitRequested by remember { mutableStateOf(false) }
@@ -1695,6 +1702,18 @@ fun PlayerScreen(
         }
     }
 
+    // The decoder's output range, for subtitle brightness. A reading from a
+    // mount other than the backend's current one counts as unknown.
+    LaunchedEffect(videoBackend) {
+        val backend = videoBackend ?: return@LaunchedEffect
+        backend.decodedDynamicRange.collect { sample ->
+            viewModel.subtitleBrightnessState.onDecodedDynamicRange(
+                sample.rangeFor(backend.activeMountInstanceId),
+                viewModel.uiState.value.mediaMountGeneration,
+            )
+        }
+    }
+
     // A plan that promised the Dolby Vision Profile 8 base-layer route is
     // only valid while an ordinary HEVC decoder is reading the stream. The
     // renderer reports the decoder it actually opened; anything else becomes
@@ -2027,14 +2046,15 @@ fun PlayerScreen(
                 else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
             }
             val subtitleAppearance by viewModel.subtitleAppearance.collectAsState()
+            val subtitleBrightness by viewModel.subtitleBrightnessState.effectiveBrightness.collectAsState()
 
             // Re-apply user subtitle styling whenever the PlayerView mounts or the
             // appearance flow emits a new value. The PlayerView's `subtitleView`
             // is a child added on first inflation, so the apply must happen at
             // least once after the AndroidView factory runs.
-            LaunchedEffect(playerViewRef, subtitleAppearance, sessionPlayer, resizeMode, uiState.selectedSubtitleIndex) {
+            LaunchedEffect(playerViewRef, subtitleAppearance, subtitleBrightness, sessionPlayer, resizeMode, uiState.selectedSubtitleIndex) {
                 val pv = playerViewRef ?: return@LaunchedEffect
-                subtitleManager.applyAppearance(pv, subtitleAppearance)
+                subtitleManager.applyAppearance(pv, subtitleAppearance, subtitleBrightness)
             }
 
             val activeTabletopPaneLayout = tabletopPaneLayout.takeIf {

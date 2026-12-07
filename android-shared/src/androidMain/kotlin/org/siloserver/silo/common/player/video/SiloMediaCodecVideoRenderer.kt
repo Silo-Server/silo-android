@@ -19,6 +19,8 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 import org.siloserver.silo.common.player.BaseLayerDecoderMismatch
+import org.siloserver.silo.common.player.DecodedVideoDynamicRange
+import org.siloserver.silo.common.player.decodedVideoDynamicRange
 import org.siloserver.silo.common.player.SiloMediaTransformTag
 import org.siloserver.silo.model.playback.CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM
 import org.siloserver.silo.model.playback.CLIENT_DV8_HDR10_PLUS_SANITIZER
@@ -86,6 +88,12 @@ internal class SiloMediaCodecVideoRenderer(
      */
     private val onActiveMountChanged: (Long?) -> Unit = {},
     private val onVideoOutputFormatChanged: (Format, String?) -> Unit = { _, _ -> },
+    /**
+     * Invoked on the playback thread with the active mount's id and the
+     * dynamic range of the decoder's output, each time the output format
+     * changes. Subtitle brightness follows it.
+     */
+    private val onDecodedDynamicRange: (Long?, DecodedVideoDynamicRange) -> Unit = { _, _ -> },
 ) : MediaCodecVideoRenderer(
     MediaCodecVideoRenderer.Builder(context)
         .setCodecAdapterFactory(codecAdapterFactory)
@@ -271,7 +279,23 @@ internal class SiloMediaCodecVideoRenderer(
         // The input can remain dvhe.08 even when Media3 opens an HEVC decoder.
         // Report the selected decoder MIME, not the source codec identity.
         onVideoOutputFormatChanged(format, codecInfo?.codecMimeType)
+        onDecodedDynamicRange(
+            activeTransformTag?.mountInstanceId,
+            decodedVideoDynamicRange(
+                decoderMimeType = codecInfo?.codecMimeType,
+                colorTransfer = mediaFormat.colorTransferOrNull() ?: format.colorInfo?.colorTransfer,
+                hasHdr10PlusMetadata = mediaFormat.hasHdr10PlusInfo(),
+            ),
+        )
     }
+
+    private fun MediaFormat?.colorTransferOrNull(): Int? =
+        this?.takeIf { it.containsKey(MediaFormat.KEY_COLOR_TRANSFER) }
+            ?.let { runCatching { it.getInteger(MediaFormat.KEY_COLOR_TRANSFER) }.getOrNull() }
+
+    private fun MediaFormat?.hasHdr10PlusInfo(): Boolean =
+        this != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+            containsKey(MediaFormat.KEY_HDR10_PLUS_INFO)
 
     override fun onQueueInputBuffer(buffer: DecoderInputBuffer) {
         val data = buffer.data
