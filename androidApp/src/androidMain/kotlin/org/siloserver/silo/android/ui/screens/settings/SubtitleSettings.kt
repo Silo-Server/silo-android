@@ -2,14 +2,17 @@ package org.siloserver.silo.android.ui.screens.settings
 
 import org.siloserver.silo.common.i18n.text
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -292,13 +295,18 @@ fun SubtitleLayoutSection(
 
 
 /**
- * Subtitles → Brightness: SDR, HDR and Dolby Vision brightness, with their own
- * "Only on This Device" (independent of the appearance's) and a reset.
- * Disabled while captions follow the system style, which is never dimmed.
+ * Subtitles → Brightness: a preview dimmed for [previewRange] with a range
+ * picker, then SDR, HDR and Dolby Vision brightness, with their own "Only on
+ * This Device" (independent of the appearance's) and a reset. Changing a
+ * range's brightness previews that range. Disabled while captions follow the
+ * system style, which is never dimmed.
  */
 @Composable
 fun SubtitleBrightnessSection(
+    appearance: SubtitleAppearance,
     brightness: SubtitleBrightness,
+    previewRange: SubtitleDynamicRange,
+    onPreviewRangeChanged: (SubtitleDynamicRange) -> Unit,
     enabled: Boolean,
     deviceOverride: Boolean,
     onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit,
@@ -313,12 +321,46 @@ fun SubtitleBrightnessSection(
             CommonR.string.settings_subtitles_brightnessScopeProfile
         },
     )
+    Column(modifier = modifier.fillMaxWidth()) {
+        SettingsSectionHeader(stringResource(CommonR.string.settings_subtitles_brightness))
+        SubtitleAppearancePreview(
+            appearance = appearance,
+            brightness = if (enabled) brightness.forRange(previewRange) else SubtitleBrightness.MAX,
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(start = SettingsDimens.headerStartInset, top = 6.dp),
+        ) {
+            SubtitleBrightnessLabels.ROWS.forEach { (range, _, shortLabel) ->
+                FilterChip(
+                    selected = range == previewRange,
+                    onClick = { onPreviewRangeChanged(range) },
+                    label = { Text(stringResource(shortLabel)) },
+                    enabled = enabled,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(SettingsDimens.sectionGap))
+        SubtitleBrightnessRows(brightness, enabled, deviceOverride, scope, onPreviewRangeChanged, onBrightnessChanged, onDeviceOverrideChanged, onReset)
+    }
+}
+
+@Composable
+private fun SubtitleBrightnessRows(
+    brightness: SubtitleBrightness,
+    enabled: Boolean,
+    deviceOverride: Boolean,
+    scope: String,
+    onPreviewRangeChanged: (SubtitleDynamicRange) -> Unit,
+    onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit,
+    onDeviceOverrideChanged: (Boolean) -> Unit,
+    onReset: () -> Unit,
+) {
     SettingsSection(
-        title = stringResource(CommonR.string.settings_subtitles_brightness),
+        title = null,
         footer = stringResource(CommonR.string.settings_subtitles_brightnessFooter) + " " + scope,
-        modifier = modifier,
     ) {
-        SubtitleBrightnessLabels.ROWS.forEach { (range, label) ->
+        SubtitleBrightnessLabels.ROWS.forEach { (range, label, _) ->
             val current = brightness.forRange(range)
             val steps = (SubtitleBrightness.STEPS + current).distinct().sortedDescending()
             SettingsIndexedDropdownRow(
@@ -327,7 +369,10 @@ fun SubtitleBrightnessSection(
                 options = steps.map { stringResource(CommonR.string.settings_subtitles_percent, it) },
                 selectedIndex = steps.indexOf(current),
                 enabled = enabled,
-                onIndexSelected = { onBrightnessChanged(range, steps[it]) },
+                onIndexSelected = {
+                    onPreviewRangeChanged(range)
+                    onBrightnessChanged(range, steps[it])
+                },
             )
         }
         SettingsSwitchRow(
@@ -344,12 +389,26 @@ fun SubtitleBrightnessSection(
     }
 }
 
+/** (range, settings row label, short range name) for the brightness rows and preview picker. */
 private object SubtitleBrightnessLabels {
     val ROWS = listOf(
-        SubtitleDynamicRange.Sdr to CommonR.string.settings_subtitles_brightnessSdr,
-        SubtitleDynamicRange.Hdr to CommonR.string.settings_subtitles_brightnessHdr,
-        SubtitleDynamicRange.DolbyVision to CommonR.string.settings_subtitles_brightnessDolbyVision,
+        Triple(
+            SubtitleDynamicRange.Sdr,
+            CommonR.string.settings_subtitles_brightnessSdr,
+            CommonR.string.player_subtitles_brightnessSdr,
+        ),
+        Triple(
+            SubtitleDynamicRange.Hdr,
+            CommonR.string.settings_subtitles_brightnessHdr,
+            CommonR.string.player_subtitles_brightnessHdr,
+        ),
+        Triple(
+            SubtitleDynamicRange.DolbyVision,
+            CommonR.string.settings_subtitles_brightnessDolbyVision,
+            CommonR.string.player_subtitles_brightnessDolbyVision,
+        ),
     )
+
 }
 
 /**

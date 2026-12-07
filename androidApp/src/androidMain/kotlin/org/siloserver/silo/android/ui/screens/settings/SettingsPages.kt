@@ -256,6 +256,11 @@ fun SettingsSubtitlesScreen(viewModel: SettingsViewModel, onBackClick: () -> Uni
     val metadataAiStatus by metadataAiStore.status.collectAsState()
     val metadataLanguageEnabled = metadataAiStatus.enabled && metadataAiStatus.onView != MetadataAiOnView.Off
     val customAppearance = !state.subtitleMatchesDevice
+    // The range the Brightness preview stands for: SDR until the user picks
+    // another or changes a range's brightness.
+    var brightnessPreviewRange by rememberSaveable {
+        mutableStateOf(org.siloserver.silo.model.settings.SubtitleDynamicRange.Sdr)
+    }
 
     SettingsPageScaffold(title = stringResource(CommonR.string.settings_subtitles), onBackClick = onBackClick) {
         item(key = "profile") {
@@ -315,7 +320,10 @@ fun SettingsSubtitlesScreen(viewModel: SettingsViewModel, onBackClick: () -> Uni
         if (state.subtitleBrightnessSupported) {
             item(key = "brightness") {
                 SubtitleBrightnessSection(
+                    appearance = state.effectiveSubtitleAppearance,
                     brightness = state.subtitleBrightness,
+                    previewRange = brightnessPreviewRange,
+                    onPreviewRangeChanged = { brightnessPreviewRange = it },
                     enabled = customAppearance,
                     deviceOverride = state.subtitleBrightnessDeviceOverride,
                     onBrightnessChanged = viewModel::setSubtitleBrightness,

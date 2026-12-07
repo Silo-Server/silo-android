@@ -1890,6 +1890,9 @@ private fun TvSubtitleSettingsPane(
 ) {
     var activePicker by remember { mutableStateOf<SubtitlePicker?>(null) }
     var showResetConfirmation by remember { mutableStateOf(false) }
+    // The range the Brightness preview stands for: follows the focused
+    // brightness row, SDR until one is focused.
+    var brightnessPreviewRange by rememberSaveable { mutableStateOf(SubtitleDynamicRange.Sdr) }
     val appearance = state.subtitleAppearance
     val appearanceLabels = tvLabelResources()
     val subtitleLanguages = remember(
@@ -2058,6 +2061,17 @@ private fun TvSubtitleSettingsPane(
             item {
                 val brightnessEnabled = !state.subtitleMatchesDevice
                 SettingsGroup(title = stringResource(CommonR.string.settings_subtitles_brightness)) {
+                    val previewRangeLabel = TvSubtitleAppearanceOptions.BRIGHTNESS_RANGES
+                        .first { it.first == brightnessPreviewRange }.third
+                    TvSettingsSubtitlePreview(
+                        state.effectiveSubtitleAppearance,
+                        brightness = if (brightnessEnabled) {
+                            state.subtitleBrightness.forRange(brightnessPreviewRange)
+                        } else {
+                            SubtitleBrightness.MAX
+                        },
+                        rangeLabel = stringResource(previewRangeLabel),
+                    )
                     TvSubtitleAppearanceOptions.BRIGHTNESS_RANGES.forEach { (range, label, _) ->
                         SettingsValueRow(
                             label = stringResource(label),
@@ -2065,8 +2079,14 @@ private fun TvSubtitleSettingsPane(
                                 CommonR.string.settings_subtitles_percent,
                                 state.subtitleBrightness.forRange(range),
                             ),
-                            onClick = { activePicker = SubtitlePicker.brightness(range) },
+                            onClick = {
+                                brightnessPreviewRange = range
+                                activePicker = SubtitlePicker.brightness(range)
+                            },
                             enabled = brightnessEnabled,
+                            modifier = Modifier.onFocusChanged {
+                                if (it.isFocused) brightnessPreviewRange = range
+                            },
                         )
                     }
                     SettingsToggleRow(
@@ -2263,9 +2283,17 @@ private fun TvSubtitleSettingsPane(
     }
 }
 
-/** Live approximation of the effective subtitle style, matching tvOS Settings. */
+/**
+ * Live approximation of the effective subtitle style, matching tvOS Settings,
+ * dimmed to [brightness] percent. [rangeLabel], when set, names the dynamic
+ * range that brightness stands for in the top corner.
+ */
 @Composable
-private fun TvSettingsSubtitlePreview(appearance: SubtitleAppearance, brightness: Int = 100) {
+private fun TvSettingsSubtitlePreview(
+    appearance: SubtitleAppearance,
+    brightness: Int = 100,
+    rangeLabel: String? = null,
+) {
     val safe = appearance.sanitized()
     val previewText = stringResource(CommonR.string.settings_subtitles_preview)
     val alignment = when (safe.position) {
@@ -2304,6 +2332,14 @@ private fun TvSettingsSubtitlePreview(appearance: SubtitleAppearance, brightness
             .padding(horizontal = 12.dp, vertical = 7.dp),
         contentAlignment = alignment,
     ) {
+        if (rangeLabel != null) {
+            Text(
+                text = rangeLabel,
+                color = Color.White.copy(alpha = 0.7f),
+                style = SettingsGroupHeaderStyle(),
+                modifier = Modifier.align(Alignment.TopStart),
+            )
+        }
         Box(
             modifier = Modifier
                 .padding(bottom = bottomPadding)
