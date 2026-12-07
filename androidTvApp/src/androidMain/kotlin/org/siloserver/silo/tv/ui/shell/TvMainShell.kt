@@ -1,6 +1,7 @@
 package org.siloserver.silo.tv.ui.shell
 
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.filled.Apps
@@ -2310,6 +2311,15 @@ private fun TvProfileDropdown(
             onClick = {
                 onDismiss()
                 org.siloserver.silo.common.plugins.MultiViewActivity.start(appsContext)
+            },
+        )
+        // Silo+: test the connection to the Silo server.
+        ProfileDropdownRow(
+            label = "Speed test",
+            icon = Icons.Filled.Speed,
+            onClick = {
+                onDismiss()
+                org.siloserver.silo.common.plus.SpeedTestActivity.start(appsContext)
             },
         )
         // Silo+: take a phone's Silo+ settings (sign-ins, theme, logo…).

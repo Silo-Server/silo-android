@@ -15,6 +15,7 @@ import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Inbox
@@ -213,6 +214,14 @@ fun ProfileMenu(
             onClick = {
                 onDismissRequest()
                 org.siloserver.silo.common.plugins.MultiViewActivity.start(context)
+            },
+        )
+        SiloMenuItem(
+            label = "Speed test",
+            icon = Icons.Rounded.Speed,
+            onClick = {
+                onDismissRequest()
+                org.siloserver.silo.common.plus.SpeedTestActivity.start(context)
             },
         )
         SiloMenuItem(

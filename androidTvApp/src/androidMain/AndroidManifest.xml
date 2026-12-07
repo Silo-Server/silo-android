@@ -194,6 +194,13 @@
             android:label="Multi view"
             android:screenOrientation="sensorLandscape"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
+        <!-- Silo+ Speed test: ping, jitter and download speed to the Silo server. -->
+        <activity
+            android:name="org.siloserver.silo.common.plus.SpeedTestActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|locale|layoutDirection"
+            android:label="Speed test"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
         <!-- Silo+ Set up a TV (phone) and Set up from phone (TV): copies Silo+ settings over the Wi-Fi. -->
         <activity
             android:name="org.siloserver.silo.common.plus.SetupTvActivity"
