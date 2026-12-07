@@ -2,6 +2,7 @@ package org.siloserver.silo.common.plugins
 
 import android.webkit.CookieManager
 import io.ktor.client.HttpClient
+import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
@@ -65,13 +66,58 @@ object PluginSession {
         }
     }
 
-    private fun fetch(url: String): JSONObject {
+    /** POSTs JSON to a plugin route with the shared cookie, signing in again once if needed. */
+    suspend fun postJson(url: String, body: JSONObject): JSONObject = withContext(Dispatchers.IO) {
+        try {
+            fetch(url, body.toString())
+        } catch (_: SignedOut) {
+            launch()
+            fetch(url, body.toString())
+        }
+    }
+
+    /**
+     * Signs in and finds the Xtream IPTV plugin on the Silo server: its base
+     * URL (what the player and the page use) and the Sports plugin's base, or
+     * blank. Null when the plugin isn't installed or the server can't be reached.
+     */
+    suspend fun liveTvBases(): Pair<String, String>? = withContext(Dispatchers.IO) {
+        val server = launch()
+        val res = client.get("/api/v2/settings/plugins")
+        if (!res.status.isSuccess()) return@withContext null
+        val body = JSONObject(res.bodyAsText())
+        val items = body.optJSONArray("items") ?: body.optJSONArray("installations") ?: return@withContext null
+        var xtream = ""
+        var sports = ""
+        for (i in 0 until items.length()) {
+            val inst = items.optJSONObject(i) ?: continue
+            val id = inst.opt("id")?.toString().orEmpty()
+            val routes = inst.optJSONArray("routes") ?: continue
+            for (j in 0 until routes.length()) {
+                var path = routes.optJSONObject(j)?.optString("path").orEmpty()
+                if (path.endsWith("/*")) path = path.dropLast(2)
+                if (id.isEmpty() || path.isEmpty()) continue
+                if (path == "/xtream" && xtream.isEmpty()) xtream = "$server/api/v2/plugin-content/plugins/$id$path"
+                if (path == "/sports" && sports.isEmpty()) sports = "$server/api/v2/plugin-content/plugins/$id$path"
+            }
+        }
+        if (xtream.isEmpty()) null else xtream to sports
+    }
+
+    private fun fetch(url: String, post: String? = null): JSONObject {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 15_000
             conn.readTimeout = 60_000
             conn.setRequestProperty("Accept", "application/json")
-            CookieManager.getInstance().getCookie(url)?.let { conn.setRequestProperty("Cookie", it) }
+            if (post != null) {
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                CookieManager.getInstance().getCookie(url)?.let { conn.setRequestProperty("Cookie", it) }
+                conn.outputStream.use { it.write(post.toByteArray()) }
+            }
+            if (post == null) CookieManager.getInstance().getCookie(url)?.let { conn.setRequestProperty("Cookie", it) }
             val code = conn.responseCode
             conn.headerFields?.get("Set-Cookie")?.let { list ->
                 val cm = CookieManager.getInstance()

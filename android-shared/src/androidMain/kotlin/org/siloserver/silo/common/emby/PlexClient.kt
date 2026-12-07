@@ -291,6 +291,8 @@ object PlexClient {
             ud.put("PlaybackPositionTicks", offset * 10_000)
             if (m.optLong("duration") > 0) ud.put("PlayedPercentage", offset * 100.0 / m.optLong("duration"))
         }
+        // When it was last watched, for Silo+'s Continue watching row on Home.
+        if (m.optLong("lastViewedAt") > 0) ud.put("_lastAt", m.optLong("lastViewedAt") * 1000)
         o.put("UserData", ud)
         // Episodes and seasons
         when (type) {

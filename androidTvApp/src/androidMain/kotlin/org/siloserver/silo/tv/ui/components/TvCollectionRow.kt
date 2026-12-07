@@ -216,7 +216,7 @@ internal fun TvCollectionRow(
                     // profile's shared collection, else the count. Both do not
                     // fit one poster-wide line ("3 items · by Alex" already
                     // truncates the name), and the owner says more.
-                    val countLine = if (showCounts && card.source != org.siloserver.silo.common.plugins.LiveTvRecents.SOURCE) {
+                    val countLine = if (showCounts && !org.siloserver.silo.common.plugins.SiloPlusHome.isCardSource(card.source)) {
                         pluralStringResource(
                             CommonR.plurals.collections_itemCount,
                             card.itemCount,

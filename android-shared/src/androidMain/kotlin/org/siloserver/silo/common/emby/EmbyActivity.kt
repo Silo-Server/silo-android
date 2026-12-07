@@ -899,9 +899,20 @@ class EmbyActivity : Activity() {
         val a = acc ?: return
         val id = i?.getStringExtra(EXTRA_ITEM)?.takeIf { it.isNotEmpty() } ?: return
         i.removeExtra(EXTRA_ITEM)
+        val playNow = i.getBooleanExtra(EXTRA_PLAY, false)
+        i.removeExtra(EXTRA_PLAY)
         when (i.getStringExtra(EXTRA_TYPE)) {
             "Series" -> push(Page("series") { seriesView(a, id, null) })
-            else -> push(Page("item") { detailView(a, id) })
+            else -> {
+                push(Page("item") { detailView(a, id) })
+                // Home's Continue watching: carry on playing, with the page underneath for Back.
+                if (playNow) {
+                    scope.launch {
+                        val item = runCatching { MediaApi.item(this@EmbyActivity, a, id) }.getOrNull() ?: return@launch
+                        play(a, item, resume = true)
+                    }
+                }
+            }
         }
     }
 
@@ -1489,6 +1500,7 @@ class EmbyActivity : Activity() {
         private const val EXTRA_ITEM = "item"
         private const val EXTRA_TYPE = "type"
         private const val EXTRA_TITLE = "title"
+        private const val EXTRA_PLAY = "play"
 
         /** Posters and stills, shared across opens of this screen. */
         private val cache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
@@ -1502,12 +1514,13 @@ class EmbyActivity : Activity() {
             })
         }
 
-        /** Opens one movie or show on a server. */
-        fun open(context: Context, kind: String, itemId: String, type: String) {
+        /** Opens one movie or show on a server; [play] also resumes playing it. */
+        fun open(context: Context, kind: String, itemId: String, type: String, play: Boolean = false) {
             context.startActivity(Intent(context, EmbyActivity::class.java).apply {
                 putExtra(EXTRA_KIND, kind)
                 putExtra(EXTRA_ITEM, itemId)
                 putExtra(EXTRA_TYPE, type)
+                putExtra(EXTRA_PLAY, play)
                 if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             })
         }

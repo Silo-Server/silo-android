@@ -64,7 +64,7 @@ fun HomeSectionRow(
                 section,
                 onCollectionClick,
                 activeProfileId,
-                showCollectionCounts && section.id != org.siloserver.silo.common.plugins.LiveTvRecents.SECTION_ID,
+                showCollectionCounts && !org.siloserver.silo.common.plugins.SiloPlusHome.isSection(section.id),
                 modifier,
             )
         }

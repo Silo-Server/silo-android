@@ -159,11 +159,19 @@ fun HomeScreen(
     val populatedServerSections = remember(sections) { sections.filter { it.hasCards } }
     // No hero billboard on phone (matches iOS): a `featured` section is just
     // another row, rendered in the order the server configured it.
-    // Silo+: recently watched live channels lead Home.
+    // Silo+: recently watched live channels and Continue watching on your
+    // media servers lead Home; both follow you across devices.
     val context = LocalContext.current
     val liveRecents by remember(context) {
         org.siloserver.silo.common.plugins.LiveTvRecents.flow(context)
     }.collectAsState()
+    val mediaResume by remember(context) {
+        org.siloserver.silo.common.emby.MediaServerResume.flow(context)
+    }.collectAsState()
+    androidx.lifecycle.compose.LifecycleResumeEffect(context) {
+        org.siloserver.silo.common.plugins.SiloPlusHome.refresh(context)
+        onPauseOrDispose { }
+    }
     val regularSections = remember(
         sections,
         preferenceRevision,
@@ -171,10 +179,10 @@ fun HomeScreen(
         activeAccountId,
         profileScopeId,
         liveRecents,
+        mediaResume,
     ) {
         val arranged = sectionPreferences.arrangedSections(sections, profileId = profileScopeId)
-        val live = org.siloserver.silo.common.plugins.LiveTvRecents.section(liveRecents)
-        if (live != null) listOf(live) + arranged else arranged
+        org.siloserver.silo.common.plugins.SiloPlusHome.sections(liveRecents, mediaResume) + arranged
     }
     val catalogRepository: CatalogRepository = koinInject()
     val catalogLanguage: CatalogLanguageRevision = koinInject()
@@ -463,9 +471,7 @@ fun HomeScreen(
                                 onRemoveFromHome = viewModel::dismissFromHome,
                                 onExploreAllClick = onExploreSection?.let { open -> { open(section) } },
                                 onCollectionClick = { card ->
-                                    if (org.siloserver.silo.common.plugins.LiveTvRecents.isRecentCard(card)) {
-                                        org.siloserver.silo.common.plugins.LiveTvRecents.open(context, card)
-                                    } else {
+                                    if (!org.siloserver.silo.common.plugins.SiloPlusHome.open(context, card)) {
                                         onCollectionClick?.invoke(card)
                                     }
                                 },

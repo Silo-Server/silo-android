@@ -5,7 +5,12 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.webkit.CookieManager
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,8 +25,13 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Silo+: the live channels this device watched most recently, shown as a
+ * Silo+: the live channels you watched most recently, shown as a
  * "Live TV · Recently watched" row at the top of Home on phone and TV.
+ *
+ * The list is kept on the Silo server by the Xtream IPTV plugin (1.8 and
+ * later), one per person and profile, so the phone and the TV show the same
+ * row. Each device keeps a copy, with the poster cards it drew, so Home shows
+ * the row straight away and it still works with an older plugin.
  *
  * The native player records each channel it tunes, with a poster card drawn
  * from the channel's logo. The row reuses Home's collection row, so it looks
@@ -123,6 +133,69 @@ object LiveTvRecents {
         state.value = capped
         write(app, capped)
         notifyWidgets(app)
+        // Tell the Silo server, so your other devices show it too.
+        io.launch { runCatching { PluginSession.postJson("${base.trimEnd('/')}/api/recents", JSONObject().put("id", id).put("name", name).put("num", num)) } }
+    }
+
+    private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val syncLock = Mutex()
+    @Volatile private var lastSync = 0L
+
+    /** Where a plugin base points, without the server address (LAN and remote addresses match). */
+    private fun route(base: String) = base.trimEnd('/').substringAfter("/api/v2/plugin-content/", base.trimEnd('/'))
+
+    /**
+     * Brings in the list kept on the Silo server, so a channel watched on
+     * another device shows here. Runs at most every [minGapMs]. The first time
+     * the server has nothing, this device's list is sent up to start it.
+     */
+    suspend fun sync(context: Context, minGapMs: Long = 15_000) {
+        val app = context.applicationContext
+        ensureLoaded(app)
+        if (System.currentTimeMillis() - lastSync < minGapMs) return
+        syncLock.withLock {
+            if (System.currentTimeMillis() - lastSync < minGapMs) return
+            lastSync = System.currentTimeMillis()
+            val (base, sports) = runCatching { PluginSession.liveTvBases() }.getOrNull() ?: return
+            // An older plugin answers 404: keep this device's list.
+            val res = runCatching { PluginSession.getJson("$base/api/recents") }.getOrNull() ?: return
+            if (!res.optBoolean("storage", false)) return
+            val arr = res.optJSONArray("items") ?: JSONArray()
+            val local = state.value
+            val mine = local.filter { route(it.base) == route(base) }
+            if (arr.length() == 0) {
+                // Start the server's list from this device's, oldest first.
+                mine.sortedBy { it.at }.forEach { r ->
+                    runCatching { PluginSession.postJson("$base/api/recents", JSONObject().put("id", r.id).put("name", r.name).put("num", r.num)) }
+                }
+                return
+            }
+            val fromServer = ArrayList<Recent>()
+            for (i in 0 until minOf(arr.length(), MAX)) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id").takeIf { it.isNotEmpty() } ?: continue
+                val name = o.optString("name")
+                val num = o.optLong("num")
+                val at = o.optLong("at") * 1000
+                val had = mine.firstOrNull { it.id == id }
+                val art = if (had != null && had.poster.isNotBlank() && had.backdrop.isNotBlank()) {
+                    had.poster to had.backdrop
+                } else {
+                    val icon = o.optString("icon").takeIf { it.isNotBlank() }?.let { if (it.startsWith("http")) it else "$base/${it.trimStart('/')}" }
+                    withContext(Dispatchers.IO) { artFor(app, id, name, num, icon) }
+                }
+                fromServer += Recent(id, name.ifBlank { had?.name.orEmpty() }, if (num > 0) num else had?.num ?: 0L, base, sports.ifBlank { had?.sports.orEmpty() }, art.first, at, art.second)
+            }
+            // Channels from another IPTV server stay; this one's follow the server.
+            val others = state.value.filter { route(it.base) != route(base) }
+            val merged = (fromServer + others).sortedByDescending { it.at }.take(MAX)
+            (state.value - merged.toSet()).forEach { old -> if (merged.none { it.id == old.id }) deleteArt(old) }
+            if (merged != state.value) {
+                state.value = merged
+                write(app, merged)
+                notifyWidgets(app)
+            }
+        }
     }
 
     /** Tells the phone's home-screen widget the list changed (no-op on TV). */
@@ -135,6 +208,9 @@ object LiveTvRecents {
     /** Removes every recent channel. */
     fun clear(context: Context) {
         val app = context.applicationContext
+        state.value.map { it.base.trimEnd('/') }.distinct().forEach { b ->
+            io.launch { runCatching { PluginSession.postJson("$b/api/recents", JSONObject().put("clear", true)) } }
+        }
         state.value.forEach { deleteArt(it) }
         state.value = emptyList()
         write(app, emptyList())

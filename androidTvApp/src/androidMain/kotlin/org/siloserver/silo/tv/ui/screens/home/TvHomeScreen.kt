@@ -99,23 +99,29 @@ fun TvHomeScreen(
     val normalizedSections = remember(state.sections, homeCollectionLibraryIds) {
         state.sections.normalizeTvHomeSections().withTvShownCollections(homeCollectionLibraryIds)
     }
-    // Silo+: recently watched live channels lead Home.
+    // Silo+: recently watched live channels and Continue watching on your
+    // media servers lead Home; both follow you across devices.
     val liveTvContext = androidx.compose.ui.platform.LocalContext.current
     val liveRecents by remember(liveTvContext) {
         org.siloserver.silo.common.plugins.LiveTvRecents.flow(liveTvContext)
     }.collectAsState()
-    val visibleSections = remember(normalizedSections, homeSectionPreferenceState.layout, liveRecents) {
+    val mediaResume by remember(liveTvContext) {
+        org.siloserver.silo.common.emby.MediaServerResume.flow(liveTvContext)
+    }.collectAsState()
+    androidx.lifecycle.compose.LifecycleResumeEffect(liveTvContext) {
+        org.siloserver.silo.common.plugins.SiloPlusHome.refresh(liveTvContext)
+        onPauseOrDispose { }
+    }
+    val visibleSections = remember(normalizedSections, homeSectionPreferenceState.layout, liveRecents, mediaResume) {
         val arranged = TvHomeSectionPreferences.arrange(
             sections = normalizedSections,
             layout = homeSectionPreferenceState.layout,
         )
-        val live = org.siloserver.silo.common.plugins.LiveTvRecents.section(liveRecents)
-        if (live != null && arranged.isNotEmpty()) listOf(live) + arranged else arranged
+        val plus = org.siloserver.silo.common.plugins.SiloPlusHome.sections(liveRecents, mediaResume)
+        if (arranged.isNotEmpty()) plus + arranged else arranged
     }
     val openCollection: ((SectionCollectionCard) -> Unit)? = { card ->
-        if (org.siloserver.silo.common.plugins.LiveTvRecents.isRecentCard(card)) {
-            org.siloserver.silo.common.plugins.LiveTvRecents.open(liveTvContext, card)
-        } else {
+        if (!org.siloserver.silo.common.plugins.SiloPlusHome.open(liveTvContext, card)) {
             onCollectionClick?.invoke(card)
         }
     }
