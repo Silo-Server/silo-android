@@ -108,6 +108,27 @@ object PlexClient {
         r?.optString("authToken")?.takeIf { it.isNotEmpty() } ?: throw PlexException("Plex didn't return a sign-in token")
     }
 
+    /** Plex Home: the people on this Plex account (name, uuid, and whether a PIN protects them). */
+    suspend fun homeUsers(context: Context, accountToken: String): List<JSONObject> = withContext(Dispatchers.IO) {
+        val r = call(context, "GET", "$PLEX_TV/api/v2/home/users", accountToken)
+        val arr = when (r) {
+            is JSONArray -> r
+            is JSONObject -> r.optJSONArray("users") ?: JSONArray()
+            else -> JSONArray()
+        }
+        (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+    }
+
+    /** Switches to a Plex Home user, with their PIN if they have one. Returns that user's token. */
+    suspend fun switchHomeUser(context: Context, accountToken: String, uuid: String, pin: String): String = withContext(Dispatchers.IO) {
+        val r = try {
+            call(context, "POST", "$PLEX_TV/api/v2/home/users/${enc(uuid)}/switch", accountToken, if (pin.isNotBlank()) "pin=${enc(pin)}" else "") as? JSONObject
+        } catch (e: HttpError) {
+            throw PlexException(if (e.code == 401 || e.code == 403) "Wrong PIN" else "Plex couldn't switch user (HTTP ${e.code})")
+        }
+        r?.optString("authToken")?.takeIf { it.isNotEmpty() } ?: throw PlexException("Plex didn't return a token for that user")
+    }
+
     /** The Plex Media Servers the account can use. */
     suspend fun servers(context: Context, accountToken: String): List<Server> = withContext(Dispatchers.IO) {
         val arr = call(context, "GET", "$PLEX_TV/api/v2/resources?includeHttps=1&includeRelay=1", accountToken) as? JSONArray

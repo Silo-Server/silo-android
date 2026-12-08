@@ -343,6 +343,18 @@ object EmbyClient {
 
     // ---------- token encryption ----------
 
+    /** Encrypts a token for storage elsewhere (Silo+ profiles), with the same keystore key. */
+    internal fun seal(plain: String): String = if (plain.isEmpty()) "" else runCatching { encrypt(plain) }.getOrDefault("")
+    internal fun unseal(stored: String): String = decrypt(stored)
+
+    /** Who to sign in as on the server's sign-in screen: name, id and whether a password is needed. */
+    internal suspend fun publicUsers(context: Context, api: String): List<JSONObject> = withContext(Dispatchers.IO) {
+        when (val r = runCatching { request(context, "GET", "$api/Users/Public", null, null) }.getOrNull()) {
+            is JSONArray -> (0 until r.length()).mapNotNull { r.optJSONObject(it) }
+            else -> emptyList()
+        }
+    }
+
     private fun key(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }

@@ -154,6 +154,199 @@ class EmbyActivity : Activity() {
         } else {
             showMain()
             openRequested(intent)
+            if (intent.getStringExtra(EXTRA_ITEM).isNullOrEmpty() && MediaProfiles.askEachTime(this, kind) && MediaProfiles.list(this, kind).size > 1) {
+                root.post { profiles(whoIsWatching = true) }
+            }
+        }
+    }
+
+    // ---------- profiles ----------
+
+    /** Who's using this server: switch person, add someone, or sign out. */
+    @SuppressLint("SetTextI18n")
+    private fun profiles(whoIsWatching: Boolean = false) {
+        val a = acc ?: return
+        val people = MediaProfiles.list(this, kind).sortedBy { it.userName.lowercase() }
+        val rows = ArrayList<Pair<String, () -> Unit>>()
+        people.forEach { pr ->
+            val current = pr.userId == a.userId && pr.userName == a.userName
+            rows += ((if (current) "✓  " else "👤  ") + pr.userName) to { if (!current) switchProfile(pr) }
+        }
+        if (!whoIsWatching) {
+            rows += "＋  Add a person" to { addPerson(a) }
+            val ask = MediaProfiles.askEachTime(this, kind)
+            rows += "Ask who's watching when ${service} opens: ${if (ask) "On" else "Off"}" to {
+                MediaProfiles.setAskEachTime(this, kind, !ask)
+                profiles()
+            }
+            if (people.size > 1) rows += "Remove a person from this device" to { removePerson(people.filterNot { it.userId == a.userId && it.userName == a.userName }) }
+            rows += "Sign out of ${a.serverName}" to { confirmSignOut() }
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(if (whoIsWatching) "Who's watching?" else "Profiles on ${a.serverName}")
+            .setItems(rows.map { it.first }.toTypedArray()) { _, w -> rows[w].second() }
+            .show()
+    }
+
+    private fun switchProfile(to: Account) {
+        MediaProfiles.switchTo(this, to)
+        acc = to
+        libraries = emptyList()
+        stack.clear()
+        showMain()
+        Toast.makeText(this, "Now watching as ${to.userName}", Toast.LENGTH_SHORT).show()
+        // A sign-in removed on the server shows up on the first request; showMain handles it as expired.
+    }
+
+    private fun removePerson(others: List<Account>) {
+        if (others.isEmpty()) return
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Remove from this device")
+            .setItems(others.map { it.userName }.toTypedArray()) { _, w ->
+                MediaProfiles.forget(this, others[w])
+                Toast.makeText(this, "${others[w].userName} removed from this device", Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    private fun addPerson(a: Account) {
+        if (a.kind == EmbyClient.PLEX) {
+            addPlexHomeUser(a)
+            return
+        }
+        scope.launch {
+            val saved = MediaProfiles.list(this@EmbyActivity, kind).map { it.userId }.toSet()
+            val users = runCatching { EmbyClient.publicUsers(this@EmbyActivity, a.api) }.getOrDefault(emptyList())
+                .filter { it.optString("Id") !in saved }
+            val names = users.map { it.optString("Name") + if (it.optBoolean("HasPassword")) "  🔒" else "" } + "Someone else (type their username)"
+            AlertDialog.Builder(this@EmbyActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Add a person on ${a.serverName}")
+                .setItems(names.toTypedArray()) { _, w ->
+                    val u = users.getOrNull(w)
+                    when {
+                        u == null -> askLogin(a, "", true)
+                        u.optBoolean("HasPassword") -> askLogin(a, u.optString("Name"), false)
+                        else -> signInPerson(a, u.optString("Name"), "")
+                    }
+                }
+                .show()
+        }
+    }
+
+    private fun askLogin(a: Account, name: String, askName: Boolean) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(8), dp(22), 0)
+        }
+        val user = EditText(this).apply {
+            setText(name)
+            hint = "Username"
+            setSingleLine(true)
+            visibility = if (askName) View.VISIBLE else View.GONE
+        }
+        val pass = EditText(this).apply {
+            hint = "Password"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+        }
+        box.addView(user)
+        box.addView(pass)
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(if (askName) "Sign in on ${a.serverName}" else "Password for $name")
+            .setView(box)
+            .setPositiveButton("Sign in") { _, _ -> signInPerson(a, user.text.toString().trim(), pass.text.toString()) }
+            .setNegativeButton("Cancel", null)
+            .show()
+        (if (askName) user else pass).requestFocus()
+    }
+
+    private fun signInPerson(a: Account, name: String, password: String) {
+        if (name.isBlank()) return
+        val previous = a
+        scope.launch {
+            try {
+                // Signing in makes them the active person; keep the one before among the profiles.
+                MediaProfiles.remember(this@EmbyActivity, previous)
+                val added = EmbyClient.signIn(this@EmbyActivity, kind, a.api, name, password)
+                MediaProfiles.remember(this@EmbyActivity, added)
+                acc = added
+                libraries = emptyList()
+                stack.clear()
+                showMain()
+                Toast.makeText(this@EmbyActivity, "Now watching as ${added.userName}", Toast.LENGTH_SHORT).show()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Toast.makeText(this@EmbyActivity, t.message ?: "Couldn't sign in", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun addPlexHomeUser(a: Account) {
+        val accountToken = MediaProfiles.plexAccountToken(this)
+        if (accountToken.isEmpty()) {
+            AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Plex Home")
+                .setMessage("To add the people in your Plex Home, sign out of Plex and sign in again once. Silo+ then keeps what it needs to switch between them.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        scope.launch {
+            val users = try {
+                PlexClient.homeUsers(this@EmbyActivity, accountToken)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Toast.makeText(this@EmbyActivity, "Couldn't load your Plex Home: ${t.message}", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val saved = MediaProfiles.list(this@EmbyActivity, kind).map { it.userName }.toSet()
+            val others = users.filter { (it.optString("title").ifBlank { it.optString("username") }) !in saved }
+            if (others.isEmpty()) {
+                Toast.makeText(this@EmbyActivity, if (users.size <= 1) "Your Plex account has no Plex Home users yet. Add them at plex.tv." else "Everyone in your Plex Home is already here", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            AlertDialog.Builder(this@EmbyActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Add someone from your Plex Home")
+                .setItems(others.map { it.optString("title").ifBlank { it.optString("username") } + if (it.optBoolean("protected")) "  🔒" else "" }.toTypedArray()) { _, w ->
+                    val u = others[w]
+                    if (u.optBoolean("protected")) askPlexPin(a, u) else addPlexProfile(a, u, "")
+                }
+                .show()
+        }
+    }
+
+    private fun askPlexPin(a: Account, user: JSONObject) {
+        val pin = EditText(this).apply {
+            hint = "PIN"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            setSingleLine(true)
+        }
+        val box = LinearLayout(this).apply {
+            setPadding(dp(22), dp(8), dp(22), 0)
+            addView(pin, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("PIN for ${user.optString("title")}")
+            .setView(box)
+            .setPositiveButton("OK") { _, _ -> addPlexProfile(a, user, pin.text.toString()) }
+            .setNegativeButton("Cancel", null)
+            .show()
+        pin.requestFocus()
+    }
+
+    private fun addPlexProfile(a: Account, user: JSONObject, pin: String) {
+        scope.launch {
+            try {
+                val profile = MediaProfiles.plexHomeProfile(this@EmbyActivity, a, user, pin)
+                MediaProfiles.remember(this@EmbyActivity, profile)
+                switchProfile(profile)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Toast.makeText(this@EmbyActivity, t.message ?: "Couldn't add them", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -264,6 +457,8 @@ class EmbyActivity : Activity() {
             status.text = "Finding your Plex servers…"
             scope.launch {
                 try {
+                    // Kept (encrypted) so Profiles can switch between Plex Home users.
+                    MediaProfiles.setPlexAccountToken(this@EmbyActivity, token)
                     val servers = PlexClient.servers(this@EmbyActivity, token)
                     val user = PlexClient.userName(this@EmbyActivity, token)
                     if (servers.isEmpty()) throw PlexClient.PlexException("This Plex account has no servers it can use")
@@ -452,7 +647,9 @@ class EmbyActivity : Activity() {
         headerTitle.text = "$service · ${a.serverName}"
         headerActions.removeAllViews()
         headerActions.addView(chip("Player") { SiloPlusPlayer.showChooser(this) })
-        headerActions.addView(chip("${a.userName} · Sign out") { confirmSignOut() })
+        // Silo+ profiles: each person signs in as their own user, as in Infuse.
+        MediaProfiles.remember(this, a)
+        headerActions.addView(chip("👤 ${a.userName}") { profiles() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
         tabsScroll.visibility = View.VISIBLE
         buildTabs()
         openTab("home")
@@ -471,9 +668,10 @@ class EmbyActivity : Activity() {
 
     private fun confirmSignOut() {
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setMessage("Sign out of ${acc?.serverName ?: service} on this device?")
+            .setMessage("Sign out of ${acc?.serverName ?: service} on this device? Everyone saved in Profiles is signed out too.")
             .setPositiveButton("Sign out") { _, _ ->
                 EmbyClient.signOut(this, kind)
+                MediaProfiles.clear(this, kind)
                 acc = null
                 libraries = emptyList()
                 showSignIn()
