@@ -59,4 +59,24 @@ class LatestSaveStatusTest {
         saves.save("reset", overwrites = setOf("sdr", "hdr")) { }
         assertFalse(failed)
     }
+
+    @Test
+    fun `settling a failed reset clears it and ignores its in-flight retry failing`() =
+        runTest(UnconfinedTestDispatcher()) {
+            var failed = false
+            val saves = status { failed = it }
+
+            saves.save("reset", overwrites = setOf("sdr")) { throw IOException("disk full") }
+            saves.save("sdr") { }
+            assertTrue(failed)
+
+            saves.settle("reset")
+            assertFalse(failed)
+
+            val retry = CompletableDeferred<Unit>()
+            saves.save("reset", overwrites = setOf("sdr")) { retry.await() }
+            saves.settle("reset")
+            retry.completeExceptionally(IOException("disk full"))
+            assertFalse(failed)
+        }
 }

@@ -212,6 +212,22 @@ class TvSettingsViewModel(
     /** A second Reset press while the first is in flight is ignored. */
     private var learnedLimitResetInFlight = false
 
+    /**
+     * Brightness writes. A failure (the local store couldn't write) sets
+     * [UiState.subtitleBrightnessSaveFailed] so the Brightness group says so;
+     * the rows keep showing the stored value. Each range, the override toggle,
+     * and Reset are tracked apart: changing that setting again clears its
+     * failure, a successful Reset clears the ranges', a failed Reset clears
+     * once the stored values are back at the defaults (Reset is then disabled,
+     * so it couldn't be retried), and only a setting's newest write counts.
+     * Declared before `init` because the brightness collector there uses it.
+     */
+    private val subtitleBrightnessSaves = LatestSaveStatus<BrightnessSave>(
+        scope = viewModelScope,
+        onFailure = { e -> Log.w(TAG, "Couldn't save subtitle brightness", e) },
+        setFailed = { failed -> _uiState.update { it.copy(subtitleBrightnessSaveFailed = failed) } },
+    )
+
     init {
         loadUser()
         loadSettings()
@@ -528,6 +544,9 @@ class TvSettingsViewModel(
         viewModelScope.launch {
             playerSettingsStore.subtitleBrightnessFlow.collect { brightness ->
                 _uiState.update { it.copy(subtitleBrightness = brightness) }
+                if (brightness == SubtitleBrightness.DEFAULT) {
+                    subtitleBrightnessSaves.settle(BrightnessSave.Reset)
+                }
             }
         }
         viewModelScope.launch {
@@ -767,20 +786,6 @@ class TvSettingsViewModel(
             playerSettingsStore.setSubtitleAppearance(SubtitleAppearance.DEFAULT)
         }
     }
-
-    /**
-     * Brightness writes. A failure (the local store couldn't write) sets
-     * [UiState.subtitleBrightnessSaveFailed] so the Brightness group says so;
-     * the rows keep showing the stored value. Each range, the override toggle,
-     * and Reset are tracked apart: changing that setting again clears its
-     * failure, a successful Reset clears the ranges', and only a setting's
-     * newest write counts.
-     */
-    private val subtitleBrightnessSaves = LatestSaveStatus<BrightnessSave>(
-        scope = viewModelScope,
-        onFailure = { e -> Log.w(TAG, "Couldn't save subtitle brightness", e) },
-        setFailed = { failed -> _uiState.update { it.copy(subtitleBrightnessSaveFailed = failed) } },
-    )
 
     fun setSubtitleBrightness(range: SubtitleDynamicRange, percent: Int) =
         subtitleBrightnessSaves.save(BrightnessSave.Range(range)) {

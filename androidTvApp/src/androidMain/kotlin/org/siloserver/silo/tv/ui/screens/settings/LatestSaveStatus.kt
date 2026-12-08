@@ -63,5 +63,16 @@ internal class LatestSaveStatus<K : Any>(
         }
     }
 
+    /**
+     * [key] now holds what its saves meant to write, by some other route (a
+     * failed reset whose values later edits restored), so its saves so far
+     * stop counting and its failure clears.
+     */
+    fun settle(key: K) = synchronized(lock) {
+        generation++
+        latest[key] = generation
+        if (failed.remove(key)) publish()
+    }
+
     private fun publish() = setFailed(failed.isNotEmpty())
 }
