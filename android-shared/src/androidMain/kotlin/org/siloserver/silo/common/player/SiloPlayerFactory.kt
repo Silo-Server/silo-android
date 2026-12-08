@@ -165,6 +165,21 @@ class SiloPlayerFactory(
             playerBaseLayerMismatches[player] ?: NO_BASE_LAYER_MISMATCH
         }
 
+    private val playerDecodedDynamicRanges =
+        WeakHashMap<Player, MutableStateFlow<DecodedVideoDynamicRangeSample>>()
+
+    /**
+     * The dynamic range [player]'s video decoder last put out, tagged with the
+     * mount it was reading. Starts Unknown and goes back to Unknown whenever
+     * the renderer moves to another mount, so a reading from a previous item
+     * never describes the next one. When the decoder is reused across the
+     * mount change, the renderer reports its reading again for the new mount.
+     */
+    fun decodedDynamicRange(player: Player): StateFlow<DecodedVideoDynamicRangeSample> =
+        synchronized(playerMismatchLock) {
+            playerDecodedDynamicRanges[player] ?: NO_DECODED_DYNAMIC_RANGE
+        }
+
     /** Sidecar subtitles: always the address their URL names. */
     private val dataSourceFactory = AuthenticatedDataSourceFactory(
         context = context,
@@ -298,6 +313,7 @@ class SiloPlayerFactory(
         )
 
         val playerBaseLayerMismatch = MutableStateFlow<BaseLayerDecoderMismatch?>(null)
+        val playerDecodedDynamicRange = MutableStateFlow(DecodedVideoDynamicRangeSample.UNKNOWN)
 
         val media3RenderersFactory = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(
@@ -346,7 +362,12 @@ class SiloPlayerFactory(
                     onBaseLayerDecoderMismatch = { mismatch ->
                         playerBaseLayerMismatch.value = mismatch
                     },
+                    onDecodedDynamicRange = { mountInstanceId, range ->
+                        playerDecodedDynamicRange.value = DecodedVideoDynamicRangeSample(mountInstanceId, range)
+                    },
                     onActiveMountChanged = { activeMountInstanceId ->
+                        playerDecodedDynamicRange.value =
+                            DecodedVideoDynamicRangeSample(activeMountInstanceId, DecodedVideoDynamicRange.Unknown)
                         playerBaseLayerMismatch.update { current ->
                             if (current != null && current.mountInstanceId != activeMountInstanceId) {
                                 null
@@ -489,6 +510,7 @@ class SiloPlayerFactory(
         return builder.build().also { player ->
             synchronized(playerMismatchLock) {
                 playerBaseLayerMismatches[player] = playerBaseLayerMismatch
+                playerDecodedDynamicRanges[player] = playerDecodedDynamicRange
             }
             libassBridge.initialize(player)
             player.addListener(loadControl.playingListener)
@@ -499,6 +521,7 @@ class SiloPlayerFactory(
     fun releasePlayer(player: Player) {
         synchronized(playerMismatchLock) {
             playerBaseLayerMismatches.remove(player)?.value = null
+            playerDecodedDynamicRanges.remove(player)?.value = DecodedVideoDynamicRangeSample.UNKNOWN
         }
         player.release()
         (player as? ExoPlayer)?.let(libassBridge::releasePlayer)
@@ -956,6 +979,8 @@ class SiloPlayerFactory(
 
     private companion object {
         val NO_BASE_LAYER_MISMATCH: StateFlow<BaseLayerDecoderMismatch?> = MutableStateFlow(null)
+        val NO_DECODED_DYNAMIC_RANGE: StateFlow<DecodedVideoDynamicRangeSample> =
+            MutableStateFlow(DecodedVideoDynamicRangeSample.UNKNOWN)
 
         /**
          * Two minutes of captions ahead of the playhead. The loader can read

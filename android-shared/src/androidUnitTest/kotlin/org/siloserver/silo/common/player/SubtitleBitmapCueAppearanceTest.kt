@@ -441,4 +441,105 @@ class SubtitleBitmapCueAppearanceTest {
 
         assertSame(group, remapDefaultTextCuePlacements(group, SubtitlePositionPreset.Bottom))
     }
+
+    // ---- Brightness -------------------------------------------------------
+
+    private class RecordingDim {
+        val calls = mutableListOf<Pair<Bitmap, Int>>()
+        fun dim(source: Bitmap, brightness: Int): Bitmap {
+            calls += source to brightness
+            return Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        }
+    }
+
+    @Test
+    fun fullBrightnessLeavesTheBitmapAlone() {
+        val cue = pgsCue()
+        val dim = RecordingDim()
+        val remapped = remapBitmapCue(cue, appearance(), 0f, brightness = 100, dimBitmap = dim::dim)
+
+        assertSame(cue.bitmap, remapped.bitmap)
+        assertTrue(dim.calls.isEmpty())
+    }
+
+    @Test
+    fun aDimmedCueGetsADimmedCopyAndKeepsItsGeometry() {
+        val cue = pgsCue(bitmapHeight = 0.1f)
+        val dim = RecordingDim()
+        val undimmed = remapBitmapCue(cue, appearance(), 0f)
+        val dimmed = remapBitmapCue(cue, appearance(), 0f, brightness = 60, dimBitmap = dim::dim)
+
+        assertEquals(listOf(cue.bitmap!! to 60), dim.calls)
+        assertNotEquals(cue.bitmap, dimmed.bitmap)
+        assertEquals(undimmed.line, dimmed.line, absoluteTolerance = 1e-6f)
+        assertEquals(undimmed.position, dimmed.position, absoluteTolerance = 1e-6f)
+        assertEquals(undimmed.size, dimmed.size, absoluteTolerance = 1e-6f)
+        assertEquals(undimmed.bitmapHeight, dimmed.bitmapHeight, absoluteTolerance = 1e-6f)
+    }
+
+    @Test
+    fun aCueWithoutUsableGeometryStillDims() {
+        val bare = Cue.Builder().setBitmap(Bitmap.createBitmap(64, 16, Bitmap.Config.ARGB_8888)).build()
+        val dim = RecordingDim()
+        val dimmed = remapBitmapCue(bare, appearance(), 0f, brightness = 30, dimBitmap = dim::dim)
+
+        assertEquals(1, dim.calls.size)
+        assertNotEquals(bare.bitmap, dimmed.bitmap)
+        assertEquals(bare.size, dimmed.size)
+        assertEquals(bare.bitmapHeight, dimmed.bitmapHeight)
+    }
+
+    @Test
+    fun textCuesAreNeverRedrawn() {
+        val text = Cue.Builder().setText("Hello").build()
+        val dim = RecordingDim()
+        assertSame(text, remapBitmapCue(text, appearance(), 0f, brightness = 20, dimBitmap = dim::dim))
+        assertTrue(dim.calls.isEmpty())
+    }
+
+    @Test
+    fun theDimmerReusesACopyUntilTheCueOrBrightnessChanges() {
+        val dim = RecordingDim()
+        val dimmer = BitmapCueDimmer(dim::dim)
+        val first = pgsCue()
+        val second = pgsCue()
+
+        val a = dimmer.dimmed(first.bitmap!!, 50)
+        assertSame(a, dimmer.dimmed(first.bitmap!!, 50), "a re-forward reuses the copy")
+        assertEquals(1, dim.calls.size)
+
+        val b = dimmer.dimmed(first.bitmap!!, 40)
+        assertNotEquals(a, b)
+        assertEquals(1, dimmer.size, "the copy at the old brightness is dropped")
+
+        dimmer.dimmed(second.bitmap!!, 40)
+        dimmer.retainOnly(listOf(second))
+        assertEquals(1, dimmer.size, "cues that left the screen release their copy")
+
+        dimmer.clear()
+        assertEquals(0, dimmer.size)
+    }
+
+    /**
+     * Robolectric's canvas ignores the paint on drawBitmap (filter and alpha
+     * alike), so the pixel values are checked on a device; this pins the copy.
+     */
+    @Test
+    fun dimmingDrawsANewBitmapTheSizeOfTheCue() {
+        val source = Bitmap.createBitmap(48, 12, Bitmap.Config.ARGB_8888)
+
+        val dimmed = dimSubtitleBitmap(source, 50)
+
+        assertNotEquals(source, dimmed)
+        assertEquals(source.width, dimmed.width)
+        assertEquals(source.height, dimmed.height)
+        assertEquals(Bitmap.Config.ARGB_8888, dimmed.config)
+    }
+
+    @Test
+    fun captionColoursKeepTheirAlphaWhenDimmed() {
+        assertEquals(0x80_80_40_20.toInt(), scaleSubtitleColorBrightness(0x80_FF_7F_3F.toInt(), 50))
+        assertEquals(0xFF_FF_FF_FF.toInt(), scaleSubtitleColorBrightness(0xFF_FF_FF_FF.toInt(), 100))
+        assertEquals(0x00_1A_1A_1A, scaleSubtitleColorBrightness(0x00_FF_FF_FF, 10))
+    }
 }

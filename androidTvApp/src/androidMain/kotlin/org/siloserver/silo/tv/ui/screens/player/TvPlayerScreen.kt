@@ -420,7 +420,14 @@ fun TvPlayerScreen(
     // The buffering pill's focused action, if any: root Select acts on it.
     var bufferingPillFocusedAction by remember { mutableStateOf<TvBufferingPillAction?>(null) }
     val subtitleAppearance by viewModel.subtitleAppearance.collectAsState()
+    val subtitleBrightness by viewModel.subtitleBrightnessState.effectiveBrightness.collectAsState()
     val subtitleTextOpacitySupported by viewModel.subtitleTextOpacitySupported.collectAsState()
+    val brightnessState = viewModel.subtitleBrightnessState
+    val storedSubtitleBrightness by brightnessState.brightness.collectAsState()
+    val subtitleBrightnessSupported by brightnessState.supported.collectAsState()
+    val subtitleBrightnessDeviceOverride by brightnessState.deviceOverride.collectAsState()
+    val subtitleBrightnessRange by brightnessState.activeDynamicRange.collectAsState()
+    val subtitlesMatchDevice by brightnessState.matchesDevice.collectAsState()
     val playbackSpeed by viewModel.playbackSpeed.collectAsState()
     val sleepTimerState by viewModel.sleepTimerState.collectAsState()
     val introSkipMode by viewModel.introSkipMode.collectAsState()
@@ -457,10 +464,14 @@ fun TvPlayerScreen(
     // Re-probe whenever the output route generation moves, so track
     // selection sees the same display facts as capability detection.
     val outputRouteGeneration by audioCapabilityManager.outputRouteGeneration.collectAsState()
-    val displayHdr = remember(outputRouteGeneration, currentPlaybackDisplayId, forceHdrPassthrough) {
+    val displayHdrProbe = remember(outputRouteGeneration, currentPlaybackDisplayId, forceHdrPassthrough) {
         DisplayHdrProbe.probeDetailed(
             context, currentPlaybackDisplayId, forcePassthrough = forceHdrPassthrough,
-        ).hdr
+        )
+    }
+    val displayHdr = displayHdrProbe.hdr
+    LaunchedEffect(displayHdrProbe) {
+        viewModel.subtitleBrightnessState.onDisplayHdrProbe(displayHdrProbe)
     }
     val audioCaps by audioCapabilityManager.capabilities.collectAsState()
     val rootFocus = remember { FocusRequester() }
@@ -577,6 +588,22 @@ fun TvPlayerScreen(
             viewModel.onBackendCapabilities(backend.capabilities)
         }
     }
+    // The decoder's output range, for subtitle brightness. A reading from a
+    // mount other than the backend's current one counts as unknown. It is
+    // keyed by the nonce actually mounted: between a new plan and its mount,
+    // the outgoing decoder still reports, and the live nonce already names
+    // the next item. The view model keeps that nonce, so a screen recreated
+    // around the retained player keys readings the same way.
+    LaunchedEffect(videoBackend) {
+        val backend = videoBackend ?: return@LaunchedEffect
+        backend.decodedDynamicRange.collect { sample ->
+            viewModel.subtitleBrightnessState.onDecodedDynamicRange(
+                sample.rangeFor(backend.activeMountInstanceId),
+                viewModel.mountedTransportNonce.value,
+            )
+        }
+    }
+
     // A plan that promised the Dolby Vision Profile 8 base-layer route is
     // only valid while an ordinary HEVC decoder is reading the stream. The
     // renderer reports the decoder it actually opened; anything else becomes
@@ -2364,6 +2391,7 @@ fun TvPlayerScreen(
     LaunchedEffect(
         playerViewRef,
         subtitleAppearance,
+        subtitleBrightness,
         sessionPlayer,
         state.videoFillMode,
         state.subtitleTracks.firstOrNull { it.isSelected }?.index,
@@ -2376,7 +2404,7 @@ fun TvPlayerScreen(
             bottomFraction = (state.playbackPlan?.source?.letterboxBottomFraction ?: 0.0).toFloat(),
         )
         subtitleManager.titleSafeFraction = 0.05f
-        subtitleManager.applyAppearance(pv, subtitleAppearance)
+        subtitleManager.applyAppearance(pv, subtitleAppearance, subtitleBrightness)
     }
 
     // While the controls are up the cue rises above them (they reach ~207dp
@@ -2762,6 +2790,19 @@ fun TvPlayerScreen(
                             subtitleAppearance = subtitleAppearance,
                             onSubtitleAppearanceChanged = viewModel::onSetSubtitleAppearance,
                             subtitleTextOpacitySupported = subtitleTextOpacitySupported,
+                            subtitleBrightness = if (subtitleBrightnessSupported) {
+                                TvHudSubtitleBrightness(
+                                    brightness = storedSubtitleBrightness,
+                                    activeRange = subtitleBrightnessRange,
+                                    effectivePercent = subtitleBrightness,
+                                    deviceOverride = subtitleBrightnessDeviceOverride,
+                                    enabled = !subtitlesMatchDevice,
+                                    onChange = brightnessState::setBrightness,
+                                    onDeviceOverrideChanged = brightnessState::setDeviceOverride,
+                                )
+                            } else {
+                                null
+                            },
                             onSubtitlesPaneShown = viewModel::onSubtitlesPaneShown,
                             subtitleSync = hudSubtitleSync,
                             onSyncSubtitle = viewModel::requestSubtitleSync,

@@ -24,6 +24,7 @@ import org.siloserver.silo.model.settings.SettingKeys
 import org.siloserver.silo.model.settings.SettingScope
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleAppearanceProjection
+import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.SettingsRepository
 import kotlinx.coroutines.Dispatchers
@@ -497,6 +498,27 @@ class AndroidPlayerSettingsStore(
             }.distinctUntilChanged()
         }
 
+    override val subtitleBrightnessFlow: Flow<SubtitleBrightness> =
+        profileScopedFlow(SubtitleBrightness.DEFAULT) { p, s ->
+            SubtitleBrightness.decode(p.stringFor(s, PlaybackSettingsKeys.SubtitleBrightness, ""))
+        }
+
+    // Read from the device-override set every write and refresh maintain, not
+    // from the subtitle appearance's flag: the two keys carry their own rows.
+    override val subtitleBrightnessDeviceOverrideFlow: Flow<Boolean> =
+        profileScopedFlow(false) { p, s -> PlaybackSettingsKeys.SubtitleBrightness in p[deviceOverridesKey(s)].orEmpty() }
+
+    override val subtitleBrightnessSupportedFlow: Flow<Boolean> =
+        if (contractRevision == null) {
+            flowOf(true)
+        } else {
+            combine(currentScopeFlow, contractRevision.known) { scope, known ->
+                val revision = known?.takeIf { scope != null && it.serverUrl == scope.serverUrl }
+                    ?.manifestRevision
+                SubtitleBrightness.isSupported(revision)
+            }.distinctUntilChanged()
+        }
+
     // Unknown revision counts as profile, as text opacity does: the flusher
     // holds the write until the revision is known.
     override val subtitleSyncSavedToProfileFlow: Flow<Boolean> =
@@ -828,6 +850,60 @@ class AndroidPlayerSettingsStore(
                 prefs[stringPreferencesKey(scope.keyPrefix + SAVED_CUSTOM_SUBTITLE_APPEARANCE)] = json
                 enqueueSubtitleScoped(prefs, scope, PlaybackSettingsKeys.SubtitleAppearance, json)
             }
+        }
+    }
+
+    /**
+     * Saved to the profile unless this device keeps its own brightness, in
+     * which case it stays on this device. A profile save also clears a stale
+     * device row, as [enqueueSubtitleScoped] does for the appearance, so the
+     * value just saved is the one that resolves here.
+     *
+     * Enqueued inside the transaction so concurrent edits reach the server in
+     * commit order. A server older than revision 32 drops the write and the
+     * value applies locally.
+     */
+    override suspend fun updateSubtitleBrightness(transform: (SubtitleBrightness) -> SubtitleBrightness) {
+        val key = PlaybackSettingsKeys.SubtitleBrightness
+        withScope { scope, store ->
+            store.edit { prefs ->
+                val current = SubtitleBrightness.decode(prefs.stringFor(scope, key, ""))
+                val json = transform(current).sanitized().toJsonString()
+                prefs[stringPreferencesKey(scope.keyPrefix + key)] = json
+                if (key in prefs[deviceOverridesKey(scope)].orEmpty()) {
+                    serverSettingsFlusher.enqueue(scope.profileId, key, json, scope.serverUrl, scope.authority, SettingWriteScope.Device)
+                } else {
+                    serverSettingsFlusher.enqueue(
+                        scope.profileId, key, json, scope.serverUrl, scope.authority,
+                        SettingWriteScope.Profile(clearDevice = false),
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * On pins the brightness on screen to this device's own row. Off deletes
+     * that row and refreshes, so the profile's brightness applies again.
+     * Leaves the subtitle appearance's own toggle alone.
+     */
+    override suspend fun setSubtitleBrightnessDeviceOverrideEnabled(enabled: Boolean) {
+        val key = PlaybackSettingsKeys.SubtitleBrightness
+        if (!enabled) {
+            resetDeviceSetting(key)
+            return
+        }
+        withScope { scope, store ->
+            var changed = false
+            store.edit { prefs ->
+                if (key in prefs[deviceOverridesKey(scope)].orEmpty()) return@edit
+                changed = true
+                val json = SubtitleBrightness.decode(prefs.stringFor(scope, key, "")).toJsonString()
+                prefs[stringPreferencesKey(scope.keyPrefix + key)] = json
+                markDeviceOverride(prefs, scope, key)
+                serverSettingsFlusher.enqueue(scope.profileId, key, json, scope.serverUrl, scope.authority, SettingWriteScope.Device)
+            }
+            if (changed) serverSettingsFlusher.flushNow()
         }
     }
 
