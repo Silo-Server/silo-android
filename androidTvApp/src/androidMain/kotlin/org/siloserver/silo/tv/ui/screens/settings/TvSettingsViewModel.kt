@@ -45,7 +45,6 @@ import org.siloserver.silo.tv.watchnext.WatchNextSeeder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
@@ -769,33 +768,26 @@ class TvSettingsViewModel(
         }
     }
 
+    /**
+     * Brightness writes. A failure (the local store couldn't write) sets
+     * [UiState.subtitleBrightnessSaveFailed] so the Brightness group says so;
+     * the rows keep showing the stored value, and the next change clears it.
+     * Only the newest write's failure shows.
+     */
+    private val subtitleBrightnessSaves = LatestSaveStatus(
+        scope = viewModelScope,
+        onFailure = { e -> Log.w(TAG, "Couldn't save subtitle brightness", e) },
+        setFailed = { failed -> _uiState.update { it.copy(subtitleBrightnessSaveFailed = failed) } },
+    )
+
     fun setSubtitleBrightness(range: SubtitleDynamicRange, percent: Int) =
-        saveSubtitleBrightness { playerSettingsStore.updateSubtitleBrightness { it.withRange(range, percent) } }
+        subtitleBrightnessSaves.save { playerSettingsStore.updateSubtitleBrightness { it.withRange(range, percent) } }
 
     /** Brightness's own "Only on This Device"; leaves the appearance's alone. */
     fun setSubtitleBrightnessDeviceOverrideEnabled(enabled: Boolean) =
-        saveSubtitleBrightness { playerSettingsStore.setSubtitleBrightnessDeviceOverrideEnabled(enabled) }
+        subtitleBrightnessSaves.save { playerSettingsStore.setSubtitleBrightnessDeviceOverrideEnabled(enabled) }
 
-    fun resetSubtitleBrightness() = saveSubtitleBrightness { playerSettingsStore.resetSubtitleBrightness() }
-
-    /**
-     * Runs one brightness write. A failure (the local store couldn't write)
-     * sets [UiState.subtitleBrightnessSaveFailed] so the Brightness group says
-     * so; the rows keep showing the stored value, and the next change clears it.
-     */
-    private fun saveSubtitleBrightness(write: suspend () -> Unit) {
-        _uiState.update { it.copy(subtitleBrightnessSaveFailed = false) }
-        viewModelScope.launch {
-            try {
-                write()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Couldn't save subtitle brightness", e)
-                _uiState.update { it.copy(subtitleBrightnessSaveFailed = true) }
-            }
-        }
-    }
+    fun resetSubtitleBrightness() = subtitleBrightnessSaves.save { playerSettingsStore.resetSubtitleBrightness() }
 
     /** "Only on This Device": keep this TV's own subtitle appearance and timing. */
     fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) {
