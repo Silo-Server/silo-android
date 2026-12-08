@@ -14,33 +14,49 @@ import kotlin.test.assertTrue
 class LatestSaveStatusTest {
 
     private fun TestScope.status(onFailed: (Boolean) -> Unit) =
-        LatestSaveStatus(scope = backgroundScope, setFailed = onFailed)
+        LatestSaveStatus<String>(scope = backgroundScope, setFailed = onFailed)
 
     @Test
-    fun `an older write failing after a newer one succeeded shows no error`() = runTest(UnconfinedTestDispatcher()) {
+    fun `an older write failing after a newer write of the same setting succeeded shows no error`() =
+        runTest(UnconfinedTestDispatcher()) {
+            var failed = false
+            val saves = status { failed = it }
+            val older = CompletableDeferred<Unit>()
+
+            saves.save("sdr") { older.await() }
+            saves.save("sdr") { }
+            older.completeExceptionally(IOException("disk full"))
+
+            assertFalse(failed)
+        }
+
+    @Test
+    fun `a newer write of another setting does not hide a failed write`() = runTest(UnconfinedTestDispatcher()) {
         var failed = false
         val saves = status { failed = it }
-        val older = CompletableDeferred<Unit>()
+        val sdr = CompletableDeferred<Unit>()
 
-        saves.save { older.await() }
-        saves.save { }
-        older.completeExceptionally(IOException("disk full"))
+        saves.save("sdr") { sdr.await() }
+        saves.save("hdr") { }
+        sdr.completeExceptionally(IOException("disk full"))
+        assertTrue(failed)
 
+        saves.save("hdr") { }
+        assertTrue(failed)
+
+        saves.save("sdr") { }
         assertFalse(failed)
     }
 
     @Test
-    fun `the newest write failing shows the error and the next change clears it`() = runTest(UnconfinedTestDispatcher()) {
+    fun `a successful reset clears the failures it overwrote`() = runTest(UnconfinedTestDispatcher()) {
         var failed = false
         val saves = status { failed = it }
-        val newer = CompletableDeferred<Unit>()
 
-        saves.save { }
-        saves.save { newer.await() }
-        newer.completeExceptionally(IOException("disk full"))
+        saves.save("sdr") { throw IOException("disk full") }
         assertTrue(failed)
 
-        saves.save { }
+        saves.save("reset", overwrites = setOf("sdr", "hdr")) { }
         assertFalse(failed)
     }
 }

@@ -771,23 +771,43 @@ class TvSettingsViewModel(
     /**
      * Brightness writes. A failure (the local store couldn't write) sets
      * [UiState.subtitleBrightnessSaveFailed] so the Brightness group says so;
-     * the rows keep showing the stored value, and the next change clears it.
-     * Only the newest write's failure shows.
+     * the rows keep showing the stored value. Each range, the override toggle,
+     * and Reset are tracked apart: changing that setting again clears its
+     * failure, a successful Reset clears the ranges', and only a setting's
+     * newest write counts.
      */
-    private val subtitleBrightnessSaves = LatestSaveStatus(
+    private val subtitleBrightnessSaves = LatestSaveStatus<BrightnessSave>(
         scope = viewModelScope,
         onFailure = { e -> Log.w(TAG, "Couldn't save subtitle brightness", e) },
         setFailed = { failed -> _uiState.update { it.copy(subtitleBrightnessSaveFailed = failed) } },
     )
 
     fun setSubtitleBrightness(range: SubtitleDynamicRange, percent: Int) =
-        subtitleBrightnessSaves.save { playerSettingsStore.updateSubtitleBrightness { it.withRange(range, percent) } }
+        subtitleBrightnessSaves.save(BrightnessSave.Range(range)) {
+            playerSettingsStore.updateSubtitleBrightness { it.withRange(range, percent) }
+        }
 
     /** Brightness's own "Only on This Device"; leaves the appearance's alone. */
     fun setSubtitleBrightnessDeviceOverrideEnabled(enabled: Boolean) =
-        subtitleBrightnessSaves.save { playerSettingsStore.setSubtitleBrightnessDeviceOverrideEnabled(enabled) }
+        subtitleBrightnessSaves.save(BrightnessSave.DeviceOverride) {
+            playerSettingsStore.setSubtitleBrightnessDeviceOverrideEnabled(enabled)
+        }
 
-    fun resetSubtitleBrightness() = subtitleBrightnessSaves.save { playerSettingsStore.resetSubtitleBrightness() }
+    fun resetSubtitleBrightness() =
+        subtitleBrightnessSaves.save(BrightnessSave.Reset, overwrites = BrightnessSave.ranges) {
+            playerSettingsStore.resetSubtitleBrightness()
+        }
+
+    /** The brightness settings whose save failures are tracked apart. */
+    private sealed interface BrightnessSave {
+        data class Range(val range: SubtitleDynamicRange) : BrightnessSave
+        data object DeviceOverride : BrightnessSave
+        data object Reset : BrightnessSave
+
+        companion object {
+            val ranges: Set<BrightnessSave> = SubtitleDynamicRange.entries.mapTo(HashSet()) { Range(it) }
+        }
+    }
 
     /** "Only on This Device": keep this TV's own subtitle appearance and timing. */
     fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) {
