@@ -84,7 +84,10 @@ fun plannedVideoDynamicRange(hdrFormat: String?): DecodedVideoDynamicRange {
  * compositor actually produces. [DisplayHdrProbe] already reports a confirmed
  * SDR output when Android 14's HDR conversion forces SDR, and every type when
  * the user forces HDR passthrough, so both arrive here as plain capabilities.
- * An [DisplayHdrProbeResult.Unknown] probe is trusted rather than guessed.
+ * A conversion forced to an HDR type arrives as
+ * [DisplayHdrProbeResult.Exact.forcedHdrOutput], and every HDR picture is
+ * shown in that type. An [DisplayHdrProbeResult.Unknown] probe is trusted
+ * rather than guessed.
  */
 object SubtitleDynamicRangeResolver {
 
@@ -99,7 +102,9 @@ object SubtitleDynamicRangeResolver {
             decoded == DecodedVideoDynamicRange.Hdr10 && planned == DecodedVideoDynamicRange.Hdr10Plus -> planned
             else -> decoded
         }
-        val shown = (displayProbe as? DisplayHdrProbeResult.Exact)?.let { clampToDisplay(standard, it.hdr) } ?: standard
+        val shown = (displayProbe as? DisplayHdrProbeResult.Exact)?.let { probe ->
+            probe.forcedHdrOutput?.takeIf { standard.isHdr } ?: clampToDisplay(standard, probe.hdr)
+        } ?: standard
         return subtitleRangeFor(shown)
     }
 
@@ -116,6 +121,9 @@ object SubtitleDynamicRangeResolver {
         DecodedVideoDynamicRange.Hdr10 -> if (caps.hdr10) standard else DecodedVideoDynamicRange.Sdr
         DecodedVideoDynamicRange.Sdr, DecodedVideoDynamicRange.Unknown -> standard
     }
+
+    private val DecodedVideoDynamicRange.isHdr: Boolean
+        get() = this != DecodedVideoDynamicRange.Sdr && this != DecodedVideoDynamicRange.Unknown
 
     fun subtitleRangeFor(standard: DecodedVideoDynamicRange): SubtitleDynamicRange = when (standard) {
         DecodedVideoDynamicRange.DolbyVision -> SubtitleDynamicRange.DolbyVision

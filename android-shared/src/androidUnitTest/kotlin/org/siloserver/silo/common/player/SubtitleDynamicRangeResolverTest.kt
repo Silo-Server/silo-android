@@ -64,6 +64,47 @@ class SubtitleDynamicRangeResolverTest {
     }
 
     @Test
+    fun `HDR conversion forced to HDR10 shows every HDR standard as HDR10`() {
+        val forcedHdr10 = allHdr.copy(forcedHdrOutput = DecodedVideoDynamicRange.Hdr10)
+        assertEquals(SubtitleDynamicRange.Hdr, resolve(DecodedVideoDynamicRange.DolbyVision, display = forcedHdr10))
+        assertEquals(
+            SubtitleDynamicRange.Hdr,
+            resolve(DecodedVideoDynamicRange.Unknown, DecodedVideoDynamicRange.DolbyVision, display = forcedHdr10),
+        )
+        assertEquals(SubtitleDynamicRange.Hdr, resolve(DecodedVideoDynamicRange.Hlg, display = forcedHdr10))
+        assertEquals(SubtitleDynamicRange.Hdr, resolve(DecodedVideoDynamicRange.Hdr10Plus, display = forcedHdr10))
+        assertEquals(SubtitleDynamicRange.Sdr, resolve(DecodedVideoDynamicRange.Sdr, display = forcedHdr10))
+        assertEquals(SubtitleDynamicRange.Sdr, resolve(DecodedVideoDynamicRange.Unknown, display = forcedHdr10))
+    }
+
+    @Test
+    fun `HDR conversion forced to Dolby Vision shows HDR10 content as Dolby Vision`() {
+        val forcedDv = hdr10Only.copy(forcedHdrOutput = DecodedVideoDynamicRange.DolbyVision)
+        assertEquals(SubtitleDynamicRange.DolbyVision, resolve(DecodedVideoDynamicRange.Hdr10, display = forcedDv))
+    }
+
+    @Test
+    fun `a forced HDR output type maps to the standard it names`() {
+        assertEquals(
+            DecodedVideoDynamicRange.Hdr10,
+            DisplayHdrProbe.forcedHdrOutputStandard(android.view.Display.HdrCapabilities.HDR_TYPE_HDR10),
+        )
+        assertEquals(
+            DecodedVideoDynamicRange.Hdr10Plus,
+            DisplayHdrProbe.forcedHdrOutputStandard(android.view.Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS),
+        )
+        assertEquals(
+            DecodedVideoDynamicRange.Hlg,
+            DisplayHdrProbe.forcedHdrOutputStandard(android.view.Display.HdrCapabilities.HDR_TYPE_HLG),
+        )
+        assertEquals(
+            DecodedVideoDynamicRange.DolbyVision,
+            DisplayHdrProbe.forcedHdrOutputStandard(android.view.Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION),
+        )
+        assertEquals(null, DisplayHdrProbe.forcedHdrOutputStandard(android.view.Display.HdrCapabilities.HDR_TYPE_INVALID))
+    }
+
+    @Test
     fun `an unanswered probe trusts the standard`() {
         assertEquals(SubtitleDynamicRange.DolbyVision, resolve(DecodedVideoDynamicRange.DolbyVision, display = unknown))
         assertEquals(SubtitleDynamicRange.Hdr, resolve(DecodedVideoDynamicRange.Hlg, display = null))
