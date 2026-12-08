@@ -1,7 +1,9 @@
 package org.siloserver.silo.common.player
 
+import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
 import org.siloserver.silo.model.playback.HdrCapabilities
 import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.player.DolbyVisionDetection
@@ -41,6 +43,7 @@ data class DecodedVideoDynamicRangeSample(
  * which `MediaFormat.KEY_COLOR_TRANSFER` shares. An absent or unrecognised
  * transfer is Unknown so the plan decides instead.
  */
+@OptIn(UnstableApi::class)
 fun decodedVideoDynamicRange(
     decoderMimeType: String?,
     colorTransfer: Int?,
