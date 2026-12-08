@@ -104,6 +104,10 @@ class SharesActivity : Activity() {
         root.addView(scroll)
         setContentView(root)
         stack += Home
+        // The phone app uses predictive back, which skips onBackPressed on Android 13+.
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { goBack() }
+        }
     }
 
     override fun onResume() {
@@ -124,7 +128,10 @@ class SharesActivity : Activity() {
     }
 
     @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
+    override fun onBackPressed() = goBack()
+
+    /** Back goes up a folder, then to the list of shares, then out. */
+    private fun goBack() {
         if (stack.size > 1) {
             val leaving = stack.removeAt(stack.size - 1)
             if (leaving is Folder) {
@@ -133,8 +140,7 @@ class SharesActivity : Activity() {
             }
             render()
         } else {
-            @Suppress("DEPRECATION")
-            super.onBackPressed()
+            finish()
         }
     }
 

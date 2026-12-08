@@ -233,8 +233,8 @@ class SmbFs(private val loc: RemoteLocation) : RemoteFs {
             override fun read(): Int = if (read(one, 0, 1) <= 0) -1 else one[0].toInt() and 0xFF
             override fun read(b: ByteArray, off: Int, len: Int): Int {
                 if (len == 0) return 0
-                // SMB reads are capped by the server's read size; ask for at most 1 MB at a time.
-                val n = f.read(b, pos, off, minOf(len, 1 shl 20))
+                // One SMB read can't be larger than the size the server agreed to (often 64 KB on older NAS boxes).
+                val n = f.read(b, pos, off, minOf(len, connection.negotiatedProtocol.maxReadSize.coerceIn(64 * 1024, 1 shl 20)))
                 if (n <= 0) return -1
                 pos += n
                 return n
