@@ -172,7 +172,8 @@ class SiloPlayerFactory(
      * The dynamic range [player]'s video decoder last put out, tagged with the
      * mount it was reading. Starts Unknown and goes back to Unknown whenever
      * the renderer moves to another mount, so a reading from a previous item
-     * never describes the next one.
+     * never describes the next one. When the decoder is reused across the
+     * mount change, the renderer reports its reading again for the new mount.
      */
     fun decodedDynamicRange(player: Player): StateFlow<DecodedVideoDynamicRangeSample> =
         synchronized(playerMismatchLock) {

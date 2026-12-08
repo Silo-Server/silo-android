@@ -91,7 +91,8 @@ internal class SiloMediaCodecVideoRenderer(
     /**
      * Invoked on the playback thread with the active mount's id and the
      * dynamic range of the decoder's output, each time the output format
-     * changes. Subtitle brightness follows it.
+     * changes, and again when a reused decoder crosses into another mount.
+     * Subtitle brightness follows it.
      */
     private val onDecodedDynamicRange: (Long?, DecodedVideoDynamicRange) -> Unit = { _, _ -> },
 ) : MediaCodecVideoRenderer(
@@ -111,6 +112,7 @@ internal class SiloMediaCodecVideoRenderer(
     private var nativeDolbyVisionDecoder = false
     private var profile8Input = false
     private var codecOpenedForBaseLayerRoute = false
+    private val decodedDynamicRange = DecodedDynamicRangeTracker(onDecodedDynamicRange)
 
     private fun isRuntimeCorrectionEnabled(correctionId: String): Boolean =
         activeTransformTag?.runtimeCorrections?.contains(correctionId) == true
@@ -139,7 +141,7 @@ internal class SiloMediaCodecVideoRenderer(
         }
         val nextMountInstanceId = activeTransformTag?.mountInstanceId
         if (nextMountInstanceId != previousMountInstanceId) {
-            onActiveMountChanged(nextMountInstanceId)
+            notifyActiveMountChanged(nextMountInstanceId)
         }
         super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId)
     }
@@ -160,7 +162,7 @@ internal class SiloMediaCodecVideoRenderer(
                 activeTransformTag = lookup.tag
                 val nextMountInstanceId = activeTransformTag?.mountInstanceId
                 if (nextMountInstanceId != previousMountInstanceId) {
-                    onActiveMountChanged(nextMountInstanceId)
+                    notifyActiveMountChanged(nextMountInstanceId)
                 }
             }
             TransformTagLookup.PeriodMissing -> {
@@ -169,6 +171,16 @@ internal class SiloMediaCodecVideoRenderer(
                 // replaceStream hands the renderer the next period.
             }
         }
+    }
+
+    /**
+     * Tells the listener about the new mount, then repeats the open decoder's
+     * dynamic range for it: a codec reused across the boundary does not put
+     * out another output format.
+     */
+    private fun notifyActiveMountChanged(mountInstanceId: Long?) {
+        onActiveMountChanged(mountInstanceId)
+        decodedDynamicRange.onActiveMountChanged(mountInstanceId)
     }
 
     override fun onDisabled() {
@@ -279,7 +291,7 @@ internal class SiloMediaCodecVideoRenderer(
         // The input can remain dvhe.08 even when Media3 opens an HEVC decoder.
         // Report the selected decoder MIME, not the source codec identity.
         onVideoOutputFormatChanged(format, codecInfo?.codecMimeType)
-        onDecodedDynamicRange(
+        decodedDynamicRange.onOutputFormatChanged(
             activeTransformTag?.mountInstanceId,
             decodedVideoDynamicRange(
                 decoderMimeType = codecInfo?.codecMimeType,
@@ -312,6 +324,7 @@ internal class SiloMediaCodecVideoRenderer(
         nativeDolbyVisionDecoder = false
         profile8Input = false
         codecOpenedForBaseLayerRoute = false
+        decodedDynamicRange.onCodecReleased()
         super.onCodecReleased(name)
     }
 
