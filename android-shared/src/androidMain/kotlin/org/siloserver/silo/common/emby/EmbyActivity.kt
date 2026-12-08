@@ -536,8 +536,10 @@ class EmbyActivity : Activity() {
 
     private fun homeView(a: Account): View {
         val col = column()
+        hero(col, a)
         row(col, a, "Continue watching", wide = true) { MediaApi.resume(this, a) }
         if (a.kind != EmbyClient.PLEX) row(col, a, "Next up", wide = true) { MediaApi.nextUp(this, a) }
+        if (MediaApi.hasFavourites(a)) row(col, a, "♥ Favourites", wide = false) { MediaApi.favourites(this, a) }
         libraries.forEach { lib ->
             row(col, a, "Latest in ${lib.optString("Name")}", wide = false) { MediaApi.latest(this, a, lib.optString("Id")) }
         }
@@ -598,6 +600,193 @@ class EmbyActivity : Activity() {
             list.forEach { strip.addView(card(a, it, wide), cardLp(wide)) }
             box.visibility = View.VISIBLE
         }
+    }
+
+    /**
+     * Infuse-style banner at the top of Home: a big backdrop of something to
+     * watch (what you're in the middle of, then what's new), its name and
+     * description, and Play. Turns every few seconds while it isn't focused.
+     */
+    @SuppressLint("SetTextI18n")
+    private fun hero(col: LinearLayout, a: Account) {
+        val frame = FrameLayout(this).apply {
+            visibility = View.GONE
+            background = rounded(p.surfaceElevated.toArgb(), 0, 16)
+            clipToOutline = true
+        }
+        val img = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        frame.addView(img, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        frame.addView(View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(Color.argb(235, 0, 0, 0), Color.argb(90, 0, 0, 0), Color.TRANSPARENT))
+        }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val info = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(if (isTv) 28 else 18), dp(12), dp(if (isTv) 28 else 18), dp(if (isTv) 22 else 16))
+        }
+        val kicker = text(12f, bold = true).apply { setTextColor(Color.argb(210, 255, 255, 255)); letterSpacing = 0.1f }
+        val title = text(if (isTv) 28f else 22f, bold = true).apply {
+            setTextColor(Color.WHITE)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val meta = text(13f).apply { setTextColor(Color.argb(220, 255, 255, 255)) }
+        val overview = text(14f).apply {
+            setTextColor(Color.argb(230, 255, 255, 255))
+            maxLines = if (isTv) 3 else 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val playBtn = button("▶ Play") {}
+        val infoBtn = button("ℹ Details") {}
+        buttons.addView(playBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(10) })
+        buttons.addView(infoBtn)
+        info.addView(kicker)
+        info.addView(title)
+        info.addView(meta)
+        info.addView(overview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+        info.addView(buttons, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+        frame.addView(info, FrameLayout.LayoutParams(
+            if (isTv) (resources.displayMetrics.widthPixels * 0.55f).toInt() else ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START,
+        ))
+        col.addView(frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(if (isTv) 320 else 240)).apply { bottomMargin = dp(6) })
+
+        scope.launch {
+            val resume = runCatching { MediaApi.resume(this@EmbyActivity, a) }.getOrDefault(emptyList()).map { it to "CONTINUE WATCHING" }
+            val newest = libraries.filter { it.optString("CollectionType").lowercase() in setOf("movies", "tvshows") }.take(2).flatMap { lib ->
+                runCatching { MediaApi.latest(this@EmbyActivity, a, lib.optString("Id")) }.getOrDefault(emptyList()).take(4).map { it to "NEW IN ${lib.optString("Name").uppercase()}" }
+            }
+            val picks = (resume + newest).filter { MediaApi.image(a, it.first, Img.BACKDROP) != null }.distinctBy { it.first.optString("Id") }.take(6)
+            if (picks.isEmpty()) return@launch
+            fun show(pick: Pair<JSONObject, String>) {
+                val item = pick.first
+                val episode = item.optString("Type") == "Episode"
+                kicker.text = pick.second
+                title.text = if (episode) item.optString("SeriesName").ifBlank { item.optString("Name") } else item.optString("Name")
+                meta.text = if (episode) episodeLabel(item) else meta(item)
+                overview.text = item.optString("Overview").replace(Regex("<[^>]+>"), "")
+                overview.visibility = if (overview.text.isNullOrBlank()) View.GONE else View.VISIBLE
+                val resumeMs = (item.optJSONObject("UserData")?.optLong("PlaybackPositionTicks") ?: 0L) / 10_000
+                val playable = item.optString("Type") !in setOf("Series", "Season", "BoxSet") && !item.optBoolean("IsFolder")
+                playBtn.text = if (playable && resumeMs > 0) "▶ Resume" else if (playable) "▶ Play" else "▶ Open"
+                playBtn.setOnClickListener { if (playable) play(a, item, resume = true) else open(a, item) }
+                infoBtn.setOnClickListener { open(a, item) }
+                MediaApi.image(a, item, Img.BACKDROP)?.let { loadImage(img, it, a) }
+            }
+            show(picks[0])
+            frame.visibility = View.VISIBLE
+            var i = 0
+            while (picks.size > 1) {
+                delay(8_000)
+                if (!frame.isAttachedToWindow) break
+                if (frame.hasFocus()) continue
+                i = (i + 1) % picks.size
+                show(picks[i])
+            }
+        }
+    }
+
+    /** Trailers and extras under a title, plus online trailers the server knows of. */
+    @SuppressLint("SetTextI18n")
+    private fun extrasSection(col: LinearLayout, a: Account, item: JSONObject) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            clipChildren = false
+            clipToPadding = false
+        }
+        box.addView(sectionTitle("Trailers and extras"))
+        val strip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+            clipToPadding = false
+            clipChildren = false
+        }
+        box.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            clipToPadding = false
+            clipChildren = false
+            addView(strip)
+        })
+        col.addView(box)
+        val online = MediaApi.onlineTrailers(item)
+        online.forEach { (name, url) ->
+            strip.addView(button("▶ $name (online)") {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                } catch (_: Exception) {
+                    Toast.makeText(this, "No app here can open $url", Toast.LENGTH_LONG).show()
+                }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(10); gravity = Gravity.CENTER_VERTICAL })
+        }
+        if (online.isNotEmpty()) box.visibility = View.VISIBLE
+        scope.launch {
+            val extras = runCatching { MediaApi.extras(this@EmbyActivity, a, item.optString("Id")) }.getOrDefault(emptyList())
+            if (extras.isEmpty()) return@launch
+            extras.forEachIndexed { i, x -> strip.addView(extraCard(a, x), i, cardLp(true)) }
+            box.visibility = View.VISIBLE
+        }
+    }
+
+    @SuppressLint("SetTextI18n")
+    private fun extraCard(a: Account, x: JSONObject): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isFocusable = true
+            isClickable = true
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        val art = FrameLayout(this).apply {
+            background = rounded(p.surfaceElevated.toArgb(), 0, 10)
+            clipToOutline = true
+        }
+        art.addView(text(22f).apply { text = "▶"; gravity = Gravity.CENTER }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val img = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        art.addView(img, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        box.addView(art, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        box.addView(text(12f, bold = true).apply {
+            text = x.optString("Name")
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(2), dp(4), dp(2), 0)
+        })
+        box.addView(text(11f, muted = true).apply {
+            text = listOfNotNull(x.optString("_extra").ifBlank { null }, x.optLong("RunTimeTicks").takeIf { it > 0 }?.let { runtime(it / 10_000) }).joinToString(" · ")
+            setPadding(dp(2), 0, dp(2), 0)
+        })
+        focusStyle(box, 12, scale = true)
+        box.setOnClickListener { play(a, x, resume = false) }
+        (MediaApi.image(a, x, Img.WIDE) ?: MediaApi.image(a, x, Img.STILL))?.let { loadImage(img, it, a) }
+        return box
+    }
+
+    /** Director and cast lines under the description. */
+    private fun peopleLines(col: LinearLayout, item: JSONObject) {
+        val (directors, cast) = MediaApi.people(item)
+        directors?.let { d -> col.addView(text(14f, muted = true).apply { text = "Directed by $d"; setPadding(0, dp(10), 0, 0) }) }
+        cast?.let { c -> col.addView(text(14f, muted = true).apply { text = "Starring $c"; setPadding(0, dp(4), 0, 0) }) }
+    }
+
+    private fun favouriteButton(a: Account, item: JSONObject): View? {
+        if (!MediaApi.hasFavourites(a)) return null
+        var fav = MediaApi.isFavourite(item)
+        lateinit var b: TextView
+        b = button(if (fav) "♥ Favourite" else "♡ Favourite") {
+            val want = !fav
+            scope.launch {
+                try {
+                    MediaApi.setFavourite(this@EmbyActivity, a, item.optString("Id"), want)
+                    fav = want
+                    b.text = if (fav) "♥ Favourite" else "♡ Favourite"
+                    Toast.makeText(this@EmbyActivity, if (fav) "Added to Favourites" else "Removed from Favourites", Toast.LENGTH_SHORT).show()
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    Toast.makeText(this@EmbyActivity, "Couldn't update: ${t.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        return b
     }
 
     // ---------- grids (libraries, folders, search) ----------
@@ -1024,6 +1213,7 @@ class EmbyActivity : Activity() {
             actions.addView(first, gap())
             if (resumeMs > 0) actions.addView(button("↺ From the start") { play(a, item, resume = false) }, gap())
             actions.addView(button(if (played) "○ Unwatched" else "✓ Watched") { setPlayed(a, item.optString("Id"), !played) }, gap())
+            favouriteButton(a, item)?.let { actions.addView(it, gap()) }
             if (isEpisode && item.optString("SeriesId").isNotEmpty()) {
                 actions.addView(button("All episodes") { push(Page("series") { seriesView(a, item.optString("SeriesId"), item.optString("SeasonId").ifBlank { null }) }) })
             }
@@ -1046,6 +1236,8 @@ class EmbyActivity : Activity() {
             item.optString("Overview").takeIf { it.isNotBlank() }?.let { o ->
                 col.addView(text(15f).apply { text = o.replace(Regex("<[^>]+>"), ""); setPadding(0, dp(8), 0, 0) })
             }
+            peopleLines(col, item)
+            if (!isEpisode) extrasSection(col, a, item)
             if (isTv) first.requestFocus()
         }
         return scroll(col)
@@ -1077,7 +1269,10 @@ class EmbyActivity : Activity() {
             ).joinToString("  ·  ")
             col.addView(text(14f, muted = true).apply { text = m; setPadding(0, dp(4), 0, dp(8)) })
             val playNext = button("▶ Play") {}
-            col.addView(playNext, wrap())
+            val seriesActions = LinearLayout(this@EmbyActivity).apply { orientation = LinearLayout.HORIZONTAL }
+            seriesActions.addView(playNext, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(10) })
+            favouriteButton(a, series)?.let { seriesActions.addView(it) }
+            col.addView(seriesActions, wrap())
             playNext.visibility = View.GONE
             scope.launch {
                 runCatching { MediaApi.nextUp(this@EmbyActivity, a, seriesId).firstOrNull() }.getOrNull()?.let { next ->
@@ -1096,6 +1291,9 @@ class EmbyActivity : Activity() {
                     setPadding(0, 0, 0, dp(8))
                 })
             }
+            val (_, cast) = MediaApi.people(series)
+            cast?.let { c -> col.addView(text(13f, muted = true).apply { text = "Starring $c"; maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setPadding(0, 0, 0, dp(8)) }) }
+            extrasSection(col, a, series)
             val seasonRow = LinearLayout(this@EmbyActivity).apply { orientation = LinearLayout.HORIZONTAL }
             col.addView(HorizontalScrollView(this@EmbyActivity).apply { isHorizontalScrollBarEnabled = false; addView(seasonRow) },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6); bottomMargin = dp(8) })

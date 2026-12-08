@@ -228,6 +228,21 @@ object PlexClient {
     suspend fun item(context: Context, a: EmbyClient.Account, id: String): JSONObject =
         metadata(get(context, a, "/library/metadata/$id")).firstOrNull() ?: throw PlexException("Plex couldn't find this item")
 
+    /** Trailers and other extras of a film or show (Plex Pass extras and local ones). */
+    suspend fun extras(context: Context, a: EmbyClient.Account, id: String): List<JSONObject> =
+        runCatching { metadata(get(context, a, "/library/metadata/$id/extras")) }.getOrDefault(emptyList()).onEach { x ->
+            x.put("_extra", when (x.optString("_subtype")) {
+                "trailer" -> "Trailer"
+                "behindTheScenes" -> "Behind the scenes"
+                "deletedScene" -> "Deleted scene"
+                "interview" -> "Interview"
+                "featurette" -> "Featurette"
+                "short" -> "Short"
+                "sceneOrSample" -> "Scene"
+                else -> "Extra"
+            })
+        }
+
     suspend fun children(context: Context, a: EmbyClient.Account, id: String): List<JSONObject> =
         metadata(get(context, a, "/library/metadata/$id/children"))
 
@@ -330,6 +345,20 @@ object PlexClient {
             }
         }
         o.put("_backdrop", art)
+        // Extras (trailers, featurettes) say what they are.
+        m.optString("subtype").takeIf { it.isNotBlank() }?.let { o.put("_subtype", it) }
+        // People, in Emby's shape, for the title page.
+        val people = JSONArray()
+        m.optJSONArray("Director")?.let { d -> for (i in 0 until d.length()) d.optJSONObject(i)?.optString("tag")?.takeIf { it.isNotBlank() }?.let { people.put(JSONObject().put("Name", it).put("Type", "Director")) } }
+        m.optJSONArray("Role")?.let { r ->
+            for (i in 0 until r.length()) {
+                val x = r.optJSONObject(i) ?: continue
+                val n = x.optString("tag")
+                if (n.isBlank()) continue
+                people.put(JSONObject().put("Name", n).put("Role", x.optString("role")).put("Type", "Actor"))
+            }
+        }
+        if (people.length() > 0) o.put("People", people)
         // Versions
         val media = m.optJSONArray("Media")
         if (media != null) {

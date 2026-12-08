@@ -79,6 +79,66 @@ object MediaApi {
         else EmbyClient.send(c, a, if (played) "POST" else "DELETE", "/Users/${a.userId}/PlayedItems/$id")
     }
 
+    // ---------- favourites, extras and people (Infuse-style title pages) ----------
+
+    /** Whether the server keeps favourites: Emby and Jellyfin do; Plex has no favourites. */
+    fun hasFavourites(a: Account) = !plex(a)
+
+    suspend fun favourites(c: Context, a: Account): List<JSONObject> =
+        if (plex(a)) emptyList()
+        else EmbyClient.items(EmbyClient.get(c, a, "/Users/${a.userId}/Items?Filters=IsFavorite&Recursive=true&IncludeItemTypes=Movie,Series,Episode&SortBy=SortName&Limit=40$FIELDS"))
+
+    suspend fun setFavourite(c: Context, a: Account, id: String, favourite: Boolean) {
+        if (plex(a)) return
+        EmbyClient.send(c, a, if (favourite) "POST" else "DELETE", "/Users/${a.userId}/FavoriteItems/$id")
+    }
+
+    fun isFavourite(item: JSONObject) = item.optJSONObject("UserData")?.optBoolean("IsFavorite") == true
+
+    /** Trailers, featurettes, deleted scenes and other extras kept with the title on the server. */
+    suspend fun extras(c: Context, a: Account, id: String): List<JSONObject> {
+        if (plex(a)) return PlexClient.extras(c, a, id)
+        val trailers = runCatching { EmbyClient.items(EmbyClient.get(c, a, "/Users/${a.userId}/Items/$id/LocalTrailers")) }.getOrDefault(emptyList())
+            .onEach { it.put("_extra", "Trailer") }
+        val features = runCatching { EmbyClient.items(EmbyClient.get(c, a, "/Users/${a.userId}/Items/$id/SpecialFeatures")) }.getOrDefault(emptyList())
+            .onEach { it.put("_extra", extraLabel(it.optString("ExtraType"))) }
+        return trailers + features
+    }
+
+    private fun extraLabel(t: String) = when (t.lowercase()) {
+        "trailer" -> "Trailer"
+        "behindthescenes" -> "Behind the scenes"
+        "deletedscene" -> "Deleted scene"
+        "interview" -> "Interview"
+        "scene" -> "Scene"
+        "sample" -> "Sample"
+        "featurette" -> "Featurette"
+        "short" -> "Short"
+        "clip" -> "Clip"
+        else -> "Extra"
+    }
+
+    /** Online trailers (YouTube links) the server found: name and address. */
+    fun onlineTrailers(item: JSONObject): List<Pair<String, String>> {
+        val arr = item.optJSONArray("RemoteTrailers") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+            .mapNotNull { t -> t.optString("Url").takeIf { it.startsWith("http") }?.let { (t.optString("Name").ifBlank { "Trailer" }) to it } }
+            .distinctBy { it.second }
+    }
+
+    /** "Directed by …" and the first few actors, for the title page. */
+    fun people(item: JSONObject): Pair<String?, String?> {
+        val arr = item.optJSONArray("People") ?: return null to null
+        val all = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+        val directors = all.filter { it.optString("Type") == "Director" }.map { it.optString("Name") }.filter { it.isNotBlank() }.distinct().take(3)
+        val cast = all.filter { it.optString("Type") == "Actor" || it.optString("Type").isBlank() }.mapNotNull { pp ->
+            val n = pp.optString("Name").ifBlank { return@mapNotNull null }
+            val r = pp.optString("Role")
+            if (r.isNotBlank()) "$n ($r)" else n
+        }.distinct().take(8)
+        return directors.takeIf { it.isNotEmpty() }?.joinToString(", ") to cast.takeIf { it.isNotEmpty() }?.joinToString(", ")
+    }
+
     // ---------- artwork ----------
 
     fun image(a: Account, item: JSONObject, want: Img): String? {
