@@ -280,6 +280,13 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|locale|layoutDirection"
             android:label="Media Servers"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <!-- Silo+ network shares: videos straight off a NAS or computer (SMB, FTP, SFTP, WebDAV). -->
+        <activity
+            android:name="org.siloserver.silo.common.plus.shares.SharesActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|locale|layoutDirection"
+            android:label="Network shares"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
         <!-- Silo+ media servers (Emby, Jellyfin, Plex) and the title page with every source of a search result. -->
         <activity
             android:name="org.siloserver.silo.common.emby.EmbyActivity"

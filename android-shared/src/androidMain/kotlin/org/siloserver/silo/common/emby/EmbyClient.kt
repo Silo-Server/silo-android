@@ -278,6 +278,11 @@ object EmbyClient {
 
     private fun report(context: Context, spec: JSONObject, path: String, positionMs: Long, paused: Boolean, event: String?) {
         val app = context.applicationContext
+        // Silo+ network shares: no server, so this device keeps the resume point.
+        if (spec.optString("kind") == org.siloserver.silo.common.plus.shares.ShareResume.KIND) {
+            org.siloserver.silo.common.plus.shares.ShareResume.report(app, spec, positionMs)
+            return
+        }
         if (spec.optString("kind") == PLEX) {
             val state = when {
                 path.endsWith("Stopped") -> "stopped"

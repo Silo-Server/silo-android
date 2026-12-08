@@ -47,7 +47,7 @@ class MediaServersActivity : Activity() {
         }
         col.addView(text(if (isTv) 28f else 24f, bold = true).apply { text = "Media Servers" })
         col.addView(text(14f, muted = true).apply {
-            text = "Sign in to your Emby, Jellyfin and Plex servers. Their films and shows join your search, and play in Silo+."
+            text = "Sign in to your Emby, Jellyfin and Plex servers, or add a network share. Their films and shows play in Silo+."
             setPadding(0, dp(6), 0, dp(16))
         })
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -114,6 +114,39 @@ class MediaServersActivity : Activity() {
             }
             if (kind == focusKind) toFocus = row
         }
+        // Silo+ network shares: films and shows straight off a NAS or computer.
+        val shares = org.siloserver.silo.common.games.RemoteLocations.all(this).size
+        val sharesRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isFocusable = true
+            isClickable = true
+            tag = "shares"
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = rowBackground()
+            setOnClickListener { org.siloserver.silo.common.plus.shares.SharesActivity.start(this@MediaServersActivity) }
+        }
+        val size = dp(if (isTv) 44 else 40)
+        sharesRow.addView(text(26f).apply {
+            text = "🗄"
+            gravity = Gravity.CENTER
+        }, LinearLayout.LayoutParams(size, size))
+        val sharesTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), 0, dp(8), 0)
+        }
+        sharesTexts.addView(text(18f, bold = true).apply { text = "Network shares" })
+        sharesTexts.addView(text(14f, muted = true).apply {
+            text = if (shares == 0) "Play videos from a NAS or computer (SMB, FTP, SFTP, WebDAV)" else "$shares saved · SMB, FTP, SFTP, WebDAV"
+        })
+        sharesRow.addView(sharesTexts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        sharesRow.addView(text(15f, bold = true).apply {
+            text = "Open  ›"
+            setTextColor(p.primary.toArgb())
+        })
+        list.addView(sharesRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        if (focusKind == "shares") toFocus = sharesRow
+
         (toFocus ?: list.getChildAt(0))?.requestFocus()
     }
 

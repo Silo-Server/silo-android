@@ -448,85 +448,21 @@ class GamesActivity : Activity() {
 
     // ---------- network locations ----------
 
-    private fun chooseLocationType() {
-        val types = listOf("smb" to "Windows / NAS share (SMB)", "ftp" to "FTP", "sftp" to "SFTP (SSH)", "webdav" to "WebDAV / Nextcloud / ownCloud")
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Add a network location")
-            .setItems(types.map { it.second }.toTypedArray()) { _, which ->
-                val t = types[which].first
-                editLocation(RemoteLocation("", t, "", "", RemoteLocation.defaultPort(t), "", "", ""))
-            }
-            .show()
-    }
+    private fun chooseLocationType() =
+        RemoteLocationForm.chooseType(this, RemoteLocationForm.Purpose.GAMES) { saved ->
+            show("add")
+            RemoteBrowserActivity.start(this, saved.id)
+        }
 
-    @SuppressLint("SetTextI18n")
-    private fun editLocation(loc: RemoteLocation) {
-        val form = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(10), dp(22), 0)
-        }
-        fun field(label: String, value: String, hint: String, kind: Int = android.text.InputType.TYPE_CLASS_TEXT): android.widget.EditText {
-            form.addView(TextView(this).apply { text = label; setPadding(0, dp(8), 0, 0) })
-            val e = android.widget.EditText(this).apply {
-                setText(value)
-                this.hint = hint
-                inputType = kind
-                setSingleLine(true)
-            }
-            form.addView(e)
-            return e
-        }
-        val name = field("Name", loc.name, "My games")
-        val host = field(
-            if (loc.type == "webdav") "Address" else "Server",
-            loc.host,
-            when (loc.type) {
-                "webdav" -> "https://cloud.example.com/remote.php/dav/files/me"
-                else -> "192.168.1.20 or nas.local"
-            },
-            android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI,
-        )
-        val port = if (loc.type != "webdav") field("Port", loc.port.toString(), RemoteLocation.defaultPort(loc.type).toString(), android.text.InputType.TYPE_CLASS_NUMBER) else null
-        val path = field(
-            if (loc.type == "smb") "Share and folder" else "Folder (optional)",
-            loc.path,
-            if (loc.type == "smb") "Games/ROMs (the first part is the share)" else "/games",
-        )
-        val user = field("Username", loc.user, if (loc.type == "smb") "Leave empty for guest" else "username")
-        val pass = field("Password", loc.password, "password", android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD)
-        val domain = if (loc.type == "smb") field("Domain / workgroup (optional)", loc.domain, "WORKGROUP") else null
-        val b = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(loc.typeLabel)
-            .setView(ScrollView(this).apply { addView(form) })
-            .setPositiveButton("Save and browse") { _, _ ->
-                val h = host.text.toString().trim()
-                if (h.isEmpty()) {
-                    Toast.makeText(this, "Add the server address", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
-                }
-                val saved = loc.copy(
-                    id = loc.id.ifBlank { java.lang.Long.toString(System.currentTimeMillis(), 36) },
-                    name = name.text.toString().trim().ifBlank { h.removePrefix("https://").removePrefix("http://").substringBefore('/') },
-                    host = h,
-                    port = port?.text?.toString()?.toIntOrNull() ?: RemoteLocation.defaultPort(loc.type),
-                    path = path.text.toString().trim(),
-                    user = user.text.toString().trim(),
-                    password = pass.text.toString(),
-                    domain = domain?.text?.toString()?.trim().orEmpty(),
-                )
-                RemoteLocations.save(this, saved)
+    private fun editLocation(loc: RemoteLocation) =
+        RemoteLocationForm.edit(
+            this, loc, RemoteLocationForm.Purpose.GAMES,
+            onSaved = { saved ->
                 show("add")
                 RemoteBrowserActivity.start(this, saved.id)
-            }
-            .setNegativeButton("Cancel", null)
-        if (loc.id.isNotBlank()) {
-            b.setNeutralButton("Remove") { _, _ ->
-                RemoteLocations.delete(this, loc.id)
-                show("add")
-            }
-        }
-        b.show()
-    }
+            },
+            onRemoved = { show("add") },
+        )
 
     // ---------- files opened or shared from other apps (ES, X-plore, Files…) ----------
 

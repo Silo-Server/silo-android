@@ -117,7 +117,12 @@ class LiveTvPlayerActivity : Activity() {
         val startMs: Long = 0L,
         /** Set for Emby items: who to tell about playback, so resume points and watched state sync. */
         val emby: JSONObject? = null,
-    )
+        /** Subtitle files to load beside the video (Silo+ network shares): url, mime, language, label. */
+        val subs: JSONArray? = null,
+    ) {
+        /** An Emby, Jellyfin or Plex item (not a network-share file, which reports only to this device). */
+        val server: JSONObject? get() = emby?.takeIf { it.optString("kind") != org.siloserver.silo.common.plus.shares.ShareResume.KIND }
+    }
     private data class Prog(val title: String, val desc: String, val start: Long, val stop: Long)
 
     private val scope = MainScope()
@@ -247,7 +252,7 @@ class LiveTvPlayerActivity : Activity() {
         override val playerView: PlayerView get() = this@LiveTvPlayerActivity.playerView
         override val isTv: Boolean get() = this@LiveTvPlayerActivity.isTv
         override val isLive: Boolean get() = live
-        override val serverSpec: JSONObject? get() = if (catchup == null) entries.getOrNull(index)?.emby else null
+        override val serverSpec: JSONObject? get() = if (catchup == null) entries.getOrNull(index)?.server else null
         override fun nextTitle(): String? = if (!live && index < entries.size - 1) entries[index + 1].name else null
         override fun playNext() {
             if (!live && index < entries.size - 1) step(1)
@@ -544,7 +549,7 @@ class LiveTvPlayerActivity : Activity() {
             out += Entry(
                 o.optString("type", "live"), id, o.optString("name"), o.optLong("num"), o.optString("ext"),
                 o.optString("resolve"), o.optString("url").takeIf { it.startsWith("http://") || it.startsWith("https://") }.orEmpty(),
-                o.optLong("start"), o.optJSONObject("emby"),
+                o.optLong("start"), o.optJSONObject("emby"), o.optJSONArray("subs"),
             )
         }
         return out
@@ -790,7 +795,7 @@ class LiveTvPlayerActivity : Activity() {
         if (!hasLive) {
             // Silo+: Infuse-style controls for films and episodes.
             add(row2, button("Chapters") { extras?.showChapters() })
-            if (entries.any { it.emby != null }) add(row2, button("Find subtitles") { extras?.searchSubtitles() })
+            if (entries.any { it.server != null }) add(row2, button("Find subtitles") { extras?.searchSubtitles() })
             add(row2, skipModeBtn)
             if (entries.size > 1) add(row2, upNextBtn)
         }
@@ -2239,12 +2244,23 @@ class LiveTvPlayerActivity : Activity() {
             }
             if (entries.size > 1) infoSub.text = "${index + 1} of ${entries.size}"
             // Silo+: skip markers, chapters and the server's subtitle files, before the stream starts.
-            e.emby?.let { spec ->
+            e.server?.let { spec ->
                 val x = withTimeoutOrNull(5_000) { runCatching { PlaybackExtrasApi.load(this@LiveTvPlayerActivity, spec) }.getOrNull() }
                 if (x != null) {
                     extras?.setExtras(x)
                     extraSubs.clear()
                     extraSubs.addAll(x.subs)
+                }
+            }
+            // Network shares: subtitle files found next to the video.
+            e.subs?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val u = o.optString("url").takeIf { it.startsWith("http") } ?: continue
+                    extraSubs += PlaybackExtrasApi.ExternalSub(
+                        u, o.optString("mime").ifBlank { MimeTypes.APPLICATION_SUBRIP }, o.optString("language").ifBlank { null },
+                        o.optString("label").ifBlank { "Subtitles" }, key = "side:$i",
+                    )
                 }
             }
             startStream(url, null, e.startMs)
@@ -2317,6 +2333,8 @@ class LiveTvPlayerActivity : Activity() {
                     Player.STATE_BUFFERING -> if (status.visibility != View.VISIBLE) showStatus("Buffering…")
                     Player.STATE_READY -> {
                         retries = 0
+                        // Network shares keep resume points here and need the length to know when it's watched.
+                        embyPlaying?.let { if (it.optString("kind") == org.siloserver.silo.common.plus.shares.ShareResume.KIND && p.duration > 0) it.put("duration", p.duration) }
                         showStatus("")
                         if (controls.visibility != View.VISIBLE) {
                             playerView.hideController()

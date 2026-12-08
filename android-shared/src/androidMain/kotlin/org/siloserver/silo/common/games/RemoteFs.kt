@@ -82,6 +82,28 @@ interface RemoteFs : Closeable {
     val start: String
     fun list(path: String): List<RemoteEntry>
     fun open(path: String): InputStream
+
+    /**
+     * Reads from [offset] on, for streaming video with seeking (Silo+ network
+     * shares). Each type overrides this with a real seek; this fallback skips.
+     */
+    fun openAt(path: String, offset: Long): InputStream {
+        val s = open(path)
+        var left = offset
+        while (left > 0) {
+            val n = s.skip(left)
+            if (n <= 0) {
+                if (s.read() < 0) break
+                left--
+            } else {
+                left -= n
+            }
+        }
+        return s
+    }
+
+    /** Whether one connection can serve another request after a read was stopped part way. */
+    val reusable: Boolean get() = true
 }
 
 fun parentOf(path: String): String {
@@ -201,6 +223,28 @@ class SmbFs(private val loc: RemoteLocation) : RemoteFs {
         }
     }
 
+    override fun openAt(path: String, offset: Long): InputStream {
+        val f = share.openFile(
+            smbPath(path), EnumSet.of(AccessMask.GENERIC_READ), null, SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null,
+        )
+        return object : InputStream() {
+            private var pos = offset
+            private val one = ByteArray(1)
+            override fun read(): Int = if (read(one, 0, 1) <= 0) -1 else one[0].toInt() and 0xFF
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (len == 0) return 0
+                // SMB reads are capped by the server's read size; ask for at most 1 MB at a time.
+                val n = f.read(b, pos, off, minOf(len, 1 shl 20))
+                if (n <= 0) return -1
+                pos += n
+                return n
+            }
+            override fun close() {
+                runCatching { f.close() }
+            }
+        }
+    }
+
     override fun close() {
         runCatching { share.close() }
         runCatching { session.close() }
@@ -233,6 +277,8 @@ class SftpFs(loc: RemoteLocation) : RemoteFs {
         }
 
     override fun open(path: String): InputStream = channel.get(path)
+
+    override fun openAt(path: String, offset: Long): InputStream = channel.get(path, null as com.jcraft.jsch.SftpProgressMonitor?, offset)
 
     override fun close() {
         runCatching { channel.disconnect() }
@@ -338,8 +384,14 @@ class FtpFs(private val loc: RemoteLocation) : RemoteFs {
         }
     }
 
-    override fun open(path: String): InputStream {
+    override fun open(path: String): InputStream = openAt(path, 0L)
+
+    /** FTP can't take another command until a stopped download is cleared, so each stream gets its own connection. */
+    override val reusable: Boolean get() = false
+
+    override fun openAt(path: String, offset: Long): InputStream {
         val data = passive()
+        if (offset > 0) expect(command("REST $offset"), 350)
         expect(command("RETR $path"), 150, 125)
         return object : FilterInputStream(data.getInputStream()) {
             override fun close() {
@@ -401,13 +453,26 @@ class WebDavFs(private val loc: RemoteLocation) : RemoteFs {
         }
     }
 
-    override fun open(path: String): InputStream {
-        val res = client.newCall(auth(Request.Builder().url(url(path))).build()).execute()
+    override fun open(path: String): InputStream = openAt(path, 0L)
+
+    override fun openAt(path: String, offset: Long): InputStream {
+        val b = auth(Request.Builder().url(url(path)))
+        if (offset > 0) b.header("Range", "bytes=$offset-")
+        val res = client.newCall(b.build()).execute()
         if (!res.isSuccessful) {
             res.close()
             throw java.io.IOException("WebDAV answered ${res.code}")
         }
         val stream = res.body!!.byteStream()
+        // A server that ignores Range sends the whole file: skip to the offset here.
+        if (offset > 0 && res.code == 200) {
+            var left = offset
+            while (left > 0) {
+                val n = stream.skip(left)
+                if (n <= 0) break
+                left -= n
+            }
+        }
         return object : FilterInputStream(stream) {
             override fun close() {
                 runCatching { super.close() }
