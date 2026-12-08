@@ -2112,6 +2112,9 @@ private fun TvSubtitleSettingsPane(
                                 },
                             ),
                     )
+                    if (state.subtitleBrightnessSaveFailed) {
+                        SettingsFooterText(text = stringResource(CommonR.string.settings_subtitles_brightnessSaveFailed))
+                    }
                 }
             }
         }
