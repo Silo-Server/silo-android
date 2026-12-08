@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -224,18 +225,22 @@ private fun SubtitleBrightnessGroup(controls: SubtitleBrightnessControls) {
     PlayerFieldLabel(stringResource(CommonR.string.player_subtitles_brightness), null)
     val ordered = listOf(controls.activeRange) + SubtitleDynamicRange.entries.filter { it != controls.activeRange }
     ordered.forEachIndexed { index, range ->
-        val rangeName = stringResource(BRIGHTNESS_RANGE_LABELS.getValue(range))
-        PercentField(
-            label = if (index == 0) {
-                stringResource(CommonR.string.player_subtitles_brightnessActiveRange, rangeName)
-            } else {
-                rangeName
-            },
-            value = controls.brightness.forRange(range),
-            min = SubtitleBrightness.MIN,
-            enabled = controls.enabled,
-            onChange = { value -> controls.onChange(range, value) },
-        )
+        // Keyed by range so a typed draft and its commit-on-dispose stay with
+        // their range when the active range changes and the rows reorder.
+        key(range) {
+            val rangeName = stringResource(BRIGHTNESS_RANGE_LABELS.getValue(range))
+            PercentField(
+                label = if (index == 0) {
+                    stringResource(CommonR.string.player_subtitles_brightnessActiveRange, rangeName)
+                } else {
+                    rangeName
+                },
+                value = controls.brightness.forRange(range),
+                min = SubtitleBrightness.MIN,
+                enabled = controls.enabled,
+                onChange = { value -> controls.onChange(range, value) },
+            )
+        }
     }
     Spacer(Modifier.height(14.dp))
     PlayerGroup {
