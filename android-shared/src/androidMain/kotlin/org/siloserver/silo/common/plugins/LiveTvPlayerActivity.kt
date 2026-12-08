@@ -17,6 +17,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
 import android.graphics.drawable.StateListDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -69,8 +70,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import org.siloserver.silo.common.emby.PlaybackExtrasApi
 import org.siloserver.silo.common.player.HdrDisplayController
 import org.siloserver.silo.common.player.RefreshRateMatcher
 import org.siloserver.silo.common.player.audio.DelayAudioProcessor
@@ -184,6 +187,8 @@ class LiveTvPlayerActivity : Activity() {
     private lateinit var scoresBtn: Button
     private lateinit var formatBtn: Button
     private lateinit var aspectBtn: Button
+    private lateinit var skipModeBtn: Button
+    private lateinit var upNextBtn: Button
     private lateinit var audioBtn: Button
     private lateinit var subsBtn: Button
     private lateinit var sleepBtn: Button
@@ -227,6 +232,35 @@ class LiveTvPlayerActivity : Activity() {
     // Lifecycle: picture-in-picture and background handling.
     private var wasInPip = false
     private var stoppedInBackground = false
+
+    // Silo+ Infuse-style extras: skip markers, Up Next, picture modes, gestures, track lists.
+    private var extras: PlusPlayerExtras? = null
+    /** Subtitle files loaded beside the video (the server's own, or found online). */
+    private val extraSubs = ArrayList<PlaybackExtrasApi.ExternalSub>()
+    /** A subtitle just added, to select once the player lists it. */
+    private var pendingSubKey: String? = null
+    /** The audio format playing, for falling back to decoding when passthrough fails. */
+    private var lastAudioFormat: Format? = null
+
+    private val extrasHost = object : PlusPlayerExtras.Host {
+        override val player: ExoPlayer? get() = this@LiveTvPlayerActivity.player
+        override val playerView: PlayerView get() = this@LiveTvPlayerActivity.playerView
+        override val isTv: Boolean get() = this@LiveTvPlayerActivity.isTv
+        override val isLive: Boolean get() = live
+        override val serverSpec: JSONObject? get() = if (catchup == null) entries.getOrNull(index)?.emby else null
+        override fun nextTitle(): String? = if (!live && index < entries.size - 1) entries[index + 1].name else null
+        override fun playNext() {
+            if (!live && index < entries.size - 1) step(1)
+        }
+        override fun toggleControls() {
+            if (controls.visibility == View.VISIBLE) hideControls() else showControls()
+        }
+        override fun status(msg: String, hideAfterMs: Long) = showStatus(msg, hideAfterMs)
+        override fun refreshLabels() = this@LiveTvPlayerActivity.refreshLabels()
+        override fun addSubtitle(sub: PlaybackExtrasApi.ExternalSub) = addExternalSubtitle(sub)
+        override fun styledButton(label: String, onClick: () -> Unit): Button = button(label, onClick)
+        override fun styledLabel(sizeSp: Float, bold: Boolean): TextView = label(sizeSp, bold = bold)
+    }
 
     /** The Emby item now playing, reported to its server until it stops. */
     private var embyPlaying: JSONObject? = null
@@ -345,6 +379,7 @@ class LiveTvPlayerActivity : Activity() {
         if (released) return
         released = true
         embyStop()
+        extras?.dispose()
         scope.cancel()
         ui.removeCallbacksAndMessages(null)
         if (::playerView.isInitialized) releasePlayer()
@@ -739,17 +774,26 @@ class LiveTvPlayerActivity : Activity() {
         volumeLabel = label(if (isTv) 15f else 13f).apply { minWidth = dp(48) }
         add(row1, volumeLabel)
 
-        audioBtn = button("") { cycleAudio() }
-        subsBtn = button("") { cycleSubtitles() }
+        audioBtn = button("") { extras?.showAudioPicker() ?: cycleAudio() }
+        subsBtn = button("") { extras?.showSubtitlePicker() ?: cycleSubtitles() }
         decoderBtn = button("") { cycleDecoder() }
         afrBtn = button("") { cycleAfr() }
         scoresBtn = button("") { toggleScores() }
         formatBtn = button("") { cycleFormat() }
-        aspectBtn = button("") { cycleAspect() }
+        aspectBtn = button("") { extras?.showZoomPicker() }
+        skipModeBtn = button("") { extras?.cycleSkipMode() }
+        upNextBtn = button("") { extras?.toggleUpNext() }
         sleepBtn = button("") { cycleSleep() }
         clockBtn = button("") { cycleClock() }
         add(row2, audioBtn)
         add(row2, subsBtn)
+        if (!hasLive) {
+            // Silo+: Infuse-style controls for films and episodes.
+            add(row2, button("Chapters") { extras?.showChapters() })
+            if (entries.any { it.emby != null }) add(row2, button("Find subtitles") { extras?.searchSubtitles() })
+            add(row2, skipModeBtn)
+            if (entries.size > 1) add(row2, upNextBtn)
+        }
         add(row2, decoderBtn)
         add(row2, afrBtn)
         add(row2, scoresBtn)
@@ -793,6 +837,12 @@ class LiveTvPlayerActivity : Activity() {
         controls.addView(scroll2)
         root.addView(controls, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
 
+        extras?.dispose()
+        extras = PlusPlayerExtras(this, extrasHost).also {
+            it.attach(root)
+            it.applyZoom()
+        }
+
         root.setOnClickListener {
             when {
                 guide.visibility == View.VISIBLE -> Unit
@@ -822,10 +872,14 @@ class LiveTvPlayerActivity : Activity() {
         }
         scoresBtn.isEnabled = sportsBase.isNotEmpty()
         formatBtn.text = "Stream: " + if (format == "hls") "HLS" else "TS"
-        aspectBtn.text = "Picture: " + when (aspect) {
+        aspectBtn.text = extras?.zoomLabel() ?: ("Picture: " + when (aspect) {
             AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
             AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Stretch"
             else -> "Fit"
+        })
+        extras?.let {
+            skipModeBtn.text = it.skipLabel()
+            upNextBtn.text = it.upNextLabel()
         }
         sleepBtn.text = if (sleepMinutes > 0) "Sleep: $sleepMinutes min" else "Sleep: Off"
         clockBtn.text = "Clock: " + when (clockPos) {
@@ -1808,16 +1862,6 @@ class LiveTvPlayerActivity : Activity() {
         if (live) playCurrent()
     }
 
-    private fun cycleAspect() {
-        aspect = when (aspect) {
-            AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-        }
-        playerView.resizeMode = aspect
-        refreshLabels()
-    }
-
     private fun cycleSleep() {
         sleepMinutes = when (sleepMinutes) {
             0 -> 30
@@ -2121,6 +2165,9 @@ class LiveTvPlayerActivity : Activity() {
     private fun playCurrent() {
         val e = entries.getOrNull(index) ?: return
         embyStop()
+        extras?.reset()
+        extraSubs.clear()
+        pendingSubKey = null
         catchup = null
         catchupAlt = null
         retries = 0
@@ -2191,6 +2238,15 @@ class LiveTvPlayerActivity : Activity() {
                 return@launch
             }
             if (entries.size > 1) infoSub.text = "${index + 1} of ${entries.size}"
+            // Silo+: skip markers, chapters and the server's subtitle files, before the stream starts.
+            e.emby?.let { spec ->
+                val x = withTimeoutOrNull(5_000) { runCatching { PlaybackExtrasApi.load(this@LiveTvPlayerActivity, spec) }.getOrNull() }
+                if (x != null) {
+                    extras?.setExtras(x)
+                    extraSubs.clear()
+                    extraSubs.addAll(x.subs)
+                }
+            }
             startStream(url, null, e.startMs)
             embyStart(e, e.startMs)
         }
@@ -2246,6 +2302,14 @@ class LiveTvPlayerActivity : Activity() {
             ) {
                 this@LiveTvPlayerActivity.decoderName = decoderName
             }
+
+            override fun onAudioInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?,
+            ) {
+                lastAudioFormat = format
+            }
         })
         p.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
@@ -2274,9 +2338,11 @@ class LiveTvPlayerActivity : Activity() {
                 val stated = p.videoFormat?.frameRate ?: 0f
                 if (stated > 0f && measuredFps == 0f) measuredFps = snapFps(stated)
                 if (measuredFps > 0f) applyFrameRate(measuredFps)
+                extras?.applyZoom()
             }
 
             override fun onTracksChanged(tracks: Tracks) {
+                selectPendingSubtitle(tracks)
                 if (controls.visibility == View.VISIBLE) refreshLabels()
             }
 
@@ -2284,6 +2350,15 @@ class LiveTvPlayerActivity : Activity() {
                 if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
                     p.seekToDefaultPosition()
                     p.prepare()
+                    return
+                }
+                // Silo+: the TV or receiver refused the passthrough audio: decode it here instead, as Infuse does.
+                if ((error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED) &&
+                    SiloPlusAudio.fallBackToDecoding(this@LiveTvPlayerActivity, lastAudioFormat)
+                ) {
+                    showStatus("Passthrough failed for this audio, so Silo+ is decoding it instead", 4000)
+                    rebuildForAudio()
                     return
                 }
                 // Catch-up: if the panel won't serve this format, try the other one.
@@ -2321,9 +2396,47 @@ class LiveTvPlayerActivity : Activity() {
         }
         val builder = MediaItem.Builder().setUri(url)
         if (url.substringBefore('?').endsWith(".m3u8")) builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        if (extraSubs.isNotEmpty()) {
+            builder.setSubtitleConfigurations(
+                extraSubs.map { s ->
+                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.url))
+                        .setMimeType(s.mime)
+                        .setLanguage(s.language)
+                        .setLabel(s.label)
+                        .setId(s.key)
+                        .build()
+                },
+            )
+        }
         p.setMediaItem(builder.build(), if (positionMs > 0) positionMs else C.TIME_UNSET)
         p.prepare()
         p.play()
+    }
+
+    /** Loads [sub] beside the video at the same position and selects it once it shows up. */
+    private fun addExternalSubtitle(sub: PlaybackExtrasApi.ExternalSub) {
+        val url = currentUrl ?: return
+        extraSubs.removeAll { it.key == sub.key }
+        extraSubs += sub
+        pendingSubKey = sub.key
+        val pos = player?.currentPosition ?: 0L
+        startStream(url, currentUa, pos)
+    }
+
+    private fun selectPendingSubtitle(tracks: Tracks) {
+        val key = pendingSubKey ?: return
+        val p = player ?: return
+        val label = extraSubs.firstOrNull { it.key == key }?.label
+        val text = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT && it.length > 0 }
+        if (text.isEmpty()) return
+        val g = text.firstOrNull { it.getTrackFormat(0).id?.contains(key) == true }
+            ?: text.firstOrNull { label != null && it.getTrackFormat(0).label == label }
+            ?: text.last()
+        pendingSubKey = null
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, 0))
+            .build()
     }
 
     private fun restartStream() {
@@ -2454,6 +2567,8 @@ class LiveTvPlayerActivity : Activity() {
             pokeControls()
             return super.dispatchKeyEvent(event)
         }
+        // Silo+: OK on a Skip Intro button or the Up Next card.
+        if (extras?.handleKey(event) == true) return true
         if (code >= KeyEvent.KEYCODE_0 && code <= KeyEvent.KEYCODE_9 && live) {
             digits = (digits + (code - KeyEvent.KEYCODE_0)).takeLast(5)
             showStatus(digits)
@@ -2503,6 +2618,7 @@ class LiveTvPlayerActivity : Activity() {
     private fun handleBack() {
         when {
             controls.visibility == View.VISIBLE -> hideControls()
+            extras?.handleBack() == true -> Unit
             sportsVisible -> closeSports()
             gridVisible -> closeGrid()
             guide.visibility == View.VISIBLE -> {

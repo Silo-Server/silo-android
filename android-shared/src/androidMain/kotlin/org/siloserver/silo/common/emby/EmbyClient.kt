@@ -268,6 +268,8 @@ object EmbyClient {
     /** What the player needs to report one item: put in the player spec as "emby". */
     fun reportSpec(acc: Account, itemId: String, sourceId: String): JSONObject =
         JSONObject().put("api", acc.api).put("token", acc.token).put("item", itemId).put("source", sourceId)
+            // Silo+ player extras (skip markers, chapters, subtitles) ask the server as this user.
+            .put("kind", acc.kind).put("user", acc.userId)
 
     fun reportStart(context: Context, spec: JSONObject, positionMs: Long) = report(context, spec, "/Sessions/Playing", positionMs, false, null)
     fun reportProgress(context: Context, spec: JSONObject, positionMs: Long, paused: Boolean) =

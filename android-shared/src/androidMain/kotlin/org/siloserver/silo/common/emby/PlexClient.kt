@@ -145,9 +145,15 @@ object PlexClient {
 
     // ---------- server API ----------
 
-    private suspend fun get(context: Context, a: EmbyClient.Account, path: String): JSONObject = withContext(Dispatchers.IO) {
+    internal suspend fun get(context: Context, a: EmbyClient.Account, path: String): JSONObject = withContext(Dispatchers.IO) {
         val sep = if (path.contains('?')) '&' else '?'
         (call(context, "GET", a.api + path + sep + "X-Plex-Token=" + a.token, a.token) as? JSONObject)?.optJSONObject("MediaContainer") ?: JSONObject()
+    }
+
+    /** A PUT to the server (Plex answers most changes to PUT), e.g. choosing a subtitle it found. */
+    internal suspend fun put(context: Context, a: EmbyClient.Account, path: String) = withContext(Dispatchers.IO) {
+        val sep = if (path.contains('?')) '&' else '?'
+        call(context, "PUT", a.api + path + sep + "X-Plex-Token=" + a.token, a.token, form = "")
     }
 
     private fun metadata(mc: JSONObject): List<JSONObject> {

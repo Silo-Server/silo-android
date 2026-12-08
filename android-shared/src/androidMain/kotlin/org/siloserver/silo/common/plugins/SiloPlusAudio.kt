@@ -72,10 +72,31 @@ object SiloPlusAudio {
     fun settleSetting(context: Context): Int = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt("settle", -1)
     fun setSettle(context: Context, v: Int) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("settle", v).apply()
 
+    /**
+     * Formats whose passthrough failed while playing (the TV or receiver
+     * refused the bitstream): decoded here for the rest of this session, as
+     * Infuse falls back. Cleared when the app restarts, so a fixed HDMI chain
+     * gets passthrough back.
+     */
+    private val failedPassthrough = java.util.Collections.synchronizedSet(HashSet<Codec>())
+
+    /**
+     * Passthrough of [format] just failed: decode it here from now on, unless
+     * it already was. True when the player should be rebuilt and retried.
+     */
+    fun fallBackToDecoding(context: Context, format: Format?): Boolean {
+        val mime = format?.sampleMimeType ?: return false
+        val codec = Codec.entries.firstOrNull { mime in it.mimes } ?: return false
+        // On means the person wants the bitstream whatever happens; already decoded means nothing to fall back to.
+        if (mode(context, codec) == ON || decodeLocally(context, format)) return false
+        return failedPassthrough.add(codec)
+    }
+
     /** Should [format] be decoded here rather than sent to the TV or receiver as a bitstream? */
     fun decodeLocally(context: Context, format: Format): Boolean {
         val mime = format.sampleMimeType ?: return false
         val codec = Codec.entries.firstOrNull { mime in it.mimes } ?: return false
+        if (codec in failedPassthrough && mode(context, codec) != ON) return true
         return when (mode(context, codec)) {
             OFF -> true
             ON -> false
