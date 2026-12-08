@@ -120,6 +120,7 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.TitleArtStore
 import org.siloserver.silo.common.settings.UseProfileSettingsCopy
 import org.siloserver.silo.common.settings.bufferingQualityModeLabel
+import org.siloserver.silo.common.settings.effectiveSubtitleBrightness
 import org.siloserver.silo.common.settings.learnedLimitLabel
 import org.siloserver.silo.common.settings.shownIn
 import org.siloserver.silo.model.settings.PlaybackSettingsKeys
@@ -1967,11 +1968,16 @@ private fun TvSubtitleSettingsPane(
         }
         item {
             SettingsGroup(title = stringResource(CommonR.string.settings_section_appearance)) {
-                // Stands for SDR video, the range Settings is drawn in; captions
-                // that follow the system are never dimmed.
+                // Stands for SDR video, the range Settings is drawn in, at the
+                // brightness the player would draw it.
                 TvSettingsSubtitlePreview(
                     state.effectiveSubtitleAppearance,
-                    brightness = if (state.subtitleMatchesDevice) 100 else state.subtitleBrightness.sdr,
+                    brightness = effectiveSubtitleBrightness(
+                        state.subtitleBrightness,
+                        state.subtitleMatchesDevice,
+                        SubtitleDynamicRange.Sdr,
+                        state.subtitleBrightnessSupported,
+                    ),
                 )
                 SettingsToggleRow(
                     // tvOS parity: appearance follows the OS captioning

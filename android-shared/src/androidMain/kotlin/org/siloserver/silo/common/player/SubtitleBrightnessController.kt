@@ -57,9 +57,12 @@ class SubtitleBrightnessController(
             )
         }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, SubtitleDynamicRange.Sdr)
 
-    /** What the subtitle layer draws at, 10..100; 100 while captions follow the system. */
+    /**
+     * What the subtitle layer draws at, 10..100; 100 while captions follow the
+     * system or the server is known to predate the setting.
+     */
     val effectiveBrightness: StateFlow<Int> =
-        combine(brightness, matchesDevice, activeDynamicRange, ::effectiveSubtitleBrightness)
+        combine(brightness, matchesDevice, activeDynamicRange, supported, ::effectiveSubtitleBrightness)
             .distinctUntilChanged()
             .stateIn(scope, SharingStarted.Eagerly, SubtitleBrightness.MAX)
 
@@ -93,9 +96,5 @@ class SubtitleBrightnessController(
 
     fun setDeviceOverride(enabled: Boolean) {
         scope.launch { store.setSubtitleBrightnessDeviceOverrideEnabled(enabled) }
-    }
-
-    fun reset() {
-        scope.launch { store.resetSubtitleBrightness() }
     }
 }

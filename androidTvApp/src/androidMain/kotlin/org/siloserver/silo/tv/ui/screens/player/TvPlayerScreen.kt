@@ -589,13 +589,18 @@ fun TvPlayerScreen(
         }
     }
     // The decoder's output range, for subtitle brightness. A reading from a
-    // mount other than the backend's current one counts as unknown.
+    // mount other than the backend's current one counts as unknown. It is
+    // keyed by the nonce actually mounted, as the base-layer check below is:
+    // between a new plan and its mount, the outgoing decoder still reports,
+    // and the live nonce already names the next item. A screen recreated
+    // around the retained player has mounted nothing yet, so it falls back to
+    // the live nonce until its first mount.
     LaunchedEffect(videoBackend) {
         val backend = videoBackend ?: return@LaunchedEffect
         backend.decodedDynamicRange.collect { sample ->
             viewModel.subtitleBrightnessState.onDecodedDynamicRange(
                 sample.rangeFor(backend.activeMountInstanceId),
-                viewModel.uiState.value.transportMountNonce,
+                mountedTransportNonce ?: viewModel.uiState.value.transportMountNonce,
             )
         }
     }

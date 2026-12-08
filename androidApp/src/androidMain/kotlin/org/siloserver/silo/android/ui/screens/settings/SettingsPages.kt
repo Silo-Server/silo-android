@@ -35,6 +35,7 @@ import org.siloserver.silo.common.settings.profileLaunchDescription
 import org.siloserver.silo.common.settings.profileLaunchTitle
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.TitleArtStore
+import org.siloserver.silo.common.settings.effectiveSubtitleBrightness
 import org.siloserver.silo.common.settings.UseProfileSettingsCopy
 import org.siloserver.silo.common.settings.shownIn
 import org.siloserver.silo.model.feature.MetadataAiFeatureStore
@@ -287,8 +288,13 @@ fun SettingsSubtitlesScreen(viewModel: SettingsViewModel, onBackClick: () -> Uni
             SubtitleAppearanceSection(
                 previewAppearance = state.effectiveSubtitleAppearance,
                 // The preview stands for SDR video, the range a settings page
-                // is drawn in; captions that follow the system are never dimmed.
-                previewBrightness = if (state.subtitleMatchesDevice) 100 else state.subtitleBrightness.sdr,
+                // is drawn in, at the brightness the player would draw it.
+                previewBrightness = effectiveSubtitleBrightness(
+                    state.subtitleBrightness,
+                    state.subtitleMatchesDevice,
+                    org.siloserver.silo.model.settings.SubtitleDynamicRange.Sdr,
+                    state.subtitleBrightnessSupported,
+                ),
                 subtitleMatchesDevice = state.subtitleMatchesDevice,
                 onSubtitleMatchesDeviceChanged = viewModel::setSubtitleMatchesDevice,
                 subtitleUsesDeviceOverride = state.subtitleUsesDeviceOverride,

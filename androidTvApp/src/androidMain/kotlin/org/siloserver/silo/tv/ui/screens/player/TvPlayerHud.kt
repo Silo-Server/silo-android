@@ -1975,15 +1975,19 @@ private fun HudSubtitlesPane(
                     val ranges = listOf(brightness.activeRange) +
                         SubtitleDynamicRange.entries.filter { it != brightness.activeRange }
                     ranges.forEachIndexed { index, range ->
-                        HudBrightnessRow(
-                            label = stringResource(hudBrightnessRangeLabel(range)),
-                            range = range,
-                            brightness = brightness,
-                            enabled = brightnessEnabled,
-                            focusRequester = pageEntryFocus.takeIf { index == 0 },
-                            modifier = if (index == 0) Modifier.trackPageFocus("page:entry") else Modifier,
-                            onPresentPicker = onPresentPicker,
-                        )
+                        // Keyed by range so focus stays on the range the user
+                        // is on when the active range changes and rows reorder.
+                        key(range) {
+                            HudBrightnessRow(
+                                label = stringResource(hudBrightnessRangeLabel(range)),
+                                range = range,
+                                brightness = brightness,
+                                enabled = brightnessEnabled,
+                                focusRequester = pageEntryFocus.takeIf { index == 0 },
+                                modifier = if (index == 0) Modifier.trackPageFocus("page:entry") else Modifier,
+                                onPresentPicker = onPresentPicker,
+                            )
+                        }
                     }
                     HudFocusedSettingRow(
                         label = stringResource(CommonR.string.settings_subtitles_onlyOnThisDevice),
@@ -2440,7 +2444,6 @@ private fun StyleColorSwatch(
     }
 }
 
-/** A line of explanation under the rows it qualifies. Never takes focus. */
 /** One range's brightness; Select opens a 10–100% picker. */
 @Composable
 private fun HudBrightnessRow(
@@ -2478,6 +2481,7 @@ private fun HudBrightnessRow(
 private fun hudBrightnessRangeLabel(range: SubtitleDynamicRange): Int =
     TvSubtitleAppearanceOptions.BRIGHTNESS_RANGES.first { it.first == range }.third
 
+/** A line of explanation under the rows it qualifies. Never takes focus. */
 @Composable
 private fun HudNote(text: String) {
     Text(

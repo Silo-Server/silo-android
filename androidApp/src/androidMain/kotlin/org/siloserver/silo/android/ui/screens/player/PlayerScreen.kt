@@ -1703,13 +1703,16 @@ fun PlayerScreen(
     }
 
     // The decoder's output range, for subtitle brightness. A reading from a
-    // mount other than the backend's current one counts as unknown.
+    // mount other than the backend's current one counts as unknown. It is
+    // keyed by the generation actually mounted, as the base-layer check below
+    // is: between a new plan and its mount, the outgoing decoder still
+    // reports, and the live generation already names the next item.
     LaunchedEffect(videoBackend) {
         val backend = videoBackend ?: return@LaunchedEffect
         backend.decodedDynamicRange.collect { sample ->
             viewModel.subtitleBrightnessState.onDecodedDynamicRange(
                 sample.rangeFor(backend.activeMountInstanceId),
-                viewModel.uiState.value.mediaMountGeneration,
+                viewModel.mountedSubtitleMount.value?.generation,
             )
         }
     }

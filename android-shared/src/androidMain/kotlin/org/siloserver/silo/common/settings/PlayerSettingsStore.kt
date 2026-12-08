@@ -407,13 +407,17 @@ interface PlayerSettingsStore {
 /**
  * The brightness the player draws at: the stored value, except while subtitles
  * follow the system caption settings ("Use Device Settings"), which then stay
- * in full control and are never dimmed.
+ * in full control and are never dimmed, and except on a server known to
+ * predate the setting ([supported] false). There every brightness control is
+ * hidden, so a value saved before the revision was known must not keep
+ * dimming subtitles with no way to change it.
  */
 fun effectiveSubtitleBrightness(
     brightness: SubtitleBrightness,
     matchesDevice: Boolean,
     range: org.siloserver.silo.model.settings.SubtitleDynamicRange,
-): Int = if (matchesDevice) SubtitleBrightness.MAX else brightness.forRange(range)
+    supported: Boolean = true,
+): Int = if (matchesDevice || !supported) SubtitleBrightness.MAX else brightness.forRange(range)
 
 /**
  * Current Dolby Vision decision inputs, read once at plan/load time. DV off
