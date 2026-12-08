@@ -322,6 +322,7 @@ fun SettingsDownloadsScreen(
     val state by viewModel.uiState.collectAsState()
     val downloadsState by downloadsViewModel.uiState.collectAsState()
     var showRemoveAllDownloadsConfirm by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) { viewModel.refreshDownloadVolumes() }
 
     SettingsPageScaffold(title = stringResource(CommonR.string.settings_downloads_title), onBackClick = onBackClick) {
         item(key = "downloads") {
@@ -356,6 +357,16 @@ fun SettingsDownloadsScreen(
         }
         item(key = "storage") {
             SettingsSection(title = stringResource(CommonR.string.settings_downloads_storage)) {
+                // Where new downloads go; only with a second volume, such as an SD card, to pick.
+                if (state.downloadVolumeOptions.size > 1) {
+                    SettingsIndexedDropdownRow(
+                        label = state.downloadVolumeOptions.getOrElse(state.downloadVolumeIndex) { "" },
+                        value = "",
+                        options = state.downloadVolumeOptions,
+                        selectedIndex = state.downloadVolumeIndex,
+                        onIndexSelected = viewModel::setDownloadVolume,
+                    )
+                }
                 SettingsNavigationRow(
                     label = stringResource(CommonR.string.settings_downloads_used),
                     value = formatBytes(downloadsState.totalBytesUsed, currentFormatLocale()),

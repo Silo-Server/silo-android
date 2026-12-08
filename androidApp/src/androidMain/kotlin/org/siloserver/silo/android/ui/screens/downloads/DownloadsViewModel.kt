@@ -672,6 +672,8 @@ class DownloadsViewModel(
      *  in the active scope — covers a crash between tombstone enqueue and byte
      *  deletion. The server side is replayed by [repository.refresh]'s reconcile. */
     private suspend fun finishPendingDeletions() {
+        // Deletes made while an SD card was out, now that it may be back.
+        withContext(Dispatchers.IO) { storage.finishVolumeDeletes() }
         val (serverId, accountId, profileId) = activeDownloadScope()
         val pending = runCatching { repository.pendingDeletionsForScope(serverId, accountId, profileId) }
             .getOrElse { emptyList() }

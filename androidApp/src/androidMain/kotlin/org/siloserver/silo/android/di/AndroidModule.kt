@@ -408,7 +408,8 @@ val androidModule = module {
     // Offline downloads — public MediaStore bytes plus private sidecars.
     // Media files keep original names so other Android readers/players can
     // discover them under Downloads/Silo.
-    single { DownloadStorage(androidContext()) }
+    single { org.siloserver.silo.common.downloads.DownloadVolumes(androidContext()) }
+    single { DownloadStorage(androidContext(), get()) }
     // Download metadata now lives in Room (replaces the .record.json sidecars).
     single { org.siloserver.silo.common.downloads.DownloadMetadataStore(get()) }
     // One-time import of the legacy .record.json sidecar tree into Room.
@@ -630,7 +631,7 @@ val androidModule = module {
         }
     }
     single { org.siloserver.silo.android.auth.ActiveProfileReset(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-    viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     viewModel { DiagnosticsViewModel(get()) }
     viewModel { DownloadsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     viewModel { org.siloserver.silo.android.ui.screens.pairing.CompanionPairingViewModel(get(), get(), get()) }

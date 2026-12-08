@@ -45,7 +45,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.siloserver.silo.common.downloads.DownloadVolumes
 import org.siloserver.silo.common.settings.SettingsSaveError
 import androidx.annotation.StringRes
 import org.siloserver.silo.common.R as CommonR
@@ -153,6 +156,9 @@ data class SettingsUiState(
     // The presets this account may request, labelled with the server's
     // resolution ceiling once the download capability has loaded.
     val downloadQualityOptions: List<String> = DownloadQuality.entries.map { it.label },
+    // Storage volumes for new downloads, by the system's names, and the one in use.
+    val downloadVolumeOptions: List<String> = emptyList(),
+    val downloadVolumeIndex: Int = 0,
 
     // Subtitles
     // BCP 47 tag, "" = off. The picker converts to and from labels.
@@ -198,6 +204,7 @@ class SettingsViewModel(
     private val serverRegistry: ServerRegistry? = null,
     private val playbackConnection: PlaybackConnectionRepository? = null,
     bandwidthProbe: BandwidthProbeScheduler? = null,
+    private val downloadVolumes: DownloadVolumes? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -399,6 +406,36 @@ class SettingsViewModel(
 
     fun setDownloadsWifiOnly(value: Boolean) {
         viewModelScope.launch { playerSettingsStore.setDownloadsWifiOnly(value) }
+    }
+
+    private var availableDownloadVolumes: List<DownloadVolumes.Volume> = emptyList()
+
+    /** Re-reads the mounted volumes, as an SD card can come and go. */
+    fun refreshDownloadVolumes() {
+        val volumes = downloadVolumes ?: return
+        viewModelScope.launch { showDownloadVolumes(volumes, withContext(Dispatchers.IO) { volumes.available() }) }
+    }
+
+    /** Saves the pick only while that volume is still mounted; the list refreshes either way. */
+    fun setDownloadVolume(index: Int) {
+        val volumes = downloadVolumes ?: return
+        val picked = availableDownloadVolumes.getOrNull(index) ?: return
+        viewModelScope.launch {
+            val available = withContext(Dispatchers.IO) { volumes.available() }
+            if (available.any { it.name == picked.name }) volumes.selectedName = picked.name
+            showDownloadVolumes(volumes, available)
+        }
+    }
+
+    private fun showDownloadVolumes(volumes: DownloadVolumes, available: List<DownloadVolumes.Volume>) {
+        availableDownloadVolumes = available
+        _uiState.update {
+            it.copy(
+                downloadVolumeOptions = available.map { volume -> volume.label },
+                // Unpicked or unmounted: built-in storage, which available() lists first.
+                downloadVolumeIndex = available.indexOfFirst { volume -> volume.name == volumes.selectedName }.coerceAtLeast(0),
+            )
+        }
     }
 
     fun setKeepWatchedDownloads(value: Boolean) {

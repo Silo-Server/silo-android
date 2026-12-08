@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.downloads
 
+import android.annotation.SuppressLint
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
@@ -10,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.annotation.RequiresApi
 import org.siloserver.silo.common.store.containedLegacyChild
 import org.siloserver.silo.common.store.containedSafeChild
 import org.siloserver.silo.common.store.safePathSegment
@@ -53,12 +55,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 class DownloadStorage(
     private val baseDir: File,
     private val publicStore: PublicDownloadStore = FileBackedPublicDownloadStore(File(baseDir, "public-downloads")),
+    private val volumes: DownloadVolumes? = null,
 ) {
 
-    constructor(context: Context) : this(
+    constructor(context: Context, volumes: DownloadVolumes = DownloadVolumes(context)) : this(
         baseDir = context.filesDir,
         publicStore = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            MediaStorePublicDownloadStore(context.applicationContext)
+            MediaStorePublicDownloadStore(context.applicationContext, volumes)
         } else {
             FileBackedPublicDownloadStore(
                 collectionRoots = legacyPublicCollectionRoots(),
@@ -72,6 +75,7 @@ class DownloadStorage(
                 },
             )
         },
+        volumes = volumes,
     )
 
     private val legacyOwners = LegacyDownloadOwners(File(baseDir, LEGACY_OWNERS_DIR))
@@ -145,6 +149,9 @@ class DownloadStorage(
 
     fun deleteUri(uriString: String): Boolean =
         publicStore.delete(emptyList(), -1, uriString)
+
+    /** Runs the deletes owed to a removed SD card, if it is back. */
+    fun finishVolumeDeletes() = publicStore.finishVolumeDeletes()
 
     /** Wipes every downloaded byte under (serverId, accountId, profileId). Used
      *  on profile removal. Metadata rows are cleared via [DownloadMetadataStore]. */
@@ -237,9 +244,9 @@ class DownloadStorage(
     /** Sum of bytes across every downloaded file under this storage. */
     fun totalBytesUsed(): Long = publicStore.totalBytesUsed()
 
-    /** Reports the filesystem's remaining usable space for the base dir,
+    /** Reports the remaining usable space where new downloads go,
      *  useful for the Downloads header storage card. */
-    fun usableSpaceBytes(): Long = baseDir.usableSpace
+    fun usableSpaceBytes(): Long = (volumes?.writeVolume()?.directory ?: baseDir).usableSpace
 
     private fun localMediaFileName(fileId: Int, fileName: String?, container: String?): String {
         val originalName = fileName
@@ -355,6 +362,9 @@ interface PublicDownloadStore {
     fun locateByFileId(scopes: List<List<String>>, fileId: Int): DownloadLocation?
     fun delete(scopes: List<List<String>>, fileId: Int, uriString: String?): Boolean
     fun complete(uriString: String): String = uriString
+
+    /** Runs deletes owed to volumes that were out when they were made. */
+    fun finishVolumeDeletes() {}
 
     /** Open an existing partial for append (resume). Null = unsupported/unavailable. */
     fun openAppend(uriString: String): OutputStream? = null
@@ -831,9 +841,22 @@ class FileBackedPublicDownloadStore(
     }
 }
 
-class MediaStorePublicDownloadStore(context: Context) : PublicDownloadStore {
+/**
+ * Inserts new media on the volume [volumes] picks, else built-in storage.
+ * Every other query and delete spans all mounted volumes, so a download stays
+ * found after the user picks another volume. A delete also owes itself to each
+ * volume with downloads that is out (a removed SD card), and runs there once
+ * the volume is back ([finishVolumeDeletes]).
+ */
+class MediaStorePublicDownloadStore(
+    context: Context,
+    private val volumes: DownloadVolumes? = null,
+) : PublicDownloadStore {
     private val resolver: ContentResolver = context.contentResolver
     private val pendingReplacedDeletes = ConcurrentHashMap<String, MediaStoreScope>()
+
+    /** Held while owed deletes run and while a new item is inserted, so a delete never removes newer media. */
+    private val volumeDeleteLock = Any()
 
     override fun create(
         scopes: List<List<String>>,
@@ -844,7 +867,7 @@ class MediaStorePublicDownloadStore(context: Context) : PublicDownloadStore {
     ): DownloadTarget {
         val collection = PublicDownloadCollection.forMediaType(mediaType)
         val path = mediaStoreRelativePath(collection, scopes.first(), fileId)
-        deleteByExactRelativePath(collection, path)
+        val volume = volumes?.writeVolume()?.name ?: MediaStore.VOLUME_EXTERNAL_PRIMARY
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
             put(MediaStore.MediaColumns.MIME_TYPE, mimeTypeForDownloadName(displayName, container))
@@ -853,7 +876,12 @@ class MediaStorePublicDownloadStore(context: Context) : PublicDownloadStore {
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
         }
-        val uri = resolver.insert(collection.contentUri(), values) ?: error("Could not create MediaStore download")
+        val uri = synchronized(volumeDeleteLock) {
+            finishVolumeDeletes()
+            deleteByExactRelativePath(collection, path)
+            volumes?.recordWrite(volume)
+            resolver.insert(collection.contentUri(volume), values) ?: error("Could not create MediaStore download")
+        }
         pendingReplacedDeletes[uri.toString()] = MediaStoreScope(collection, scopes, fileId)
         return DownloadTarget(
             uriString = uri.toString(),
@@ -1031,9 +1059,34 @@ class MediaStorePublicDownloadStore(context: Context) : PublicDownloadStore {
      */
     private fun deleteIncludingPending(collection: PublicDownloadCollection, selection: String, vararg arguments: String): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        volumes?.missingVolumes()?.forEach { volume ->
+            volumes.addPendingDelete(DownloadVolumes.PendingDelete(volume, collection.name, selection, arguments.toList()))
+        }
+        return deleteMatching(collection.contentUri(), selection, arguments)
+    }
+
+    /**
+     * Runs the deletes owed to volumes that were out when they were made, now
+     * that they are back. Each runs on its own volume only, so a download made
+     * meanwhile on another volume stays.
+     */
+    override fun finishVolumeDeletes() {
+        val volumes = volumes ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        synchronized(volumeDeleteLock) {
+            volumes.pendingDeletes().filter { volumes.isMounted(it.volume) }.forEach { entry ->
+                val collection = PublicDownloadCollection.entries.firstOrNull { it.name == entry.collection }
+                if (collection != null) deleteMatching(collection.contentUri(entry.volume), entry.selection, entry.arguments.toTypedArray())
+                volumes.removePendingDelete(entry)
+            }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun deleteMatching(contentUri: Uri, selection: String, arguments: Array<out String>): Boolean {
         val deleted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             resolver.delete(
-                collection.contentUri(),
+                contentUri,
                 Bundle().apply {
                     putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
                     putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(*arguments))
@@ -1042,7 +1095,7 @@ class MediaStorePublicDownloadStore(context: Context) : PublicDownloadStore {
             )
         } else {
             @Suppress("DEPRECATION")
-            resolver.delete(MediaStore.setIncludePending(collection.contentUri()), selection, arrayOf(*arguments))
+            resolver.delete(MediaStore.setIncludePending(contentUri), selection, arrayOf(*arguments))
         }
         return deleted > 0
     }
@@ -1177,10 +1230,12 @@ enum class PublicDownloadCollection(val directoryName: String, val relativeRoot:
     Downloads("Downloads", "Download"),
     ;
 
-    fun contentUri(): Uri = when (this) {
-        Video -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        Audio -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        Downloads -> MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    /** [MediaStore.VOLUME_EXTERNAL], the default, spans every mounted volume. Only [MediaStorePublicDownloadStore], built on API 29+, calls it. */
+    @SuppressLint("InlinedApi")
+    fun contentUri(volume: String = MediaStore.VOLUME_EXTERNAL): Uri = when (this) {
+        Video -> MediaStore.Video.Media.getContentUri(volume)
+        Audio -> MediaStore.Audio.Media.getContentUri(volume)
+        Downloads -> MediaStore.Downloads.getContentUri(volume)
     }
 
     companion object {

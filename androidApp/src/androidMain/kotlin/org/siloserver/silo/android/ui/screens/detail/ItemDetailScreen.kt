@@ -53,6 +53,9 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -1181,6 +1184,10 @@ fun ItemDetailScreen(
         }
 
         if (showDownloadQualityPicker) {
+            // Off the main thread: with an SD card picked it looks up storage volumes. 0 (unknown) shows no warning.
+            val availableBytes by produceState(0L) {
+                value = withContext(Dispatchers.IO) { downloadStorage.usableSpaceBytes() }
+            }
             DownloadQualityPickerSheet(
                 onQualitySelected = { quality ->
                     pendingDownloadQualityAction?.let { action ->
@@ -1199,7 +1206,7 @@ fun ItemDetailScreen(
                     showDownloadQualityPicker = false
                 },
                 estimate = pendingDownloadEstimate,
-                availableBytes = remember { downloadStorage.usableSpaceBytes() },
+                availableBytes = availableBytes,
                 allowedQualities = pendingDownloadAllowedQualities,
                 qualityLabel = { quality -> downloadCapability.labelFor(quality) },
             )
