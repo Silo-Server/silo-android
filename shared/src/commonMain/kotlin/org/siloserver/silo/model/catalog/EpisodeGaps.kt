@@ -188,4 +188,26 @@ object EpisodeGaps {
         pending.forEach { result += it.second }
         return result
     }
+
+    /**
+     * A rail of several seasons' [episodes] (a TV series' continuous rail),
+     * each season's run carrying the gaps read for it in [unavailable]
+     * (season number → its fileless episodes) as [rail] places them. A
+     * season's leading gaps so sit before its first real episode, in episode
+     * order. With no real episodes at all, the one season's gaps are the rail.
+     */
+    fun seasonsRail(
+        episodes: List<EpisodeListItem>,
+        unavailable: Map<Int, List<EpisodeListItem>>,
+        today: String,
+        unfolded: Set<String>,
+    ): List<EpisodeRailEntry> {
+        if (episodes.isEmpty()) return unavailable.values.singleOrNull()?.let { rail(emptyList(), it, today, unfolded) }.orEmpty()
+        val runs = mutableListOf<MutableList<EpisodeListItem>>()
+        for (episode in episodes) {
+            if (runs.lastOrNull()?.last()?.seasonNumber == episode.seasonNumber) runs.last() += episode
+            else runs += mutableListOf(episode)
+        }
+        return runs.flatMap { run -> rail(run, unavailable[run.first().seasonNumber].orEmpty(), today, unfolded) }
+    }
 }

@@ -28,7 +28,8 @@ import org.siloserver.silo.viewmodel.GapRequestState
  */
 class EpisodeGapRail(
     val entries: List<EpisodeRailEntry>,
-    private val seasonPoster: GapImage?,
+    /** Season number → its poster, for the seasons whose gaps the rail shows. */
+    private val seasonPosters: Map<Int, GapImage>,
     private val seriesPoster: GapImage?,
     /** The profile hides unwatched episodes' images, so a gap shows its season or series poster. */
     private val hideStills: Boolean,
@@ -36,20 +37,36 @@ class EpisodeGapRail(
     private val onRequest: (Int) -> Unit,
     /** Unfolds a folded run, or folds an unfolded one. */
     val toggleRun: (MissingRun) -> Unit,
-    /** Reads again what an earlier read could not settle, as a new visit does; for a gap gaining focus. */
-    val revisit: () -> Unit = {},
+    /** Reads again what an earlier read of the season could not settle, as a new visit does. */
+    private val onRevisit: (seasonNumber: Int) -> Unit = {},
 ) {
-    fun art(gap: EpisodeGap): GapImage? = EpisodeGaps.artwork(gap.episode, seasonPoster, seriesPoster, hideStills)
+    fun art(gap: EpisodeGap): GapImage? =
+        EpisodeGaps.artwork(gap.episode, seasonPosters[gap.episode.seasonNumber], seriesPoster, hideStills)
     fun requestState(seasonNumber: Int): GapRequestState = requestStates(seasonNumber)
 
     /** Requests [seasonNumber] when its missing cards offer it. */
     fun request(seasonNumber: Int) = onRequest(seasonNumber)
+
+    /** For a gap gaining focus: its season is read again where an earlier read left it unsettled. */
+    fun revisit(entry: EpisodeRailEntry) = onRevisit(
+        when (entry) {
+            is EpisodeRailEntry.Gap -> entry.gap.episode.seasonNumber
+            is EpisodeRailEntry.Stack -> entry.run.seasonNumber
+            is EpisodeRailEntry.Fold -> entry.run.seasonNumber
+            is EpisodeRailEntry.Episode -> entry.episode.seasonNumber
+        },
+    )
 }
 
 /**
  * The selected season's gap rail for a series page, loading its gaps once per
  * season; null until there is something to add, so the page draws its plain
  * rail. Unfolded runs reset when the season changes.
+ *
+ * A rail of several seasons' [episodes] (TV's continuous rail) passes them
+ * as [railSeasons]: each one's gaps, once read, sit in its own run. Gaps of
+ * [prefetch] seasons are read ahead, so a neighbouring season's leading or
+ * trailing gaps are in place before focus crosses into it.
  */
 @Composable
 fun rememberEpisodeGapRail(
@@ -59,6 +76,8 @@ fun rememberEpisodeGapRail(
     episodesLoading: Boolean,
     libraryId: Int? = null,
     controller: EpisodeGapsController = rememberEpisodeGapsController(series.contentId, libraryId),
+    railSeasons: List<Season> = listOfNotNull(season),
+    prefetch: List<Season> = emptyList(),
 ): EpisodeGapRail? {
     val state by controller.state.collectAsState()
     var unfolded by remember(season?.contentId) { mutableStateOf(emptySet<String>()) }
@@ -67,6 +86,7 @@ fun rememberEpisodeGapRail(
     // offer its request.
     LaunchedEffect(season?.contentId, today) {
         season?.let { controller.load(it.contentId) }
+        prefetch.forEach { controller.load(it.contentId) }
     }
     // A failed season request says why, as the page's other failures do.
     val context = LocalContext.current
@@ -76,15 +96,17 @@ fun rememberEpisodeGapRail(
         controller.dismissRequestError()
     }
     if (season == null || episodesLoading) return null
-    val unavailable = state.unavailable[season.contentId].orEmpty()
+    val unavailable = railSeasons
+        .mapNotNull { shown -> state.unavailable[shown.contentId]?.takeIf { it.isNotEmpty() }?.let { shown.seasonNumber to it } }
+        .toMap()
     if (unavailable.isEmpty()) return null
     val entries = remember(episodes, unavailable, unfolded, today) {
-        EpisodeGaps.rail(episodes, unavailable, today, unfolded)
+        EpisodeGaps.seasonsRail(episodes, unavailable, today, unfolded)
     }
     if (entries.none { it !is EpisodeRailEntry.Episode }) return null
     return EpisodeGapRail(
         entries = entries,
-        seasonPoster = GapImage(season.posterUrl, season.posterThumbhash),
+        seasonPosters = railSeasons.associate { it.seasonNumber to GapImage(it.posterUrl, it.posterThumbhash) },
         seriesPoster = GapImage(series.posterUrl, series.posterThumbhash),
         hideStills = LocalGapSpoilerPrefs.current.hidesImage(unwatched = true),
         requestStates = state::requestState,
@@ -92,6 +114,6 @@ fun rememberEpisodeGapRail(
         toggleRun = { run ->
             unfolded = if (run.key in unfolded) unfolded - run.key else unfolded + run.key
         },
-        revisit = { controller.load(season.contentId) },
+        onRevisit = { number -> railSeasons.firstOrNull { it.seasonNumber == number }?.let { controller.load(it.contentId) } },
     )
 }

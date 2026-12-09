@@ -40,7 +40,7 @@ class TvEpisodeGapCardSemanticsTest {
         )
         val rail = EpisodeGapRail(
             entries = listOf(gap),
-            seasonPoster = null,
+            seasonPosters = emptyMap(),
             seriesPoster = null,
             hideStills = true,
             requestStates = { state.value },

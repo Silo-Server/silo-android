@@ -161,4 +161,22 @@ class EpisodeGapsTest {
         )
         assertEquals(listOf("u1"), keys(empty))
     }
+
+    @Test
+    fun aContinuousRailPlacesEachLoadedSeasonsGapsInEpisodeOrder() {
+        // Season 2 starts with missing E01–E04: they sit before its first
+        // playable episode, so moving forward from season 1 meets them first.
+        val real = listOf(episode("s1e1", 1), episode("s1e2", 2), episode("s2e5", 5, season = 2))
+        val gaps = mapOf(
+            1 to listOf(episode("s1u3", 3, "2027-01-01")),
+            2 to (1..4).map { episode("s2m$it", it, "2026-01-0$it", season = 2) },
+        )
+        val entries = EpisodeGaps.seasonsRail(real, gaps, today = "2026-12-08", unfolded = emptySet())
+        assertEquals(listOf("s1e1", "s1e2", "s1u3", "gap-run:s2m1", "s2e5"), keys(entries))
+
+        // A season whose gaps aren't read yet shows only its real episodes.
+        assertEquals(listOf("s1e1", "s1e2", "s1u3", "s2e5"), keys(EpisodeGaps.seasonsRail(real, mapOf(1 to gaps.getValue(1)), "2026-12-08", emptySet())))
+        // With no real episodes at all, one season's gaps are the rail.
+        assertEquals(listOf("s1u3"), keys(EpisodeGaps.seasonsRail(emptyList(), mapOf(1 to gaps.getValue(1)), "2026-12-08", emptySet())))
+    }
 }

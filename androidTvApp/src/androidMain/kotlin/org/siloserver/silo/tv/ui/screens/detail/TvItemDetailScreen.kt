@@ -781,12 +781,19 @@ private fun TvDetailContent(
     // The selected season's upcoming and missing episodes in the Series
     // rail. While one of their cards has focus the hero shows it, with its
     // own main button and none of the episode actions.
+    // The rail runs on across seasons: every season's gaps sit in its own
+    // run, and the neighbours' are read ahead, so moving on from one season
+    // meets the next one's leading missing episodes in episode order.
+    val selectedSeasonIndex = state.seasons.indexOfFirst { it.seasonNumber == state.selectedSeason }
     val gapRail = rememberEpisodeGapRail(
         series = detail,
-        season = state.seasons.firstOrNull { it.seasonNumber == state.selectedSeason }?.takeIf { isSeriesDetail },
+        season = state.seasons.getOrNull(selectedSeasonIndex)?.takeIf { isSeriesDetail },
         episodes = state.carouselEpisodes.ifEmpty { state.episodes },
         episodesLoading = state.episodesLoading,
         libraryId = libraryId,
+        railSeasons = state.seasons,
+        prefetch = if (selectedSeasonIndex < 0) emptyList() else
+            listOfNotNull(state.seasons.getOrNull(selectedSeasonIndex - 1), state.seasons.getOrNull(selectedSeasonIndex + 1)),
     )
     // A gap belongs to its season: another season's rail starts on the
     // series or episode hero, not a gap it no longer shows.
@@ -1456,7 +1463,7 @@ private fun TvDetailContent(
                                 onGapFocused = { entry ->
                                     isShowingSeriesOverview = false
                                     focusedGapKey = entry.key
-                                    gapRail?.revisit()
+                                    gapRail?.revisit(entry)
                                 },
                                 onEpisodeFocused = { episode ->
                                     focusedGapKey = null
