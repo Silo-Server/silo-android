@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -123,7 +124,8 @@ internal enum class PillKind { Primary, Secondary }
 fun TvPrimaryPillButton(
     icon: ImageVector,
     title: String,
-    onClick: () -> Unit,
+    /** Null shows a state: focusable while [enabled], with no click to offer. */
+    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
     stableHero: Boolean = false,
@@ -173,7 +175,7 @@ private fun SquaredPill(
     kind: PillKind,
     icon: ImageVector,
     title: String,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
     modifier: Modifier,
     focusRequester: FocusRequester?,
     stableHero: Boolean = false,
@@ -239,7 +241,8 @@ private fun SquaredPill(
 @Composable
 internal fun SquaredPillSurface(
     kind: PillKind,
-    onClick: () -> Unit,
+    /** Null: no action, so a focusable pill offers no click to accessibility services. */
+    onClick: (() -> Unit)?,
     modifier: Modifier,
     focusRequester: FocusRequester?,
     enabled: Boolean = true,
@@ -367,11 +370,16 @@ internal fun SquaredPillSurface(
             .then(if (stableHero) Modifier else Modifier.border(innerBorderWidth, innerBorderColor, shape))
             .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
             .onFocusChanged { isFocused = it.isFocused }
-            .clickable(
-                enabled = enabled,
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
+            .then(
+                when {
+                    onClick == null -> if (enabled) Modifier.focusable(interactionSource = interactionSource) else Modifier
+                    else -> Modifier.clickable(
+                        enabled = enabled,
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick,
+                    )
+                },
             )
             .padding(contentPadding),
         contentAlignment = Alignment.Center,

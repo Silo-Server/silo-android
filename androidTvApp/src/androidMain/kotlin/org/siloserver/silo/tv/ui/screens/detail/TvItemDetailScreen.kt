@@ -1181,7 +1181,8 @@ private fun TvDetailContent(
                                             stableHero = true,
                                             icon = button.icon,
                                             title = button.label,
-                                            onClick = { button.onClick?.invoke() },
+                                            // A state, not an action: no click to offer.
+                                            onClick = button.onClick,
                                             // Airs, Requesting and Requested only show a
                                             // state: dimmed, and focus skips them on the
                                             // way in, but one already focused keeps it.
