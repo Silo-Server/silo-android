@@ -30,6 +30,7 @@ import org.siloserver.silo.repository.RequestsRepository
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
@@ -146,6 +147,28 @@ class EpisodeGapsControllerTest {
         gaps.request(38)
         advanceUntilIdle()
         assertEquals(1, server.posted.size)
+    }
+
+    @Test
+    fun onlyAFinalClientErrorHidesTheSeason() = runTest {
+        // 403 is a refusal like 422. 401, 408, 409 and 429 are not: the
+        // re-read decides, and here it still says requestable.
+        val hides = mapOf(
+            HttpStatusCode.Forbidden to true,
+            HttpStatusCode.Unauthorized to false,
+            HttpStatusCode.Conflict to false,
+            HttpStatusCode.RequestTimeout to false,
+            HttpStatusCode.TooManyRequests to false,
+        )
+        for ((status, hidden) in hides) {
+            val server = Server().apply { create = status to REFUSED }
+            val gaps = loaded(server)
+            gaps.request(38)
+            advanceUntilIdle()
+            assertNotNull(gaps.state.value.requestError, "$status")
+            val expected = if (hidden) GapRequestState.None else GapRequestState.Requestable
+            assertEquals(expected, gaps.state.value.requestState(38), "$status")
+        }
     }
 
     @Test

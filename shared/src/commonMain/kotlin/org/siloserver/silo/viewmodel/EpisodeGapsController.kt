@@ -262,9 +262,10 @@ class EpisodeGapsController(
                 else -> RequestActionMessage.failure(created, SharedString.RequestSubmitFailed)
             }
             // A refusal (a season TMDB doesn't list, say) won't change by
-            // asking again, though the state still reads requestable. A
-            // timeout or rate limit is not a refusal.
-            val refused = created is ApiResult.Error && created.code in 400..499 && created.code != 408 && created.code != 429
+            // asking again, though the state still reads requestable. A lapsed
+            // sign-in, timeout, conflict or rate limit is not a refusal: the
+            // re-read decides, as it does after a 5xx or a network failure.
+            val refused = created is ApiResult.Error && created.code in 400..499 && created.code !in NotRefusals
             if (refused) _state.update { it.copy(refusedSeasons = it.refusedSeasons + seasonNumber) }
             if (created is ApiResult.Success) markRequested(seasonNumber)
             // Whatever the outcome, the server's answer decides what each
@@ -290,5 +291,8 @@ class EpisodeGapsController(
 
     private companion object {
         const val MaxConcurrentReads = 4
+
+        /** 4xx answers that don't refuse the season: 401, 408, 409 and 429. */
+        val NotRefusals = setOf(401, 408, 409, 429)
     }
 }
