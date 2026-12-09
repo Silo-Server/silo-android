@@ -363,6 +363,19 @@ class AudioCapabilityManager(
             scheduleRouteRefresh(audio = true, reReadPreQ = true)
     }
 
+    // Android 10-12L: the app-packed route verdict reads every connected output
+    // (appPackedRouteIsHdmi), but Media3 notifies only when its merged
+    // capabilities change, so a competing output coming or going must refresh
+    // it. Only while packing is on, so nothing changes with the setting off.
+    private val appPackedDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) = refreshAppPackedRoute()
+        override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) = refreshAppPackedRoute()
+    }
+
+    private fun refreshAppPackedRoute() {
+        if (appPackedPassthrough.enabled) scheduleRouteRefresh(audio = true)
+    }
+
     private val preQSurroundSettingsObserver = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) =
             scheduleRouteRefresh(audio = true, reReadPreQ = true)
@@ -407,6 +420,9 @@ class AudioCapabilityManager(
                 /* broadcastPermission = */ null,
                 mainHandler,
             )
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            audioManager.registerAudioDeviceCallback(appPackedDeviceCallback, mainHandler)
         }
         synchronized(stateLock) {
             latestReceivedCapabilities = initialCapabilities
