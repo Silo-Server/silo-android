@@ -793,6 +793,10 @@ private fun TvDetailContent(
     var focusedGapKey by remember(detail.contentId, state.selectedSeason) { mutableStateOf<String?>(null) }
     val focusedGap = gapRail?.takeIf { isSeriesDetail }?.entries?.firstOrNull { it.key == focusedGapKey && it !is EpisodeRailEntry.Episode }
     val gapHero = if (focusedGap != null && gapRail != null) rememberTvGapHero(focusedGap, gapRail, detail.episodeLabels) else null
+    // The gap hero's button while it holds focus: one that stops acting
+    // under focus (Request → Requesting…) stays focusable but inert, as the
+    // request page's primary action does, so focus stays in the hero.
+    var gapButtonFocused by remember(focusedGapKey) { mutableStateOf(false) }
     val activeSeriesEpisode = state.nextUpEpisode.takeIf {
         isSeriesDetail && !isShowingSeriesOverview
     }
@@ -1169,9 +1173,11 @@ private fun TvDetailContent(
                                             title = button.label,
                                             onClick = { button.onClick?.invoke() },
                                             // Airs, Requesting and Requested only show a
-                                            // state: dimmed, and focus skips them.
-                                            enabled = button.onClick != null,
+                                            // state: dimmed, and focus skips them on the
+                                            // way in, but one already focused keeps it.
+                                            enabled = button.onClick != null || gapButtonFocused,
                                             modifier = Modifier
+                                                .onFocusChanged { gapButtonFocused = it.isFocused }
                                                 .widthIn(min = 170.dp)
                                                 .alpha(if (button.onClick != null) 1f else 0.5f)
                                                 .rememberHeroAction(heroActionFocus, heroActionFocus.play),
