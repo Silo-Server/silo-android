@@ -22,7 +22,10 @@ class AppPackedStreamsTest {
     fun onlyTrueHdAndDtsWithACoreArePacked() {
         assertEquals(AppPackedStreams.Kind.TRUEHD, AppPackedStreams.kindOf(format(MimeTypes.AUDIO_TRUEHD, 48_000)))
         assertEquals(AppPackedStreams.Kind.DTS, AppPackedStreams.kindOf(format(MimeTypes.AUDIO_DTS, 48_000)))
-        assertEquals(AppPackedStreams.Kind.DTS, AppPackedStreams.kindOf(format(MimeTypes.AUDIO_DTS_HD, 96_000)))
+        assertEquals(AppPackedStreams.Kind.DTS, AppPackedStreams.kindOf(format(MimeTypes.AUDIO_DTS_HD, 48_000)))
+        // Declared above the core rate: Media3 would time it at that rate and drift.
+        assertNull(AppPackedStreams.kindOf(format(MimeTypes.AUDIO_DTS_HD, 96_000)))
+        assertNull(AppPackedStreams.kindOf(format(MimeTypes.AUDIO_DTS_HD, 192_000)))
         assertNull(AppPackedStreams.kindOf(format(MimeTypes.AUDIO_DTS_EXPRESS, 48_000)))
         assertNull(AppPackedStreams.kindOf(format(MimeTypes.AUDIO_DTS_UHD_P2, 48_000)))
         assertNull(AppPackedStreams.kindOf(format(MimeTypes.AUDIO_E_AC3, 48_000)))

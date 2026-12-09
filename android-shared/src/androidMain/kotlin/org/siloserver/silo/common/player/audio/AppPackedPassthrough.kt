@@ -34,6 +34,11 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
         val changed = synchronized(this) {
             if (enabled == value) return
             enabled = value
+            // A verdict from before a toggle may be stale (the route can
+            // change while the switch is off, when nothing republishes it):
+            // pack nothing until the capability manager maps the route again.
+            routeIsHdmi = false
+            routeDecodesDts = false
             true
         }
         // A device that refused the carrier gets a fresh try after a toggle.

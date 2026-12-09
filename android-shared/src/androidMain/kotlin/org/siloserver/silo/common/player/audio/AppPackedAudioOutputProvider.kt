@@ -47,7 +47,15 @@ internal object AppPackedStreams {
      * this later is a routing change only.
      */
     private val TRUEHD_RATES = setOf(48_000, 96_000, 192_000)
-    private val DTS_RATES = setOf(32_000, 48_000, 96_000, 192_000)
+
+    /**
+     * DTS only at its core rates. A DTS-HD track can declare its extension's
+     * 96 or 192 kHz while its frames count 48 kHz core samples; Media3's sink
+     * times submitted frames at the declared rate, so that stream would drift
+     * until the sink reports a discontinuity. Those tracks are decoded in the
+     * app instead.
+     */
+    private val DTS_RATES = setOf(32_000, 48_000)
 
     /** The one 8-channel carrier rate used; see [TRUEHD_RATES]. */
     const val HIGH_BIT_RATE_CARRIER_HZ = 192_000
