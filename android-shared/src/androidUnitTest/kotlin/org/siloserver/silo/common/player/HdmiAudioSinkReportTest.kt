@@ -18,6 +18,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.AudioDeviceInfoBuilder
 import org.robolectric.shadows.ShadowBuild
+import org.siloserver.silo.common.player.audio.AppPackedPassthroughSwitch
 import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.LAYOUT_AWARE_PASSTHROUGH_FEATURE
 import org.siloserver.silo.model.playback.PlaybackOutputContext
@@ -260,6 +261,48 @@ class HdmiAudioSinkReportTest {
         val caps = capabilitiesForSink(8, AudioFormat.ENCODING_DTS_HD)
         assertFalse("dts" in caps.passthroughCodecs)
         assertTrue(caps.entries.isEmpty())
+    }
+
+    @Test
+    fun appPackedPassthroughClaimsOnlyTrueHdAndDtsWhileOnAndOnlyOnHdmi() {
+        // A Fire TV Cube on Surround Sound "Dolby Digital Plus" (#823).
+        Settings.Global.putString(context.contentResolver, "encoded_surround_output", "2")
+        context.sendStickyBroadcast(
+            pluggedIntent(8, AudioFormat.ENCODING_AC3, AudioFormat.ENCODING_E_AC3, AudioFormat.ENCODING_DOLBY_TRUEHD),
+        )
+        val packed = setOf("truehd", "dts", "dts_hd")
+        val switch = AppPackedPassthroughSwitch()
+        val manager = AudioCapabilityManager(context, appPackedPassthrough = switch)
+        shadowOf(Looper.getMainLooper()).idle()
+        val off = manager.capabilities.value
+        assertEntriesAndFeature(manager, expected = false)
+        val generationOff = manager.outputRouteGeneration.value
+
+        switch.set(true)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(AudioCapabilityManager.DEFAULT_ROUTE_SETTLE_DELAY_MS))
+        val on = manager.capabilities.value
+        assertEquals(packed, on.entries.map { it.codec }.toSet())
+        assertEquals(off.passthroughCodecs.filterNot { it in packed }, on.passthroughCodecs.filterNot { it in packed })
+        assertTrue(on.passthroughCodecs.containsAll(packed))
+        on.entries.forEach {
+            assertTrue(8 in it.channelCounts && "7.1" in it.layouts && "5.1(side)" in it.layouts)
+        }
+        assertTrue(manager.outputRouteGeneration.value > generationOff)
+
+        switch.set(false)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(AudioCapabilityManager.DEFAULT_ROUTE_SETTLE_DELAY_MS))
+        assertEquals(off, manager.capabilities.value)
+
+        // A competing output may own the media route, so nothing is claimed.
+        val shadowAudio = shadowOf(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+        shadowAudio.setOutputDevices(
+            listOf(
+                AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_HDMI).build(),
+                AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP).build(),
+            ),
+        )
+        val withBluetooth = AudioCapabilityManager(context, appPackedPassthrough = AppPackedPassthroughSwitch(initial = true))
+        assertTrue(withBluetooth.capabilities.value.entries.none { it.codec in packed })
     }
 
     private fun capabilitiesForSink(channels: Int, vararg encodings: Int) =

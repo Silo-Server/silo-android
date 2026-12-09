@@ -327,6 +327,7 @@ fun TvSettingsScreen(
         onDvProfile7HDR10FallbackChanged = viewModel::onDvProfile7HDR10FallbackChanged,
         onForceHdrPassthroughChanged = viewModel::onForceHdrPassthroughChanged,
         onTrueBlackBarsChanged = viewModel::onTrueBlackBarsChanged,
+        onAppPackedAudioPassthroughChanged = viewModel::onAppPackedAudioPassthroughChanged,
         onResumeRewindSecondsChanged = viewModel::onResumeRewindSecondsChanged,
         onPassOutThresholdChanged = viewModel::onPassOutThresholdChanged,
         onNextUpPromptSecondsChanged = viewModel::onNextUpPromptSecondsChanged,
@@ -486,6 +487,7 @@ private fun SettingsSplitLayout(
     onDvProfile7HDR10FallbackChanged: (Boolean) -> Unit,
     onForceHdrPassthroughChanged: (Boolean) -> Unit,
     onTrueBlackBarsChanged: (Boolean) -> Unit,
+    onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
     onResumeRewindSecondsChanged: (Int) -> Unit,
     onPassOutThresholdChanged: (Int) -> Unit,
     onNextUpPromptSecondsChanged: (Int) -> Unit,
@@ -575,6 +577,7 @@ private fun SettingsSplitLayout(
             onDvProfile7HDR10FallbackChanged = onDvProfile7HDR10FallbackChanged,
             onForceHdrPassthroughChanged = onForceHdrPassthroughChanged,
             onTrueBlackBarsChanged = onTrueBlackBarsChanged,
+            onAppPackedAudioPassthroughChanged = onAppPackedAudioPassthroughChanged,
             onResumeRewindSecondsChanged = onResumeRewindSecondsChanged,
             onPassOutThresholdChanged = onPassOutThresholdChanged,
             onNextUpPromptSecondsChanged = onNextUpPromptSecondsChanged,
@@ -867,6 +870,7 @@ private fun SettingsDetailPane(
     onDvProfile7HDR10FallbackChanged: (Boolean) -> Unit,
     onForceHdrPassthroughChanged: (Boolean) -> Unit,
     onTrueBlackBarsChanged: (Boolean) -> Unit,
+    onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
     onResumeRewindSecondsChanged: (Int) -> Unit,
     onPassOutThresholdChanged: (Int) -> Unit,
     onNextUpPromptSecondsChanged: (Int) -> Unit,
@@ -931,6 +935,7 @@ private fun SettingsDetailPane(
             onDvProfile7HDR10FallbackChanged = onDvProfile7HDR10FallbackChanged,
             onForceHdrPassthroughChanged = onForceHdrPassthroughChanged,
             onTrueBlackBarsChanged = onTrueBlackBarsChanged,
+            onAppPackedAudioPassthroughChanged = onAppPackedAudioPassthroughChanged,
                 onResumeRewindSecondsChanged = onResumeRewindSecondsChanged,
                 onPassOutThresholdChanged = onPassOutThresholdChanged,
                 onNextUpPromptSecondsChanged = onNextUpPromptSecondsChanged,
@@ -1236,6 +1241,7 @@ private fun TvPlaybackSettingsPane(
     onDvProfile7HDR10FallbackChanged: (Boolean) -> Unit,
     onForceHdrPassthroughChanged: (Boolean) -> Unit,
     onTrueBlackBarsChanged: (Boolean) -> Unit,
+    onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
     onResumeRewindSecondsChanged: (Int) -> Unit,
     onPassOutThresholdChanged: (Int) -> Unit,
     onNextUpPromptSecondsChanged: (Int) -> Unit,
@@ -1375,6 +1381,15 @@ private fun TvPlaybackSettingsPane(
                         QualityChoices.description(state.qualityResolution, state.maxBitrateKbps).text(),
                     ),
                 )
+                // Android TV only (silo-android#823): Silo packs TrueHD, DTS
+                // and DTS-HD for the receiver itself, for platforms that
+                // convert them in the audio HAL. Off by default.
+                SettingsToggleRow(
+                    label = stringResource(CommonR.string.settings_audio_directHdAudio),
+                    checked = state.appPackedAudioPassthrough,
+                    onCheckedChange = onAppPackedAudioPassthroughChanged,
+                )
+                SettingsFooterText(text = stringResource(CommonR.string.settings_audio_directHdAudioFooter))
             }
         }
         // Under Streaming, whose buffering and learned-limit rows it explains.

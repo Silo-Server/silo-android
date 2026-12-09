@@ -110,6 +110,29 @@ class SiloTvApplication : Application(), Configuration.Provider, SingletonImageL
         }.onFailure {
             android.util.Log.w("SiloTvApplication", "Bandwidth probe scheduler init failed: ${it::class.simpleName}")
         }
+        // Direct HD Audio Passthrough (#823): the player's audio output and
+        // the capability manager read one switch; the profile's setting drives
+        // it. Guarded: without it the switch stays off, as before.
+        runCatching {
+            val appPackedPassthrough =
+                koinApp.koin.get<org.siloserver.silo.common.player.audio.AppPackedPassthroughSwitch>()
+            val playerSettings = koinApp.koin.get<org.siloserver.silo.common.settings.PlayerSettingsStore>()
+            kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            ).launch {
+                playerSettings.appPackedAudioPassthroughFlow.collect { enabled ->
+                    if (enabled != appPackedPassthrough.enabled) {
+                        android.util.Log.i(
+                            org.siloserver.silo.common.player.audio.APP_PACKED_PASSTHROUGH_LOG_TAG,
+                            "Direct HD Audio Passthrough ${if (enabled) "on" else "off"}",
+                        )
+                    }
+                    appPackedPassthrough.set(enabled)
+                }
+            }
+        }.onFailure {
+            android.util.Log.w("SiloTvApplication", "App-packed passthrough binding failed: ${it::class.simpleName}")
+        }
         // Send the playback telemetry an earlier launch left unsent: route
         // events whose send failed on the network. Off the main thread.
         // Guarded — never load-bearing for cold start.

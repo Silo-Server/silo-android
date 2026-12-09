@@ -1,0 +1,124 @@
+package org.siloserver.silo.common.player.audio
+
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.Clock
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.audio.AudioOutput
+import androidx.media3.exoplayer.audio.AudioOutputProvider
+import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatConfig
+import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatSupport
+import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig
+import org.junit.After
+import org.junit.Test
+import org.siloserver.silo.common.player.audio.iec61937.BurstBuffer
+import org.siloserver.silo.common.player.audio.iec61937.Iec61937Carrier
+import org.siloserver.silo.common.player.audio.iec61937.Iec61937Packer
+import java.nio.ByteBuffer
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+/**
+ * A device that refuses the IEC 61937 track must end up decoding the stream
+ * in the app, not stopping with an error, and must not be asked to open the
+ * track again on every write while the player switches over.
+ */
+@UnstableApi
+class AppPackedFallbackTest {
+    @After
+    fun tearDown() {
+        AppPackedFallback.forceOpenFailure = false
+        AppPackedFallback.clear()
+    }
+
+    private fun trueHd(): FormatConfig = FormatConfig.Builder(
+        Format.Builder().setSampleMimeType(MimeTypes.AUDIO_TRUEHD).setSampleRate(48_000).build(),
+    ).build()
+
+    private class PlatformProvider : AudioOutputProvider {
+        val listeners = mutableListOf<AudioOutputProvider.Listener>()
+        override fun getFormatSupport(formatConfig: FormatConfig): FormatSupport =
+            FormatSupport.Builder().setFormatSupportLevel(AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY).build()
+        override fun getOutputConfig(formatConfig: FormatConfig): OutputConfig = OutputConfig.Builder().build()
+        override fun getAudioOutput(config: OutputConfig): AudioOutput = throw AudioOutputProvider.InitializationException()
+        override fun addListener(listener: AudioOutputProvider.Listener) {
+            listeners += listener
+        }
+        override fun removeListener(listener: AudioOutputProvider.Listener) {
+            listeners -= listener
+        }
+        override fun release() = Unit
+    }
+
+    @Test
+    fun aRefusedKindIsReportedUnsupportedNotHandedToThePlatform() {
+        val provider = AppPackedAudioOutputProvider(PlatformProvider(), allows = { true })
+        assertEquals(
+            AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY,
+            provider.getFormatSupport(trueHd()).supportLevel,
+        )
+
+        AppPackedFallback.decodeInstead(AppPackedStreams.Kind.TRUEHD)
+
+        // The forced-surround platform would say "supported" and convert it.
+        assertSame(FormatSupport.UNSUPPORTED, provider.getFormatSupport(trueHd()))
+    }
+
+    @Test
+    fun switchingTheSettingGivesARefusedKindAnotherTry() {
+        AppPackedFallback.decodeInstead(AppPackedStreams.Kind.DTS)
+        val switch = AppPackedPassthroughSwitch()
+        switch.set(true)
+        assertFalse(AppPackedFallback.isDecodedInstead(AppPackedStreams.Kind.DTS))
+    }
+
+    @Test
+    fun aRefusedKindFailsFastWhenTheSinkRetries() {
+        val provider = AppPackedAudioOutputProvider(PlatformProvider(), allows = { true })
+        val config = provider.getOutputConfig(trueHd())
+        AppPackedFallback.decodeInstead(AppPackedStreams.Kind.TRUEHD)
+        // No IEC track is built: the factory would fail the test if it were.
+        assertFailsWith<AudioOutputProvider.InitializationException> { provider.getAudioOutput(config) }
+    }
+
+    /** One burst per sample, so every write has something to send. */
+    private class OneBurstPacker : Iec61937Packer {
+        override val carrier = Iec61937Carrier(192_000, 8)
+        override fun pack(frame: ByteArray, offset: Int, length: Int, out: BurstBuffer) {
+            out.writeZeros(64)
+        }
+        override fun reset() = Unit
+    }
+
+    @Test
+    fun aRefusedOpenWaitsForTheDecoderInsteadOfFailing() {
+        AppPackedFallback.forceOpenFailure = true
+        var fallbacks = 0
+        val config = OutputConfig.Builder()
+            .setEncoding(C.ENCODING_DOLBY_TRUEHD)
+            .setSampleRate(48_000)
+            .setAudioSessionId(7)
+            .build()
+        val output = AppPackedAudioOutput(
+            config = config,
+            packer = OneBurstPacker(),
+            initialCarrier = Iec61937Carrier(192_000, 8),
+            clock = Clock.DEFAULT,
+            audioTrackFactory = { _, _, _ -> error("must not open while forced to fail") },
+            onOpenFailed = { fallbacks++ },
+        )
+
+        val sample = ByteBuffer.allocate(16)
+        assertFalse(output.write(sample, 1, 0L))
+        assertFalse(output.write(sample, 1, 0L))
+        assertFalse(output.write(sample, 1, 0L))
+
+        // Asked once to switch to decoding, and the data is still held.
+        assertEquals(1, fallbacks)
+        assertTrue(sample.hasRemaining())
+    }
+}
