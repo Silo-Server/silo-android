@@ -179,22 +179,7 @@ data class RequestMediaDetail(
     val availability: String = RequestAvailability.Missing,
     @SerialName("library_content_id") val libraryContentId: String? = null,
     val request: RequestState = RequestState(),
-    /** Series: the regular seasons with library availability and request coverage; empty for movies and older servers. */
-    val seasons: List<RequestMediaSeason> = emptyList(),
 )
-
-/** One regular season of a series, as the request detail reports it. */
-@Serializable
-data class RequestMediaSeason(
-    @SerialName("season_number") val seasonNumber: Int,
-    /** `missing`, `partial` or `available` (every aired episode is in the library). */
-    val availability: String = RequestAvailability.Missing,
-    /** The title's active request covers this season. */
-    val requested: Boolean = false,
-) {
-    /** The season can be asked for: not complete in the library and not already requested. */
-    val isRequestable: Boolean get() = availability != RequestAvailability.Available && !requested
-}
 
 @Serializable
 data class CreateMediaRequest(
@@ -226,8 +211,8 @@ data class SeasonRequestOffer(
     enum class State { Requestable, Requested, None }
 }
 
-/** A request for this title, as the request page sends it; [seasons] narrows a series to those seasons. */
-fun RequestMediaDetail.toCreateMediaRequest(seasons: List<Int>? = null): CreateMediaRequest = CreateMediaRequest(
+/** A request for this title, as the request page sends it. */
+fun RequestMediaDetail.toCreateMediaRequest(): CreateMediaRequest = CreateMediaRequest(
     mediaType = mediaType,
     tmdbId = tmdbId,
     tvdbId = tvdbId,
@@ -237,7 +222,6 @@ fun RequestMediaDetail.toCreateMediaRequest(seasons: List<Int>? = null): CreateM
     overview = overview,
     posterPath = posterPath,
     backdropPath = backdropPath,
-    seasons = seasons,
 )
 
 @Serializable
