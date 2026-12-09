@@ -29,6 +29,8 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.tv.material3.Text
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.episodegaps.EpisodeGapFoldStill
@@ -37,17 +39,25 @@ import org.siloserver.silo.common.episodegaps.EpisodeGapStackEdges
 import org.siloserver.silo.common.episodegaps.EpisodeGapStackStill
 import org.siloserver.silo.common.episodegaps.EpisodeGapStill
 import org.siloserver.silo.common.episodegaps.EpisodeGapTag
+import org.siloserver.silo.common.episodegaps.GapIcons
 import org.siloserver.silo.common.episodegaps.GapRequestChip
+import org.siloserver.silo.common.episodegaps.gapAirDate
 import org.siloserver.silo.common.episodegaps.gapAccessibilityLabel
 import org.siloserver.silo.common.episodegaps.gapRelativeText
 import org.siloserver.silo.common.episodegaps.gapTitle
 import org.siloserver.silo.common.episodegaps.runCode
+import org.siloserver.silo.common.episodegaps.stackAiredText
 import org.siloserver.silo.common.episodegaps.stackCountText
 import org.siloserver.silo.common.i18n.localizedResources
 import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 import org.siloserver.silo.model.catalog.EpisodeGapKind
+import org.siloserver.silo.model.catalog.EpisodeGaps
+import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.EpisodeRailEntry
+import org.siloserver.silo.model.catalog.GapImage
 import org.siloserver.silo.model.catalog.MissingRun
+import org.siloserver.silo.tv.ui.components.TvHeroFactToken
 import org.siloserver.silo.tv.ui.components.tvEpisodeCardWidth
 import org.siloserver.silo.tv.ui.theme.CardOutline
 import org.siloserver.silo.tv.ui.theme.SiloOnSurface
@@ -208,7 +218,7 @@ private fun GapCaption(title: String, italic: Boolean, tags: @Composable () -> U
             overflow = TextOverflow.Ellipsis,
         )
         Row(
-            modifier = Modifier.height(androidx.compose.ui.platform.LocalDensity.current.run { SeriesCaptionMetadataStyle.lineHeight.toDp() }),
+            modifier = Modifier.height(LocalDensity.current.run { SeriesCaptionMetadataStyle.lineHeight.toDp() }),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -233,9 +243,9 @@ internal class TvGapHero(
     val title: String,
     val overview: String?,
     val sourceTokens: List<String>,
-    val facts: List<org.siloserver.silo.tv.ui.components.TvHeroFactToken>,
+    val facts: List<TvHeroFactToken>,
     /** The episode's own still; null keeps the page's artwork. */
-    val still: org.siloserver.silo.model.catalog.GapImage?,
+    val still: GapImage?,
     /** Null when the gap offers nothing: a missing episode whose season can't be requested. */
     val button: TvGapHeroButton?,
 )
@@ -243,7 +253,7 @@ internal class TvGapHero(
 /** The header's one button; [onClick] is null when it only shows a state and is drawn dimmed. */
 internal class TvGapHeroButton(
     val label: String,
-    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val icon: ImageVector,
     val onClick: (() -> Unit)?,
 )
 
@@ -271,13 +281,13 @@ internal fun rememberTvGapHero(entry: EpisodeRailEntry, rail: EpisodeGapRail, ep
                 GapHeaderButton.Requested -> stringResource(CommonR.string.detail_missing_requested)
                 GapHeaderButton.Airs -> stringResource(
                     CommonR.string.detail_upcoming_airsButton,
-                    org.siloserver.silo.common.episodegaps.gapAirDate(requireNotNull(gap)),
+                    gapAirDate(requireNotNull(gap)),
                 )
             },
             icon = when (shown) {
-                GapHeaderButton.Request -> org.siloserver.silo.common.episodegaps.GapIcons.Request
-                GapHeaderButton.Requesting, GapHeaderButton.Requested -> org.siloserver.silo.common.episodegaps.GapIcons.Requested
-                GapHeaderButton.Airs -> org.siloserver.silo.common.episodegaps.GapIcons.AirDate
+                GapHeaderButton.Request -> GapIcons.Request
+                GapHeaderButton.Requesting, GapHeaderButton.Requested -> GapIcons.Requested
+                GapHeaderButton.Airs -> GapIcons.AirDate
             },
             onClick = if (shown.acts) ({ rail.request(season) }) else null,
         )
@@ -285,13 +295,13 @@ internal fun rememberTvGapHero(entry: EpisodeRailEntry, rail: EpisodeGapRail, ep
     if (run != null) {
         return TvGapHero(
             title = runCode(resources, run),
-            overview = stackCountText(run) + " · " + org.siloserver.silo.common.episodegaps.stackAiredText(run),
+            overview = stackCountText(run) + " · " + stackAiredText(run),
             sourceTokens = listOf(
                 missingTag,
-                org.siloserver.silo.model.catalog.EpisodeLabel.code(
+                EpisodeLabel.code(
                     run.seasonNumber,
                     run.first.episodeNumber,
-                    org.siloserver.silo.model.catalog.EpisodeCodeStyle.Dotted,
+                    EpisodeCodeStyle.Dotted,
                     run.last.episodeNumber,
                 ).text(resources),
             ),
@@ -309,9 +319,9 @@ internal fun rememberTvGapHero(entry: EpisodeRailEntry, rail: EpisodeGapRail, ep
             stringResource(if (upcoming) CommonR.string.detail_upcoming_tag else CommonR.string.detail_missing_tag),
         ) + TvDetailMetadata.seriesEpisodeSourceTokens(resources, shown.episode, episodeLabels),
         facts = listOfNotNull(
-            TvDetailMetadata.abbreviatedDate(shown.episode.airDate)?.let { org.siloserver.silo.tv.ui.components.TvHeroFactToken.TextToken(it) },
+            TvDetailMetadata.abbreviatedDate(shown.episode.airDate)?.let { TvHeroFactToken.TextToken(it) },
         ),
-        still = org.siloserver.silo.model.catalog.EpisodeGaps.artwork(shown.episode, null, null),
+        still = EpisodeGaps.artwork(shown.episode, null, null),
         button = button,
     )
 }

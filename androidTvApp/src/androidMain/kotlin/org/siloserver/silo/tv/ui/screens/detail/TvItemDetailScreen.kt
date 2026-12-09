@@ -35,6 +35,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.draw.alpha
+import org.siloserver.silo.common.episodegaps.EpisodeGapRail
+import org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail
+import org.siloserver.silo.model.catalog.EpisodeRailEntry
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -778,7 +781,7 @@ private fun TvDetailContent(
     // The selected season's upcoming and missing episodes in the Series
     // rail. While one of their cards has focus the hero shows it, with its
     // own main button and none of the episode actions.
-    val gapRail = org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail(
+    val gapRail = rememberEpisodeGapRail(
         series = detail,
         season = state.seasons.firstOrNull { it.seasonNumber == state.selectedSeason }?.takeIf { isSeriesDetail },
         episodes = state.carouselEpisodes.ifEmpty { state.episodes },
@@ -786,7 +789,7 @@ private fun TvDetailContent(
         libraryId = libraryId,
     )
     var focusedGapKey by remember(detail.contentId) { mutableStateOf<String?>(null) }
-    val focusedGap = gapRail?.takeIf { isSeriesDetail }?.entries?.firstOrNull { it.key == focusedGapKey && it !is org.siloserver.silo.model.catalog.EpisodeRailEntry.Episode }
+    val focusedGap = gapRail?.takeIf { isSeriesDetail }?.entries?.firstOrNull { it.key == focusedGapKey && it !is EpisodeRailEntry.Episode }
     val gapHero = if (focusedGap != null && gapRail != null) rememberTvGapHero(focusedGap, gapRail, detail.episodeLabels) else null
     val activeSeriesEpisode = state.nextUpEpisode.takeIf {
         isSeriesDetail && !isShowingSeriesOverview
@@ -1104,7 +1107,7 @@ private fun TvDetailContent(
                             },
                             logoUrl = detail.logoUrl,
                             backdropUrl = gapHero?.still?.url ?: heroArtwork.url,
-                            backdropThumbhash = gapHero?.still?.let { it.thumbhash } ?: heroArtwork.thumbhash,
+                            backdropThumbhash = gapHero?.still?.thumbhash ?: heroArtwork.thumbhash,
                             sourceTokens = gapHero?.sourceTokens ?: heroSourceTokens,
                             ratingChip = TvDetailMetadata.ratingChip(detail),
                             overview = if (gapHero != null) gapHero.overview else shownHeroOverview,
@@ -2596,8 +2599,8 @@ private fun EpisodesSection(
     onSeasonSelected: (org.siloserver.silo.model.catalog.Season) -> Unit,
     onEpisodeSelected: (EpisodeListItem) -> Unit,
     onEpisodeFocused: (EpisodeListItem) -> Unit = {},
-    gapRail: org.siloserver.silo.common.episodegaps.EpisodeGapRail? = null,
-    onGapFocused: (org.siloserver.silo.model.catalog.EpisodeRailEntry) -> Unit = {},
+    gapRail: EpisodeGapRail? = null,
+    onGapFocused: (EpisodeRailEntry) -> Unit = {},
     onCarouselEdgeRequested: (String, Int) -> Unit,
     onCarouselFocusLost: () -> Unit,
     onSetEpisodeWatched: (contentId: String, watched: Boolean) -> Unit,

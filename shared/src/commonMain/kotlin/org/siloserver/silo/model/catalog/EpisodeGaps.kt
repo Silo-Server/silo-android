@@ -100,11 +100,10 @@ object EpisodeGaps {
      * numbers of every other card; gaps in numbering alone do not break a run.
      */
     fun <T> groupMissingRuns(missing: List<T>, shownNumbers: List<Int>, number: (T) -> Int): List<MissingGroup<T>> {
-        val shown = shownNumbers.sorted()
         val runs = mutableListOf<MutableList<T>>()
         for (item in missing.sortedBy(number)) {
             val previous = runs.lastOrNull()?.last()
-            val broken = previous == null || shown.any { it > number(previous) && it < number(item) }
+            val broken = previous == null || shownNumbers.any { it > number(previous) && it < number(item) }
             if (broken) runs.add(mutableListOf(item)) else runs.last().add(item)
         }
         return runs.flatMap { run ->

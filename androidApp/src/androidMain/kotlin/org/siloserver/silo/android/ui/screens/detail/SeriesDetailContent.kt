@@ -49,6 +49,7 @@ import org.siloserver.silo.model.catalog.Season
 import org.siloserver.silo.model.catalog.trailerRailEntries
 import org.siloserver.silo.model.settings.EpisodeSpoilers
 import org.siloserver.silo.model.catalog.isEpisodeDescriptionTranslating
+import org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
@@ -130,7 +131,7 @@ fun SeriesDetailContent(
     val factsLine = HeroMetadata.seriesFactsLine(detail)
 
     val selectedSeason = seasons.firstOrNull { it.seasonNumber == selectedSeasonNumber }
-    val gapRail = org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail(
+    val gapRail = rememberEpisodeGapRail(
         series = detail,
         season = selectedSeason,
         episodes = episodes,
