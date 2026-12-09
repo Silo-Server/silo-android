@@ -44,6 +44,7 @@ import org.siloserver.silo.common.episodegaps.gapAccessibilityLabel
 import org.siloserver.silo.common.episodegaps.gapRelativeText
 import org.siloserver.silo.common.episodegaps.gapTitle
 import org.siloserver.silo.common.episodegaps.runCode
+import org.siloserver.silo.common.episodegaps.stackAiredText
 import org.siloserver.silo.common.episodegaps.stackCountText
 import org.siloserver.silo.model.catalog.EpisodeGapKind
 import org.siloserver.silo.model.catalog.EpisodeRailEntry
@@ -76,6 +77,9 @@ internal fun EpisodeGapRailCard(
                 EpisodeGapStill(
                     gap = gap,
                     art = rail.art(gap),
+                    // The narrow phone card keeps the pill clear of the chip.
+                    pillAtTop = gap.kind == EpisodeGapKind.Missing &&
+                        rail.requestState(gap.episode.seasonNumber) != GapRequestState.None,
                     modifier = stillModifier.semantics { contentDescription = label },
                     accessory = { if (gap.kind == EpisodeGapKind.Missing) RequestChip(rail, gap.episode.seasonNumber) },
                 )
@@ -87,13 +91,14 @@ internal fun EpisodeGapRailCard(
             is EpisodeRailEntry.Stack -> {
                 val run = entry.run
                 val count = stackCountText(run)
+                val aired = stackAiredText(run)
                 val code = runCode(resources, run)
                 EpisodeGapStackStill(
                     run = run,
                     art = rail.art(run.first),
                     modifier = stillModifier
                         .clip(RoundedCornerShape(8.dp))
-                        .semantics { contentDescription = "$code, $count" }
+                        .semantics { contentDescription = "$code, $count, $aired" }
                         .clickable(role = Role.Button) { rail.toggleRun(run) },
                     accessory = { RequestChip(rail, run.seasonNumber) },
                 )

@@ -197,6 +197,8 @@ fun EpisodeGapStill(
     cornerRadius: Dp = 8.dp,
     pillText: String? = null,
     pillAtTop: Boolean = false,
+    /** A line under the pill, such as a run's air dates. */
+    pillSubtext: String? = null,
     outlined: Boolean = true,
     accessory: @Composable () -> Unit = {},
 ) {
@@ -226,20 +228,33 @@ fun EpisodeGapStill(
             )
         }
         if (upcoming) GapHatch(scale)
-        GapPill(
-            text = pillText ?: gapPillText(gap),
-            icon = if (upcoming) Icons.Outlined.CalendarMonth else Icons.Outlined.ErrorOutline,
-            color = if (upcoming) GapAccent else GapAmber,
-            scale = scale,
-            // Callers label the still with everything the pill says.
+        Column(
             modifier = Modifier
                 .align(if (pillAtTop) Alignment.TopCenter else Alignment.Center)
                 .padding(top = if (pillAtTop) 10.dp * scale else 0.dp)
                 // A long date or translation ellipsizes clear of the outline.
-                .padding(horizontal = 8.dp * scale)
-                .testTag(GAP_PILL_TAG)
-                .clearAndSetSemantics {},
-        )
+                .padding(horizontal = 8.dp * scale),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp * scale),
+        ) {
+            GapPill(
+                text = pillText ?: gapPillText(gap),
+                icon = if (upcoming) Icons.Outlined.CalendarMonth else Icons.Outlined.ErrorOutline,
+                color = if (upcoming) GapAccent else GapAmber,
+                scale = scale,
+                // Callers label the still with everything the pill says.
+                modifier = Modifier.testTag(GAP_PILL_TAG).clearAndSetSemantics {},
+            )
+            pillSubtext?.let {
+                BasicText(
+                    text = it,
+                    style = TextStyle(color = Color.White.copy(alpha = 0.75f), fontSize = 10.5.sp * scale, fontWeight = FontWeight.Medium),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
+            }
+        }
         Box(Modifier.align(Alignment.BottomEnd)) { accessory() }
     }
 }
@@ -368,6 +383,9 @@ fun GapRequestChip(
     }
 }
 
+/** Below this design width (a TV card's is 250) the stack's air dates are left to its caption and hero. */
+private val MinStackAiredWidth = 200.dp
+
 /**
  * A folded run's front card: the first missing episode's card at the
  * episode cards' full size, with the run's count on its pill and a softer
@@ -393,6 +411,8 @@ fun EpisodeGapStackStill(
             cornerRadius = cornerRadius,
             pillText = stackCountText(run),
             pillAtTop = maxWidth <= 300.dp,
+            // The run's air dates, when the card is wide enough to read them.
+            pillSubtext = stackAiredText(run).takeIf { maxWidth / scale >= MinStackAiredWidth },
             outlined = false,
             modifier = Modifier
                 .fillMaxSize()

@@ -161,6 +161,7 @@ internal fun TvEpisodeGapCard(
                 val run = entry.run
                 val code = runCode(resources, run)
                 val count = stackCountText(run)
+                val aired = stackAiredText(run)
                 // The front card takes the focus look; its edges lift with it
                 // but never get the outline.
                 Column(Modifier.width(cardWidth).scale(scale)) {
@@ -173,7 +174,7 @@ internal fun TvEpisodeGapCard(
                             .width(cardWidth)
                             .height(stillHeight)
                             .then(focusLook)
-                            .semantics { contentDescription = "$code, $count" },
+                            .semantics { contentDescription = "$code, $count, $aired" },
                         accessory = {
                             GapRequestChip(
                                 requestState,
