@@ -19,7 +19,6 @@ import java.nio.ByteBuffer
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -35,14 +34,17 @@ class AppPackedFallbackTest {
         AppPackedFallback.clear()
     }
 
-    private fun trueHd(): FormatConfig = FormatConfig.Builder(
-        Format.Builder().setSampleMimeType(MimeTypes.AUDIO_TRUEHD).setSampleRate(48_000).build(),
+    private fun trueHd(sampleRate: Int = 48_000): FormatConfig = FormatConfig.Builder(
+        Format.Builder().setSampleMimeType(MimeTypes.AUDIO_TRUEHD).setSampleRate(sampleRate).build(),
     ).build()
 
     private class PlatformProvider : AudioOutputProvider {
         val listeners = mutableListOf<AudioOutputProvider.Listener>()
         override fun getFormatSupport(formatConfig: FormatConfig): FormatSupport =
-            FormatSupport.Builder().setFormatSupportLevel(AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY).build()
+            FormatSupport.Builder()
+                .setFormatSupportLevel(AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY)
+                .setIsFormatSupportedForOffload(true)
+                .build()
         override fun getOutputConfig(formatConfig: FormatConfig): OutputConfig = OutputConfig.Builder().build()
         override fun getAudioOutput(config: OutputConfig): AudioOutput = throw AudioOutputProvider.InitializationException()
         override fun addListener(listener: AudioOutputProvider.Listener) {
@@ -65,7 +67,20 @@ class AppPackedFallbackTest {
         AppPackedFallback.decodeInstead(AppPackedStreams.Kind.TRUEHD)
 
         // The forced-surround platform would say "supported" and convert it.
-        assertSame(FormatSupport.UNSUPPORTED, provider.getFormatSupport(trueHd()))
+        val support = provider.getFormatSupport(trueHd())
+        assertEquals(AudioOutputProvider.FORMAT_UNSUPPORTED, support.supportLevel)
+        // The platform's offload answer is its own, independent of passthrough.
+        assertTrue(support.isFormatSupportedForOffload)
+    }
+
+    @Test
+    fun aRateThatIsNotPackedIsDecodedInTheAppWhilePackingIsOn() {
+        val on = AppPackedAudioOutputProvider(PlatformProvider(), allows = { true })
+        assertEquals(AudioOutputProvider.FORMAT_UNSUPPORTED, on.getFormatSupport(trueHd(44_100)).supportLevel)
+
+        // With packing off the platform answers, as before the setting existed.
+        val off = AppPackedAudioOutputProvider(PlatformProvider(), allows = { false })
+        assertEquals(AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY, off.getFormatSupport(trueHd(44_100)).supportLevel)
     }
 
     @Test

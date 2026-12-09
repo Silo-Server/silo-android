@@ -493,11 +493,16 @@ class AudioCapabilityManager(
      */
     private fun appPackedRouteIsHdmi(preQ: Boolean, rawSinkReport: HdmiAudioSinkReport?): Boolean =
         if (preQ) {
-            rawSinkReport != null && preQHdmiOwnsMediaRoute()
+            rawSinkReport != null && noOutputCompetesWithHdmi()
         } else {
             // Legacy ARC cannot carry the eight-channel high-bit-rate carrier.
             val devices = runCatching(::currentOutputDevices).getOrDefault(emptyList())
-            sinkType(devices) in HDMI_SINK_TYPES && devices.none { it.type == AudioDeviceInfo.TYPE_HDMI_ARC }
+            sinkType(devices) in HDMI_SINK_TYPES &&
+                devices.none { it.type == AudioDeviceInfo.TYPE_HDMI_ARC } &&
+                // Below Android 13 the list is every connected output, not the
+                // media route, so HDMI owns the route only with nothing
+                // competing, as on pre-Q.
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU || noOutputCompetesWithHdmi())
         }
 
     /**
@@ -619,7 +624,7 @@ class AudioCapabilityManager(
      * the aggregate ceiling used for decoded audio.
      */
     private fun preQHdmiEvidenceIsTrusted(): Boolean = runCatching {
-        if (!preQHdmiOwnsMediaRoute()) return@runCatching false
+        if (!noOutputCompetesWithHdmi()) return@runCatching false
         val resolver = appContext.contentResolver
         val surroundPolicy = Settings.Global.getString(resolver, "encoded_surround_output")
         if (surroundPolicy != null && surroundPolicy.toIntOrNull() != 0) return@runCatching false
@@ -632,7 +637,7 @@ class AudioCapabilityManager(
     }.getOrDefault(false)
 
     /** No USB, Bluetooth, wired, line, dock or hearing-aid output competes with HDMI. */
-    private fun preQHdmiOwnsMediaRoute(): Boolean = runCatching {
+    private fun noOutputCompetesWithHdmi(): Boolean = runCatching {
         audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none {
             sinkCategory(it) in setOf("usb", "bluetooth", "wired") ||
                 it.type == AudioDeviceInfo.TYPE_DOCK ||

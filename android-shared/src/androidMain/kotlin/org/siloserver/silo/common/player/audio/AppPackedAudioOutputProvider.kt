@@ -66,6 +66,16 @@ internal object AppPackedStreams {
         else -> null
     }
 
+    /**
+     * The kind a stream of [mimeType] would be at a rate this build packs.
+     * [kindOf] adds the rate check.
+     */
+    fun kindOfMimeType(mimeType: String?): Kind? = when (mimeType) {
+        MimeTypes.AUDIO_TRUEHD -> Kind.TRUEHD
+        MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD -> Kind.DTS
+        else -> null
+    }
+
     fun kindOf(encoding: Int): Kind? = when (encoding) {
         C.ENCODING_DOLBY_TRUEHD -> Kind.TRUEHD
         C.ENCODING_DTS, C.ENCODING_DTS_HD -> Kind.DTS
@@ -174,15 +184,30 @@ internal class AppPackedAudioOutputProvider(
         claimedKind(formatConfig)?.takeUnless(AppPackedFallback::isDecodedInstead)
 
     override fun getFormatSupport(formatConfig: FormatConfig): FormatSupport {
-        val kind = claimedKind(formatConfig) ?: return super.getFormatSupport(formatConfig)
-        // Not the platform's answer: on a forced-surround Fire TV that would
-        // be "supported", and the HAL would convert the stream. Unsupported
-        // makes the player pick the app's own decoder.
-        if (AppPackedFallback.isDecodedInstead(kind)) return FormatSupport.UNSUPPORTED
-        return FormatSupport.Builder()
-            .setFormatSupportLevel(AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY)
-            .build()
+        val platform = super.getFormatSupport(formatConfig)
+        // Not the platform's support level: on a forced-surround Fire TV that
+        // would be "supported", and the HAL would convert the stream.
+        // Unsupported makes the player pick the app's own decoder. The
+        // platform's offload flags are kept either way.
+        val kind = claimedKind(formatConfig)
+            ?: return if (isDeclinedRate(formatConfig)) platform.withLevel(AudioOutputProvider.FORMAT_UNSUPPORTED) else platform
+        if (AppPackedFallback.isDecodedInstead(kind)) return platform.withLevel(AudioOutputProvider.FORMAT_UNSUPPORTED)
+        return platform.withLevel(AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY)
     }
+
+    /**
+     * A TrueHD or DTS stream this provider would pack but for its rate (the
+     * 44.1 kHz family; see [AppPackedStreams]). With packing on it is decoded
+     * in the app, not handed to a platform that may convert it.
+     */
+    private fun isDeclinedRate(formatConfig: FormatConfig): Boolean {
+        if (formatConfig.enableTunneling) return false
+        val kind = AppPackedStreams.kindOfMimeType(formatConfig.format.sampleMimeType) ?: return false
+        return AppPackedStreams.kindOf(formatConfig.format) == null && AppPackedStreams.canPack(kind) && allows(kind)
+    }
+
+    private fun FormatSupport.withLevel(level: Int): FormatSupport =
+        buildUpon().setFormatSupportLevel(level).build()
 
     override fun addListener(listener: AudioOutputProvider.Listener) {
         listeners += listener
