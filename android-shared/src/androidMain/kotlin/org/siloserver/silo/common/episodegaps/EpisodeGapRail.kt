@@ -2,7 +2,7 @@ package org.siloserver.silo.common.episodegaps
 
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
-import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
+import org.siloserver.silo.common.cards.LocalGapSpoilerPrefs
 import org.siloserver.silo.common.i18n.text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -86,7 +86,7 @@ fun rememberEpisodeGapRail(
         entries = entries,
         seasonPoster = GapImage(season.posterUrl, season.posterThumbhash),
         seriesPoster = GapImage(series.posterUrl, series.posterThumbhash),
-        hideStills = LocalEpisodeSpoilerPrefs.current.hidesImage(unwatched = true),
+        hideStills = LocalGapSpoilerPrefs.current.hidesImage(unwatched = true),
         requestStates = state::requestState,
         onRequest = controller::request,
         toggleRun = { run ->

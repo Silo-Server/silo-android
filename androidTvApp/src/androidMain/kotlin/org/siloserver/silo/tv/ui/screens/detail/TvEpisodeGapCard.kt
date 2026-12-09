@@ -32,7 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.tv.material3.Text
-import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
+import org.siloserver.silo.common.cards.LocalGapSpoilerPrefs
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.episodegaps.EpisodeGapFoldStill
 import org.siloserver.silo.common.episodegaps.EpisodeGapRail
@@ -322,7 +322,7 @@ internal fun rememberTvGapHero(entry: EpisodeRailEntry, rail: EpisodeGapRail, ep
         )
     }
     val shown = requireNotNull(gap)
-    val spoilers = LocalEpisodeSpoilerPrefs.current
+    val spoilers = LocalGapSpoilerPrefs.current
     val upcoming = shown.kind == EpisodeGapKind.Upcoming
     return TvGapHero(
         title = shown.episode.title?.trim()?.takeIf { it.isNotEmpty() } ?: gapTitle(resources, shown),
