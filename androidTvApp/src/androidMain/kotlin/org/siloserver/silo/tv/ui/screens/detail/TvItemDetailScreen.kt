@@ -798,9 +798,10 @@ private fun TvDetailContent(
         prefetch = if (selectedSeasonIndex < 0) emptyList() else
             listOfNotNull(state.seasons.getOrNull(selectedSeasonIndex - 1), state.seasons.getOrNull(selectedSeasonIndex + 1)),
     )
-    // A gap belongs to its season: another season's rail starts on the
-    // series or episode hero, not a gap it no longer shows.
-    var focusedGapKey by remember(detail.contentId, state.selectedSeason) { mutableStateOf<String?>(null) }
+    // A gap belongs to its season: picking another season starts on the
+    // series or episode hero, not a gap it no longer shows. Focus moving onto
+    // another season's gap selects that season too, and keeps its gap hero.
+    var focusedGapKey by remember(detail.contentId) { mutableStateOf<String?>(null) }
     val focusedGap = gapRail?.takeIf { isSeriesDetail }?.entries?.firstOrNull { it.key == focusedGapKey && it !is EpisodeRailEntry.Episode }
     val gapHero = if (focusedGap != null && gapRail != null) rememberTvGapHero(focusedGap, gapRail, detail.episodeLabels) else null
     // The gap hero's button while it holds focus: one that stops acting
@@ -1418,6 +1419,7 @@ private fun TvDetailContent(
                                 onSeasonSelected = { season ->
                                     if (detail.type == "series") {
                                         isShowingSeriesOverview = false
+                                        focusedGapKey = null
                                         viewModel.onSeasonSelected(season.seasonNumber)
                                     } else if (season.contentId != detail.contentId) {
                                         // Season/episode pages own their hero and
