@@ -635,7 +635,9 @@ class AudioCapabilityManager(
     private fun preQHdmiOwnsMediaRoute(): Boolean = runCatching {
         audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none {
             sinkCategory(it) in setOf("usb", "bluetooth", "wired") ||
-                it.type == AudioDeviceInfo.TYPE_DOCK || it.type == AudioDeviceInfo.TYPE_HEARING_AID
+                it.type == AudioDeviceInfo.TYPE_DOCK ||
+                // Hearing-aid outputs only exist from Android 9 (API 28).
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && it.type == AudioDeviceInfo.TYPE_HEARING_AID)
         }
     }.getOrDefault(false)
 

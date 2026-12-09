@@ -1,5 +1,7 @@
 package org.siloserver.silo.common.player.audio
 
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -11,6 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
  * and on. Only a Fire TV Cube has been tested, and it never refuses; this is
  * for the devices nobody has tried.
  */
+@OptIn(UnstableApi::class)
 internal object AppPackedFallback {
     private val decodedInstead: MutableSet<AppPackedStreams.Kind> = ConcurrentHashMap.newKeySet()
 
