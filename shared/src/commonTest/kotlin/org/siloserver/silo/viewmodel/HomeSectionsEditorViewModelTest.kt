@@ -41,6 +41,9 @@ class HomeSectionsEditorViewModelTest {
     private var settingsAfterPut: String? = null
     private val puts = mutableListOf<JsonElement>()
     private val changes = HomeLayoutChanges()
+    /** Owns the editor [scenario] opens, as the Interface settings entry does on phone. */
+    private val store = ViewModelStore()
+    private lateinit var repository: ProfileHomeLayoutRepository
 
     private fun scenario(block: suspend TestScope.(HomeSectionsEditorViewModel) -> Unit) = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -64,9 +67,8 @@ class HomeSectionsEditorViewModelTest {
                 }
             }
         }))
-        val store = ViewModelStore()
         try {
-            val repository = ProfileHomeLayoutRepository(
+            repository = ProfileHomeLayoutRepository(
                 ProfileSectionsV2Api(client, tokens, ApiV2Gate.Unrestricted),
                 changes,
                 newId = { "new-continue" },
@@ -193,21 +195,33 @@ class HomeSectionsEditorViewModelTest {
         assertNull(vm.state.value.saveError)
     }
 
+    // Leaving Settings clears the editor while its save runs. The save still
+    // lands, and an editor opened next reads the layout only after it.
     @Test
-    fun reopeningTheEditorWaitsForAPendingSaveBeforeReadingTheLayout() = scenario { vm ->
+    fun anEditorOpenedAfterTheLastOneClosedWaitsForItsPendingSave() = scenario { first ->
         runCurrent()
         val readsAfterOpen = settingsReads
         putGate = CompletableDeferred()
 
-        vm.move("continue", -1)
+        first.move("continue", -1)
         runCurrent()
-        vm.load()
-        runCurrent()
-        assertEquals(readsAfterOpen, settingsReads, "the layout was read while the save was still running")
+        store.clear()
+        val secondStore = ViewModelStore()
+        try {
+            val second = HomeSectionsEditorViewModel(repository)
+            secondStore.put("editor", second)
+            second.load()
+            runCurrent()
+            assertEquals(readsAfterOpen, settingsReads, "the layout was read while the save was still running")
 
-        putGate!!.complete(Unit)
-        runCurrent()
-        assertEquals(readsAfterOpen + 1, settingsReads)
+            putGate!!.complete(Unit)
+            runCurrent()
+            assertEquals(1L, changes.revision.value, "the closed editor's save finished")
+            assertEquals(readsAfterOpen + 1, settingsReads)
+            assertFalse(second.state.value.isLoading)
+        } finally {
+            secondStore.clear()
+        }
     }
 
     @Test
