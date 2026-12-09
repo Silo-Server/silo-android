@@ -182,7 +182,7 @@ class TvDetailFocusPolicyTest {
         assertTrue(seriesPicker.contains("val viewportCenter"))
         assertTrue(seriesPicker.contains("val itemCenter"))
         assertTrue(seriesPicker.contains("listState.animateScrollBy(itemCenter - viewportCenter)"))
-        assertTrue(modeTab.contains("if (focusState.isFocused && !isSelected) onActivated()"))
+        assertTrue(modeTab.contains("if (selectsOnFocus && focusState.isFocused && !isSelected) onActivated()"))
         assertTrue(modeTab.contains("onClick = onActivated"))
     }
 

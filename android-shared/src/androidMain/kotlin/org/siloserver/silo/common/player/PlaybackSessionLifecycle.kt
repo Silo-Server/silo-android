@@ -573,20 +573,38 @@ class PlaybackSessionLifecycle(
             // away from.
             val sessionId = (_state.value as? SessionState.Active)?.session?.sessionId
                 ?: lastAdoptedSessionId
-            // Fire the final snapshot regardless — even during Reconnecting we
-            // want to durably record where the user was so a fresh login resumes
-            // there.
-            if (!unpublished && flushProgressOnStop) {
+            val sequencedStopWithFinalSample =
+                sessionId != null &&
+                    stopActiveSessionOnStop &&
+                    !unpublished &&
+                    flushProgressOnStop &&
+                    sessionManager.isSequenced(sessionId)
+            // Sequenced exits journal the final (position, isPaused) directly
+            // into PlaybackStopV2 before any network I/O instead of sending a
+            // separate POST /progress that can fail behind an older pending
+            // sample during a transient outage. Non-sequenced sessions (and
+            // flush-only stops that leave the server session open) keep
+            // flushFinalProgress().
+            if (!unpublished && flushProgressOnStop && !sequencedStopWithFinalSample) {
                 flushFinalProgress()
             }
 
             // A failed stop stays in the playback journal, which retries it before the next
             // start; the server expires the session if that never comes.
             if (sessionId != null && stopActiveSessionOnStop) {
-                when (val r = sessionManager.stopSession(sessionId)) {
-                    is ApiResult.Error -> Log.w(TAG, "stopSession error: ${r.code} ${r.message}")
+                val stopResult = if (sequencedStopWithFinalSample) {
+                    sessionManager.stopSession(
+                        sessionId = sessionId,
+                        finalPosition = lastReportedPosition,
+                        finalIsPaused = lastIsPaused,
+                    )
+                } else {
+                    sessionManager.stopSession(sessionId)
+                }
+                when (stopResult) {
+                    is ApiResult.Error -> Log.w(TAG, "stopSession error: ${stopResult.code} ${stopResult.message}")
                     is ApiResult.NetworkError ->
-                        Log.w(TAG, "stopSession network error: ${r.exception}")
+                        Log.w(TAG, "stopSession network error: ${stopResult.exception}")
                     else -> {}
                 }
             }
@@ -727,7 +745,16 @@ class PlaybackSessionLifecycle(
                     _sessionEndedEvents.tryEmit(PlaybackSessionEnded(sess.sessionId, serverEnd))
                     continue
                 }
-                if (sessionManager.isSequenced(sess.sessionId)) {
+                val isSequenced = sessionManager.isSequenced(sess.sessionId)
+                // Before the sequenced branch: a 404 session-missing response means
+                // the server evicted the session (e.g. restart or expiry) and must
+                // renew rather than warn "progress pending" forever.
+                if (isPlaybackSessionMissing(result, sequenced = isSequenced)) {
+                    sequencedFailures = 0
+                    handleSessionMissing(sess.sessionId)
+                    continue
+                }
+                if (isSequenced) {
                     // The journal resends the pending sample on the next tick,
                     // so one failed tick loses nothing. Warn only once failures
                     // persist, not on a single transient one.
@@ -748,7 +775,6 @@ class PlaybackSessionLifecycle(
                     continue
                 }
                 when {
-                    isPlaybackSessionMissing(result) -> handleSessionMissing(sess.sessionId)
                     result is ApiResult.NetworkError -> {
                         Log.w(TAG, "reportProgress network error: ${result.exception}")
                         beginOutageRecovery(sess)
@@ -801,11 +827,13 @@ class PlaybackSessionLifecycle(
             recoveryJob?.cancel()
             scope.launch(start = CoroutineStart.LAZY) {
                 if (!ownsProgressReply(staleSessionId)) return@launch
-                syncProgressSnapshot(
-                    contentId = params.contentId,
-                    position = persistencePosition,
-                    duration = persistenceDuration,
-                )
+                if (!sessionManager.isSequenced(staleSessionId)) {
+                    syncProgressSnapshot(
+                        contentId = params.contentId,
+                        position = persistencePosition,
+                        duration = persistenceDuration,
+                    )
+                }
                 if (!ownsProgressReply(staleSessionId)) return@launch
                 _missingSessionEvents.emit(
                     MissingSessionRenewal(
@@ -957,10 +985,16 @@ class PlaybackSessionLifecycle(
         }
     }
 
-    private fun isPlaybackSessionMissing(result: ApiResult<*>): Boolean {
+    private fun isPlaybackSessionMissing(
+        result: ApiResult<*>,
+        sequenced: Boolean = false,
+    ): Boolean {
         val error = result as? ApiResult.Error ?: return false
-        return error.code == 404 &&
-            (error.error == "playback_session_not_found" || error.detail == "Playback session not found")
+        return error.code == 404 && (
+            error.error == "playback_session_not_found" ||
+                error.detail == "Playback session not found" ||
+                (sequenced && error.error == "not_found")
+            )
     }
 
     private fun nowMs(): Long = System.currentTimeMillis()

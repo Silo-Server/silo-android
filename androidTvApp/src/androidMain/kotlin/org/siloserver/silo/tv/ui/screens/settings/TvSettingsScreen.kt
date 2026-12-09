@@ -64,10 +64,14 @@ import androidx.compose.ui.Modifier
 import org.siloserver.silo.common.i18n.AppLanguageStore
 import org.siloserver.silo.common.i18n.appLanguageOptions
 import org.siloserver.silo.common.i18n.displayUppercase
+import org.siloserver.silo.common.player.ArabicSubtitleTypeface
+import org.siloserver.silo.common.ui.withSubtitleBrightness
 import org.siloserver.silo.common.settings.profileLaunchDescription
 import org.siloserver.silo.common.settings.profileLaunchTitle
 import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalSettingsUiState
+import org.siloserver.silo.model.settings.SubtitleBrightness
+import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SeekDirection
 import org.siloserver.silo.model.settings.SeekIntervalSupport
 import org.siloserver.silo.model.settings.SeekIntervals
@@ -95,7 +99,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -117,6 +120,7 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.TitleArtStore
 import org.siloserver.silo.common.settings.UseProfileSettingsCopy
 import org.siloserver.silo.common.settings.bufferingQualityModeLabel
+import org.siloserver.silo.common.settings.effectiveSubtitleBrightness
 import org.siloserver.silo.common.settings.learnedLimitLabel
 import org.siloserver.silo.common.settings.shownIn
 import org.siloserver.silo.model.settings.PlaybackSettingsKeys
@@ -348,6 +352,11 @@ fun TvSettingsScreen(
         onResetSubtitleAppearance = viewModel::resetSubtitleAppearance,
         onSubtitleDeviceOverrideEnabledChanged = viewModel::setSubtitleDeviceOverrideEnabled,
         onSubtitleMatchesDeviceChanged = viewModel::onSubtitleMatchesDeviceChanged,
+        subtitleBrightnessActions = TvSubtitleBrightnessActions(
+            onBrightnessChanged = viewModel::setSubtitleBrightness,
+            onDeviceOverrideChanged = viewModel::setSubtitleBrightnessDeviceOverrideEnabled,
+            onReset = viewModel::resetSubtitleBrightness,
+        ),
         onShowAudiobooksTabChanged = viewModel::onShowAudiobooksTabChanged,
         onProfileLaunchBehaviorChanged = viewModel::onProfileLaunchBehaviorChanged,
     )
@@ -502,6 +511,7 @@ private fun SettingsSplitLayout(
     onResetSubtitleAppearance: () -> Unit,
     onSubtitleDeviceOverrideEnabledChanged: (Boolean) -> Unit,
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
+    subtitleBrightnessActions: TvSubtitleBrightnessActions = TvSubtitleBrightnessActions(),
 ) {
     Row(
         modifier = Modifier
@@ -589,6 +599,7 @@ private fun SettingsSplitLayout(
             onResetSubtitleAppearance = onResetSubtitleAppearance,
             onSubtitleDeviceOverrideEnabledChanged = onSubtitleDeviceOverrideEnabledChanged,
             onSubtitleMatchesDeviceChanged = onSubtitleMatchesDeviceChanged,
+            subtitleBrightnessActions = subtitleBrightnessActions,
             // Contain Up at the pane's top row: escaping to the top menu from
             // inside a category was disorienting (QA 2026-07-08). Left still
             // exits to the category rail.
@@ -879,6 +890,7 @@ private fun SettingsDetailPane(
     onResetSubtitleAppearance: () -> Unit,
     onSubtitleDeviceOverrideEnabledChanged: (Boolean) -> Unit,
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
+    subtitleBrightnessActions: TvSubtitleBrightnessActions = TvSubtitleBrightnessActions(),
     modifier: Modifier = Modifier,
 ) {
     CompositionLocalProvider(LocalSettingsDetailFocusReporter provides onDetailFocusChanged) {
@@ -942,6 +954,7 @@ private fun SettingsDetailPane(
                 onResetSubtitleAppearance = onResetSubtitleAppearance,
                 onSubtitleDeviceOverrideEnabledChanged = onSubtitleDeviceOverrideEnabledChanged,
             onSubtitleMatchesDeviceChanged = onSubtitleMatchesDeviceChanged,
+            subtitleBrightnessActions = subtitleBrightnessActions,
             )
             TvSettingsCategory.Diagnostics -> TvDiagnosticsSettingsPane(
                 state = diagnosticsState,
@@ -1863,9 +1876,13 @@ private fun TvSubtitleSettingsPane(
     onResetSubtitleAppearance: () -> Unit,
     onSubtitleDeviceOverrideEnabledChanged: (Boolean) -> Unit,
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
+    subtitleBrightnessActions: TvSubtitleBrightnessActions = TvSubtitleBrightnessActions(),
 ) {
     var activePicker by remember { mutableStateOf<SubtitlePicker?>(null) }
     var showResetConfirmation by remember { mutableStateOf(false) }
+    // The range the Brightness preview stands for: follows the focused
+    // brightness row, SDR until one is focused.
+    var brightnessPreviewRange by rememberSaveable { mutableStateOf(SubtitleDynamicRange.Sdr) }
     val appearance = state.subtitleAppearance
     val appearanceLabels = tvLabelResources()
     val subtitleLanguages = remember(
@@ -1940,7 +1957,17 @@ private fun TvSubtitleSettingsPane(
         }
         item {
             SettingsGroup(title = stringResource(CommonR.string.settings_section_appearance)) {
-                TvSettingsSubtitlePreview(state.effectiveSubtitleAppearance)
+                // Stands for SDR video, the range Settings is drawn in, at the
+                // brightness the player would draw it.
+                TvSettingsSubtitlePreview(
+                    state.effectiveSubtitleAppearance,
+                    brightness = effectiveSubtitleBrightness(
+                        state.subtitleBrightness,
+                        state.subtitleMatchesDevice,
+                        SubtitleDynamicRange.Sdr,
+                        state.subtitleBrightnessSupported,
+                    ),
+                )
                 SettingsToggleRow(
                     // tvOS parity: appearance follows the OS captioning
                     // settings while this is on.
@@ -2024,6 +2051,67 @@ private fun TvSubtitleSettingsPane(
                     stringResource(CommonR.string.settings_subtitles_scopeProfile)
                 },
             )
+        }
+        if (state.subtitleBrightnessSupported) {
+            item {
+                val brightnessEnabled = !state.subtitleMatchesDevice
+                SettingsGroup(title = stringResource(CommonR.string.settings_subtitles_brightness)) {
+                    val previewRangeLabel = TvSubtitleAppearanceOptions.BRIGHTNESS_RANGES
+                        .first { it.first == brightnessPreviewRange }.third
+                    TvSettingsSubtitlePreview(
+                        state.effectiveSubtitleAppearance,
+                        brightness = if (brightnessEnabled) {
+                            state.subtitleBrightness.forRange(brightnessPreviewRange)
+                        } else {
+                            SubtitleBrightness.MAX
+                        },
+                        rangeLabel = stringResource(previewRangeLabel),
+                    )
+                    TvSubtitleAppearanceOptions.BRIGHTNESS_RANGES.forEach { (range, label, _) ->
+                        SettingsValueRow(
+                            label = stringResource(label),
+                            value = stringResource(
+                                CommonR.string.settings_subtitles_percent,
+                                state.subtitleBrightness.forRange(range),
+                            ),
+                            onClick = {
+                                brightnessPreviewRange = range
+                                activePicker = SubtitlePicker.brightness(range)
+                            },
+                            enabled = brightnessEnabled,
+                            modifier = Modifier.onFocusChanged {
+                                if (it.isFocused) brightnessPreviewRange = range
+                            },
+                        )
+                    }
+                    SettingsToggleRow(
+                        label = stringResource(CommonR.string.settings_subtitles_onlyOnThisDevice),
+                        checked = state.subtitleBrightnessDeviceOverride,
+                        onCheckedChange = subtitleBrightnessActions.onDeviceOverrideChanged,
+                        enabled = brightnessEnabled,
+                    )
+                    SettingsActionRow(
+                        label = stringResource(CommonR.string.settings_subtitles_resetBrightness),
+                        onClick = subtitleBrightnessActions.onReset,
+                        destructive = true,
+                        enabled = brightnessEnabled &&
+                            state.subtitleBrightness != SubtitleBrightness.DEFAULT,
+                    )
+                    SettingsFooterText(
+                        text = stringResource(CommonR.string.settings_subtitles_brightnessFooter) + " " +
+                            stringResource(
+                                if (state.subtitleBrightnessDeviceOverride) {
+                                    CommonR.string.settings_subtitles_brightnessScopeDeviceOnly
+                                } else {
+                                    CommonR.string.settings_subtitles_brightnessScopeProfile
+                                },
+                            ),
+                    )
+                    if (state.subtitleBrightnessSaveFailed) {
+                        SettingsFooterText(text = stringResource(CommonR.string.settings_subtitles_brightnessSaveFailed))
+                    }
+                }
+            }
         }
     }
 
@@ -2156,6 +2244,26 @@ private fun TvSubtitleSettingsPane(
             },
             onDismiss = { activePicker = null },
         )
+        SubtitlePicker.BrightnessSdr,
+        SubtitlePicker.BrightnessHdr,
+        SubtitlePicker.BrightnessDolbyVision -> {
+            val picker = activePicker!!
+            val (range, label, _) = TvSubtitleAppearanceOptions.BRIGHTNESS_RANGES.first { it.first == picker.brightnessRange }
+            val current = state.subtitleBrightness.forRange(range)
+            TvSettingsPickerSheet(
+                title = stringResource(label),
+                options = TvSubtitleAppearanceOptions.percentOptions(
+                    TvSubtitleAppearanceOptions.BRIGHTNESS_PERCENT_STEPS,
+                    current,
+                ).reversed().map { PickerOption(it.toString(), stringResource(CommonR.string.settings_subtitles_percent, it)) },
+                selectedId = current.toString(),
+                onSelect = { id ->
+                    id.toIntOrNull()?.let { subtitleBrightnessActions.onBrightnessChanged(range, it) }
+                    activePicker = null
+                },
+                onDismiss = { activePicker = null },
+            )
+        }
         null -> Unit
     }
 
@@ -2173,9 +2281,17 @@ private fun TvSubtitleSettingsPane(
     }
 }
 
-/** Live approximation of the effective subtitle style, matching tvOS Settings. */
+/**
+ * Live approximation of the effective subtitle style, matching tvOS Settings,
+ * dimmed to [brightness] percent. [rangeLabel], when set, names the dynamic
+ * range that brightness stands for in the top corner.
+ */
 @Composable
-private fun TvSettingsSubtitlePreview(appearance: SubtitleAppearance) {
+private fun TvSettingsSubtitlePreview(
+    appearance: SubtitleAppearance,
+    brightness: Int = 100,
+    rangeLabel: String? = null,
+) {
     val safe = appearance.sanitized()
     val previewText = stringResource(CommonR.string.settings_subtitles_preview)
     val alignment = when (safe.position) {
@@ -2184,16 +2300,12 @@ private fun TvSettingsSubtitlePreview(appearance: SubtitleAppearance) {
         SubtitlePositionPreset.Bottom -> Alignment.BottomCenter
     }
     val bottomPadding = if (safe.position == SubtitlePositionPreset.LowerThird) 18.dp else 7.dp
-    val fontFamily = when (safe.fontFamily.lowercase()) {
-        SubtitleAppearance.SERIF -> FontFamily.Serif
-        SubtitleAppearance.MONOSPACE -> FontFamily.Monospace
-        else -> FontFamily.SansSerif
-    }
+    val fontFamily = ArabicSubtitleTypeface.previewFontFamily(LocalContext.current, safe.fontFamily, previewText)
     val fontSize = (safe.fontSize.pointSize * 0.36).sp
     val foreground = settingsHexColor(safe.fontColor).copy(
         alpha = TvSubtitleAppearanceOptions.previewOpacityAlpha(safe.textOpacity, floor = 1),
-    )
-    val outline = settingsHexColor(safe.textOutlineColor)
+    ).withSubtitleBrightness(brightness)
+    val outline = settingsHexColor(safe.textOutlineColor).withSubtitleBrightness(brightness)
     val showOutline = safe.textOutline || safe.backgroundStyle == SubtitleBackgroundStylePreset.Outline
     val boxColor = settingsHexColor(safe.backgroundColor).copy(
         alpha = if (safe.backgroundStyle == SubtitleBackgroundStylePreset.Box) {
@@ -2201,7 +2313,7 @@ private fun TvSettingsSubtitlePreview(appearance: SubtitleAppearance) {
         } else {
             0f
         },
-    )
+    ).withSubtitleBrightness(brightness)
 
     Box(
         modifier = Modifier
@@ -2218,6 +2330,14 @@ private fun TvSettingsSubtitlePreview(appearance: SubtitleAppearance) {
             .padding(horizontal = 12.dp, vertical = 7.dp),
         contentAlignment = alignment,
     ) {
+        if (rangeLabel != null) {
+            Text(
+                text = rangeLabel,
+                color = Color.White.copy(alpha = 0.7f),
+                style = SettingsGroupHeaderStyle(),
+                modifier = Modifier.align(Alignment.TopStart),
+            )
+        }
         Box(
             modifier = Modifier
                 .padding(bottom = bottomPadding)
@@ -2353,7 +2473,34 @@ private enum class SubtitlePicker {
     BackgroundOpacity,
     BackgroundColor,
     Position,
+    BrightnessSdr,
+    BrightnessHdr,
+    BrightnessDolbyVision,
+    ;
+
+    val brightnessRange: SubtitleDynamicRange?
+        get() = when (this) {
+            BrightnessSdr -> SubtitleDynamicRange.Sdr
+            BrightnessHdr -> SubtitleDynamicRange.Hdr
+            BrightnessDolbyVision -> SubtitleDynamicRange.DolbyVision
+            else -> null
+        }
+
+    companion object {
+        fun brightness(range: SubtitleDynamicRange): SubtitlePicker = when (range) {
+            SubtitleDynamicRange.Sdr -> BrightnessSdr
+            SubtitleDynamicRange.Hdr -> BrightnessHdr
+            SubtitleDynamicRange.DolbyVision -> BrightnessDolbyVision
+        }
+    }
 }
+
+/** The Subtitles pane's brightness edits, passed down as one value. */
+data class TvSubtitleBrightnessActions(
+    val onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit = { _, _ -> },
+    val onDeviceOverrideChanged: (Boolean) -> Unit = {},
+    val onReset: () -> Unit = {},
+)
 
 // ---------------------------------------------------------------------------
 // Reusable picker sheet (centered modal vertical option list)

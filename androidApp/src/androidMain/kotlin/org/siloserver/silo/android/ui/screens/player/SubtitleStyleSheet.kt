@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -35,8 +36,24 @@ import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
+import org.siloserver.silo.model.settings.SubtitleBrightness
+import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
 import org.siloserver.silo.model.settings.SubtitlePositionPreset
+
+/**
+ * What the sheet's Brightness group shows and edits. [activeRange] is the
+ * dynamic range on screen, listed first; [enabled] is false while captions
+ * follow the system style, which is never dimmed.
+ */
+data class SubtitleBrightnessControls(
+    val brightness: SubtitleBrightness,
+    val activeRange: SubtitleDynamicRange,
+    val deviceOverride: Boolean,
+    val enabled: Boolean,
+    val onChange: (SubtitleDynamicRange, Int) -> Unit,
+    val onDeviceOverrideChanged: (Boolean) -> Unit,
+)
 
 /**
  * Editor for the user's [SubtitleAppearance]: size, font, colors, background,
@@ -64,6 +81,8 @@ fun SubtitleStyleSheet(
     // Back affordance: hands over to the settings menu (wired in PlayerOverlay).
     onBack: (() -> Unit)? = null,
     tabletopPaneHeight: Dp? = null,
+    // Null hides the group, for a server that predates subtitle brightness.
+    brightness: SubtitleBrightnessControls? = null,
 ) {
     if (!isVisible) return
 
@@ -77,6 +96,8 @@ fun SubtitleStyleSheet(
             backDescription = stringResource(CommonR.string.player_menu_backToSettings),
         )
         PlayerMenuScrollColumn(horizontalPadding = 18.dp) {
+            if (brightness != null) SubtitleBrightnessGroup(brightness)
+
             val sizeIndex = FONT_SIZES.indexOfFirst { it.first == appearance.fontSize }
             PlayerFieldLabel(
                 stringResource(CommonR.string.player_subtitles_style_size),
@@ -195,6 +216,51 @@ fun SubtitleStyleSheet(
 }
 
 /**
+ * Brightness for the range on screen first (titled with that range, e.g.
+ * "HDR Brightness"), then the other two, then this group's own "Only on This
+ * Device". Every subtitle kind dims, so the note says so.
+ */
+@Composable
+private fun SubtitleBrightnessGroup(controls: SubtitleBrightnessControls) {
+    PlayerFieldLabel(stringResource(CommonR.string.player_subtitles_brightness), null)
+    val ordered = listOf(controls.activeRange) + SubtitleDynamicRange.entries.filter { it != controls.activeRange }
+    ordered.forEachIndexed { index, range ->
+        // Keyed by range so a typed draft and its commit-on-dispose stay with
+        // their range when the active range changes and the rows reorder.
+        key(range) {
+            val rangeName = stringResource(BRIGHTNESS_RANGE_LABELS.getValue(range))
+            PercentField(
+                label = if (index == 0) {
+                    stringResource(CommonR.string.player_subtitles_brightnessActiveRange, rangeName)
+                } else {
+                    rangeName
+                },
+                value = controls.brightness.forRange(range),
+                min = SubtitleBrightness.MIN,
+                enabled = controls.enabled,
+                onChange = { value -> controls.onChange(range, value) },
+            )
+        }
+    }
+    Spacer(Modifier.height(14.dp))
+    PlayerGroup {
+        PlayerSwitchRow(
+            label = stringResource(CommonR.string.settings_subtitles_onlyOnThisDevice),
+            checked = controls.deviceOverride,
+            onCheckedChange = controls.onDeviceOverrideChanged,
+            enabled = controls.enabled,
+        )
+    }
+    PlayerFootnote(stringResource(CommonR.string.player_subtitles_brightnessNote))
+}
+
+private val BRIGHTNESS_RANGE_LABELS = mapOf(
+    SubtitleDynamicRange.Sdr to CommonR.string.player_subtitles_brightnessSdr,
+    SubtitleDynamicRange.Hdr to CommonR.string.player_subtitles_brightnessHdr,
+    SubtitleDynamicRange.DolbyVision to CommonR.string.player_subtitles_brightnessDolbyVision,
+)
+
+/**
  * A typed percentage (`min`-100), for controls where dragging a slider is more
  * fiddly than typing the number — opacity wants precision at the low end where
  * a few percent is the difference between legible and not.
@@ -205,6 +271,7 @@ private fun PercentField(
     value: Int,
     min: Int,
     onChange: (Int) -> Unit,
+    enabled: Boolean = true,
 ) {
     var text by remember(value) { mutableStateOf(value.toString()) }
     // The last value handed to onChange that `value` has not caught up with
@@ -247,6 +314,7 @@ private fun PercentField(
         BasicTextField(
             value = text,
             onValueChange = { input -> text = input.filter { it.isDigit() }.take(3) },
+            enabled = enabled,
             singleLine = true,
             textStyle = PlayerType.Value.copy(color = PlayerChrome.Paper, textAlign = TextAlign.End),
             cursorBrush = SolidColor(PlayerChrome.Paper),

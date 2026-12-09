@@ -7,6 +7,7 @@ import org.siloserver.silo.model.settings.SettingScopeIdentity
 import org.siloserver.silo.model.settings.SettingsContractCapabilities
 import org.siloserver.silo.model.settings.StoredSettingValue
 import org.siloserver.silo.model.settings.SubtitleAppearance
+import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.api.SettingsApi
 import io.ktor.client.HttpClient
@@ -625,6 +626,70 @@ class ServerSettingsFlusherTest {
         api.manifestRevision(20)
         flusher.flushNow()
         assertEquals(JsonPrimitive("480p"), api.calls.single { it.key == cellularQuality }.value)
+    }
+
+    private val brightnessKey = SettingKeys.PLAYBACK_SUBTITLE_BRIGHTNESS
+
+    @Test
+    fun `subtitle brightness goes up as a JSON object to a revision 32 server`() = runTest {
+        val api = RecordingSettingsApi().apply { manifestRevision(32) }
+        val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
+
+        flusher.enqueue(
+            "p1", brightnessKey, SubtitleBrightness(sdr = 100, hdr = 70, dolbyVision = 50).toJsonString(), serverUrl,
+            scope = SettingWriteScope.Profile(),
+        )
+        flusher.flushNow()
+
+        val call = api.calls.single { it.key == brightnessKey }
+        assertEquals(
+            JsonObject(
+                mapOf("sdr" to JsonPrimitive(100L), "hdr" to JsonPrimitive(70L), "dolbyVision" to JsonPrimitive(50L)),
+            ).toString(),
+            call.value.toString(),
+        )
+        assertTrue(call.value is JsonObject, "an object, never the JSON string of one")
+        assertEquals(SettingScopeIdentity.profile(), call.scope)
+    }
+
+    @Test
+    fun `subtitle brightness is dropped for a revision 31 server`() = runTest {
+        val api = RecordingSettingsApi().apply { manifestRevision(31) }
+        val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
+
+        flusher.enqueue("p1", brightnessKey, SubtitleBrightness(hdr = 70).toJsonString(), serverUrl)
+        flusher.enqueueDelete("p2", brightnessKey, serverUrl)
+        flusher.enqueue("p1", stringKey, "720p", serverUrl)
+        flusher.flushNow()
+
+        // A revision 31 server would refuse it as unknown_setting.
+        assertTrue(api.calls.none { it.key == brightnessKey })
+        assertTrue(flusher.pendingKeys("p1").isEmpty() && flusher.pendingKeys("p2").isEmpty(), "dropped, not held")
+        assertTrue(api.calls.any { it.key == stringKey }, "other writes still land")
+    }
+
+    @Test
+    fun `subtitle brightness is held while the revision is unknown`() = runTest {
+        val api = RecordingSettingsApi().apply {
+            capabilities = ApiResult.NetworkError(IllegalStateException("offline"))
+        }
+        val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
+
+        flusher.enqueue("p1", brightnessKey, SubtitleBrightness(dolbyVision = 40).toJsonString(), serverUrl)
+        flusher.flushNow()
+        assertTrue(api.calls.isEmpty())
+        assertEquals(setOf(brightnessKey), flusher.pendingKeys("p1"))
+
+        api.manifestRevision(32)
+        flusher.flushNow()
+        assertTrue(api.calls.single { it.key == brightnessKey }.value is JsonObject)
+    }
+
+    @Test
+    fun `subtitle brightness is encoded as an object and nothing else is`() {
+        val encoded = encodeSettingWireValue(brightnessKey, """{"sdr":100,"hdr":70,"dolbyVision":100}""")
+        assertTrue(encoded is JsonObject)
+        assertEquals(null, encodeSettingWireValue(brightnessKey, "70"), "a bare number is a client bug, not a value")
     }
 
     // ---- Write scope ----------------------------------------------------

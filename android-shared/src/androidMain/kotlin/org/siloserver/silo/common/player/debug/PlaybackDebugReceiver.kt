@@ -16,6 +16,7 @@ import org.siloserver.silo.common.cast.SiloCastNsdAdvertiser
 import org.siloserver.silo.common.cast.SiloCastNsdBrowser
 import org.siloserver.silo.common.cast.SiloCastTarget
 import org.siloserver.silo.common.player.ActivePlayerHolder
+import org.siloserver.silo.common.player.updatedVideoDecoderCounters
 import org.siloserver.silo.common.player.watchparty.WatchPartyDebugRegistry
 import org.siloserver.silo.repository.WatchTogetherRepository
 
@@ -111,6 +112,18 @@ class PlaybackDebugReceiver : BroadcastReceiver() {
         PlaybackDebugState.screenError?.let { json.put("screenError", it) }
         PlaybackDebugState.screenPositionSec?.let { json.put("screenPositionSec", it) }
         PlaybackDebugState.screenDurationSec?.let { json.put("screenDurationSec", it) }
+        PlaybackDebugState.subtitleBrightness?.let { brightness ->
+            json.put(
+                "subtitleBrightness",
+                JSONObject()
+                    .put("decodedDynamicRange", brightness.decodedDynamicRange)
+                    .put("activeDynamicRange", brightness.activeDynamicRange)
+                    .put("sdr", brightness.sdr)
+                    .put("hdr", brightness.hdr)
+                    .put("dolbyVision", brightness.dolbyVision)
+                    .put("effectivePercent", brightness.effectivePercent),
+            )
+        }
         if (player == null) {
             return json.put("player", "none")
         }
@@ -141,7 +154,7 @@ class PlaybackDebugReceiver : BroadcastReceiver() {
         (player as? ExoPlayer)?.let { exo ->
             exo.videoFormat?.let { json.put("videoFormat", Format.toLogString(it)) }
             exo.audioFormat?.let { json.put("audioFormat", Format.toLogString(it)) }
-            exo.videoDecoderCounters?.let { counters ->
+            exo.updatedVideoDecoderCounters()?.let { counters ->
                 json.put("droppedFrames", counters.droppedBufferCount)
                 json.put("renderedFrames", counters.renderedOutputBufferCount)
             }

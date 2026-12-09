@@ -75,6 +75,7 @@ object TrackSelectionPresets {
         preferredAudioLanguage: String?,
         allowHdr: Boolean = true,
         ffmpegAvailable: Boolean = FfmpegAudioSupport.isAvailable(),
+        decodedAudioForSpeed: Boolean = false,
     ): DefaultTrackSelector.Parameters {
         val audioMimes = buildTvAudioMimePreferences(audioCaps, ffmpegAvailable)
         val videoMimes = buildTvVideoMimePreferences(displayHdr, allowHdr)
@@ -82,6 +83,7 @@ object TrackSelectionPresets {
             manufacturer = Build.MANUFACTURER,
             model = Build.MODEL,
             device = Build.DEVICE,
+            decodedAudioForSpeed = decodedAudioForSpeed,
         )
 
         val builder = base.toDefaultBuilder(context)
@@ -472,11 +474,17 @@ internal object TvPlaybackOutputPolicy {
         display: HdrCapabilities,
     ): HdrCapabilities = DisplayHdrProbe.intersect(codec, display)
 
+    /**
+     * [decodedAudioForSpeed]: tunneled audio plays only at 1x, so a speed
+     * other than 1x turns tunneling off (see [PlaybackSpeedAudioPolicy]).
+     */
     fun shouldEnableTunneling(
         manufacturer: String?,
         model: String?,
         device: String?,
+        decodedAudioForSpeed: Boolean = false,
     ): Boolean {
+        if (decodedAudioForSpeed) return false
         val normalizedManufacturer = manufacturer.orEmpty().trim().lowercase()
         val normalizedModel = model.orEmpty().trim().lowercase()
         val normalizedDevice = device.orEmpty().trim().lowercase()

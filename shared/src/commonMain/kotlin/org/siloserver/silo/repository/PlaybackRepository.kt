@@ -11,6 +11,8 @@ import org.siloserver.silo.network.AuthScopeSnapshot
 class PlaybackRepository(private val sequenced: SequencedPlayback) {
     suspend fun controlOwner(sessionId: String): Pair<AuthScopeSnapshot, String?>? = sequenced.controlOwner(sessionId)
     fun isSequenced(sessionId: String): Boolean = sequenced.owns(sessionId)
+    fun hasPendingReplan(sessionId: String): Boolean = sequenced.hasPendingReplan(sessionId)
+    fun latestAcknowledgedReplan(sessionId: String): AcknowledgedReplanV3? = sequenced.latestAcknowledgedReplan(sessionId)
     /** See [SequencedPlayback.serverFeatures]. */
     fun playbackServerFeatures(playbackAttemptId: String): Set<String> = sequenced.serverFeatures(playbackAttemptId)
     /** [SequencedPlayback] answers null for a session it never journaled. */
@@ -32,6 +34,17 @@ class PlaybackRepository(private val sequenced: SequencedPlayback) {
         request: PlaybackReplanRequestV3,
     ): ApiResult<PlaybackDecisionResponseV3> = guarded { sequenced.replan(sessionId, request) }
 
+    /** Re-dispatches an unresolved journaled replan for [sessionId] verbatim, or null if none is pending. */
+    suspend fun settlePendingReplanV3(
+        sessionId: String,
+    ): ApiResult<PlaybackDecisionResponseV3>? = try {
+        sequenced.settlePendingReplan(sessionId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        ApiResult.Error(0, "playback_storage", "Playback storage is unavailable.")
+    }
+
     /**
      * Reports attempt-scoped telemetry under the original v2 admission
      * authority. [eventId]: see [SequencedPlayback.routeEvent].
@@ -47,6 +60,17 @@ class PlaybackRepository(private val sequenced: SequencedPlayback) {
     suspend fun replayRouteEventsV3(): ApiResult<Unit> =
         guarded { sequenced.replayRouteEvents(); ApiResult.Success(Unit) }
 
+    /** Best-effort cold-start warmup of playback capabilities and the account ID. */
+    suspend fun warmStartupMetadata() {
+        try {
+            sequenced.warmStartupMetadata()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best-effort warmup only.
+        }
+    }
+
     /** Reports current playback position and paused state to the server. */
     suspend fun updateProgress(
         sessionId: String,
@@ -55,7 +79,19 @@ class PlaybackRepository(private val sequenced: SequencedPlayback) {
     ): ApiResult<Unit> =
         guarded { sequenced.progress(sessionId, position, isPaused) ?: unknownSession() }
 
-    /** Stops an active playback session. */
-    suspend fun stopPlayback(sessionId: String): ApiResult<Unit> =
-        guarded { sequenced.stop(sessionId) ?: unknownSession() }
+    /** Persists a sequenced stop (with optional final sample) without issuing network I/O. */
+    suspend fun journalStopPlayback(
+        sessionId: String,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): ApiResult<Unit> =
+        guarded { sequenced.journalStop(sessionId, finalPosition, finalIsPaused) ?: unknownSession() }
+
+    /** Stops an active playback session, optionally embedding its final sample. */
+    suspend fun stopPlayback(
+        sessionId: String,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): ApiResult<Unit> =
+        guarded { sequenced.stop(sessionId, finalPosition, finalIsPaused) ?: unknownSession() }
 }

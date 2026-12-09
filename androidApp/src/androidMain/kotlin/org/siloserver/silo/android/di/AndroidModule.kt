@@ -395,6 +395,8 @@ val androidModule = module {
             userItemStatePort = get(),
             networkEvidenceProvider = get(),
             seriesTrackChoiceWriter = get(),
+            activeProfileStore = get(),
+            mediaTransportClient = get(org.siloserver.silo.common.di.PLAYER_TRANSPORT_OKHTTP_QUALIFIER),
         )
     }
     factory {
@@ -487,6 +489,8 @@ val androidModule = module {
             serverReachabilityMonitor = get(),
             playerSettingsStore = get(),
             introAutoSkipController = get(),
+            // A factory binding: this is a second, independent instance.
+            segmentSkipController = get(),
             sessionLifecycle = get(),
             sleepTimer = get(),
             subtitlesRepository = get(),

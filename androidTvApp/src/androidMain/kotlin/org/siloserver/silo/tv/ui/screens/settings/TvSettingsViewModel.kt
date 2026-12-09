@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.settings
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.settings.CardPresentationSource
@@ -12,6 +13,8 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.common.player.AudiobookSettingsStore
+import org.siloserver.silo.model.settings.SubtitleBrightness
+import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.CardPresentation
 import org.siloserver.silo.model.auth.User
 import org.siloserver.silo.domain.player.BufferingQualityMode
@@ -138,6 +141,15 @@ class TvSettingsViewModel(
         val subtitleUsesDeviceOverride: Boolean = false,
         /** False when the server is known to discard subtitle text opacity. */
         val subtitleTextOpacitySupported: Boolean = true,
+        /** `playback.subtitle_brightness` as this TV resolves it. */
+        val subtitleBrightness: SubtitleBrightness =
+            SubtitleBrightness.DEFAULT,
+        /** Brightness's own "Only on This Device", independent of the appearance's. */
+        val subtitleBrightnessDeviceOverride: Boolean = false,
+        /** False when the server is known to predate subtitle brightness (revision 32). */
+        val subtitleBrightnessSupported: Boolean = true,
+        /** True after a brightness change this TV couldn't save, until the next one. */
+        val subtitleBrightnessSaveFailed: Boolean = false,
         val autoPlayNext: Boolean = true,
         val introSkipMode: IntroSkipMode = IntroSkipMode.Default,
         val bufferingQualityMode: BufferingQualityMode = BufferingQualityMode.Default,
@@ -199,6 +211,22 @@ class TvSettingsViewModel(
 
     /** A second Reset press while the first is in flight is ignored. */
     private var learnedLimitResetInFlight = false
+
+    /**
+     * Brightness writes. A failure (the local store couldn't write) sets
+     * [UiState.subtitleBrightnessSaveFailed] so the Brightness group says so;
+     * the rows keep showing the stored value. Each range, the override toggle,
+     * and Reset are tracked apart: changing that setting again clears its
+     * failure, a successful Reset clears the ranges', a failed Reset clears
+     * once the stored values are back at the defaults (Reset is then disabled,
+     * so it couldn't be retried), and only a setting's newest write counts.
+     * Declared before `init` because the brightness collector there uses it.
+     */
+    private val subtitleBrightnessSaves = LatestSaveStatus<BrightnessSave>(
+        scope = viewModelScope,
+        onFailure = { e -> Log.w(TAG, "Couldn't save subtitle brightness", e) },
+        setFailed = { failed -> _uiState.update { it.copy(subtitleBrightnessSaveFailed = failed) } },
+    )
 
     init {
         loadUser()
@@ -513,6 +541,24 @@ class TvSettingsViewModel(
                 _uiState.update { it.copy(subtitleTextOpacitySupported = supported) }
             }
         }
+        viewModelScope.launch {
+            playerSettingsStore.subtitleBrightnessFlow.collect { brightness ->
+                _uiState.update { it.copy(subtitleBrightness = brightness) }
+                if (brightness == SubtitleBrightness.DEFAULT) {
+                    subtitleBrightnessSaves.settle(BrightnessSave.Reset)
+                }
+            }
+        }
+        viewModelScope.launch {
+            playerSettingsStore.subtitleBrightnessDeviceOverrideFlow.collect { enabled ->
+                _uiState.update { it.copy(subtitleBrightnessDeviceOverride = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            playerSettingsStore.subtitleBrightnessSupportedFlow.collect { supported ->
+                _uiState.update { it.copy(subtitleBrightnessSupported = supported) }
+            }
+        }
     }
 
     /** Mirror the spoiler store into UI state and re-read it from the server. */
@@ -741,6 +787,33 @@ class TvSettingsViewModel(
         }
     }
 
+    fun setSubtitleBrightness(range: SubtitleDynamicRange, percent: Int) =
+        subtitleBrightnessSaves.save(BrightnessSave.Range(range)) {
+            playerSettingsStore.updateSubtitleBrightness { it.withRange(range, percent) }
+        }
+
+    /** Brightness's own "Only on This Device"; leaves the appearance's alone. */
+    fun setSubtitleBrightnessDeviceOverrideEnabled(enabled: Boolean) =
+        subtitleBrightnessSaves.save(BrightnessSave.DeviceOverride) {
+            playerSettingsStore.setSubtitleBrightnessDeviceOverrideEnabled(enabled)
+        }
+
+    fun resetSubtitleBrightness() =
+        subtitleBrightnessSaves.save(BrightnessSave.Reset, overwrites = BrightnessSave.ranges) {
+            playerSettingsStore.resetSubtitleBrightness()
+        }
+
+    /** The brightness settings whose save failures are tracked apart. */
+    private sealed interface BrightnessSave {
+        data class Range(val range: SubtitleDynamicRange) : BrightnessSave
+        data object DeviceOverride : BrightnessSave
+        data object Reset : BrightnessSave
+
+        companion object {
+            val ranges: Set<BrightnessSave> = SubtitleDynamicRange.entries.mapTo(HashSet()) { Range(it) }
+        }
+    }
+
     /** "Only on This Device": keep this TV's own subtitle appearance and timing. */
     fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) {
         viewModelScope.launch { playerSettingsStore.setSubtitleDeviceOverrideEnabled(enabled) }
@@ -927,5 +1000,6 @@ class TvSettingsViewModel(
         /** Gap between profile lookups while the profile is unresolved. */
         const val ProfileResolveRetryMs = 400L
         const val UserLoadRetryDelayMs = 400L
+        const val TAG = "TvSettingsViewModel"
     }
 }

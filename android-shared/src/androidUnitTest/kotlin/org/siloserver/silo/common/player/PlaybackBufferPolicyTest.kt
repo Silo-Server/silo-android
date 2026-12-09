@@ -7,8 +7,8 @@ import kotlin.test.assertTrue
 
 class PlaybackBufferPolicyTest {
 
-    private val roomy = PlaybackBufferDeviceProfile(memoryClassMb = 512, isLowRamDevice = false)
-    private val lowRam = PlaybackBufferDeviceProfile(memoryClassMb = 96, isLowRamDevice = true)
+    private val roomy = PlaybackBufferDeviceProfile(heapLimitMb = 512, isLowRamDevice = false)
+    private val lowRam = PlaybackBufferDeviceProfile(heapLimitMb = 96, isLowRamDevice = true)
 
     // The load control stops reading the socket once the buffer reaches
     // maxBufferMs and does not resume until it drains below minBufferMs, so
@@ -67,7 +67,8 @@ class PlaybackBufferPolicyTest {
     @Test
     fun `playback starts on a small cushion and recovers quickly after a stall`() {
         val policy = PlaybackBufferPolicy.forConditions(roomy)
-        assertEquals(2_000, policy.bufferForPlaybackMs)
+        assertEquals(500, policy.bufferForPlaybackMs)
+        assertEquals(1_500, policy.transcodeBufferForPlaybackMs)
         assertEquals(5_000, policy.bufferForPlaybackAfterRebufferMs)
     }
 
@@ -85,6 +86,7 @@ class PlaybackBufferPolicyTest {
         listOf(roomy, lowRam, PlaybackBufferDeviceProfile.Unknown).forEach { profile ->
             val policy = PlaybackBufferPolicy.forConditions(profile)
             assertTrue(policy.bufferForPlaybackMs <= policy.minBufferMs, "start for $profile")
+            assertTrue(policy.transcodeBufferForPlaybackMs <= policy.minBufferMs, "transcode start for $profile")
             assertTrue(
                 policy.bufferForPlaybackAfterRebufferMs <= policy.minBufferMs,
                 "rebuffer for $profile",
@@ -97,28 +99,86 @@ class PlaybackBufferPolicyTest {
         // Product ruling: half the heap, not a quarter. A quarter-heap rule
         // gives a 96 MB heap only 24 MiB — the exact fixed floor this policy
         // replaced, not an improvement on it.
-        val smallHeap = PlaybackBufferDeviceProfile(memoryClassMb = 96, isLowRamDevice = false)
+        val smallHeap = PlaybackBufferDeviceProfile(heapLimitMb = 96, isLowRamDevice = false)
         val budgetBytes = PlaybackBufferPolicy.memoryBudgetBytes(smallHeap)
-        val halfHeapBytes = (smallHeap.memoryClassMb * 1024 * 1024) / 2
+        val halfHeapBytes = (smallHeap.heapLimitMb * 1024 * 1024) / 2
 
         assertEquals(halfHeapBytes, budgetBytes)
     }
 
     @Test
-    fun `NVIDIA Shield measured memoryClass gets half its heap, not a quarter`() {
-        // Measured via adb: the Shield reports memoryClass=192MB and is not
-        // flagged low-RAM. Under a quarter-heap rule it would get 48 MiB —
+    fun `NVIDIA Shield standard heap gets half its heap, not a quarter`() {
+        // Measured via adb: without largeHeap the Shield reports 192 MB and is
+        // not flagged low-RAM. Under a quarter-heap rule it would get 48 MiB —
         // LESS than the 96 MiB it shipped with before this policy existed.
-        val shield = PlaybackBufferDeviceProfile(memoryClassMb = 192, isLowRamDevice = false)
+        val shield = PlaybackBufferDeviceProfile(heapLimitMb = 192, isLowRamDevice = false)
 
         assertEquals(96 * 1024 * 1024, PlaybackBufferPolicy.memoryBudgetBytes(shield))
     }
 
     @Test
-    fun `Google TV Streamer measured memoryClass hits the ceiling at half its heap`() {
-        // Measured via adb: the Streamer reports memoryClass=384MB and is
-        // not flagged low-RAM. Half of that is exactly the 192 MiB ceiling.
-        val streamer = PlaybackBufferDeviceProfile(memoryClassMb = 384, isLowRamDevice = false)
+    fun `NVIDIA Shield largeHeap with 3 GiB RAM reaches the 192 MiB ceiling`() {
+        val shieldLargeHeap = PlaybackBufferDeviceProfile(
+            heapLimitMb = 512,
+            isLowRamDevice = false,
+            totalRamBytes = 3L * 1024 * 1024 * 1024,
+        )
+
+        val policy = PlaybackBufferPolicy.forConditions(shieldLargeHeap)
+        assertEquals(192 * 1024 * 1024, policy.targetBufferBytes)
+        assertEquals(512L * 1024 * 1024, policy.heapLimitBytes)
+    }
+
+    @Test
+    fun `physical RAM caps largeHeap budgets on constrained non-low-RAM TV boxes`() {
+        val mib = 1024L * 1024L
+        val onePointFiveGbBox = PlaybackBufferDeviceProfile(
+            heapLimitMb = 512,
+            isLowRamDevice = false,
+            totalRamBytes = 1536L * mib,
+        )
+        val oneGbBox = PlaybackBufferDeviceProfile(
+            heapLimitMb = 256,
+            isLowRamDevice = false,
+            totalRamBytes = 1024L * mib,
+        )
+
+        assertEquals((1536L * mib / 10L).toInt(), PlaybackBufferPolicy.memoryBudgetBytes(onePointFiveGbBox))
+        assertEquals((1024L * mib / 10L).toInt(), PlaybackBufferPolicy.memoryBudgetBytes(oneGbBox))
+    }
+
+    @Test
+    fun `resolvePlaybackBufferDeviceProfile prefers Runtime maxMemory and falls back to memoryClass`() {
+        val mib = 1024L * 1024L
+        val shield = resolvePlaybackBufferDeviceProfile(
+            runtimeMaxMemoryBytes = 512L * mib,
+            memoryClassMb = 192,
+            isLowRamDevice = false,
+            totalRamBytes = 3072L * mib,
+        )
+        assertEquals(512, shield.heapLimitMb)
+        assertEquals(3072L * mib, shield.totalRamBytes)
+
+        val unbounded = resolvePlaybackBufferDeviceProfile(
+            runtimeMaxMemoryBytes = Long.MAX_VALUE,
+            memoryClassMb = 192,
+            isLowRamDevice = false,
+        )
+        assertEquals(192, unbounded.heapLimitMb)
+
+        val tinyRuntime = resolvePlaybackBufferDeviceProfile(
+            runtimeMaxMemoryBytes = 512L,
+            memoryClassMb = 192,
+            isLowRamDevice = false,
+        )
+        assertEquals(192, tinyRuntime.heapLimitMb)
+    }
+
+    @Test
+    fun `Google TV Streamer measured heap hits the ceiling at half its heap`() {
+        // Measured via adb: the Streamer reports 384 MB and is not flagged
+        // low-RAM. Half of that is exactly the 192 MiB ceiling.
+        val streamer = PlaybackBufferDeviceProfile(heapLimitMb = 384, isLowRamDevice = false)
 
         assertEquals(192 * 1024 * 1024, PlaybackBufferPolicy.memoryBudgetBytes(streamer))
     }
@@ -128,8 +188,8 @@ class PlaybackBufferPolicyTest {
         // Proportional scaling means the ceiling grows with the device
         // instead of two devices past the old 384 MB tier boundary sharing
         // the same flat 160 MiB cap.
-        val midHeap = PlaybackBufferDeviceProfile(memoryClassMb = 256, isLowRamDevice = false)
-        val bigHeap = PlaybackBufferDeviceProfile(memoryClassMb = 512, isLowRamDevice = false)
+        val midHeap = PlaybackBufferDeviceProfile(heapLimitMb = 256, isLowRamDevice = false)
+        val bigHeap = PlaybackBufferDeviceProfile(heapLimitMb = 512, isLowRamDevice = false)
 
         val midBudget = PlaybackBufferPolicy.memoryBudgetBytes(midHeap)
         val bigBudget = PlaybackBufferPolicy.memoryBudgetBytes(bigHeap)
@@ -142,22 +202,22 @@ class PlaybackBufferPolicyTest {
 
     @Test
     fun `a low-RAM device with an unknown heap gets the conservative fixed fallback`() {
-        val unknownHeapLowRam = PlaybackBufferDeviceProfile(memoryClassMb = 0, isLowRamDevice = true)
+        val unknownHeapLowRam = PlaybackBufferDeviceProfile(heapLimitMb = 0, isLowRamDevice = true)
 
         assertEquals(24 * 1024 * 1024, PlaybackBufferPolicy.memoryBudgetBytes(unknownHeapLowRam))
     }
 
     @Test
     fun `a low-RAM device with a small known heap gets the smaller of the flat fallback and its proportional share`() {
-        // A low-RAM stick reporting a small but genuinely known memoryClass
+        // A low-RAM stick reporting a small but genuinely known heap limit
         // must not have that number thrown away in favor of the flat 24 MiB
         // fallback — that would be the exact flaw (a fixed value ignoring
         // what the device actually reports) the proportional rule exists to
-        // remove. 48MB is a real memoryClass a low-RAM device could report;
+        // remove. 48MB is a real heap a low-RAM device could report;
         // half of it (24 MiB) ties the flat fallback, so use a heap small
         // enough that the proportional share is strictly smaller.
         val smallKnownHeapLowRam =
-            PlaybackBufferDeviceProfile(memoryClassMb = 32, isLowRamDevice = true)
+            PlaybackBufferDeviceProfile(heapLimitMb = 32, isLowRamDevice = true)
         val proportionalBytes = (32 * 1024 * 1024) / 2
 
         assertTrue(proportionalBytes < 24 * 1024 * 1024, "test heap must undercut the flat fallback")
@@ -173,9 +233,9 @@ class PlaybackBufferPolicyTest {
         // low-RAM path: a low-RAM device reporting a heap large enough that
         // half of it exceeds 24 MiB must not get more than the conservative
         // fallback just because isLowRamDevice happened to be paired with a
-        // roomier-looking memoryClass.
+        // roomier-looking heap limit.
         val largerKnownHeapLowRam =
-            PlaybackBufferDeviceProfile(memoryClassMb = 96, isLowRamDevice = true)
+            PlaybackBufferDeviceProfile(heapLimitMb = 96, isLowRamDevice = true)
 
         assertEquals(
             24 * 1024 * 1024,

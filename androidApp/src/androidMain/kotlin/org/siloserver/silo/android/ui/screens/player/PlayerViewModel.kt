@@ -4,11 +4,12 @@ import org.siloserver.silo.common.i18n.EnglishText
 import org.siloserver.silo.common.settings.overlayPendingChoice
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsSeekEvent
+import org.siloserver.silo.common.player.AudioOutput
 import org.siloserver.silo.common.player.AudioOutputPath
-import org.siloserver.silo.common.player.dolbyVisionTransformClassification
 import org.siloserver.silo.common.player.failedRendererTrackType
 import org.siloserver.silo.common.player.failureDiagnostics
 import org.siloserver.silo.common.player.failureClassification
+import org.siloserver.silo.common.player.resolveInProcessError
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.StringRes
@@ -65,7 +66,6 @@ import org.siloserver.silo.common.player.seek.sourcePositionForPlayer
 import org.siloserver.silo.common.player.video.VideoPlaybackSessionCoordinator
 import org.siloserver.silo.common.player.video.VideoPlaybackStartRequest
 import org.siloserver.silo.common.player.video.MarkerReconciliationFence
-import org.siloserver.silo.common.player.video.markerSkipTarget
 import org.siloserver.silo.common.player.video.NextUpTransitionGate
 import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
 import org.siloserver.silo.common.player.video.VideoPlayerUiState
@@ -211,6 +211,7 @@ import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.network.isTimeout
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentNumberLocale
+import org.siloserver.silo.model.catalog.EpisodeLabel
 
 /**
  * ViewModel for the video player screen.
@@ -222,7 +223,7 @@ import org.siloserver.silo.common.i18n.currentNumberLocale
  * [PlaybackSessionLifecycle]. Per-profile playback preferences are read from
  * [PlayerSettingsStore]. The intro-skip prompt (never / ask / always, its
  * timer, and which intros the viewer has already decided) is owned by
- * [IntroAutoSkipController].
+ * [IntroAutoSkipController]; a second instance owns the recap and credits pill.
  */
 /**
  * Text the player screen shows from its state: a catalog message, resolved in
@@ -267,18 +268,22 @@ private fun ApiResult<*>.subtitleToolsError(@StringRes fallback: Int): PlayerMes
 
 /**
  * An episode's line in the media notification, "Series - S01E02", kept in
- * parts so the season and episode tag is translated where it is shown.
+ * parts so the season and episode tag is translated where it is shown. A
+ * date-labeled series ([episodeLabels] `air_date`, sports) shows the
+ * episode's [airDate] in place of the tag.
  */
-data class MobileEpisodeSubtitle(val seriesTitle: String, val season: Int, val episode: Int)
+data class MobileEpisodeSubtitle(
+    val seriesTitle: String,
+    val season: Int,
+    val episode: Int,
+    val episodeLabels: String? = null,
+    val airDate: String? = null,
+)
 
 /** [PlayerViewModel.PlayerUiState.subtitle] for display: the episode line in the app language, else as stored. */
 @Composable
 internal fun PlayerViewModel.PlayerUiState.displaySubtitle(): String = subtitleEpisode?.let {
-    it.seriesTitle + " - " + stringResource(
-        CommonR.string.catalog_episodeTag,
-        LocaleFormat.codeNumber(it.season, minDigits = 2),
-        LocaleFormat.codeNumber(it.episode, minDigits = 2),
-    )
+    it.seriesTitle + " - " + EpisodeLabel.text(it.season, it.episode, it.episodeLabels, it.airDate).text()
 } ?: subtitleYear?.let { LocaleFormat.integer(it, currentNumberLocale()) } ?: subtitle
 
 /** For logs and the debug test hook: the message in English, as before the catalog (the resource id without one). */
@@ -409,6 +414,8 @@ class PlayerViewModel(
     // Phase 1 Phase 0-infra dependencies:
     private val playerSettingsStore: PlayerSettingsStore,
     private val introAutoSkipController: IntroAutoSkipController,
+    // The recap and credits pill: a second instance, always under the `ask` table.
+    private val segmentSkipController: IntroAutoSkipController,
     private val sessionLifecycle: PlaybackSessionLifecycle,
     // Phase 2 sleep timer:
     private val sleepTimer: SleepTimerController,
@@ -525,7 +532,14 @@ class PlayerViewModel(
         val year: Int? = null,
     )
 
-    data class OnDeckEpisodeLine(val season: Int, val episode: Int, val title: String?)
+    /** A date-labeled series ([episodeLabels] `air_date`, sports) shows [airDate] in place of the numbers. */
+    data class OnDeckEpisodeLine(
+        val season: Int,
+        val episode: Int,
+        val title: String?,
+        val episodeLabels: String? = null,
+        val airDate: String? = null,
+    )
 
     data class NextEpisodeInfo(
         val contentId: String,
@@ -536,6 +550,10 @@ class PlayerViewModel(
         val stillThumbhash: String?,
         val runtimeMinutes: Int,
         val seriesTitle: String? = null,
+        /** The series' `episode_labels`; "air_date" (sports) shows [airDate] in place of the numbers. */
+        val episodeLabels: String? = null,
+        /** The episode's air date, YYYY-MM-DD. */
+        val airDate: String? = null,
         val overview: String? = null,
         /** Not started by this profile; spoiler protection may hide [overview]. */
         val isUnwatched: Boolean = true,
@@ -584,6 +602,10 @@ class PlayerViewModel(
         val subtitle: String = "",
         /** Set when [subtitle] is an episode line; [displaySubtitle] shows it translated. */
         val subtitleEpisode: MobileEpisodeSubtitle? = null,
+        /** The playing episode's series `episode_labels` from /watch; "air_date" (sports) labels it by [episodeAirDate]. */
+        val episodeLabels: String? = null,
+        /** The playing episode's air date from /watch, YYYY-MM-DD. */
+        val episodeAirDate: String? = null,
         /** Set when [subtitle] is a title's year; [displaySubtitle] writes it in the app's digits (D77). */
         val subtitleYear: Int? = null,
         val seriesTitle: String? = null,
@@ -857,6 +879,26 @@ class PlayerViewModel(
     /** Total seconds a fresh intro prompt runs for, for the fill's arithmetic. */
     val introSkipTotalSeconds: Int = introAutoSkipController.totalCountdownSeconds
 
+    /** The recap and credits pill, timed like the intro pill. */
+    val segmentSkipState: StateFlow<IntroAutoSkipState> = segmentSkipController.state
+    val segmentSkipCountdownRun: StateFlow<Int> = segmentSkipController.countdownRun
+    val segmentSkipTimerRunning: StateFlow<Boolean> = segmentSkipController.timerRunning
+
+    /**
+     * Whether the overlay shows its controls, as PlayerOverlay draws them (it
+     * owns the docked-menu and tabletop conditions). A skip pill that timed out
+     * returns, untimed, while this is true and no scrub is running.
+     */
+    private val overlayControlsShown = MutableStateFlow(false)
+    private val scrubbingNow = MutableStateFlow(false)
+    private val skipPillControlsVisible = combine(overlayControlsShown, scrubbingNow) { shown, scrub ->
+        shown && !scrub
+    }.distinctUntilChanged()
+
+    fun onOverlayControlsShownChanged(shown: Boolean) {
+        overlayControlsShown.value = shown
+    }
+
     // ---- Buffering quality ------------------------------------------------------
     //
     // Lowers quality when playback keeps buffering. The contract is the
@@ -958,19 +1000,20 @@ class PlayerViewModel(
         }
         // At most one actionable pill: intro skip, the recap/credits skip pill
         // and Next Up outrank a buffering pill, which waits (or hides with its
-        // timer frozen) while one shows. Outside a Watch Party (the only place
-        // the controller runs) each shows whenever this state says so; the
-        // marker pill mirrors PlayerOverlay's own condition. A player in
-        // picture in picture or in the background shows no pill at all: a
-        // prompt waits there the same way, and an undo pill runs on unseen.
+        // timer frozen) while one shows, timed or returned with the controls.
+        // Outside a Watch Party (the only place the controller runs) each
+        // shows whenever this state says so; the marker pill mirrors
+        // PlayerOverlay's own condition. A player in picture in picture or in
+        // the background shows no pill at all: a prompt waits there the same
+        // way, and an undo pill runs on unseen.
         viewModelScope.launch {
             combine(
                 introAutoSkipController.state.map { it.isVisible },
-                _uiState.map { state ->
-                    state.showUpNext ||
-                        (!state.isLoading && markerSkipTarget(state.position, state.markerTimeline) != null)
-                },
-            ) { introVisible, otherVisible -> introVisible || otherVisible }
+                segmentSkipController.state.map { it.isVisible },
+                _uiState.map { state -> state.showUpNext to state.isLoading },
+            ) { introVisible, segmentVisible, (upNext, loading) ->
+                introVisible || upNext || (segmentVisible && !loading)
+            }
                 .distinctUntilChanged()
                 .collect { blocked ->
                     Log.i(TAG, "buffering_quality pill_blocked=$blocked")
@@ -1143,12 +1186,16 @@ class PlayerViewModel(
         val classification: String? = null,
         val notice: String? = null,
         val diagnostics: Map<String, String> = emptyMap(),
+        val failedTrackType: Int? = null,
+        val allowStuckPlaybackQuarantine: Boolean = false,
     )
 
     private data class PinnedSeekRecoveryRequest(
         val classification: String,
         val notice: String,
         val diagnostics: Map<String, String>,
+        val failedTrackType: Int? = null,
+        val allowStuckPlaybackQuarantine: Boolean = false,
     )
 
     // Seek recovery is deliberately serialized separately from generic player
@@ -1226,8 +1273,27 @@ class PlayerViewModel(
     /** False when the server is known to discard subtitle text opacity. */
     val subtitleTextOpacitySupported: StateFlow<Boolean> = playerSettingsStore.subtitleTextOpacitySupportedFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    /**
+     * Per-dynamic-range subtitle brightness: the range on screen, the
+     * brightness the subtitle layer draws at, and the in-player edits. The
+     * decoder's reading only counts for the mount it was taken on.
+     */
+    val subtitleBrightnessState = org.siloserver.silo.common.player.SubtitleBrightnessController(
+        scope = viewModelScope,
+        store = playerSettingsStore,
+        mount = _uiState.map {
+            org.siloserver.silo.common.player.SubtitleBrightnessController.Mount(
+                key = it.mediaMountGeneration,
+                plannedHdrFormat = it.playbackPlan?.source?.hdrFormat,
+            )
+        },
+    )
     /** The AudioTrack's real output path, for the audio delay row's gating. */
     val audioOutputPath: StateFlow<AudioOutputPath?> get() = playbackAnalytics.audioOutputPath
+
+    /** The live AudioTrack, so the player re-applies its speed once a new one starts. */
+    val audioOutput: StateFlow<AudioOutput?> get() = playbackAnalytics.audioOutput
 
     /**
      * Per-device audio/subtitle delay in ms. Mirrors iOS phone's `audioSyncMs` /
@@ -1348,8 +1414,10 @@ class PlayerViewModel(
     // True while the seek bar is dragged; see onScrubbingChanged.
     private var scrubbing = false
     private var introObserverJob: Job? = null
+    private var segmentObserverJob: Job? = null
     private var lifecycleObserverJob: Job? = null
     private var resolveNextEpisodeJob: Job? = null
+    private var pendingOnDeckLoad = false
     private val exitPrepared = AtomicBoolean(false)
 
     /**
@@ -1584,6 +1652,7 @@ class PlayerViewModel(
                         preserveRouteIntent = true,
                         recoveryStartParams = params,
                         room = roomRestartContext(renewal.positionSeconds),
+                        preservePaused = state.isPaused,
                     )
                 }
             }
@@ -1606,6 +1675,7 @@ class PlayerViewModel(
         // sufficient to halt playback without going through onPlayPause()
         // (which is a *toggle* and would inadvertently resume a paused player).
         sleepTimer.configure {
+            playIntentRevision++
             _uiState.update { it.copy(isPaused = true) }
             // In a Watch Party the timer pauses only this device; the room
             // keeps playing and hears nothing until the viewer resumes.
@@ -1692,6 +1762,10 @@ class PlayerViewModel(
         // current room context so every in-place restart keeps the room's
         // file, never plays a download, and starts paused.
         room: WatchPartyPlaybackContext? = currentRoomContext,
+        // Preserves pre-load pause state (for example across 404 session
+        // renewal) unless the viewer explicitly changes play/pause intent
+        // while the load is in flight or a Watch Party controls playback.
+        preservePaused: Boolean? = null,
     ) {
         if (room != null &&
             (contentId != room.contentId || preferredFileId != room.fileId || libraryId != room.libraryId)
@@ -1711,6 +1785,7 @@ class PlayerViewModel(
                 libraryId = room.libraryId,
                 recoveryStartParams = recoveryStartParams,
                 room = room,
+                preservePaused = preservePaused,
             )
             return
         }
@@ -1780,7 +1855,13 @@ class PlayerViewModel(
         handOffStagedPicks = false
         if (room != null) beginRoomLoad(room)
         // A fresh load resets any in-flight intro countdown / cancellation memory.
+        // The previous item's observers stop first: they would keep feeding
+        // its ranges to the controllers while the load runs, and a download
+        // starts no intro observer to replace the old one.
+        introObserverJob?.cancel()
+        segmentObserverJob?.cancel()
         introAutoSkipController.reset()
+        segmentSkipController.reset()
         beginBufferingQualityLoad(contentId)
         // New item: re-arm the once-per-episode auto-advance trigger. (The
         // AutoPlayGuard streak intentionally PERSISTS across episodes.)
@@ -1809,6 +1890,7 @@ class PlayerViewModel(
         finalPositionScope = null
         localPlaybackRunStartedAtMs = null
         localEndCreditsStartSeconds = null
+        val loadStartPlayIntentRevision = playIntentRevision
         val newLoadJob = viewModelScope.launch {
             finalPositionScope = finalPlaybackPositionWriter.captureScope()
             var unpublishedReadySessionId: String? = null
@@ -1824,14 +1906,17 @@ class PlayerViewModel(
                     preferredFileId = preferredFileId,
                     resumePositionOverride = resumePositionOverride,
                     loadOwner = loadOwner,
+                    preservePaused = preservePaused,
+                    loadStartPlayIntentRevision = loadStartPlayIntentRevision,
                 )
                 if (!ownsLoad(loadOwner)) return@launch
                 if (localPlaybackStarted) {
+                    startIntroAutoSkipObserver(offerIntro = false)
                     return@launch
                 }
 
                 try {
-                    playerSettingsStore.refreshFromServer()
+                    playerSettingsStore.refreshBeforePlaybackStart(viewModelScope)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1883,6 +1968,8 @@ class PlayerViewModel(
                             watchOwner = readyWatchOwner,
                             room = room,
                             carriedTrackChoices = loadTrackChoices,
+                            preservePaused = preservePaused,
+                            loadStartPlayIntentRevision = loadStartPlayIntentRevision,
                         )
                         unpublishedReadySessionId = null
                     }
@@ -2009,6 +2096,18 @@ class PlayerViewModel(
         }
     }
 
+    private fun resolvePausedForLoad(
+        inWatchParty: Boolean,
+        preservePaused: Boolean?,
+        loadStartPlayIntentRevision: Long,
+        currentPaused: Boolean,
+    ): Boolean = when {
+        inWatchParty -> true // A Watch Party prepares paused; only an accepted room command plays.
+        playIntentRevision != loadStartPlayIntentRevision -> currentPaused
+        preservePaused != null -> preservePaused
+        else -> false
+    }
+
     private suspend fun applyCoordinatorStateToUi(
         playbackState: VideoPlayerUiState.Ready,
         preferredFileId: Int?,
@@ -2019,13 +2118,20 @@ class PlayerViewModel(
         watchOwner: org.siloserver.silo.network.AuthScopeSnapshot?,
         room: WatchPartyPlaybackContext? = null,
         carriedTrackChoices: org.siloserver.silo.model.playback.CarriedSeriesTrackChoices? = null,
+        preservePaused: Boolean? = null,
+        loadStartPlayIntentRevision: Long = playIntentRevision,
     ) {
         val watchMetadata = ReadyWatchMetadata(
             catalogRepository, watchOwner, playbackState.contentId, playbackState.serverUrl, browseLibraryId,
         ) { ownsLoad(loadOwner) }
-        // A series subtitle choice still waiting to land outranks the
-        // server's older answer (the starter already gave it a chance to).
-        val watchDetail = watchMetadata.read()?.let { detail ->
+        // Reuse the WatchDetail already fetched by the starter when available
+        // instead of blocking ExoPlayer preparation on a duplicate /watch/{id}
+        // round-trip; still verify load/viewer ownership before applying.
+        if (!watchMetadata.current()) {
+            stopStaleReadySession(playbackState.sessionId)
+            return
+        }
+        val watchDetail = (playbackState.watchDetail ?: watchMetadata.read())?.let { detail ->
             (seriesTrackChoiceWriter?.overlayPendingChoice(detail) ?: detail)
                 .withCarriedSeriesTrackChoices(carriedTrackChoices)
         }
@@ -2205,6 +2311,12 @@ class PlayerViewModel(
                 mountToken = mountGeneration,
             )
             _uiState.update {
+                val resolvedPaused = resolvePausedForLoad(
+                    inWatchParty = room != null,
+                    preservePaused = preservePaused,
+                    loadStartPlayIntentRevision = loadStartPlayIntentRevision,
+                    currentPaused = it.isPaused,
+                )
                 it.copy(
                 isLoading = false,
                 error = null,
@@ -2213,6 +2325,8 @@ class PlayerViewModel(
                 contentType = watchDetail?.type ?: playbackState.contentType,
                 subtitle = watchDetail?.let { detail -> buildSubtitle(detail) } ?: playbackState.subtitle.orEmpty(),
                 subtitleEpisode = watchDetail?.let(::episodeSubtitle),
+                episodeLabels = watchDetail?.episodeLabels,
+                episodeAirDate = watchDetail?.airDate,
                 subtitleYear = watchDetail?.let(::subtitleYear),
                 artworkUrl = playbackState.artworkUrl,
                 sessionId = playbackState.sessionId
@@ -2233,8 +2347,10 @@ class PlayerViewModel(
                 duration = playbackState.durationSeconds?.takeIf { it > 0.0 } ?: 0.0,
                 serverDuration = playbackState.durationSeconds?.takeIf { it > 0.0 } ?: 0.0,
                 // A Watch Party prepares paused; only an accepted room command plays.
-                isPlaying = room == null,
-                isPaused = room != null,
+                // Session renewals preserve pre-load pause intent unless the viewer
+                // changed play/pause state while the renewal was in flight.
+                isPlaying = !resolvedPaused,
+                isPaused = resolvedPaused,
                 subtitleTracks = mountedSubtitles,
                 audioTracks = version?.audioTracks ?: emptyList(),
                 selectedAudioIndex = selectedAudioOrdinal,
@@ -2326,14 +2442,21 @@ class PlayerViewModel(
         // earlier could replace that card while it is still masking the mount.
         if (!nextUpTransitionGate.isActive) {
             resolveNextEpisode()
-            loadOnDeckItems()
+            // Defer fetching the 100KB+ Home/On-Deck carousel until after the
+            // first video frame renders so it never competes with player startup.
+            pendingOnDeckLoad = true
         }
 
         // Schedule controls auto-hide
         scheduleControlsHide()
     }
 
-    private fun startIntroAutoSkipObserver() {
+    /**
+     * Starts the skip pills for the playback just published. [offerIntro] is
+     * false for a downloaded file, which has never offered the intro pill;
+     * its recap and credits pill still runs, as it did before it was timed.
+     */
+    private fun startIntroAutoSkipObserver(offerIntro: Boolean = true) {
         // In a Watch Party an intro never skips on its own: the mode is pinned
         // to Ask, so the controller only offers the pill and the screen sends
         // its Skip as a room seek (or hides it from members who cannot seek).
@@ -2343,30 +2466,52 @@ class PlayerViewModel(
         val introOccurrence = _uiState
             .map { it.markerTimeline.occurrenceAt(MarkerKind.Intro, it.position) }
             .distinctUntilChanged()
+        val position = _uiState
+            .map { it.position }
+            .distinctUntilChanged()
+        val playbackKey = _uiState
+            .map { state ->
+                val fileId = state.versions.getOrNull(state.selectedVersionIndex)?.fileId
+                "${state.sessionId}:${fileId}"
+            }
+            .distinctUntilChanged()
+        // Filtered, not raw: isPlaying dips for a rebuffer exactly as it
+        // does for a deliberate pause, and a pause that reaches the
+        // controller freezes the timer. isPaused is the viewer's own press
+        // and needs no filtering, so it freezes on the frame of the press.
+        val playbackActive = _uiState
+            .map { it.isPlaying && !it.isLoading }
+            .settlingFalseEdges(
+                graceMillis = PLAYBACK_PAUSE_GRACE_MS,
+                deliberatelyInactive = _uiState.map { it.isPaused },
+            )
         introObserverJob?.cancel()
-        introObserverJob = introAutoSkipController.observe(
-            position = _uiState
-                .map { it.position }
-                .distinctUntilChanged(),
-            introRange = introOccurrence,
-            mode = introMode,
-            introKey = _uiState
-                .map { state ->
-                    val fileId = state.versions.getOrNull(state.selectedVersionIndex)?.fileId
-                    "${state.sessionId}:${fileId}"
-                }
-                .distinctUntilChanged(),
-            onSeek = { seekToSec -> onSeek(seekToSec) },
-            // Filtered, not raw: isPlaying dips for a rebuffer exactly as it
-            // does for a deliberate pause, and a pause that reaches the
-            // controller freezes the timer. isPaused is the viewer's own press
-            // and needs no filtering, so it freezes on the frame of the press.
-            playbackActive = _uiState
-                .map { it.isPlaying && !it.isLoading }
-                .settlingFalseEdges(
-                    graceMillis = PLAYBACK_PAUSE_GRACE_MS,
-                    deliberatelyInactive = _uiState.map { it.isPaused },
-                ),
+        introObserverJob = if (offerIntro) {
+            introAutoSkipController.observe(
+                position = position,
+                introRange = introOccurrence,
+                mode = introMode,
+                introKey = playbackKey,
+                onSeek = { seekToSec -> onSeek(seekToSec) },
+                playbackActive = playbackActive,
+                controlsVisible = skipPillControlsVisible,
+            )
+        } else {
+            null
+        }
+        // The recap and credits pill freezes, or waits to start, while the
+        // intro pill or Up Next covers it, so it shows with the time it had.
+        segmentObserverJob?.cancel()
+        segmentObserverJob = segmentSkipController.observeSegmentPill(
+            position = position,
+            markers = _uiState.map { it.markerTimeline }.distinctUntilChanged(),
+            playbackKey = playbackKey,
+            playbackActive = combine(
+                playbackActive,
+                introAutoSkipController.state,
+                _uiState.map { it.showUpNext },
+            ) { active, intro, upNext -> active && !intro.isVisible && !upNext },
+            controlsVisible = skipPillControlsVisible,
         )
     }
 
@@ -2379,11 +2524,8 @@ class PlayerViewModel(
      */
     fun onUnsupportedPlayback(reason: Playability, mediaMountGeneration: Long) {
         val state = _uiState.value
-        if (state.isNextUpTransitioning &&
-            (state.isLoading || mediaMountGeneration != state.mediaMountGeneration)
-        ) {
-            return
-        }
+        if (mediaMountGeneration != state.mediaMountGeneration) return
+        if (state.isNextUpTransitioning && state.isLoading) return
         state.sessionId ?: return
 
         val notice = when (reason) {
@@ -2480,11 +2622,13 @@ class PlayerViewModel(
         error: androidx.media3.common.PlaybackException,
         servicePlayer: androidx.media3.common.Player? = null,
         mediaMountGeneration: Long? = null,
+        videoTransformStuckAtStartup: Boolean = false,
     ) {
         val state = _uiState.value
-        if (state.isNextUpTransitioning &&
-            (state.isLoading || mediaMountGeneration != state.mediaMountGeneration)
-        ) {
+        if (mediaMountGeneration != null && mediaMountGeneration != state.mediaMountGeneration) {
+            return
+        }
+        if (state.isNextUpTransitioning && (state.isLoading || mediaMountGeneration == null)) {
             return
         }
         // The recovery request reports this to the server; it is never shown.
@@ -2577,27 +2721,32 @@ class PlayerViewModel(
             return
         }
         if (state.sessionId != null) {
+            val resolvedError = error.resolveInProcessError(servicePlayer)
+            val classification = error.failureClassification(servicePlayer)
             val diagnostics = mapOf(
                 "error_code" to error.errorCode.toString(),
                 "error_code_name" to error.errorCodeName,
-                "error_cause" to (error.cause?.javaClass?.simpleName ?: "unknown"),
+                "error_cause" to (resolvedError.cause?.javaClass?.simpleName ?: "unknown"),
             )
             val failedTrackType = error.failedRendererTrackType(servicePlayer)
             fun recover() {
                 if (pendingSeekTarget != null) {
                     startSeekFailureRecovery(
                         targetSourceSec = pendingSeekTarget,
-                        classification = error.failureClassification(),
+                        classification = classification,
                         notice = message,
                         diagnostics = diagnostics,
+                        failedTrackType = failedTrackType,
+                        allowStuckPlaybackQuarantine = videoTransformStuckAtStartup,
                     )
                 } else {
                     startProtocolV3Replan(
-                        error.failureClassification(),
-                        message,
-                        _uiState.value,
+                        classification = classification,
+                        notice = message,
+                        state = _uiState.value,
                         diagnostics = diagnostics,
                         failedTrackType = failedTrackType,
+                        allowStuckPlaybackQuarantine = videoTransformStuckAtStartup,
                     )
                 }
             }
@@ -2703,6 +2852,7 @@ class PlayerViewModel(
         state: PlayerUiState,
         diagnostics: Map<String, String> = emptyMap(),
         failedTrackType: Int? = null,
+        allowStuckPlaybackQuarantine: Boolean = false,
         audioTrackIndexOverride: Int? = null,
         subtitleTrackIndexOverride: Int? = null,
         /** A new quality pair for the network; see [replanForNetworkQuality]. */
@@ -2756,6 +2906,7 @@ class PlayerViewModel(
                     ?.executableMedia3ClientTransformations()
                     .orEmpty(),
                 failedTrackType = failedTrackType,
+                allowStuckPlaybackQuarantine = allowStuckPlaybackQuarantine,
             )
             val capabilities = capabilityDetector.detect(dolbyVision = dolbyVision)
             val playbackContext = capabilityDetector.detectPlaybackContext(
@@ -2764,6 +2915,14 @@ class PlayerViewModel(
                 dolbyVision = dolbyVision,
                 capabilities = capabilities,
             )
+            if (classification == "output_route_changed" &&
+                playbackSessionManager.activeVideoAttemptMatchesOutputRoute(
+                    output = playbackContext.output,
+                    sessionId = state.sessionId,
+                )
+            ) {
+                return@launch
+            }
             val result = playbackSessionManager.replanActiveVideoSession(
                 classification = classification,
                 message = notice,
@@ -2925,6 +3084,37 @@ class PlayerViewModel(
                         bufferingPickedQuality?.let(::noteQualityCommitted)
                         currentCoroutineContext().ensureActive()
                         if (recoveryGeneration != playbackRecoveryGeneration) return@launch
+                        val before = _uiState.value
+                        val mountedPlan = before.playbackPlan
+                        val adoptedPlan = decision.session.playbackPlan
+                        val subtitleUnchanged = returnedSubtitleIdentity == before.committedSubtitleIdentity || (
+                            returnedSubtitleIdentity == SubtitleIdentity.Off && (
+                                before.committedSubtitleIdentity is SubtitleIdentity.Downloaded ||
+                                    before.committedSubtitleIdentity is SubtitleIdentity.LocalMedia3
+                            )
+                        )
+                        if (decision.inPlace &&
+                            effectiveFileId == before.mediaFileId &&
+                            decision.session.sessionId == before.sessionId &&
+                            subtitleUnchanged &&
+                            mountedPlan != null &&
+                            adoptedPlan != null
+                        ) {
+                            _uiState.update { current ->
+                                current.copy(
+                                    error = null,
+                                    playbackPlan = (current.playbackPlan ?: mountedPlan)
+                                        .withInPlaceAdoption(adoptedPlan),
+                                    delivery = decision.plan.delivery,
+                                    versions = effectiveVersions,
+                                    selectedVersionIndex = effectiveVersionIndex,
+                                    subtitleTracks = recoveredSubtitles,
+                                )
+                            }
+                            bufferingPlanPublished = true
+                            Log.i(TAG, "replan_in_place plan_id=${decision.plan.planId}")
+                            return@launch
+                        }
                         val mountGeneration = expectNextMediaMount()
                         nextUpTransitionGate.expectMount(
                             contentId = _uiState.value.contentId,
@@ -3155,21 +3345,6 @@ class PlayerViewModel(
             }
         }
     }
-
-    private fun androidx.media3.common.PlaybackException.failureClassification(): String =
-        dolbyVisionTransformClassification()?.let { return it }
-            ?: when (errorCode) {
-        androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED,
-        androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
-        androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
-        -> "decoder_failure"
-        androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-        androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
-        -> "transport_stall"
-        androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "http_failure"
-        androidx.media3.common.PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "source_unavailable"
-                else -> "player_failure"
-            }
 
     private fun String?.toAudioMimeType(): String? = when (this?.trim()?.lowercase()) {
         "aac" -> androidx.media3.common.MimeTypes.AUDIO_AAC
@@ -3461,6 +3636,10 @@ class PlayerViewModel(
     fun onAudioOnlyPlaybackStarted(mediaMountGeneration: Long) {
         if (mediaMountGeneration != _uiState.value.mediaMountGeneration) return
         _uiState.update { it.copy(startedContentId = it.contentId) }
+        if (pendingOnDeckLoad) {
+            pendingOnDeckLoad = false
+            loadOnDeckItems()
+        }
     }
 
     fun onFirstVideoFrameRendered(mediaMountGeneration: Long?) {
@@ -3478,7 +3657,11 @@ class PlayerViewModel(
                     upNextCountdownSeconds = null,
                 )
             }
+            pendingOnDeckLoad = false
             resolveNextEpisode()
+            loadOnDeckItems()
+        } else if (pendingOnDeckLoad) {
+            pendingOnDeckLoad = false
             loadOnDeckItems()
         }
     }
@@ -3505,6 +3688,7 @@ class PlayerViewModel(
         // dismiss remain available (the card is non-modal, so transport input
         // reaches the player underneath it).
         if (!_uiState.value.isPaused) cancelUpNextCountdown()
+        playIntentRevision++
         _uiState.update { it.copy(isPaused = !it.isPaused) }
         // Re-arm the auto-hide timer so controls don't linger after resuming playback.
         if (_uiState.value.showControls) {
@@ -3725,6 +3909,8 @@ class PlayerViewModel(
         classification: String,
         notice: String,
         diagnostics: Map<String, String> = emptyMap(),
+        failedTrackType: Int? = null,
+        allowStuckPlaybackQuarantine: Boolean = false,
     ) {
         val seekId = activeSeekId ?: return
         enqueueServerSeekRecovery(
@@ -3736,6 +3922,8 @@ class PlayerViewModel(
                 classification = classification,
                 notice = notice,
                 diagnostics = diagnostics,
+                failedTrackType = failedTrackType,
+                allowStuckPlaybackQuarantine = allowStuckPlaybackQuarantine,
             ),
         )
     }
@@ -3814,6 +4002,8 @@ class PlayerViewModel(
                         classification = request.classification ?: "seek_failure",
                         notice = request.notice ?: "Playback failed while seeking.",
                         diagnostics = operationDiagnostics,
+                        failedTrackType = request.failedTrackType,
+                        allowStuckPlaybackQuarantine = request.allowStuckPlaybackQuarantine,
                     )
                 } else {
                     null
@@ -3897,11 +4087,35 @@ class PlayerViewModel(
                 }
 
                 val fallback = pinnedRequest ?: return
+                val withdrawn = capabilityDetector.transformQuarantine.noteFailure(
+                    classification = fallback.classification,
+                    activeTransformations = before.playbackPlan
+                        ?.executableMedia3ClientTransformations()
+                        .orEmpty(),
+                    failedTrackType = fallback.failedTrackType,
+                    allowStuckPlaybackQuarantine = fallback.allowStuckPlaybackQuarantine,
+                )
+                var refreshedCapabilities: org.siloserver.silo.model.playback.ClientCodecCapabilities? = null
+                var refreshedContext: org.siloserver.silo.model.playback.ClientPlaybackContext? = null
+                if (withdrawn.isNotEmpty()) {
+                    val dolbyVision = playerSettingsStore.dolbyVisionPolicySnapshot()
+                    if (recoveryGeneration != playbackRecoveryGeneration) return
+                    val capabilities = capabilityDetector.detect(dolbyVision = dolbyVision)
+                    refreshedCapabilities = capabilities
+                    refreshedContext = capabilityDetector.detectPlaybackContext(
+                        formFactor = "mobile",
+                        appVersion = BuildConfig.VERSION_NAME,
+                        dolbyVision = dolbyVision,
+                        capabilities = capabilities,
+                    )
+                }
                 val fallbackResult = playbackSessionManager.recoverActiveVideoSessionAfterSeek(
                     positionSeconds = request.targetSourceSec,
                     classification = fallback.classification,
                     message = fallback.notice,
                     diagnostics = fallback.diagnostics,
+                    capabilities = refreshedCapabilities,
+                    clientPlaybackContext = refreshedContext,
                 )
                 if (recoveryGeneration != playbackRecoveryGeneration) return
                 val latestAfterFallback = queuedServerSeek
@@ -4632,8 +4846,7 @@ class PlayerViewModel(
         if (bufferingQualityLocalPlayback) return
         val plan = state.playbackPlan ?: return
         if (reload && bufferingQualityController.hasPlan) {
-            bufferingQualityAdapter.reset(plan.delivery)
-            bufferingQualityAdapter.markReload()
+            bufferingQualityAdapter.reload(plan.delivery)
             return
         }
         // Any other applied mount is a new adoption, even of a repeated plan_id.
@@ -4741,8 +4954,14 @@ class PlayerViewModel(
         )
     }
 
-    fun remotePause() { _uiState.update { it.copy(isPaused = true) } }
-    fun remoteUnpause() { _uiState.update { it.copy(isPaused = false) } }
+    fun remotePause() {
+        playIntentRevision++
+        _uiState.update { it.copy(isPaused = true) }
+    }
+    fun remoteUnpause() {
+        playIntentRevision++
+        _uiState.update { it.copy(isPaused = false) }
+    }
     fun remoteTogglePlayPause() { onPlayPause() }
     fun remoteSeek(positionSeconds: Double) { seekImmediate(positionSeconds) }
     fun remoteStop(notice: String? = null) { _remoteStopRequests.tryEmit(notice?.let(UiText::Raw)) }
@@ -6008,6 +6227,7 @@ class PlayerViewModel(
      * for completion instead of showing live cues (SubtitleTranslateRequest doc).
      */
     private var aiPlaybackGeneration = 0L
+    private var playIntentRevision = 0L
     private var aiCreationInFlight = false
     private var aiCancelOwner: Pair<Long, org.siloserver.silo.network.AuthScopeSnapshot>? = null
 
@@ -6132,6 +6352,16 @@ class PlayerViewModel(
      */
     fun onDismissIntroPrompt(): Boolean = introAutoSkipController.dismiss()
 
+    /**
+     * The recap or credits pill's Select: resolves the range and returns where
+     * to go (its end), or null when no pill is showing. The screen performs
+     * the seek, as a room seek in a Watch Party.
+     */
+    fun selectSegmentPromptTarget(): Double? = segmentSkipController.select()
+
+    /** Back while the timed recap or credits pill shows; true when it was taken. */
+    fun onDismissSegmentPrompt(): Boolean = segmentSkipController.dismiss()
+
     // ---- F2 next-episode auto-advance + pass-out protection ----
 
     /**
@@ -6230,6 +6460,8 @@ class PlayerViewModel(
                 stillThumbhash = next.stillThumbhash,
                 runtimeMinutes = next.runtime,
                 seriesTitle = state.seriesTitle,
+                episodeLabels = state.episodeLabels,
+                airDate = next.airDate,
                 overview = next.overview,
                 isUnwatched = org.siloserver.silo.model.settings.EpisodeSpoilers.isUnwatched(next.userData),
             )
@@ -6514,6 +6746,8 @@ class PlayerViewModel(
                 stillThumbhash = pick.stillThumbhash,
                 runtimeMinutes = pick.runtimeMinutes,
                 seriesTitle = pick.seriesTitle,
+                episodeLabels = pick.episodeLabels,
+                airDate = pick.airDate,
                 overview = pick.overview,
                 isUnwatched = pick.isUnwatched,
                 isEpisode = pick.isEpisode,
@@ -6656,6 +6890,32 @@ class PlayerViewModel(
     // ---- Settings setters (forward to per-profile DataStore) -------------------
     fun onSetPlaybackSpeed(value: Double) {
         viewModelScope.launch { playerSettingsStore.setPlaybackSpeed(value) }
+    }
+
+    /**
+     * The mounted stream bitstreams audio that the chosen speed needs decoded
+     * (see [org.siloserver.silo.common.player.PlaybackSpeedAudioPolicy]): mount
+     * the same route again where it is, so the sink decodes it this time.
+     * Returns false, mounting nothing, while a load, a recovery, a seek
+     * recovery, a subtitle switch, or another mount is under way; the screen
+     * tries again.
+     */
+    fun remountForDecodedAudio(): Boolean {
+        val state = _uiState.value
+        if (inRoom || state.playbackPlan == null || state.isLoading || state.error != null ||
+            state.isNextUpTransitioning || awaitingMediaMountGeneration != null ||
+            bufferingReplanBlocked()
+        ) {
+            return false
+        }
+        reopenSameRoute(state, "client_speed=pcm_decode", endLoading = false) {
+            it.copy(
+                claims = it.claims.copy(
+                    audio = it.claims.audio.copy(passthrough = false, reason = "client_speed_pcm"),
+                ),
+            )
+        }
+        return true
     }
 
     fun onSetVideoGravity(value: String) {
@@ -6896,6 +7156,7 @@ class PlayerViewModel(
      */
     fun onScrubbingChanged(active: Boolean) {
         scrubbing = active
+        scrubbingNow.value = active
         scheduleControlsHide()
     }
 
@@ -6958,9 +7219,11 @@ class PlayerViewModel(
         }
         controlsHideJob?.cancel()
         introObserverJob?.cancel()
+        segmentObserverJob?.cancel()
         searchJob?.cancel()
         aiJobHandle?.cancel()
         introAutoSkipController.reset()
+        segmentSkipController.reset()
         resetBufferingQuality()
         _uiState.update {
             it.copy(
@@ -6999,7 +7262,7 @@ class PlayerViewModel(
         val series = watchDetail.seriesTitle ?: return null
         val season = watchDetail.seasonNumber ?: return null
         val episode = watchDetail.episodeNumber ?: return null
-        return MobileEpisodeSubtitle(series, season, episode)
+        return MobileEpisodeSubtitle(series, season, episode, watchDetail.episodeLabels, watchDetail.airDate)
     }
 
     /** English, for state and logs; [displaySubtitle] shows the episode line translated. */
@@ -7026,6 +7289,7 @@ class PlayerViewModel(
             versions = watchDetail.versions,
             lastFileId = watchDetail.userData?.lastFileId,
             preferredQuality = preferredQuality,
+            variants = watchDetail.playbackVariants,
         )
         return watchDetail.versions.indexOfFirst { it.fileId == selected.fileId }.takeIf { it >= 0 } ?: 0
     }
@@ -7047,6 +7311,8 @@ class PlayerViewModel(
         preferredFileId: Int?,
         resumePositionOverride: Double?,
         loadOwner: MobilePlayerLoadOwner,
+        preservePaused: Boolean? = null,
+        loadStartPlayIntentRevision: Long = playIntentRevision,
     ): Boolean {
         val watchOwner = catalogRepository.captureWatchAuthority()
         if (!ownsLoad(loadOwner)) return false
@@ -7159,12 +7425,20 @@ class PlayerViewModel(
                 mountToken = mountGeneration,
             )
             _uiState.update {
+                val resolvedPaused = resolvePausedForLoad(
+                    inWatchParty = false,
+                    preservePaused = preservePaused,
+                    loadStartPlayIntentRevision = loadStartPlayIntentRevision,
+                    currentPaused = it.isPaused,
+                )
                 it.copy(
                 isLoading = false,
                 error = null,
                 title = title,
                 subtitle = subtitle,
                 subtitleEpisode = watchDetail?.let(::episodeSubtitle),
+                episodeLabels = watchDetail?.episodeLabels,
+                episodeAirDate = watchDetail?.airDate,
                 // A movie's stored download subtitle is its year as digits.
                 subtitleYear = if (watchDetail != null) subtitleYear(watchDetail) else sidecar.year?.takeIf { subtitle == it.toString() },
                 contentType = watchDetail?.type,
@@ -7190,8 +7464,8 @@ class PlayerViewModel(
                 serverDuration = watchDetail?.versions?.firstOrNull { v -> v.fileId == fileId }?.duration
                     ?: sidecar.durationSeconds
                     ?: 0.0,
-                isPlaying = true,
-                isPaused = false,
+                isPlaying = !resolvedPaused,
+                isPaused = resolvedPaused,
                 isBuffering = false,
                 versions = localVersions,
                 selectedVersionIndex = selectedIndex,
@@ -7276,11 +7550,13 @@ class PlayerViewModel(
         clearedSessionId?.let { lifecycleTeardown.stopDetached(expectedSessionId = it) }
         controlsHideJob?.cancel()
         introObserverJob?.cancel()
+        segmentObserverJob?.cancel()
         lifecycleObserverJob?.cancel()
         searchJob?.cancel()
         aiJobHandle?.cancel()
         upNextCountdownJob?.cancel()
         introAutoSkipController.reset()
+        segmentSkipController.reset()
         resetBufferingQuality()
         super.onCleared()
     }

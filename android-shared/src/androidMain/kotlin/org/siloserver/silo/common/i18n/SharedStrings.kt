@@ -292,7 +292,16 @@ internal val SharedString.resId: Int
         SharedString.BoxSetPlay -> R.string.boxSets_play
         SharedString.CollectionsUngrouped -> R.string.collections_ungrouped
         SharedString.EpisodeTag -> R.string.catalog_episodeTag
+        SharedString.EpisodeCodeDotted -> R.string.detail_episodeCode
+        SharedString.EpisodeCodeColon -> R.string.player_eyebrow_episode
+        SharedString.EpisodeCodeSpaced -> R.string.catalog_episodeCaption
         SharedString.EpisodeCardTitle -> R.string.detail_episodeCard_title
+        SharedString.EpisodeRangeCode -> R.string.detail_episodeRangeCode
+        SharedString.EpisodeRangeTag -> R.string.catalog_episodeRangeTag
+        SharedString.EpisodeRangeSpoken -> R.string.detail_episodeRangeSpoken
+        SharedString.EpisodePartCode -> R.string.detail_episodePartCode
+        SharedString.EpisodePartSpoken -> R.string.detail_episodePartSpoken
+        SharedString.EpisodePartOf -> R.string.detail_episodePartOf
         SharedString.EpisodeCardMetadata -> R.string.detail_episodeCard_metadata
         SharedString.RuntimeHoursMinutes -> R.string.catalog_runtimeHoursMinutes
         SharedString.RuntimeMinutesShort -> R.string.catalog_runtimeMinutesShort
@@ -344,4 +353,5 @@ internal val SharedPlural.resId: Int
         SharedPlural.TitleCount -> R.plurals.library_titleCount
         SharedPlural.TitleCountMore -> R.plurals.library_titleCountMore
         SharedPlural.PersonTitlesOf -> R.plurals.person_countOf
+        SharedPlural.EpisodeRangeCount -> R.plurals.detail_episodeRangeCount
     }

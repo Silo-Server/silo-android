@@ -1,13 +1,18 @@
 package org.siloserver.silo.repository
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import org.siloserver.silo.model.playback.BUFFERING_QUALITY_V1_FEATURE
 import org.siloserver.silo.model.playback.PlaybackDecisionResponseV3
+import org.siloserver.silo.model.playback.PlaybackPlanV3
 import org.siloserver.silo.model.playback.PlaybackStartRequestV3
 import org.siloserver.silo.model.playback.PlaybackReplanRequestV3
 import org.siloserver.silo.model.playback.PlaybackRouteEventV3
@@ -17,6 +22,9 @@ import org.siloserver.silo.network.*
 import org.siloserver.silo.network.apiv2.*
 import org.siloserver.silo.util.wallClockMillis
 import kotlin.math.abs
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /** Atomic durable writes must complete before returning; failure prevents dispatch. No credentials. */
 interface PlaybackJournalStore {
@@ -30,6 +38,12 @@ data class PlaybackReplanIntent(
     val response: JsonObject? = null,
     val rejectedCode: Int? = null,
     val rejectedMessage: String? = null,
+)
+
+/** Latest server-acknowledged replan decision recorded in memory for an active session. */
+data class AcknowledgedReplanV3(
+    val replanRequestId: String,
+    val plan: PlaybackPlanV3?,
 )
 
 @Serializable
@@ -68,6 +82,8 @@ class SequencedPlayback(
     private val log: (String) -> Unit = {},
     /** Epoch milliseconds, for the age of journaled route events. */
     private val wallClockMs: () -> Long = ::wallClockMillis,
+    /** Ages the cached startup metadata; a wall-clock step never stretches it. */
+    private val monotonicTime: TimeSource = TimeSource.Monotonic,
     private val newId: () -> String,
 ) {
     private companion object {
@@ -82,7 +98,30 @@ class SequencedPlayback(
 
         /** Login marker for attempts admitted under a temporary remote-playback identity. */
         const val TEMPORARY_LOGIN_PREFIX = "temporary:"
+
+        /** Freshness window for cached playback capabilities and account identity per scope. */
+        val STARTUP_METADATA_CACHE_TTL = 10.minutes
     }
+
+    private data class CachedCapability(
+        val scope: AuthScopeSnapshot,
+        val fetchedAt: TimeMark,
+        val value: PlaybackCapabilitiesV2,
+    )
+
+    private data class CachedAccount(
+        val scope: AuthScopeSnapshot,
+        val loginId: String,
+        val fetchedAt: TimeMark,
+        val accountId: String,
+    )
+
+    private var cachedCapability: CachedCapability? = null
+    private var cachedAccount: CachedAccount? = null
+    // Bumped under [mutex] whenever a start reads capabilities fresh, fills the
+    // account cache, or drops the caches, so a warmup whose fetches began before
+    // cannot publish older answers over them.
+    private var cacheGeneration = 0L
 
     /**
      * Admitted under a phone's temporary remote-playback identity. Those
@@ -101,7 +140,11 @@ class SequencedPlayback(
     private val auxiliaryHeaders = mutableMapOf<String, ProxyAuxiliaryRequestHeaders>()
     private val scopes = mutableMapOf<String, AuthScopeSnapshot>()
     @kotlin.concurrent.Volatile private var sessions: Set<String> = emptySet()
+    @kotlin.concurrent.Volatile private var sessionsWithPendingReplan: Set<String> = emptySet()
+    @kotlin.concurrent.Volatile private var latestAcknowledgedReplans: Map<String, AcknowledgedReplanV3> = emptyMap()
     fun owns(sessionId: String): Boolean = sessionId in sessions
+    fun hasPendingReplan(sessionId: String): Boolean = sessionId in sessionsWithPendingReplan
+    fun latestAcknowledgedReplan(sessionId: String): AcknowledgedReplanV3? = latestAcknowledgedReplans[sessionId]
 
     // Read without the mutex by [serverFeatures]; written only under the mutex as whole replacements.
     @kotlin.concurrent.Volatile private var attemptFeatures: Map<String, Set<String>> = emptyMap()
@@ -123,12 +166,28 @@ class SequencedPlayback(
         if (entries == null) { entries = store.read(); publish() }
         return requireNotNull(entries)
     }
+    private fun PlaybackJournalEntry.hasPendingReplan(): Boolean =
+        replans.any { it.response == null && it.rejectedCode == null }
+
+    // A currently adopted in-process player is still owned by this process and
+    // must not be stopped by a concurrent deferred start's recovery pass even
+    // while it has an unresolved replan intent.
     private fun PlaybackJournalEntry.needsRecovery(): Boolean = !terminal &&
-        (stop != null || attemptId !in adopted || replans.any { it.response == null && it.rejectedCode == null })
+        (stop != null || attemptId !in adopted)
 
     private fun publish() {
-        liveAttempts = entries.orEmpty().filter { !it.terminal && it.stop == null }.map { it.attemptId }.toSet()
-        sessions = entries.orEmpty().mapNotNull { it.sessionId }.toSet()
+        val current = entries.orEmpty()
+        val liveEntries = current.filter { !it.terminal && it.stop == null }
+        liveAttempts = liveEntries.map { it.attemptId }.toSet()
+        sessions = current.mapNotNull { it.sessionId }.toSet()
+        val liveSessionIds = liveEntries.mapNotNull { it.sessionId }.toSet()
+        sessionsWithPendingReplan = liveEntries
+            .filter { it.hasPendingReplan() }
+            .mapNotNull { it.sessionId }
+            .toSet()
+        if (latestAcknowledgedReplans.keys.any { it !in liveSessionIds }) {
+            latestAcknowledgedReplans = latestAcknowledgedReplans.filterKeys { it in liveSessionIds }
+        }
     }
     private suspend fun save(entry: PlaybackJournalEntry) {
         val (temporary, durable) = (load().filterNot { it.attemptId == entry.attemptId } + entry).partition { it.isTemporary }
@@ -290,6 +349,60 @@ class SequencedPlayback(
     }
 
     /**
+     * Best-effort cold-start warmup of playback admission metadata for the
+     * currently active authenticated scope. Keeps the first Play tap off
+     * `/api/v2/playback/capabilities` and `/api/v2/account/me`.
+     *
+     * The metadata is fetched outside [mutex], so a Play tap during a slow
+     * warmup never waits on it; only publishing the answers takes the lock.
+     * Stale sessions are left to [start], which settles them before admission.
+     */
+    suspend fun warmStartupMetadata() {
+        val current = tokens.snapshotCurrentScope() ?: return
+        val live = authorities.snapshotDurableLoginAuthority()
+        val loginId = when {
+            current.credentialGenerationId != null -> TEMPORARY_LOGIN_PREFIX + current.credentialGenerationId
+            live != null && current.isSameIdentityAs(live.scope) && live.scope.credentialGenerationId == null -> live.loginId
+            else -> null
+        } ?: return
+        val (generation, needCap, needAccount) = mutex.withLock {
+            Triple(cacheGeneration, freshCapability(current) == null, freshAccountId(current, loginId) == null)
+        }
+        if (!needCap && !needAccount) return
+        val (capResult, accResult) = coroutineScope {
+            val capDeferred = if (needCap) async { api.capabilities(current) } else null
+            val accDeferred = if (needAccount) async { api.account(current) } else null
+            capDeferred?.await() to accDeferred?.await()
+        }
+        mutex.withLock {
+            if (!current.isSameIdentityAs(tokens.snapshotCurrentScope())) return
+            // A start ran meanwhile and refreshed or dropped these answers.
+            if (cacheGeneration != generation) return
+            (capResult as? ApiResult.Success)?.data
+                ?.takeIf { data ->
+                    SEQUENCED_PROGRESS_FEATURE in data.features &&
+                        data.allowed &&
+                        data.state == PlaybackCapabilityStateV2.AVAILABLE &&
+                        !data.installationId.isNullOrBlank() &&
+                        3 in data.protocolVersions
+                }
+                ?.let { cachedCapability = CachedCapability(current, monotonicTime.markNow(), it) }
+            (accResult as? ApiResult.Success)?.data?.id
+                ?.let { cachedAccount = CachedAccount(current, loginId, monotonicTime.markNow(), it) }
+        }
+    }
+
+    private fun isFresh(fetchedAt: TimeMark): Boolean = fetchedAt.elapsedNow() < STARTUP_METADATA_CACHE_TTL
+
+    private fun freshCapability(current: AuthScopeSnapshot): PlaybackCapabilitiesV2? =
+        cachedCapability?.takeIf { current.isSameIdentityAs(it.scope) && isFresh(it.fetchedAt) }?.value
+
+    private fun freshAccountId(current: AuthScopeSnapshot, loginId: String): String? =
+        cachedAccount?.takeIf {
+            current.isSameIdentityAs(it.scope) && it.loginId == loginId && isFresh(it.fetchedAt)
+        }?.accountId
+
+    /**
      * Admission requires v2; unavailable capabilities never select a legacy transport.
      * [allowsLocalRoute]: see [PlaybackV2Api.start].
      */
@@ -298,13 +411,18 @@ class SequencedPlayback(
         withStableIdentity(null, expectedMetadataOwner, request.profileId) { guard ->
             val current = tokens.snapshotCurrentScope()
                 ?: return@withStableIdentity failure("identity_unavailable", "Playback needs an authenticated profile.")
-            // Probe availability before admission.
-            val capabilityResult = api.capabilities(current)
-            guard()
-            val capability = when (capabilityResult) {
-                is ApiResult.Success -> capabilityResult.data
-                is ApiResult.Error -> if (capabilityResult.code == 404) null else return@withStableIdentity capabilityResult
-                is ApiResult.NetworkError -> return@withStableIdentity capabilityResult
+            // Probe availability and resolve account identity; reuse recently cached
+            // playable capabilities and account ID for the same scope.
+            val freshCap = freshCapability(current)
+            val capability = freshCap ?: run {
+                // Any fresh read supersedes a warmup fetched earlier, including one this start
+                // refuses on: the warmup must not publish an older `allowed` answer afterwards.
+                cacheGeneration++
+                when (val result = api.capabilities(current)) {
+                    is ApiResult.Success -> result.data
+                    is ApiResult.Error -> if (result.code == 404) null else return@withStableIdentity result
+                    is ApiResult.NetworkError -> return@withStableIdentity result
+                }
             }
             if (!current.isSameIdentityAs(tokens.snapshotCurrentScope())) throw IdentityChanged()
             val live = authorities.snapshotDurableLoginAuthority()
@@ -314,6 +432,7 @@ class SequencedPlayback(
             if (!capability.allowed || capability.state != PlaybackCapabilityStateV2.AVAILABLE || capability.installationId.isNullOrBlank() ||
                 3 !in capability.protocolVersions)
                 return@withStableIdentity failure("playback_unavailable", "Sequenced playback is unavailable for this profile.")
+            if (freshCap == null) cachedCapability = CachedCapability(current, monotonicTime.markNow(), capability)
             val loginId = when {
                 current.profileId != request.profileId -> null
                 // A phone launched this title on the TV under its own profile.
@@ -321,8 +440,12 @@ class SequencedPlayback(
                 live != null && current.isSameIdentityAs(live.scope) && live.scope.credentialGenerationId == null -> live.loginId
                 else -> null
             } ?: return@withStableIdentity failure("identity_unavailable", "Sequenced playback needs a saved login and matching profile.")
-            val account = when (val result = api.account(current)) {
-                is ApiResult.Success -> result.data
+            val accountId = freshAccountId(current, loginId) ?: when (val result = api.account(current)) {
+                is ApiResult.Success -> {
+                    cachedAccount = CachedAccount(current, loginId, monotonicTime.markNow(), result.data.id)
+                    cacheGeneration++
+                    result.data.id
+                }
                 is ApiResult.Error -> return@withStableIdentity result
                 is ApiResult.NetworkError -> return@withStableIdentity result
             }
@@ -332,7 +455,7 @@ class SequencedPlayback(
             // server expires a session nobody stops, so a stop that fails now is retried next time.
             try {
                 if (current.credentialGenerationId != null) settleTemporary(current, loginId)
-                else live?.let { settleDurable(it, account.id, capability.installationId) }
+                else live?.let { settleDurable(it, accountId, capability.installationId) }
             } catch (e: CancellationException) { throw e } catch (e: IdentityChanged) { throw e } catch (_: Exception) {}
             guard()
             if (load().any { it.attemptId == request.playbackAttemptId })
@@ -341,7 +464,7 @@ class SequencedPlayback(
             // The server rejects fields it does not know, so the journaled body is the gated one.
             val features = capability.features.toSet()
             val gated = request.gatedForBufferingQuality(features).gatedForHlsSubtitleRenditions(features)
-            val entry = PlaybackJournalEntry(current.serverId, current.serverUrl, loginId, account.id,
+            val entry = PlaybackJournalEntry(current.serverId, current.serverUrl, loginId, accountId,
                 request.profileId, capability.installationId, request.playbackAttemptId, gated.v2Body(capability.installationId))
             save(entry)
             // Unless save() just pruned it: its temporary identity ended in between.
@@ -395,7 +518,14 @@ class SequencedPlayback(
                     } catch (e: IdentityChanged) { throw e } catch (e: Exception) { ApiResult.NetworkError(e) }
                 }
                 // Preserve uncertain starts, including validation responses until pre-admission is proven.
-                is ApiResult.Error -> result
+                is ApiResult.Error -> {
+                    // Any refusal may mean the server changed under the cached answers (a rollback
+                    // drops a feature the body was gated on), so the next start asks again.
+                    cachedCapability = null
+                    cachedAccount = null
+                    cacheGeneration++
+                    result
+                }
                 is ApiResult.NetworkError -> result
             }
         }
@@ -475,16 +605,47 @@ class SequencedPlayback(
             save(entry) // A crash or lost response leaves this exact intent pending; never rebase it.
         }
         if (scope(entry) == null) return@withLock authorityChanged()
+        dispatchReplan(entry, sessionId, intent, captured)
+    }
+
+    /**
+     * Re-dispatches the exact journaled body of an unresolved replan for
+     * [sessionId], or returns null when no replan is pending. Unlike [replan],
+     * this never rebuilds the request body, so settings or owed-clear changes
+     * cannot trigger `replan_conflict`.
+     */
+    suspend fun settlePendingReplan(sessionId: String): ApiResult<PlaybackDecisionResponseV3>? = mutex.withLock {
+        val entry = load().find { it.sessionId == sessionId } ?: return@withLock null
+        val captured = scope(entry) ?: return@withLock authorityChanged()
+        if (entry.terminal || entry.stop != null) return@withLock failure("playback_stopping", "Playback is stopping.")
+        val intent = entry.replans.lastOrNull()?.takeIf { it.response == null && it.rejectedCode == null }
+            ?: return@withLock null
+        dispatchReplan(entry, sessionId, intent, captured)
+    }
+
+    private suspend fun dispatchReplan(
+        entry: PlaybackJournalEntry,
+        sessionId: String,
+        intent: PlaybackReplanIntent,
+        captured: AuthScopeSnapshot,
+    ): ApiResult<PlaybackDecisionResponseV3> {
         var sentHeaders: Map<String, String> = emptyMap()
-        when (val result = api.replan(captured, sessionId, body) { sentHeaders = it }) {
+        return when (val result = api.replan(captured, sessionId, intent.body) { sentHeaders = it }) {
             is ApiResult.Success -> {
                 val decision = decodePlaybackDecisionV2(result.data)
                 // A terminal decision names no session; only one that names another is foreign.
                 if (listOfNotNull(decision.sessionId, decision.playbackPlan?.sessionId).any { it != sessionId })
-                    return@withLock failure("invalid_decision", "The replacement plan belongs to another session.")
-                save(entry.copy(replans = entry.replans.dropLast(1) + intent.copy(response = result.data)))
-                recordFeatures(entry.attemptId, decision.serverFeatures)
-                if (scope(entry) == null) return@withLock authorityChanged()
+                    return failure("invalid_decision", "The replacement plan belongs to another session.")
+                val replanRequestId = intent.body["replan_request_id"]?.jsonPrimitive?.contentOrNull
+                withContext(NonCancellable) {
+                    save(entry.copy(replans = entry.replans.dropLast(1) + intent.copy(response = result.data)))
+                    recordFeatures(entry.attemptId, decision.serverFeatures)
+                    if (replanRequestId != null) {
+                        latestAcknowledgedReplans = latestAcknowledgedReplans +
+                            (sessionId to AcknowledgedReplanV3(replanRequestId, decision.playbackPlan))
+                    }
+                }
+                if (scope(entry) == null) return authorityChanged()
                 ApiResult.Success(withAuxiliaryAuthority(decision, entry, captured, sentHeaders))
             }
             is ApiResult.Error -> {
@@ -661,18 +822,100 @@ class SequencedPlayback(
             is ApiResult.NetworkError -> result
         }
     }
-    suspend fun stop(sessionId: String): ApiResult<Unit>? = mutex.withLock {
+    /**
+     * Durably persists the stop record for [sessionId] (including an optional
+     * final [finalPosition] / [finalIsPaused] sample at `sequence + 1`) without
+     * performing network I/O. Idempotent once a stop is already journaled.
+     */
+    suspend fun journalStop(
+        sessionId: String,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): ApiResult<Unit>? = mutex.withLock {
         val entry = load().find { it.sessionId == sessionId } ?: return@withLock null
-        stopEntry(entry)
+        ensureStopJournaledLocked(entry, finalPosition, finalIsPaused)
+        ApiResult.Success(Unit)
     }
-    private suspend fun stopEntry(original: PlaybackJournalEntry, attempts: Int = 3): ApiResult<Unit> {
-        if (original.terminal) return ApiResult.Success(Unit)
-        var entry = original
-        if (entry.stop == null) {
-            val sample = entry.progress
-            entry = entry.copy(stop = PlaybackStopV2(entry.installationId, newId(), sample?.sequence, sample?.position, sample?.isPaused))
-            save(entry)
+
+    suspend fun stop(
+        sessionId: String,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): ApiResult<Unit>? = mutex.withLock {
+        val entry = load().find { it.sessionId == sessionId } ?: return@withLock null
+        stopEntry(entry, finalPosition = finalPosition, finalIsPaused = finalIsPaused)
+    }
+
+    private suspend fun ensureStopJournaledLocked(
+        original: PlaybackJournalEntry,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): PlaybackJournalEntry {
+        if (original.terminal || original.stop != null) return original
+        val validFinal = finalPosition != null &&
+            finalPosition.isFinite() &&
+            finalPosition >= 0.0 &&
+            finalIsPaused != null
+        val entry = if (validFinal) {
+            val pending = original.progress
+            when {
+                pending != null && pending.position == finalPosition && pending.isPaused == finalIsPaused ->
+                    original.copy(
+                        stop = PlaybackStopV2(
+                            original.installationId,
+                            newId(),
+                            pending.sequence,
+                            pending.position,
+                            pending.isPaused,
+                        ),
+                    )
+                original.sequence < Long.MAX_VALUE -> {
+                    val nextSequence = original.sequence + 1
+                    original.copy(
+                        sequence = nextSequence,
+                        stop = PlaybackStopV2(
+                            original.installationId,
+                            newId(),
+                            nextSequence,
+                            finalPosition,
+                            finalIsPaused,
+                        ),
+                    )
+                }
+                else -> original.copy(
+                    stop = PlaybackStopV2(
+                        original.installationId,
+                        newId(),
+                        pending?.sequence,
+                        pending?.position,
+                        pending?.isPaused,
+                    ),
+                )
+            }
+        } else {
+            val sample = original.progress
+            original.copy(
+                stop = PlaybackStopV2(
+                    original.installationId,
+                    newId(),
+                    sample?.sequence,
+                    sample?.position,
+                    sample?.isPaused,
+                ),
+            )
         }
+        save(entry)
+        return entry
+    }
+
+    private suspend fun stopEntry(
+        original: PlaybackJournalEntry,
+        attempts: Int = 3,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): ApiResult<Unit> {
+        if (original.terminal) return ApiResult.Success(Unit)
+        val entry = ensureStopJournaledLocked(original, finalPosition, finalIsPaused)
         fun stopPending() = failure("identity_changed", "Playback authority changed; stop remains pending.")
         val captured = scope(entry) ?: return stopPending()
         repeat(attempts) { attempt ->

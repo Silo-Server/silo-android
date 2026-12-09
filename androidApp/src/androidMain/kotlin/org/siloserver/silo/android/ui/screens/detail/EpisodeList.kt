@@ -72,6 +72,11 @@ import kotlin.math.abs
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.components.WatchProgressBar
+import androidx.compose.runtime.staticCompositionLocalOf
+import org.siloserver.silo.model.catalog.EpisodeLabel
+import org.siloserver.silo.model.catalog.EpisodeCodeStyle
+import org.siloserver.silo.model.catalog.EpisodeRange
+import org.siloserver.silo.common.ui.components.EpisodeRangeCountTag
 
 /**
  * PR #212's phone episode carousel: a 240dp card settles in the centre and,
@@ -173,6 +178,9 @@ private fun centeredItemIndex(state: LazyListState): Int? {
     }?.index
 }
 
+/** The shown series' `episode_labels`, provided by [SeasonEpisodePager]; "air_date" labels its episodes by date. */
+internal val LocalEpisodeLabels = staticCompositionLocalOf<String?> { null }
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EpisodeRailCard(
@@ -265,11 +273,15 @@ private fun EpisodeRailCard(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = stringResource(
-                            CommonR.string.detail_playSeasonEpisode,
-                            LocaleFormat.integer(episode.seasonNumber),
-                            LocaleFormat.integer(episode.episodeNumber),
-                        ),
+                        contentDescription = EpisodeLabel.airDate(LocalEpisodeLabels.current, episode.airDate)
+                            ?.let { stringResource(CommonR.string.detail_playEpisodeCode, it.text()) }
+                            ?: EpisodeRange.spoken(episode)
+                                ?.let { stringResource(CommonR.string.detail_playEpisodeCode, it.text()) }
+                            ?: stringResource(
+                                CommonR.string.detail_playSeasonEpisode,
+                                LocaleFormat.integer(episode.seasonNumber),
+                                LocaleFormat.integer(episode.episodeNumber),
+                            ),
                         tint = Color.Black,
                         modifier = Modifier.size(24.dp),
                     )
@@ -302,7 +314,7 @@ private fun EpisodeRailCard(
                 )
             }
             Text(
-                text = EpisodeCardCaption.title(episode).text(),
+                text = EpisodeCardCaption.title(episode, LocalEpisodeLabels.current).text(),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = DetailPrimaryText,
@@ -315,7 +327,8 @@ private fun EpisodeRailCard(
             )?.text()
             val showsTranslationLabel = visibleOverview != null &&
                 hasMachineTranslatedOverview(episode.machineTranslatedFields)
-            if (metadata != null || showsTranslationLabel || reservesLines) {
+            val rangeCount = EpisodeRange.countOrNull(episode)
+            if (metadata != null || showsTranslationLabel || rangeCount != null || reservesLines) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -328,6 +341,14 @@ private fun EpisodeRailCard(
                             maxLines = if (accessibilityText) Int.MAX_VALUE else 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    if (rangeCount != null) {
+                        EpisodeRangeCountTag(
+                            count = rangeCount,
+                            color = DetailSecondaryText,
+                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                            iconSize = 11.dp,
                         )
                     }
                     if (showsTranslationLabel) {
@@ -423,5 +444,5 @@ private fun EpisodeSkeletonLine(width: Dp, height: Dp) {
     )
 }
 
-internal fun episodeNumberText(resources: Resources, episode: EpisodeListItem): String =
-    episodeCode(resources, episode.seasonNumber, episode.episodeNumber)
+internal fun episodeNumberText(resources: Resources, episode: EpisodeListItem, episodeLabels: String? = null): String =
+    EpisodeLabel.text(episode, episodeLabels, EpisodeCodeStyle.Dotted).text(resources)

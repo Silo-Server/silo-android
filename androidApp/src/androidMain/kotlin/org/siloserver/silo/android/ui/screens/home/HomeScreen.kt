@@ -124,9 +124,10 @@ private data class WarmedSeriesArtwork(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
-    onItemClick: (String) -> Unit,
-    onContinueWatchingItemClick: (SectionItem) -> Unit,
-    onPlayClick: (String, Double?) -> Unit,
+    /** Opens a title's detail, in the row's library when the row names one ([ResolvedSection.libraryIdInt]). */
+    onItemClick: (contentId: String, libraryId: Int?) -> Unit,
+    onContinueWatchingItemClick: (item: SectionItem, libraryId: Int?) -> Unit,
+    onPlayClick: (contentId: String, resumePositionSeconds: Double?, libraryId: Int?) -> Unit,
     /** Opens a row's full page ("Explore all"). */
     onExploreSection: ((org.siloserver.silo.model.section.ResolvedSection) -> Unit)? = null,
     /** Opens a card of a row of collections. */
@@ -167,10 +168,11 @@ fun HomeScreen(
     val seriesWarmTargets = remember(regularSections) {
         regularSections
             .asSequence()
+            // A row in one library opens its series there, which skips the
+            // unscoped reads this warms (see the tap warm-up below).
             .filter { section ->
-                section.sectionType == "continue_watching" ||
-                    section.sectionType == "in_progress" ||
-                    section.sectionType == "next_up"
+                section.libraryIdInt == null &&
+                    section.sectionType in setOf("continue_watching", "in_progress", "next_up")
             }
             .flatMap { it.items.asSequence() }
             .mapNotNull { item ->
@@ -365,6 +367,9 @@ fun HomeScreen(
                             val opensUnifiedSeriesDetail =
                                 section.sectionType == "continue_watching" ||
                                     section.sectionType == "in_progress"
+                            // A row filtered to one library opens its cards
+                            // there, as that library's page does.
+                            val libraryId = section.libraryIdInt
                             HomeSectionRow(
                                 section = section,
                                 onItemClick = { contentId ->
@@ -406,16 +411,21 @@ fun HomeScreen(
                                         // The series page reads this route cache-first,
                                         // which only Home's warm-up keeps fresh. For a
                                         // row it has not warmed, start those reads now
-                                        // so the page joins them.
+                                        // so the page joins them. A page opened in a
+                                        // library skips the cache and these unscoped
+                                        // reads, so warm nothing for it.
                                         val target = SeriesWarmTarget(seriesId, item.seasonNumber, item.contentId)
-                                        if (warmedSeriesArtwork[seriesId] == null || target !in seriesWarmTargets) {
+                                        if (
+                                            libraryId == null &&
+                                            (warmedSeriesArtwork[seriesId] == null || target !in seriesWarmTargets)
+                                        ) {
                                             tapWarmupScope.startSeriesWarmup(catalogRepository, target)
                                         }
-                                        onContinueWatchingItemClick(item)
+                                        onContinueWatchingItemClick(item, libraryId)
                                     } else if (opensUnifiedSeriesDetail && item != null) {
-                                        onContinueWatchingItemClick(item)
+                                        onContinueWatchingItemClick(item, libraryId)
                                     } else {
-                                        onItemClick(contentId)
+                                        onItemClick(contentId, libraryId)
                                     }
                                 },
                                 onItemPlay = { item ->
@@ -426,9 +436,9 @@ fun HomeScreen(
                                     // send audiobooks to their detail page, which dispatches
                                     // audiobook playback correctly.
                                     if (isAudiobookItemType(item.type)) {
-                                        onItemClick(item.contentId)
+                                        onItemClick(item.contentId, libraryId)
                                     } else {
-                                        onPlayClick(item.contentId, item.positionSeconds)
+                                        onPlayClick(item.contentId, item.positionSeconds, libraryId)
                                     }
                                 },
                                 onSetWatched = viewModel::setWatched,

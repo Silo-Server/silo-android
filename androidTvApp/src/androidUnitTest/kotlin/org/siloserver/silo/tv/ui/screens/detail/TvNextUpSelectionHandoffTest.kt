@@ -387,6 +387,30 @@ class TvNextUpSelectionHandoffTest {
     }
 
     @Test
+    fun aFoldedEntryEpisodeFollowsItsRowsRefreshedWatchState() = runDetailTest {
+        val scenario = Scenario(suffix = "-folded-refresh")
+        // Ten minutes into a 50-minute video offers Resume; marked watched,
+        // its position resets.
+        fun page(played: Boolean) = """{"items":[{"content_id":"${scenario.episodeOneId}","season_number":1,"episode_number":1,"episode_number_end":2,"spanned_episodes":[{"content_id":"${scenario.episodeTwoId}","episode_number":2}],"user_data":{"played":$played,"is_in_progress":${!played},"position_seconds":${if (played) 0.0 else 600.0},"duration_seconds":3000.0}}]}"""
+        scenario.seasonOnePageOverride = page(played = false)
+        val fixture = createFixture(scenario)
+        awaitEpisode(fixture.viewModel, scenario.episodeOneId)
+        fixture.viewModel.onEntrySeriesEpisodeRequested(scenario.episodeTwoId)
+        awaitEpisode(fixture.viewModel, scenario.episodeTwoId)
+        assertEquals(true, fixture.viewModel.uiState.value.nextUpEpisode?.userData?.isInProgress)
+        assertEquals(600.0, fixture.viewModel.uiState.value.nextUpEpisode?.userData?.resumePositionSeconds())
+
+        // Marked watched elsewhere: the folded page must not keep offering Resume.
+        scenario.seasonOnePageOverride = page(played = true)
+        fixture.viewModel.refreshOnReturn()
+        awaitCondition { fixture.viewModel.uiState.value.episodes.singleOrNull()?.userData?.played == true }
+        awaitCondition(timeoutMs = 5_000) { fixture.viewModel.uiState.value.nextUpEpisode?.userData?.played == true }
+        val nextUp = fixture.viewModel.uiState.value.nextUpEpisode
+        assertEquals(scenario.episodeTwoId, nextUp?.contentId)
+        assertNull(nextUp?.userData?.resumePositionSeconds())
+    }
+
+    @Test
     fun focusedSeriesEpisodeBecomesHeroPlayAndSelectorTarget() = runDetailTest {
         val scenario = Scenario(suffix = "-focus-target")
         val fixture = createFixture(scenario)
@@ -634,8 +658,8 @@ class TvNextUpSelectionHandoffTest {
     @Test
     fun returnRefreshShowsTheServerResumePointOnceTheStopHasSettled() = runDetailTest {
         val versions = listOf(
-            version(101, "1080p", subtitles = listOf(subtitle(0, "eng"), subtitle(1, "spa"))),
             version(102, "2160p", subtitles = listOf(subtitle(0, "eng"))),
+            version(101, "1080p", subtitles = listOf(subtitle(0, "eng"), subtitle(1, "spa"))),
         )
         val scenario = Scenario(suffix = "-settled-return", oldVersions = versions)
         val fixture = createFixture(scenario, contentId = scenario.episodeOneId)
