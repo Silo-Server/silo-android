@@ -788,7 +788,9 @@ private fun TvDetailContent(
         episodesLoading = state.episodesLoading,
         libraryId = libraryId,
     )
-    var focusedGapKey by remember(detail.contentId) { mutableStateOf<String?>(null) }
+    // A gap belongs to its season: another season's rail starts on the
+    // series or episode hero, not a gap it no longer shows.
+    var focusedGapKey by remember(detail.contentId, state.selectedSeason) { mutableStateOf<String?>(null) }
     val focusedGap = gapRail?.takeIf { isSeriesDetail }?.entries?.firstOrNull { it.key == focusedGapKey && it !is EpisodeRailEntry.Episode }
     val gapHero = if (focusedGap != null && gapRail != null) rememberTvGapHero(focusedGap, gapRail, detail.episodeLabels) else null
     val activeSeriesEpisode = state.nextUpEpisode.takeIf {
@@ -888,6 +890,9 @@ private fun TvDetailContent(
     // the Compose analogue of Apple's `focusScope` Up traversal into the hero
     // actions section.
     val returnToHero: () -> Boolean = {
+        // A gap hero with no button has nothing to focus: Up leaves the gap
+        // and lands on the page's own hero actions instead of staying put.
+        if (gapHero != null && gapHero.button == null) focusedGapKey = null
         coroutineScope.launch {
             // Land on the hero action the viewer left; otherwise fall back to
             // Play (audiobooks, or the next-up placeholder pill). Focus moves
