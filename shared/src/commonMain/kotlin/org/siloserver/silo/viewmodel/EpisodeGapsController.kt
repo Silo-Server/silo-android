@@ -189,6 +189,8 @@ class EpisodeGapsController(
             if (refused) _state.update { it.copy(refusedSeasons = it.refusedSeasons + seasonNumber) }
             if (created is ApiResult.Success) markRequested(seasonNumber)
             val offer = readRequestState(seasonId)
+            // A request for one season changes what the title's others offer.
+            readOtherRequestStates(except = seasonId)
             val settled = offer != null && offer.state != SeasonRequestOffer.State.Requestable
             if (settled) releaseUncertainHold()
             _state.update {
@@ -214,7 +216,12 @@ class EpisodeGapsController(
             uncertainHold = null
             _state.update { it.copy(requestUncertain = false) }
             readRequestState(seasonId)
+            readOtherRequestStates(except = seasonId)
         }
+    }
+
+    private suspend fun readOtherRequestStates(except: String) {
+        seasonIds.values.filter { it != except }.toSet().forEach { readRequestState(it) }
     }
 
     private fun releaseUncertainHold() {

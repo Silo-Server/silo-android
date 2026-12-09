@@ -128,6 +128,17 @@ class EpisodeGapsControllerTest {
     }
 
     @Test
+    fun aRequestUpdatesTheTitlesOtherSeasons() = runTest {
+        val server = Server()
+        val gaps = loaded(server, "season-37", "season-38")
+        assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(37))
+        gaps.request(38)
+        advanceUntilIdle()
+        assertEquals(GapRequestState.Requested, gaps.state.value.requestState(38))
+        assertEquals(GapRequestState.None, gaps.state.value.requestState(37))
+    }
+
+    @Test
     fun aDoubleTapSendsOneRequest() = runTest {
         val server = Server()
         val gaps = loaded(server)
@@ -265,7 +276,9 @@ class EpisodeGapsControllerTest {
         fun requestState(season: Int, requested: Set<Int>) = when (season) {
             // The server leaves `request` out when the season can't be requested now.
             in requested -> """{"state":"requested","season_number":$season}"""
-            else -> """{"state":"requestable","season_number":$season,"request":${requestBody(season)}}"""
+            // Another season of the title has an active request.
+            else -> if (requested.isNotEmpty()) """{"state":"none","season_number":$season}"""
+            else """{"state":"requestable","season_number":$season,"request":${requestBody(season)}}"""
         }
     }
 }
