@@ -16,6 +16,7 @@ import org.siloserver.silo.common.diagnostics.diagnosticsModule
 import org.siloserver.silo.di.sharedModules
 import org.siloserver.silo.tv.di.androidTvModule
 import org.siloserver.silo.tv.watchnext.TvWorkerFactory
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
@@ -120,7 +121,17 @@ class SiloTvApplication : Application(), Configuration.Provider, SingletonImageL
             kotlinx.coroutines.CoroutineScope(
                 kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
             ).launch {
-                playerSettings.appPackedAudioPassthroughFlow.collect { enabled ->
+                playerSettings.appPackedAudioPassthroughFlow
+                    .catch { e ->
+                        // An unreadable profile store must not crash launch;
+                        // keep the switch off, as before the setting existed.
+                        android.util.Log.w(
+                            org.siloserver.silo.common.player.audio.APP_PACKED_PASSTHROUGH_LOG_TAG,
+                            "Direct HD Audio Passthrough setting unreadable: ${e::class.simpleName}",
+                        )
+                        appPackedPassthrough.set(false)
+                    }
+                    .collect { enabled ->
                     if (enabled != appPackedPassthrough.enabled) {
                         android.util.Log.i(
                             org.siloserver.silo.common.player.audio.APP_PACKED_PASSTHROUGH_LOG_TAG,
