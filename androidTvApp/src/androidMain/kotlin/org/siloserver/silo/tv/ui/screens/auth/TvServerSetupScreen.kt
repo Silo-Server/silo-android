@@ -113,8 +113,12 @@ fun TvServerSetupScreen(
     pairingReceiver: PairingReceiver = koinInject(),
     pairingAdvertiser: TvPairingAdvertiser = koinInject(),
     discovery: LanServerDiscovery = koinInject(),
+    serverRegistry: org.siloserver.silo.network.ServerRegistry = koinInject(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    // Silo+: no Silo server here but a media server signed in, so open that.
+    val siloServers by serverRegistry.entries.collectAsState()
+    org.siloserver.silo.common.plus.PlusOtherServers.AutoOpenWithoutSilo(hasSiloServer = siloServers.isNotEmpty())
     // Silo servers on this network, listed on both pages while setup is on screen.
     LifecycleStartEffect(discovery) {
         discovery.start()
@@ -330,6 +334,8 @@ private fun PhoneFirst(
                     modifier = Modifier.onFocusChanged { enterAddressFocused = it.isFocused },
                 )
             }
+            // Silo+: Emby, Jellyfin and Plex work without a Silo server.
+            TvPlusOtherServers(Modifier.padding(top = 24.dp))
         },
         card = { TvMarqueeSetupSteps() },
     )
@@ -419,6 +425,7 @@ private fun AddressEntry(
                 FoundServerRows(found, state, onPickFound, Modifier.padding(top = 9.dp))
             }
             state.discoveryError?.let { TvMarqueeErrorText(it.text(), Modifier.width(380.dp).padding(top = 8.dp)) }
+            TvPlusOtherServers(Modifier.padding(top = 24.dp))
         },
         card = {
             TvUsePhoneCard(stringResource(CommonR.string.tvSignIn_server_phoneCard))

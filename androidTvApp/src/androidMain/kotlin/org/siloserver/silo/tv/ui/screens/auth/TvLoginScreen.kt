@@ -402,6 +402,7 @@ fun TvLoginScreen(
                             .then(trackFocus("changeServer"))
                             .focusProperties { network?.let { up = it.focusRequester } },
                     )
+                    TvPlusOtherServers(Modifier.padding(top = 24.dp))
                 },
                 card = {
                     TvMarqueeCard {
@@ -483,6 +484,8 @@ fun TvLoginScreen(
                         onChangeServer = changeServer,
                         modifier = Modifier.padding(top = 24.dp),
                     )
+                    // Silo+: Emby, Jellyfin and Plex work without a Silo account.
+                    TvPlusOtherServers(Modifier.padding(top = 24.dp))
                 },
                 card = { TvMarqueeCard { CodeCard(device = device, serverHost = state.serverHost.orEmpty()) } },
             )

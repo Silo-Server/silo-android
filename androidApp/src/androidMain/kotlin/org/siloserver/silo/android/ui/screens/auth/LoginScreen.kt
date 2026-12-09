@@ -399,6 +399,9 @@ fun LoginScreen(
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
+
+            // Silo+: Emby, Jellyfin and Plex work without a Silo account.
+            org.siloserver.silo.common.plus.PlusOtherServers.PhoneSection(Modifier.padding(top = 24.dp))
         }
     }
 }

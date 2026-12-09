@@ -75,6 +75,7 @@ import org.siloserver.silo.android.ui.components.marquee.MarqueeWordmark
 import org.siloserver.silo.android.ui.components.marquee.marqueePressHaptic
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.network.ServerSetupScheme
+import org.siloserver.silo.common.plus.PlusOtherServers
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.discovery.DiscoveredServer
@@ -122,6 +123,8 @@ fun ServerSetupScreen(
     var fieldFocused by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { MarqueeScene.showGeneric() }
+    // Silo+: no Silo server here but a media server signed in, so open that.
+    PlusOtherServers.AutoOpenWithoutSilo(hasSiloServer = entries.isNotEmpty())
     LaunchedEffect(prefillUrl) {
         prefillUrl?.takeIf { it.isNotBlank() }?.let(viewModel::prefill)
     }
@@ -260,6 +263,11 @@ fun ServerSetupScreen(
             enabled = !state.isLoading,
             modifier = Modifier.padding(top = 22.dp),
         )
+
+        // Silo+: Emby, Jellyfin and Plex work without a Silo server.
+        if (!fieldFocused) {
+            PlusOtherServers.PhoneSection(Modifier.padding(top = 28.dp))
+        }
     }
 }
 

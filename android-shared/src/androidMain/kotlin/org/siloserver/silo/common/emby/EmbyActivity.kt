@@ -101,6 +101,7 @@ class EmbyActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SiloPlusThemes.ensureLoaded(this)
+        if (intent.hasExtra(EXTRA_KIND)) org.siloserver.silo.common.plus.PlusOtherServers.rememberKind(this, kind)
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(p.page.toArgb())
