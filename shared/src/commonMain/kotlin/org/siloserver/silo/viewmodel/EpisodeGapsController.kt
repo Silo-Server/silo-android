@@ -112,6 +112,8 @@ class EpisodeGapsController(
     val state: StateFlow<EpisodeGapsState> = _state.asStateFlow()
 
     private var available: Boolean? = null
+    /** The capability read in flight, shared by every season asking meanwhile. */
+    private var capabilityRead: Deferred<Boolean?>? = null
     /**
      * Bumped when a request is sent and when it settles: a request-state
      * read that began before then answers for a title that has since changed.
@@ -169,7 +171,13 @@ class EpisodeGapsController(
     }
 
     private suspend fun readGaps(seasonContentId: String): List<EpisodeListItem>? {
-        if (available == null) available = capability()
+        if (available == null) {
+            val read = capabilityRead ?: scope.async { capability() }.also { capabilityRead = it }
+            val answer = read.await()
+            // A failed read is forgotten, so a later season asks again.
+            if (capabilityRead === read) capabilityRead = null
+            if (answer != null) available = answer
+        }
         if (available != true) return null
         val episodes = (catalog.getUnavailableEpisodes(seasonContentId, libraryId) as? ApiResult.Success)
             ?.data?.episodes ?: return null

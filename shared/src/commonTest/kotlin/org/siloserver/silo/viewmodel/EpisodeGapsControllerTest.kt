@@ -321,6 +321,13 @@ class EpisodeGapsControllerTest {
     }
 
     @Test
+    fun seasonsLoadedTogetherAskForTheCapabilityOnce() = runTest {
+        val server = Server()
+        loaded(server, "season-37", "season-38", "season-39")
+        assertEquals(1, server.calls.count { it.endsWith("/capabilities/unavailable-episodes") })
+    }
+
+    @Test
     fun aRequestedSeasonWhoseReReadFailsStaysHeldWhileAnotherSeasonAnswers() = runTest {
         val server = Server().apply { createDrops = true }
         val gaps = loaded(server, "season-37", "season-38")
