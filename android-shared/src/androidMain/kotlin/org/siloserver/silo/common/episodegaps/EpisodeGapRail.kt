@@ -48,14 +48,7 @@ class EpisodeGapRail(
     fun request(seasonNumber: Int) = onRequest(seasonNumber)
 
     /** For a gap gaining focus: its season is read again where an earlier read left it unsettled. */
-    fun revisit(entry: EpisodeRailEntry) = onRevisit(
-        when (entry) {
-            is EpisodeRailEntry.Gap -> entry.gap.episode.seasonNumber
-            is EpisodeRailEntry.Stack -> entry.run.seasonNumber
-            is EpisodeRailEntry.Fold -> entry.run.seasonNumber
-            is EpisodeRailEntry.Episode -> entry.episode.seasonNumber
-        },
-    )
+    fun revisit(entry: EpisodeRailEntry) = onRevisit(entry.seasonNumber)
 }
 
 /**

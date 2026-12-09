@@ -30,18 +30,24 @@ sealed interface MissingGroup<T> {
 sealed interface EpisodeRailEntry {
     val key: String
 
+    /** The season the card belongs to. */
+    val seasonNumber: Int
+
     data class Episode(val episode: EpisodeListItem) : EpisodeRailEntry {
         override val key: String get() = episode.contentId
+        override val seasonNumber: Int get() = episode.seasonNumber
     }
 
     /** A single upcoming or missing episode. */
     data class Gap(val gap: EpisodeGap) : EpisodeRailEntry {
         override val key: String get() = gap.contentId
+        override val seasonNumber: Int get() = gap.episode.seasonNumber
     }
 
     /** A folded run of missing episodes. */
     data class Stack(val run: MissingRun) : EpisodeRailEntry {
         override val key: String get() = run.key
+        override val seasonNumber: Int get() = run.seasonNumber
     }
 
     /**
@@ -50,6 +56,7 @@ sealed interface EpisodeRailEntry {
      */
     data class Fold(val run: MissingRun, val atEnd: Boolean) : EpisodeRailEntry {
         override val key: String get() = if (atEnd) run.key + ":end" else run.key
+        override val seasonNumber: Int get() = run.seasonNumber
     }
 }
 

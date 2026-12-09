@@ -96,12 +96,7 @@ internal fun TvEpisodeGapCard(
         animationSpec = tween(durationMillis = 180),
         label = "gapCardScale",
     )
-    val season = when (entry) {
-        is EpisodeRailEntry.Gap -> entry.gap.episode.seasonNumber
-        is EpisodeRailEntry.Stack -> entry.run.seasonNumber
-        is EpisodeRailEntry.Fold -> entry.run.seasonNumber
-        is EpisodeRailEntry.Episode -> entry.episode.seasonNumber
-    }
+    val season = entry.seasonNumber
     val requestState = rail.requestState(season)
     val request: (() -> Unit)? = { rail.request(season) }.takeIf { requestState == GapRequestState.Requestable }
     // Only the actions a press really takes: an upcoming card, or a missing
