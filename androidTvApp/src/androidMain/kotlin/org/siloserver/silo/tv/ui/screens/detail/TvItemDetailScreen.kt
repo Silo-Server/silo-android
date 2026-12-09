@@ -1106,8 +1106,8 @@ private fun TvDetailContent(
                                 else -> null
                             },
                             logoUrl = detail.logoUrl,
-                            backdropUrl = gapHero?.still?.url ?: heroArtwork.url,
-                            backdropThumbhash = gapHero?.still?.thumbhash ?: heroArtwork.thumbhash,
+                            backdropUrl = if (gapHero != null) gapHero.still?.url else heroArtwork.url,
+                            backdropThumbhash = if (gapHero != null) gapHero.still?.thumbhash else heroArtwork.thumbhash,
                             sourceTokens = gapHero?.sourceTokens ?: heroSourceTokens,
                             ratingChip = TvDetailMetadata.ratingChip(detail),
                             overview = if (gapHero != null) gapHero.overview else shownHeroOverview,

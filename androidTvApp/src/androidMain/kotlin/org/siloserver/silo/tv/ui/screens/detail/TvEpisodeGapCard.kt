@@ -53,7 +53,6 @@ import org.siloserver.silo.common.i18n.localizedResources
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 import org.siloserver.silo.model.catalog.EpisodeGapKind
-import org.siloserver.silo.model.catalog.EpisodeGaps
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.EpisodeRailEntry
 import org.siloserver.silo.model.catalog.GapImage
@@ -245,7 +244,10 @@ internal class TvGapHero(
     val overview: String?,
     val sourceTokens: List<String>,
     val facts: List<TvHeroFactToken>,
-    /** The episode's own still; null keeps the page's artwork. */
+    /**
+     * The same art as the focused card: the episode's still, else the season
+     * or series poster; null draws no artwork rather than another episode's.
+     */
     val still: GapImage?,
     /** Null when the gap offers nothing: a missing episode whose season can't be requested. */
     val button: TvGapHeroButton?,
@@ -307,7 +309,7 @@ internal fun rememberTvGapHero(entry: EpisodeRailEntry, rail: EpisodeGapRail, ep
                 ).text(resources),
             ),
             facts = emptyList(),
-            still = null,
+            still = rail.art(run.first),
             button = button,
         )
     }
@@ -324,7 +326,7 @@ internal fun rememberTvGapHero(entry: EpisodeRailEntry, rail: EpisodeGapRail, ep
         facts = listOfNotNull(
             TvDetailMetadata.abbreviatedDate(shown.episode.airDate)?.let { TvHeroFactToken.TextToken(it) },
         ),
-        still = EpisodeGaps.artwork(shown.episode, null, null, hideStill = spoilers.hidesImage(unwatched = true)),
+        still = rail.art(shown),
         button = button,
     )
 }
