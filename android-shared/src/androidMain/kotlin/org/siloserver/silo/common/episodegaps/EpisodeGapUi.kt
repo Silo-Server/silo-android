@@ -98,7 +98,8 @@ object GapIcons {
 @Composable
 fun rememberEpisodeGapsController(key: Any?, libraryId: Int?): EpisodeGapsController {
     val scope = rememberCoroutineScope()
-    return remember(key) {
+    // A different library is a different presentation of the series.
+    return remember(key, libraryId) {
         val koin = KoinPlatform.getKoin()
         EpisodeGapsController(koin.get(), koin.get(), koin.get(), scope, libraryId, today = ::gapToday)
     }

@@ -117,6 +117,8 @@ fun SeriesDetailContent(
     translation: (@Composable () -> Unit)? = null,
     // The season whose translation job, which fills its episodes' descriptions, is running.
     translatingSeasonContentId: String? = null,
+    /** The library the page was opened from; picks the series' presentation for its gaps. */
+    libraryId: Int? = null,
     modifier: Modifier = Modifier,
 ) {
     val dominantColor by rememberDominantColor(
@@ -136,6 +138,7 @@ fun SeriesDetailContent(
         season = selectedSeason,
         episodes = episodes,
         episodesLoading = isLoadingEpisodes,
+        libraryId = libraryId,
     )
     // An episode folded into another row's video (opened from search or an
     // old link) is no rail row; its page shows it from that row's video.
