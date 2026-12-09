@@ -1468,6 +1468,7 @@ private fun TvDetailContent(
                                     isShowingSeriesOverview = false
                                     focusedGapKey = entry.key
                                     gapRail?.revisit(entry)
+                                    if (isSeriesDetail) viewModel.onSeriesGapFocused(entry.seasonNumber)
                                 },
                                 onEpisodeFocused = { episode ->
                                     focusedGapKey = null

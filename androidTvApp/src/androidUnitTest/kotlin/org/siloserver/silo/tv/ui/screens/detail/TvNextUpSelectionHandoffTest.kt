@@ -195,6 +195,27 @@ class TvNextUpSelectionHandoffTest {
     }
 
     @Test
+    fun focusingAnotherSeasonsGapSelectsThatSeasonWithoutChangingPlayTarget() = runDetailTest {
+        val scenario = Scenario(suffix = "-continuous-gap-focus")
+        val fixture = createFixture(scenario)
+        awaitEpisode(fixture.viewModel, scenario.episodeOneId)
+        awaitCondition { fixture.viewModel.uiState.value.carouselEpisodes.size == 3 }
+
+        fixture.viewModel.onSeriesGapFocused(2)
+        assertEquals(2, fixture.viewModel.uiState.value.selectedSeason)
+        assertEquals(listOf(scenario.seasonTwoEpisodeId), fixture.viewModel.uiState.value.episodes.map { it.contentId })
+        // A gap has no file to play: the Play target stays where it was.
+        assertEquals(scenario.episodeOneId, fixture.viewModel.uiState.value.nextUpEpisode?.contentId)
+        assertEquals(3, fixture.viewModel.uiState.value.carouselEpisodes.size)
+
+        fixture.viewModel.onSeriesGapFocused(1)
+        assertEquals(1, fixture.viewModel.uiState.value.selectedSeason)
+        // A season outside the loaded window leaves the selection alone.
+        fixture.viewModel.onSeriesGapFocused(9)
+        assertEquals(1, fixture.viewModel.uiState.value.selectedSeason)
+    }
+
+    @Test
     fun prefetchedSeasonExtendsRailWithoutChangingPlayTarget() = runDetailTest {
         val scenario = Scenario(suffix = "-continuous-prefetch")
         val fixture = createFixture(scenario)

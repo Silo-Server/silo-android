@@ -1881,26 +1881,47 @@ class TvItemDetailViewModel(
             pendingCarouselSeasonJump = null
             _uiState.update { it.copy(carouselJump = null) }
         }
-        if (active != null && active.seasonNumber != state.selectedSeason) {
-            seasonSelectionGeneration += 1
-            episodeLoadRequestGeneration += 1
-            episodeLoadJob?.cancel()
-            loadedSeason = active.seasonNumber
-            episodeListGeneration += 1
-            _uiState.update {
-                it.copy(
-                    selectedSeason = active.seasonNumber,
-                    episodes = episodeWindow.get(active.seasonNumber).orEmpty(),
-                    episodesLoading = false,
-                )
-            }
-        }
+        if (active != null && active.seasonNumber != state.selectedSeason) selectFocusedSeason(active.seasonNumber)
         activeSeriesEpisodeContentId = active?.contentId
         if (active != null) updateNextUp(active) else refreshNextUp(_uiState.value.episodes)
         if (active != null) {
             if (active.seasonNumber != state.selectedSeason) publishCarousel()
             prefetchCarouselNeighbors()
             viewModelScope.launch { refreshEpisodeFavoriteStates(listOf(active)) }
+        }
+    }
+
+    /**
+     * A gap, stack or fold card of [seasonNumber] took focus on the continuous
+     * rail: the season picker follows it as it follows episode focus. The Play
+     * target stays put, since a gap has no file. Seasons outside the loaded
+     * window are left alone.
+     */
+    fun onSeriesGapFocused(seasonNumber: Int) {
+        val state = _uiState.value
+        if (state.detail?.type?.lowercase() != "series" || seasonNumber == state.selectedSeason) return
+        if (episodeWindow.get(seasonNumber) == null) return
+        pendingCarouselEdge = null
+        pendingReturnEpisodeId = null
+        pendingCarouselSeasonJump = null
+        selectFocusedSeason(seasonNumber)
+        publishCarousel()
+        prefetchCarouselNeighbors()
+    }
+
+    /** Makes the loaded [seasonNumber] the selected season without reloading it. */
+    private fun selectFocusedSeason(seasonNumber: Int) {
+        seasonSelectionGeneration += 1
+        episodeLoadRequestGeneration += 1
+        episodeLoadJob?.cancel()
+        loadedSeason = seasonNumber
+        episodeListGeneration += 1
+        _uiState.update {
+            it.copy(
+                selectedSeason = seasonNumber,
+                episodes = episodeWindow.get(seasonNumber).orEmpty(),
+                episodesLoading = false,
+            )
         }
     }
 
