@@ -138,6 +138,7 @@ import org.siloserver.silo.common.player.ActivePlayerHolder
 import org.siloserver.silo.common.player.AudioCapabilityManager
 import org.siloserver.silo.common.player.DisplayHdrProbe
 import org.siloserver.silo.common.player.playbackDisplayId
+import org.siloserver.silo.common.player.DisplayModeSwitchGuard
 import org.siloserver.silo.common.player.HdrDisplayController
 import org.siloserver.silo.common.player.LetterboxInsets
 import org.siloserver.silo.common.player.PlaybackSpeedAudioPolicy
@@ -1590,6 +1591,23 @@ fun TvPlayerScreen(
                     } else {
                         viewModel.setControlsVisible(false)
                     }
+                }
+                return@handler true
+            }
+
+            if ((action == TvPlayerRemoteKeyAction.PlayPause ||
+                    action == TvPlayerRemoteKeyAction.ConsumeOnly) &&
+                DisplayModeSwitchGuard.shouldIgnorePauseKey(
+                    keyCode = event.keyCode,
+                    playWhenReady = mediaController?.playWhenReady == true,
+                )
+            ) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    Log.i(
+                        DisplayModeSwitchGuard.LOG_TAG,
+                        "Ignored media pause during display mode switch " +
+                            "(window, key=${KeyEvent.keyCodeToString(event.keyCode)})",
+                    )
                 }
                 return@handler true
             }

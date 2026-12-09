@@ -95,6 +95,7 @@ class HdrDisplayController {
         params.preferredDisplayModeId = best.modeId
         w.attributes = params
         lastAppliedSignature = signature
+        DisplayModeSwitchGuard.markSwitched()
         Log.i(
             TAG,
             "Applied display mode ${best.modeId}: ${best.physicalWidth}x${best.physicalHeight}@${best.refreshRate} for content $signature",
