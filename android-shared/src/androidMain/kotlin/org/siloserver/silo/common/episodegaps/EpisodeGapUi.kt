@@ -100,7 +100,7 @@ fun rememberEpisodeGapsController(key: Any?, libraryId: Int?): EpisodeGapsContro
     val scope = rememberCoroutineScope()
     return remember(key) {
         val koin = KoinPlatform.getKoin()
-        EpisodeGapsController(koin.get(), koin.get(), koin.get(), scope, libraryId)
+        EpisodeGapsController(koin.get(), koin.get(), koin.get(), scope, libraryId, today = ::gapToday)
     }
 }
 

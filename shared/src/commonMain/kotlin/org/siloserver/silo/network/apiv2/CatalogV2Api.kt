@@ -21,6 +21,8 @@ import org.siloserver.silo.model.catalog.SeasonsResponse
 import org.siloserver.silo.model.catalog.EpisodesResponse
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.Person
+import org.siloserver.silo.model.request.CreateMediaRequest
+import org.siloserver.silo.model.request.SeasonRequestOffer
 import org.siloserver.silo.network.*
 
 /** Bounded native browse reads. A refused cursor never falls back to page one. */
@@ -247,6 +249,19 @@ class CatalogV2Api(
             }
         }) { it.requireComplete(); EpisodesResponse(it.items.map { row -> row.toDomain() }) }
 
+    /**
+     * Whether the viewer can request season [id] now, has it requested, or
+     * neither (`getCatalogItemRequestState`), read from the server's own data
+     * only. Covered by the unavailable-episodes capability.
+     */
+    suspend fun itemRequestState(id: String, libraryId: Int? = null): ApiResult<SeasonRequestOffer> =
+        read<CatalogItemRequestStateV2, SeasonRequestOffer>({ scope ->
+            client.get("/api/v2/catalog/items/${id.encodeURLPathPart()}/request-state") {
+                scope?.let { authScope(it) }
+                libraryId?.let { parameter("library_id", it) }
+            }
+        }) { it.toDomain() }
+
     /** A box set's movies in [libraryId] that the viewer can see, in collection order. */
     suspend fun boxSet(id: String, libraryId: String, widths: ArtworkWidths? = null): ApiResult<CatalogBoxSetDetail> =
         read<CatalogBoxSetDetailWireV2, CatalogBoxSetDetail>({ scope ->
@@ -344,3 +359,17 @@ class CatalogV2Api(
 
 @kotlinx.serialization.Serializable
 internal data class UnavailableEpisodesCapabilityV2(val state: String = "")
+
+@kotlinx.serialization.Serializable
+internal data class CatalogItemRequestStateV2(
+    val state: String = "",
+    @kotlinx.serialization.SerialName("season_number") val seasonNumber: Int = 0,
+    val request: CreateMediaRequest? = null,
+) {
+    /** An unknown state, or a requestable one without its body, offers nothing. */
+    fun toDomain(): SeasonRequestOffer = when {
+        state == "requestable" && request != null -> SeasonRequestOffer(seasonNumber, SeasonRequestOffer.State.Requestable, request)
+        state == "requested" -> SeasonRequestOffer(seasonNumber, SeasonRequestOffer.State.Requested)
+        else -> SeasonRequestOffer(seasonNumber, SeasonRequestOffer.State.None)
+    }
+}

@@ -60,8 +60,8 @@ fun rememberEpisodeGapRail(
 ): EpisodeGapRail? {
     val state by controller.state.collectAsState()
     var unfolded by remember(season?.contentId) { mutableStateOf(emptySet<String>()) }
-    LaunchedEffect(season?.contentId, series.tmdbId) {
-        season?.let { controller.load(it.contentId, series.tmdbId?.toIntOrNull()) }
+    LaunchedEffect(season?.contentId) {
+        season?.let { controller.load(it.contentId) }
     }
     // A failed season request says why, as the page's other failures do.
     val context = LocalContext.current

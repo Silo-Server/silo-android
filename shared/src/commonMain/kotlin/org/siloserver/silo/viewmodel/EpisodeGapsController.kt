@@ -1,24 +1,27 @@
 package org.siloserver.silo.viewmodel
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.model.catalog.EpisodeGapKind
+import org.siloserver.silo.model.catalog.EpisodeGaps
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.feature.RequestsFeatureStore
-import org.siloserver.silo.common.i18n.SharedString
+import org.siloserver.silo.model.request.RequestActionHold
 import org.siloserver.silo.model.request.RequestActionMessage
 import org.siloserver.silo.model.request.RequestMutationFailure
-import org.siloserver.silo.model.request.RequestMediaDetail
-import org.siloserver.silo.model.request.RequestMediaType
-import org.siloserver.silo.model.request.toCreateMediaRequest
+import org.siloserver.silo.model.request.SeasonRequestOffer
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.RequestsRepository
+import kotlin.time.Duration
 
 /** What a missing episode's card offers. Requests name seasons, so it asks for the whole season. */
 enum class GapRequestState { None, Requestable, Pending, Requested }
@@ -49,66 +52,92 @@ enum class GapHeaderButton(val acts: Boolean = false) {
 data class EpisodeGapsState(
     /** Season content id → that season's fileless episodes, once read. */
     val unavailable: Map<String, List<EpisodeListItem>> = emptyMap(),
-    /** The series' request detail, read only while missing seasons can be requested. */
-    val requestDetail: RequestMediaDetail? = null,
-    val pendingSeasons: Set<Int> = emptySet(),
-    val requestedSeasons: Set<Int> = emptySet(),
+    /** Season number → what it offers for requesting it, read only for seasons with a missing card. */
+    val seasonRequests: Map<Int, SeasonRequestOffer> = emptyMap(),
+    /** Requests are on and allowed with missing seasons requestable, as the requests feature last said. */
+    val requestsOffered: Boolean = false,
+    /** The season whose request is being sent. */
+    val requestingSeason: Int? = null,
+    /** A sent request whose outcome is unknown, until a read settles it or the hold lapses. */
+    val requestUncertain: Boolean = false,
     /** Why the last season request failed, until it is dismissed or tried again. */
     val requestError: RequestActionMessage? = null,
 ) {
     /**
-     * Offered exactly when the series' request page would offer the season:
-     * requests on and allowed with missing seasons requestable (else there is
-     * no [requestDetail]), the title requestable, and the season neither
-     * complete in the library nor already requested.
+     * The server's answer for the season ([seasonRequests]; nothing when it
+     * could not be read), while the requests feature offers missing seasons.
+     * While a request for the title is in flight or uncertain, every season
+     * it could request is held, as the request page holds its one button.
      */
     fun requestState(seasonNumber: Int): GapRequestState {
-        val detail = requestDetail ?: return GapRequestState.None
-        if (seasonNumber in pendingSeasons) return GapRequestState.Pending
-        val season = detail.seasons.firstOrNull { it.seasonNumber == seasonNumber }
-        if (seasonNumber in requestedSeasons || season?.requested == true) return GapRequestState.Requested
-        return if (detail.request.requestable && season?.isRequestable == true) {
-            GapRequestState.Requestable
-        } else {
-            GapRequestState.None
+        if (!requestsOffered) return GapRequestState.None
+        return when (seasonRequests[seasonNumber]?.state) {
+            SeasonRequestOffer.State.Requested -> GapRequestState.Requested
+            SeasonRequestOffer.State.Requestable ->
+                if (requestingSeason != null || requestUncertain) GapRequestState.Pending else GapRequestState.Requestable
+            else -> GapRequestState.None
         }
     }
 }
 
 /**
  * Loads a series page's upcoming and missing episodes ("gaps") per season and
- * sends the season request a missing card offers. Every failure is silent:
- * the season's normal episode list never depends on it.
+ * sends the season request a missing card offers. Every failure is silent
+ * except a failed request: the season's normal episode list never depends on it.
  */
 class EpisodeGapsController(
     private val catalog: CatalogRepository,
     private val requests: RequestsRepository,
-    private val requestsFeature: RequestsFeatureStore,
+    requestsFeature: RequestsFeatureStore,
     private val scope: CoroutineScope,
     private val libraryId: Int? = null,
+    /** Today's date, `YYYY-MM-DD`: what has aired by then is missing. */
+    private val today: () -> String,
+    private val holdLifetime: Duration = RequestActionHold.Lifetime,
 ) {
     private val _state = MutableStateFlow(EpisodeGapsState())
     val state: StateFlow<EpisodeGapsState> = _state.asStateFlow()
 
     private var available: Boolean? = null
     private val loading = mutableSetOf<String>()
-    private var requestTmdbId: Int? = null
+    /** Season number → its content id, for re-reading after a request. */
+    private val seasonIds = mutableMapOf<Int, String>()
+    private var uncertainHold: Job? = null
 
-    /** Reads [seasonContentId]'s gaps once, then the series' request detail when a request could be offered. */
-    fun load(seasonContentId: String, seriesTmdbId: Int?) {
-        if (seasonContentId.isBlank() || seasonContentId in _state.value.unavailable || !loading.add(seasonContentId)) return
+    init {
+        // An admin turning requests or missing-season requests off (or on)
+        // updates the chips without a reload.
+        scope.launch {
+            combine(requestsFeature.isEnabled, requestsFeature.missingSeasonsRequestable) { on, missing -> on && missing }
+                .collect { offered -> _state.update { it.copy(requestsOffered = offered) } }
+        }
+    }
+
+    /**
+     * Reads [seasonContentId]'s gaps once, then, when one of them has aired,
+     * what the season offers for requesting it. A read that failed is tried
+     * again the next time the season is shown.
+     */
+    fun load(seasonContentId: String) {
+        if (seasonContentId.isBlank() || !loading.add(seasonContentId)) return
         scope.launch {
             try {
-                if (available == null) available = capability()
-                if (available != true) return@launch
-                val episodes = (catalog.getUnavailableEpisodes(seasonContentId, libraryId) as? ApiResult.Success)
-                    ?.data?.episodes ?: return@launch
-                _state.update { it.copy(unavailable = it.unavailable + (seasonContentId to episodes)) }
-                if (episodes.isNotEmpty()) loadRequestDetail(seriesTmdbId)
+                val episodes = _state.value.unavailable[seasonContentId] ?: readGaps(seasonContentId) ?: return@launch
+                val missing = EpisodeGaps.split(episodes, emptyList(), today()).any { it.kind == EpisodeGapKind.Missing }
+                if (missing && seasonContentId !in seasonIds.values) readRequestState(seasonContentId)
             } finally {
                 loading.remove(seasonContentId)
             }
         }
+    }
+
+    private suspend fun readGaps(seasonContentId: String): List<EpisodeListItem>? {
+        if (available == null) available = capability()
+        if (available != true) return null
+        val episodes = (catalog.getUnavailableEpisodes(seasonContentId, libraryId) as? ApiResult.Success)
+            ?.data?.episodes ?: return null
+        _state.update { it.copy(unavailable = it.unavailable + (seasonContentId to episodes)) }
+        return episodes
     }
 
     /**
@@ -121,45 +150,68 @@ class EpisodeGapsController(
         is ApiResult.NetworkError -> null
     }
 
-    private suspend fun loadRequestDetail(seriesTmdbId: Int?) {
-        val tmdb = seriesTmdbId?.takeIf { it > 0 } ?: return
-        if (requestTmdbId == tmdb) return
-        requestsFeature.isResolved.first { it }
-        if (!requestsFeature.isEnabled.value || !requestsFeature.missingSeasonsRequestable.value) return
-        val detail = (requests.detail(RequestMediaType.Series, tmdb) as? ApiResult.Success)?.data ?: return
-        // Set only once read, so a failed read is tried again on the next season.
-        requestTmdbId = tmdb
-        _state.update { it.copy(requestDetail = detail) }
+    /** The season's request state; a failed read leaves it offering nothing. */
+    private suspend fun readRequestState(seasonContentId: String): SeasonRequestOffer? {
+        val offer = (catalog.getSeasonRequestState(seasonContentId, libraryId) as? ApiResult.Success)?.data ?: return null
+        seasonIds[offer.seasonNumber] = seasonContentId
+        _state.update { it.copy(seasonRequests = it.seasonRequests + (offer.seasonNumber to offer)) }
+        return offer
     }
 
     fun dismissRequestError() = _state.update { it.copy(requestError = null) }
 
-    /** Requests [seasonNumber] when its missing cards offer it, then re-reads the request detail. */
+    /** Sends the request [seasonNumber]'s state offers, then reads the season's state again. */
     fun request(seasonNumber: Int) {
         val current = _state.value
-        val detail = current.requestDetail ?: return
         if (current.requestState(seasonNumber) != GapRequestState.Requestable) return
-        _state.update { it.copy(pendingSeasons = it.pendingSeasons + seasonNumber, requestError = null) }
+        val body = current.seasonRequests[seasonNumber]?.request ?: return
+        val seasonId = seasonIds[seasonNumber] ?: return
+        _state.update { it.copy(requestingSeason = seasonNumber, requestError = null) }
         scope.launch {
-            val created = requests.create(detail.toCreateMediaRequest(seasons = listOf(seasonNumber)))
+            val created = requests.create(body)
             // As on the request page: say why, and leave the season
-            // requestable so it can be tried again. The re-read settles a
-            // create that may have reached the server without an answer.
+            // requestable so it can be tried again. An answer that may have
+            // reached the server holds the title until a read settles it.
+            val uncertain = RequestMutationFailure.isUncertain(created)
             val error = when {
                 created is ApiResult.Success -> null
-                RequestMutationFailure.isUncertain(created) -> RequestActionMessage.UnconfirmedSubmit
+                uncertain -> RequestActionMessage.UnconfirmedSubmit
                 else -> RequestActionMessage.failure(created, SharedString.RequestSubmitFailed)
             }
-            val refreshed = (requests.detail(detail.mediaType, detail.tmdbId) as? ApiResult.Success)?.data
-            val settled = refreshed?.seasons?.any { it.seasonNumber == seasonNumber && it.requested } == true
+            if (uncertain) holdUncertain(seasonId)
+            if (created is ApiResult.Success) markRequested(seasonNumber)
+            val offer = readRequestState(seasonId)
+            val settled = offer != null && offer.state != SeasonRequestOffer.State.Requestable
+            if (settled) releaseUncertainHold()
             _state.update {
                 it.copy(
-                    pendingSeasons = it.pendingSeasons - seasonNumber,
-                    requestedSeasons = if (created is ApiResult.Success) it.requestedSeasons + seasonNumber else it.requestedSeasons,
-                    requestDetail = refreshed ?: it.requestDetail,
-                    requestError = error.takeUnless { settled },
+                    requestingSeason = null,
+                    requestError = error.takeUnless { offer?.state == SeasonRequestOffer.State.Requested },
                 )
             }
         }
+    }
+
+    /** Shows the season requested at once; the re-read replaces it when it answers. */
+    private fun markRequested(seasonNumber: Int) = _state.update {
+        val offer = it.seasonRequests[seasonNumber] ?: return@update it
+        it.copy(seasonRequests = it.seasonRequests + (seasonNumber to offer.copy(state = SeasonRequestOffer.State.Requested, request = null)))
+    }
+
+    private fun holdUncertain(seasonId: String) {
+        uncertainHold?.cancel()
+        _state.update { it.copy(requestUncertain = true) }
+        uncertainHold = scope.launch {
+            delay(holdLifetime)
+            uncertainHold = null
+            _state.update { it.copy(requestUncertain = false) }
+            readRequestState(seasonId)
+        }
+    }
+
+    private fun releaseUncertainHold() {
+        uncertainHold?.cancel()
+        uncertainHold = null
+        _state.update { it.copy(requestUncertain = false) }
     }
 }

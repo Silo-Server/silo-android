@@ -2,6 +2,7 @@ package org.siloserver.silo.repository
 
 import org.siloserver.silo.domain.settings.CatalogLanguageRevision
 import org.siloserver.silo.repository.port.CatalogCacheScope
+import org.siloserver.silo.model.request.SeasonRequestOffer
 import org.siloserver.silo.model.catalog.CatalogBoxSet
 import org.siloserver.silo.model.catalog.CatalogBoxSetDetail
 import org.siloserver.silo.model.catalog.CatalogFiltersResponse
@@ -505,6 +506,10 @@ class CatalogRepository(
     /** A season's listed episodes the library has no file for, aired or not; uncached. */
     suspend fun getUnavailableEpisodes(seasonContentId: String, libraryId: Int? = null): ApiResult<EpisodesResponse> =
         catalogApi.getItemUnavailableEpisodes(seasonContentId, libraryId, artwork.request(ArtworkSurface.EPISODES))
+
+    /** What a season offers for requesting it; uncached, as a request changes it. */
+    suspend fun getSeasonRequestState(seasonContentId: String, libraryId: Int? = null): ApiResult<SeasonRequestOffer> =
+        catalogApi.getItemRequestState(seasonContentId, libraryId)
 
     /** Lists all available file versions for an item. */
     suspend fun getItemVersions(contentId: String, libraryId: Int? = null): ApiResult<List<FileVersion>> =

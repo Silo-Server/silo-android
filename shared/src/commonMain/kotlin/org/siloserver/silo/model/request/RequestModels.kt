@@ -211,6 +211,21 @@ data class CreateMediaRequest(
     val seasons: List<Int>? = null,
 )
 
+/**
+ * What a season page offers for requesting that season
+ * (`getCatalogItemRequestState`): the answer the series' request page gives
+ * for it, with the exact [request] body that asks for it when it can be
+ * requested now.
+ */
+data class SeasonRequestOffer(
+    val seasonNumber: Int,
+    val state: State,
+    /** Set exactly when [state] is [State.Requestable]; it names only this season. */
+    val request: CreateMediaRequest? = null,
+) {
+    enum class State { Requestable, Requested, None }
+}
+
 /** A request for this title, as the request page sends it; [seasons] narrows a series to those seasons. */
 fun RequestMediaDetail.toCreateMediaRequest(seasons: List<Int>? = null): CreateMediaRequest = CreateMediaRequest(
     mediaType = mediaType,

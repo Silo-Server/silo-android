@@ -9,10 +9,13 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.RequestActionMessage
@@ -33,11 +36,17 @@ import kotlin.test.assertTrue
 class EpisodeGapsControllerTest {
     private class Server {
         var capability: Pair<HttpStatusCode, String> = HttpStatusCode.OK to """{"state":"available"}"""
+        /** Aired fileless episodes per season, so each season has a missing card. */
         var list: Pair<HttpStatusCode, String> = HttpStatusCode.OK to
             """{"items":[{"content_id":"e9","season_number":38,"episode_number":9,"air_date":"2026-01-01"}]}"""
         var create: Pair<HttpStatusCode, String> = HttpStatusCode.Created to RECORD
-        var requested = false
+        /** Throws instead of answering, as a dropped connection does. */
+        var createDrops = false
+        var requestStateFails: HttpStatusCode? = null
+        var missingSeasonsRequestable = true
+        val requested = mutableSetOf<Int>()
         val calls = mutableListOf<String>()
+        val posted = mutableListOf<String>()
     }
 
     private fun TestScope.controller(server: Server): Pair<EpisodeGapsController, RequestsFeatureStore> {
@@ -51,11 +60,19 @@ class EpisodeGapsControllerTest {
                 server.calls += "${request.method.value} $path"
                 val (status, body) = when {
                     path == "/api/v2/capabilities/unavailable-episodes" -> server.capability
+                    path.endsWith("/request-state") -> server.requestStateFails?.let { it to PROBLEM }
+                        ?: (HttpStatusCode.OK to requestState(path.substringAfter("season-").substringBefore('/').toInt(), server.requested))
                     path.endsWith("/unavailable-episodes") -> server.list
                     path == "/api/v2/requests/status" -> HttpStatusCode.OK to
-                        """{"requests_enabled":true,"allowed":true,"state":"available","missing_seasons_requestable":true}"""
-                    path.startsWith("/api/v2/requests/detail/") -> HttpStatusCode.OK to detail(server.requested)
-                    path == "/api/v2/requests" -> server.create.also { if (it.first.value < 300) server.requested = true }
+                        """{"requests_enabled":true,"allowed":true,"state":"available","missing_seasons_requestable":${server.missingSeasonsRequestable}}"""
+                    path == "/api/v2/requests" -> {
+                        val sent = (request.body as io.ktor.http.content.TextContent).text
+                        server.posted += sent
+                        if (server.createDrops) throw IllegalStateException("connection reset")
+                        server.create.also {
+                            if (it.first.value < 300) server.requested += Regex(""""seasons":\[(\d+)]""").find(sent)!!.groupValues[1].toInt()
+                        }
+                    }
                     else -> error("unexpected $path")
                 }
                 respond(body, status, if (status.value >= 400) problem else json)
@@ -63,14 +80,17 @@ class EpisodeGapsControllerTest {
         })) { install(ContentNegotiation) { json(SiloJson) } }
         val requests = RequestsRepository(DefaultRequestsApi(client, ApiV2Gate.Unrestricted))
         val feature = RequestsFeatureStore(requests)
-        val gaps = EpisodeGapsController(CatalogRepository(CatalogApi(client)), requests, feature, this)
+        // Its own job, so the controller's lifelong watch of the requests
+        // feature neither keeps the test running nor counts as background work.
+        val scope = CoroutineScope(coroutineContext + Job())
+        val gaps = EpisodeGapsController(CatalogRepository(CatalogApi(client)), requests, feature, scope, today = { "2026-12-09" })
         return gaps to feature
     }
 
-    private suspend fun TestScope.loaded(server: Server): EpisodeGapsController {
+    private suspend fun TestScope.loaded(server: Server, vararg seasons: String = arrayOf("season-38")): EpisodeGapsController {
         val (gaps, feature) = controller(server)
         feature.refresh()
-        gaps.load("season-38", seriesTmdbId = 456)
+        seasons.forEach { gaps.load(it) }
         advanceUntilIdle()
         return gaps
     }
@@ -117,12 +137,12 @@ class EpisodeGapsControllerTest {
         val server = Server().apply { capability = HttpStatusCode.ServiceUnavailable to PROBLEM }
         val (gaps, feature) = controller(server)
         feature.refresh()
-        gaps.load("season-37", seriesTmdbId = 456)
+        gaps.load("season-37")
         advanceUntilIdle()
         assertTrue(gaps.state.value.unavailable.isEmpty())
 
         server.capability = HttpStatusCode.OK to """{"state":"available"}"""
-        gaps.load("season-38", seriesTmdbId = 456)
+        gaps.load("season-38")
         advanceUntilIdle()
         assertEquals(1, gaps.state.value.unavailable["season-38"]?.size)
     }
@@ -132,11 +152,82 @@ class EpisodeGapsControllerTest {
         val server = Server().apply { capability = HttpStatusCode.NotFound to PROBLEM }
         val (gaps, feature) = controller(server)
         feature.refresh()
-        gaps.load("season-37", seriesTmdbId = 456)
+        gaps.load("season-37")
         advanceUntilIdle()
-        gaps.load("season-38", seriesTmdbId = 456)
+        gaps.load("season-38")
         advanceUntilIdle()
         assertEquals(1, server.calls.count { it.endsWith("/capabilities/unavailable-episodes") })
+    }
+
+    @Test
+    fun theChipComesFromTheSeasonsRequestStateAndSendsItsBody() = runTest {
+        val server = Server()
+        val gaps = loaded(server)
+        assertTrue("GET /api/v2/catalog/items/season-38/request-state" in server.calls)
+        assertTrue(server.calls.none { "/requests/detail/" in it })
+        assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(38))
+
+        gaps.request(38)
+        advanceUntilIdle()
+        assertEquals(listOf(SiloJson.parseToJsonElement(requestBody(38))), server.posted.map { SiloJson.parseToJsonElement(it) })
+        assertEquals(2, server.calls.count { it == "GET /api/v2/catalog/items/season-38/request-state" })
+        assertEquals(GapRequestState.Requested, gaps.state.value.requestState(38))
+    }
+
+    @Test
+    fun aSeasonWithOnlyUpcomingEpisodesAsksNothingAboutRequests() = runTest {
+        val server = Server().apply {
+            list = HttpStatusCode.OK to
+                """{"items":[{"content_id":"e9","season_number":38,"episode_number":9,"air_date":"2027-01-01"}]}"""
+        }
+        val gaps = loaded(server)
+        assertEquals(1, gaps.state.value.unavailable["season-38"]?.size)
+        assertTrue(server.calls.none { it.endsWith("/request-state") })
+    }
+
+    @Test
+    fun aRequestStateThatCannotBeReadOffersNothing() = runTest {
+        for (status in listOf(HttpStatusCode.NotFound, HttpStatusCode.InternalServerError)) {
+            val gaps = loaded(Server().apply { requestStateFails = status })
+            assertEquals(GapRequestState.None, gaps.state.value.requestState(38), "$status")
+        }
+    }
+
+    @Test
+    fun anUncertainRequestHoldsEverySeasonOfTheTitle() = runTest {
+        val server = Server().apply { createDrops = true }
+        val gaps = loaded(server, "season-37", "season-38")
+        assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(37))
+
+        gaps.request(38)
+        runCurrent()
+        assertEquals(GapRequestState.Pending, gaps.state.value.requestState(37))
+        gaps.request(37)
+        runCurrent()
+        assertEquals(1, server.posted.size)
+        assertEquals(RequestActionMessage.UnconfirmedSubmit, gaps.state.value.requestError)
+        assertEquals(GapRequestState.Pending, gaps.state.value.requestState(37))
+        assertEquals(GapRequestState.Pending, gaps.state.value.requestState(38))
+
+        // The re-read once the hold lapses settles it.
+        advanceUntilIdle()
+        assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(37))
+        assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(38))
+    }
+
+    @Test
+    fun turningMissingSeasonRequestsOffHidesTheChips() = runTest {
+        val server = Server()
+        val (gaps, feature) = controller(server)
+        feature.refresh()
+        gaps.load("season-38")
+        advanceUntilIdle()
+        assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(38))
+
+        server.missingSeasonsRequestable = false
+        feature.refresh()
+        advanceUntilIdle()
+        assertEquals(GapRequestState.None, gaps.state.value.requestState(38))
     }
 
     @Test
@@ -152,9 +243,13 @@ class EpisodeGapsControllerTest {
         const val RECORD = """{"id":"1","media_type":"series","tmdb_id":456,"title":"The Show","status":"approved",""" +
             """"outcome":"pending","created_at":"2026-12-09T00:00:00Z","updated_at":"2026-12-09T00:00:00Z"}"""
 
-        fun detail(requested: Boolean) =
-            """{"media_type":"series","tmdb_id":456,"title":"The Show","availability":"partial",""" +
-                """"request":{"status":"${if (requested) "approved" else "none"}","requestable":${!requested}},""" +
-                """"seasons":[{"season_number":38,"availability":"partial","requested":$requested}]}"""
+        fun requestBody(season: Int) =
+            """{"media_type":"series","tmdb_id":456,"tvdb_id":71663,"imdb_id":"tt0096697","title":"The Show",""" +
+                """"year":1989,"overview":"A family.","seasons":[$season]}"""
+
+        fun requestState(season: Int, requested: Set<Int>) = when (season) {
+            in requested -> """{"state":"requested","season_number":$season,"request":null}"""
+            else -> """{"state":"requestable","season_number":$season,"request":${requestBody(season)}}"""
+        }
     }
 }
