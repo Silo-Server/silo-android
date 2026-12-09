@@ -113,6 +113,33 @@ class EpisodeGapsControllerTest {
     }
 
     @Test
+    fun aCapabilityReadThatFailsIsTriedAgainOnTheNextSeason() = runTest {
+        val server = Server().apply { capability = HttpStatusCode.ServiceUnavailable to PROBLEM }
+        val (gaps, feature) = controller(server)
+        feature.refresh()
+        gaps.load("season-37", seriesTmdbId = 456)
+        advanceUntilIdle()
+        assertTrue(gaps.state.value.unavailable.isEmpty())
+
+        server.capability = HttpStatusCode.OK to """{"state":"available"}"""
+        gaps.load("season-38", seriesTmdbId = 456)
+        advanceUntilIdle()
+        assertEquals(1, gaps.state.value.unavailable["season-38"]?.size)
+    }
+
+    @Test
+    fun aServerWithoutTheCapabilityIsAskedOnce() = runTest {
+        val server = Server().apply { capability = HttpStatusCode.NotFound to PROBLEM }
+        val (gaps, feature) = controller(server)
+        feature.refresh()
+        gaps.load("season-37", seriesTmdbId = 456)
+        advanceUntilIdle()
+        gaps.load("season-38", seriesTmdbId = 456)
+        advanceUntilIdle()
+        assertEquals(1, server.calls.count { it.endsWith("/capabilities/unavailable-episodes") })
+    }
+
+    @Test
     fun aFailedListAddsNoGaps() = runTest {
         val server = Server().apply { list = HttpStatusCode.InternalServerError to PROBLEM }
         val gaps = loaded(server)

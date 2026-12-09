@@ -99,9 +99,7 @@ class EpisodeGapsController(
         if (seasonContentId.isBlank() || seasonContentId in _state.value.unavailable || !loading.add(seasonContentId)) return
         scope.launch {
             try {
-                if (available == null) {
-                    available = (catalog.unavailableEpisodesAvailable() as? ApiResult.Success)?.data == true
-                }
+                if (available == null) available = capability()
                 if (available != true) return@launch
                 val episodes = (catalog.getUnavailableEpisodes(seasonContentId, libraryId) as? ApiResult.Success)
                     ?.data?.episodes ?: return@launch
@@ -113,13 +111,24 @@ class EpisodeGapsController(
         }
     }
 
+    /**
+     * True or false once the server has answered; null after a failed read,
+     * so the next season asks again rather than hiding gaps for the page's life.
+     */
+    private suspend fun capability(): Boolean? = when (val read = catalog.unavailableEpisodesAvailable()) {
+        is ApiResult.Success -> read.data
+        is ApiResult.Error -> if (read.code == 404) false else null
+        is ApiResult.NetworkError -> null
+    }
+
     private suspend fun loadRequestDetail(seriesTmdbId: Int?) {
         val tmdb = seriesTmdbId?.takeIf { it > 0 } ?: return
         if (requestTmdbId == tmdb) return
-        requestTmdbId = tmdb
         requestsFeature.isResolved.first { it }
         if (!requestsFeature.isEnabled.value || !requestsFeature.missingSeasonsRequestable.value) return
         val detail = (requests.detail(RequestMediaType.Series, tmdb) as? ApiResult.Success)?.data ?: return
+        // Set only once read, so a failed read is tried again on the next season.
+        requestTmdbId = tmdb
         _state.update { it.copy(requestDetail = detail) }
     }
 
