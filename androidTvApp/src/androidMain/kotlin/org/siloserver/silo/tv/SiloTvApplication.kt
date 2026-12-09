@@ -16,7 +16,8 @@ import org.siloserver.silo.common.diagnostics.diagnosticsModule
 import org.siloserver.silo.di.sharedModules
 import org.siloserver.silo.tv.di.androidTvModule
 import org.siloserver.silo.tv.watchnext.TvWorkerFactory
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
@@ -122,14 +123,18 @@ class SiloTvApplication : Application(), Configuration.Provider, SingletonImageL
                 kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
             ).launch {
                 playerSettings.appPackedAudioPassthroughFlow
-                    .catch { e ->
-                        // An unreadable profile store must not crash launch;
-                        // keep the switch off, as before the setting existed.
+                    .retryWhen { e, attempt ->
+                        // An unreadable profile store must not crash launch:
+                        // keep the switch off, as before the setting existed,
+                        // and read again after a capped backoff so later
+                        // changes still apply.
                         android.util.Log.w(
                             org.siloserver.silo.common.player.audio.APP_PACKED_PASSTHROUGH_LOG_TAG,
                             "Direct HD Audio Passthrough setting unreadable: ${e::class.simpleName}",
                         )
                         appPackedPassthrough.set(false)
+                        delay(minOf(60_000L, 1_000L shl attempt.toInt().coerceAtMost(6)))
+                        true
                     }
                     .collect { enabled ->
                     if (enabled != appPackedPassthrough.enabled) {
