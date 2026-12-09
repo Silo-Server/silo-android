@@ -1,6 +1,7 @@
 package org.siloserver.silo.common.episodegaps
 
 import android.content.res.Resources
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.UnfoldLess
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -107,6 +109,19 @@ fun rememberEpisodeGapsController(key: Any?, libraryId: Int?): EpisodeGapsContro
 
 /** The viewer's local date, `YYYY-MM-DD`, that splits upcoming from missing. */
 fun gapToday(): String = LocalDate.now().toString()
+
+/**
+ * [gapToday] that changes when the date does, so a page left open past
+ * midnight moves the episodes that aired from upcoming to missing. Checked
+ * each minute rather than timed to midnight: a sleeping device's delays stop.
+ */
+@Composable
+fun rememberGapToday(): String = produceState(gapToday()) {
+    while (true) {
+        delay(60_000)
+        value = gapToday()
+    }
+}.value
 
 /** Days from today until [gap] airs; null when undated. */
 fun daysUntilAirs(gap: EpisodeGap, today: LocalDate = LocalDate.now()): Long? =

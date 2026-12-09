@@ -60,7 +60,10 @@ fun rememberEpisodeGapRail(
 ): EpisodeGapRail? {
     val state by controller.state.collectAsState()
     var unfolded by remember(season?.contentId) { mutableStateOf(emptySet<String>()) }
-    LaunchedEffect(season?.contentId) {
+    val today = rememberGapToday()
+    // Again on a new day: a season whose episode has just aired may now
+    // offer its request.
+    LaunchedEffect(season?.contentId, today) {
         season?.let { controller.load(it.contentId) }
     }
     // A failed season request says why, as the page's other failures do.
@@ -73,8 +76,8 @@ fun rememberEpisodeGapRail(
     if (season == null || episodesLoading) return null
     val unavailable = state.unavailable[season.contentId].orEmpty()
     if (unavailable.isEmpty()) return null
-    val entries = remember(episodes, unavailable, unfolded) {
-        EpisodeGaps.rail(episodes, unavailable, gapToday(), unfolded)
+    val entries = remember(episodes, unavailable, unfolded, today) {
+        EpisodeGaps.rail(episodes, unavailable, today, unfolded)
     }
     if (entries.none { it !is EpisodeRailEntry.Episode }) return null
     return EpisodeGapRail(
