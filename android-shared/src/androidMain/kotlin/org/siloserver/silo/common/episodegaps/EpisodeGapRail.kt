@@ -36,6 +36,8 @@ class EpisodeGapRail(
     private val onRequest: (Int) -> Unit,
     /** Unfolds a folded run, or folds an unfolded one. */
     val toggleRun: (MissingRun) -> Unit,
+    /** Reads again what an earlier read could not settle, as a new visit does; for a gap gaining focus. */
+    val revisit: () -> Unit = {},
 ) {
     fun art(gap: EpisodeGap): GapImage? = EpisodeGaps.artwork(gap.episode, seasonPoster, seriesPoster, hideStills)
     fun requestState(seasonNumber: Int): GapRequestState = requestStates(seasonNumber)
@@ -90,5 +92,6 @@ fun rememberEpisodeGapRail(
         toggleRun = { run ->
             unfolded = if (run.key in unfolded) unfolded - run.key else unfolded + run.key
         },
+        revisit = { controller.load(season.contentId) },
     )
 }

@@ -1450,6 +1450,7 @@ private fun TvDetailContent(
                                 onGapFocused = { entry ->
                                     isShowingSeriesOverview = false
                                     focusedGapKey = entry.key
+                                    gapRail?.revisit()
                                 },
                                 onEpisodeFocused = { episode ->
                                     focusedGapKey = null
