@@ -15,6 +15,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.siloserver.silo.model.feature.RequestsFeatureStore
@@ -30,6 +31,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 
 /** A series page's gaps and season requests against the real transport over a mock server. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -219,25 +221,41 @@ class EpisodeGapsControllerTest {
     }
 
     @Test
-    fun anUncertainRequestHoldsEverySeasonOfTheTitle() = runTest {
+    fun aRequestInFlightHoldsEverySeasonOfTheTitleUntilTheReReadAnswers() = runTest {
         val server = Server().apply { createDrops = true }
         val gaps = loaded(server, "season-37", "season-38")
         assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(37))
 
         gaps.request(38)
-        runCurrent()
         assertEquals(GapRequestState.Pending, gaps.state.value.requestState(37))
         gaps.request(37)
         runCurrent()
         assertEquals(1, server.posted.size)
         assertEquals(RequestActionMessage.UnconfirmedSubmit, gaps.state.value.requestError)
+        // The re-read answered, so it settles the unknown outcome at once: no timed hold.
+        assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(37))
+        assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(38))
+    }
+
+    @Test
+    fun anUncertainRequestWhoseReReadFailsStaysHeldUntilASeasonIsShownAgain() = runTest {
+        val server = Server().apply { createDrops = true }
+        val gaps = loaded(server, "season-37", "season-38")
+        server.requestStateFails = HttpStatusCode.ServiceUnavailable
+
+        gaps.request(38)
+        advanceUntilIdle()
+        advanceTimeBy(10.minutes)
         assertEquals(GapRequestState.Pending, gaps.state.value.requestState(37))
         assertEquals(GapRequestState.Pending, gaps.state.value.requestState(38))
 
-        // The re-read once the hold lapses settles it.
+        server.requestStateFails = null
+        gaps.load("season-37")
         advanceUntilIdle()
         assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(37))
         assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(38))
+        // Never sent again on its own.
+        assertEquals(1, server.posted.size)
     }
 
     @Test
