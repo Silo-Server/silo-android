@@ -67,12 +67,14 @@ object EpisodeGaps {
     /**
      * Files each dated, unlisted episode of [unavailable] by the viewer's local
      * date [today] (`YYYY-MM-DD`): airing today or later is upcoming, earlier
-     * is missing. Undated episodes and ones [listed] already holds (a file
-     * arrived since) are left out. Sorted by episode number.
+     * is missing. Undated episodes, repeats and ones [listed] already holds (a
+     * file arrived since) are left out. Sorted by episode number.
      */
     fun split(unavailable: List<EpisodeListItem>, listed: List<EpisodeListItem>, today: String): List<EpisodeGap> {
         val listedIds = listed.mapTo(HashSet()) { it.contentId }
         return unavailable
+            // A repeated row would repeat a rail key, which the rails reject.
+            .distinctBy { it.contentId }
             .filter { it.contentId !in listedIds }
             .mapNotNull { episode ->
                 val airs = episode.airDate?.take(10)?.takeIf(calendarDate::matches) ?: return@mapNotNull null

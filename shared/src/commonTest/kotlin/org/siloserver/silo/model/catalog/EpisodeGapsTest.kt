@@ -56,6 +56,16 @@ class EpisodeGapsTest {
     }
 
     @Test
+    fun listsAnEpisodeTheServerRepeatsOnce() {
+        val gaps = EpisodeGaps.split(
+            unavailable = listOf(episode("twice", 1, "2026-11-01"), episode("twice", 1, "2026-11-01"), episode("once", 2, "2026-11-08")),
+            listed = emptyList(),
+            today = "2026-12-08",
+        )
+        assertEquals(listOf("twice", "once"), gaps.map { it.contentId })
+    }
+
+    @Test
     fun artPrefersTheEpisodesOwnStillThenSeasonThenSeriesPoster() {
         val season = GapImage("/season.webp", "s")
         val series = GapImage("/series.webp", "p")
