@@ -60,6 +60,8 @@ data class EpisodeGapsState(
     val requestingSeason: Int? = null,
     /** A sent request whose outcome is unknown, until a read settles it or the hold lapses. */
     val requestUncertain: Boolean = false,
+    /** Seasons whose request the server refused (4xx): not offered again on this page. */
+    val refusedSeasons: Set<Int> = emptySet(),
     /** Why the last season request failed, until it is dismissed or tried again. */
     val requestError: RequestActionMessage? = null,
 ) {
@@ -74,7 +76,8 @@ data class EpisodeGapsState(
         return when (seasonRequests[seasonNumber]?.state) {
             SeasonRequestOffer.State.Requested -> GapRequestState.Requested
             SeasonRequestOffer.State.Requestable ->
-                if (requestingSeason != null || requestUncertain) GapRequestState.Pending else GapRequestState.Requestable
+                if (seasonNumber in refusedSeasons) GapRequestState.None
+                else if (requestingSeason != null || requestUncertain) GapRequestState.Pending else GapRequestState.Requestable
             else -> GapRequestState.None
         }
     }
@@ -179,6 +182,11 @@ class EpisodeGapsController(
                 else -> RequestActionMessage.failure(created, SharedString.RequestSubmitFailed)
             }
             if (uncertain) holdUncertain(seasonId)
+            // A refusal (a season TMDB doesn't list, say) won't change by
+            // asking again, though the state still reads requestable. A
+            // timeout or rate limit is not a refusal.
+            val refused = created is ApiResult.Error && created.code in 400..499 && created.code != 408 && created.code != 429
+            if (refused) _state.update { it.copy(refusedSeasons = it.refusedSeasons + seasonNumber) }
             if (created is ApiResult.Success) markRequested(seasonNumber)
             val offer = readRequestState(seasonId)
             val settled = offer != null && offer.state != SeasonRequestOffer.State.Requestable

@@ -114,6 +114,20 @@ class EpisodeGapsControllerTest {
     }
 
     @Test
+    fun aSeasonTheServerRefusesIsNotOfferedAgain() = runTest {
+        val server = Server().apply { create = HttpStatusCode.UnprocessableEntity to REFUSED }
+        val gaps = loaded(server)
+        gaps.request(38)
+        advanceUntilIdle()
+        assertIs<RequestActionMessage.Failed>(gaps.state.value.requestError)
+        // The re-read still says requestable; the refusal won't change by asking again.
+        assertEquals(GapRequestState.None, gaps.state.value.requestState(38))
+        gaps.request(38)
+        advanceUntilIdle()
+        assertEquals(1, server.posted.size)
+    }
+
+    @Test
     fun aDoubleTapSendsOneRequest() = runTest {
         val server = Server()
         val gaps = loaded(server)
@@ -239,6 +253,7 @@ class EpisodeGapsControllerTest {
     }
 
     private companion object {
+        const val REFUSED = """{"type":"about:blank","title":"Validation failed","status":422,"detail":"TMDB lists no season 38"}"""
         const val PROBLEM = """{"type":"about:blank","title":"Server error","status":500,"detail":"boom"}"""
         const val RECORD = """{"id":"1","media_type":"series","tmdb_id":456,"title":"The Show","status":"approved",""" +
             """"outcome":"pending","created_at":"2026-12-09T00:00:00Z","updated_at":"2026-12-09T00:00:00Z"}"""
@@ -248,7 +263,8 @@ class EpisodeGapsControllerTest {
                 """"year":1989,"overview":"A family.","seasons":[$season]}"""
 
         fun requestState(season: Int, requested: Set<Int>) = when (season) {
-            in requested -> """{"state":"requested","season_number":$season,"request":null}"""
+            // The server leaves `request` out when the season can't be requested now.
+            in requested -> """{"state":"requested","season_number":$season}"""
             else -> """{"state":"requestable","season_number":$season,"request":${requestBody(season)}}"""
         }
     }
