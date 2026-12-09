@@ -499,6 +499,13 @@ class CatalogRepository(
     suspend fun getItemEpisodes(contentId: String, libraryId: Int? = null): ApiResult<EpisodesResponse> =
         catalogApi.getItemEpisodes(contentId, libraryId)
 
+    /** Whether the server lists seasons' fileless episodes ([getUnavailableEpisodes]). */
+    suspend fun unavailableEpisodesAvailable(): ApiResult<Boolean> = catalogApi.unavailableEpisodesAvailable()
+
+    /** A season's listed episodes the library has no file for, aired or not; uncached. */
+    suspend fun getUnavailableEpisodes(seasonContentId: String, libraryId: Int? = null): ApiResult<EpisodesResponse> =
+        catalogApi.getItemUnavailableEpisodes(seasonContentId, libraryId, artwork.request(ArtworkSurface.EPISODES))
+
     /** Lists all available file versions for an item. */
     suspend fun getItemVersions(contentId: String, libraryId: Int? = null): ApiResult<List<FileVersion>> =
         catalogApi.getItemVersions(contentId, libraryId)

@@ -179,7 +179,22 @@ data class RequestMediaDetail(
     val availability: String = RequestAvailability.Missing,
     @SerialName("library_content_id") val libraryContentId: String? = null,
     val request: RequestState = RequestState(),
+    /** Series: the regular seasons with library availability and request coverage; empty for movies and older servers. */
+    val seasons: List<RequestMediaSeason> = emptyList(),
 )
+
+/** One regular season of a series, as the request detail reports it. */
+@Serializable
+data class RequestMediaSeason(
+    @SerialName("season_number") val seasonNumber: Int,
+    /** `missing`, `partial` or `available` (every aired episode is in the library). */
+    val availability: String = RequestAvailability.Missing,
+    /** The title's active request covers this season. */
+    val requested: Boolean = false,
+) {
+    /** The season can be asked for: not complete in the library and not already requested. */
+    val isRequestable: Boolean get() = availability != RequestAvailability.Available && !requested
+}
 
 @Serializable
 data class CreateMediaRequest(
@@ -192,6 +207,8 @@ data class CreateMediaRequest(
     val overview: String = "",
     @SerialName("poster_path") val posterPath: String? = null,
     @SerialName("backdrop_path") val backdropPath: String? = null,
+    /** Series only: the season numbers to request; null asks for every aired season not yet complete. */
+    val seasons: List<Int>? = null,
 )
 
 @Serializable
@@ -274,6 +291,8 @@ data class RequestsFeatureStatus(
     @SerialName("follow_supported") val followSupported: Boolean = false,
     /** The server takes `DELETE /api/v2/requests/{id}` for a failed request; absent (false) on older servers. */
     @SerialName("remove_failed_supported") val removeFailedSupported: Boolean = false,
+    /** A series already in the library can be requested for the seasons it is missing; absent (false) on older servers. */
+    @SerialName("missing_seasons_requestable") val missingSeasonsRequestable: Boolean = false,
 ) {
     /** The feature is on and this profile may use it; a blocked account sees `allowed: false`. */
     val isAvailable: Boolean

@@ -84,6 +84,11 @@ class CatalogApi(client: HttpClient, private val v2: CatalogV2Api = CatalogV2Api
 
     suspend fun getItemEpisodes(id: String, libraryId: Int? = null): ApiResult<EpisodesResponse> = v2.itemEpisodes(id, libraryId)
 
+    suspend fun unavailableEpisodesAvailable(): ApiResult<Boolean> = v2.unavailableEpisodesAvailable()
+
+    suspend fun getItemUnavailableEpisodes(id: String, libraryId: Int? = null, widths: ArtworkWidths? = null): ApiResult<EpisodesResponse> =
+        v2.itemUnavailableEpisodes(id, libraryId, widths)
+
     suspend fun getSeasons(seriesId: String, libraryId: Int? = null): ApiResult<SeasonsResponse> = v2.seriesSeasons(seriesId, libraryId)
 
     suspend fun getEpisodes(

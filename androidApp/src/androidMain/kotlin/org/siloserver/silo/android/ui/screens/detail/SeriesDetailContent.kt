@@ -130,6 +130,12 @@ fun SeriesDetailContent(
     val factsLine = HeroMetadata.seriesFactsLine(detail)
 
     val selectedSeason = seasons.firstOrNull { it.seasonNumber == selectedSeasonNumber }
+    val gapRail = org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail(
+        series = detail,
+        season = selectedSeason,
+        episodes = episodes,
+        episodesLoading = isLoadingEpisodes,
+    )
     // An episode folded into another row's video (opened from search or an
     // old link) is no rail row; its page shows it from that row's video.
     val foldedAnchor = EpisodeRange.anchorOf(episodes, selectedEpisodeContentId)
@@ -335,6 +341,7 @@ fun SeriesDetailContent(
                 allowsSeasonPaging = false,
                 tapToFocusEpisode = showsEpisodeDetails,
                 episodeLabels = detail.episodeLabels,
+                gapRail = gapRail,
             )
         }
     }

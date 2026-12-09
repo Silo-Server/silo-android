@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -774,6 +775,19 @@ private fun TvDetailContent(
     } else {
         state.selectedFileId
     }
+    // The selected season's upcoming and missing episodes in the Series
+    // rail. While one of their cards has focus the hero shows it, with its
+    // own main button and none of the episode actions.
+    val gapRail = org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail(
+        series = detail,
+        season = state.seasons.firstOrNull { it.seasonNumber == state.selectedSeason }?.takeIf { isSeriesDetail },
+        episodes = state.carouselEpisodes.ifEmpty { state.episodes },
+        episodesLoading = state.episodesLoading,
+        libraryId = libraryId,
+    )
+    var focusedGapKey by remember(detail.contentId) { mutableStateOf<String?>(null) }
+    val focusedGap = gapRail?.takeIf { isSeriesDetail }?.entries?.firstOrNull { it.key == focusedGapKey && it !is org.siloserver.silo.model.catalog.EpisodeRailEntry.Episode }
+    val gapHero = if (focusedGap != null && gapRail != null) rememberTvGapHero(focusedGap, gapRail, detail.episodeLabels) else null
     val activeSeriesEpisode = state.nextUpEpisode.takeIf {
         isSeriesDetail && !isShowingSeriesOverview
     }
@@ -1081,22 +1095,24 @@ private fun TvDetailContent(
                         )
                     } else {
                         TvDetailHero(
-                            title = shownHeroTitle,
+                            title = gapHero?.title ?: shownHeroTitle,
                             seriesTitle = when {
+                                gapHero != null -> detail.title
                                 activeSeriesEpisode != null -> detail.title
                                 detail.type == "episode" -> detail.seriesTitle
                                 else -> null
                             },
                             logoUrl = detail.logoUrl,
-                            backdropUrl = heroArtwork.url,
-                            backdropThumbhash = heroArtwork.thumbhash,
-                            sourceTokens = heroSourceTokens,
+                            backdropUrl = gapHero?.still?.url ?: heroArtwork.url,
+                            backdropThumbhash = gapHero?.still?.let { it.thumbhash } ?: heroArtwork.thumbhash,
+                            sourceTokens = gapHero?.sourceTokens ?: heroSourceTokens,
                             ratingChip = TvDetailMetadata.ratingChip(detail),
-                            overview = shownHeroOverview,
-                            tagline = detail.tagline.takeIf { activeSeriesEpisode == null },
-                            factsLine = heroFactsLine,
+                            overview = if (gapHero != null) gapHero.overview else shownHeroOverview,
+                            tagline = detail.tagline.takeIf { activeSeriesEpisode == null && gapHero == null },
+                            factsLine = gapHero?.facts ?: heroFactsLine,
                             directorText = heroCreditText,
                             translation = when {
+                                gapHero != null -> null
                                 hidesHeroOverview -> null
                                 activeSeriesEpisode == null -> translationSlot
                                 shownPartIndex == 0 && activeEpisodeTranslating -> {
@@ -1104,9 +1120,9 @@ private fun TvDetailContent(
                                 }
                                 else -> null
                             },
-                            machineTranslated = shownHeroMachineTranslated && !hidesHeroOverview &&
+                            machineTranslated = gapHero == null && shownHeroMachineTranslated && !hidesHeroOverview &&
                                 !(shownPartIndex == 0 && activeEpisodeTranslating),
-                            partOfLink = foldedAnchor?.let { anchor ->
+                            partOfLink = foldedAnchor?.takeIf { gapHero == null }?.let { anchor ->
                                 {
                                     TvEpisodePartOfLink(
                                         anchor = anchor,
@@ -1114,7 +1130,7 @@ private fun TvDetailContent(
                                     )
                                 }
                             },
-                            episodeTabs = partTabs?.let { tabs ->
+                            episodeTabs = partTabs?.takeIf { gapHero == null }?.let { tabs ->
                                 {
                                     TvEpisodePartTabs(
                                         parts = tabs.parts,
@@ -1126,12 +1142,32 @@ private fun TvDetailContent(
                             },
                             compactSeries = isSeriesDetail,
                             playbackSummary = {
-                                TvDetailPlaybackSelectionSummary(
-                                    detail = detail,
-                                    state = state,
-                                )
+                                if (gapHero == null) {
+                                    TvDetailPlaybackSelectionSummary(
+                                        detail = detail,
+                                        state = state,
+                                    )
+                                }
                             },
                             actions = {
+                                if (gapHero != null) {
+                                    // Only the gap's own button, or none: Play,
+                                    // the selectors and More would act on the
+                                    // last real episode.
+                                    gapHero.button?.let { button ->
+                                        TvPrimaryPillButton(
+                                            stableHero = true,
+                                            icon = button.icon,
+                                            title = button.label,
+                                            onClick = { button.onClick?.invoke() },
+                                            modifier = Modifier
+                                                .widthIn(min = 170.dp)
+                                                .alpha(if (button.onClick != null) 1f else 0.5f)
+                                                .rememberHeroAction(heroActionFocus, heroActionFocus.play),
+                                            focusRequester = heroActionFocus.play,
+                                        )
+                                    }
+                                } else {
                                 // Series keeps the full action row whether the
                                 // hero shows the series or an episode. Because
                                 // episode focus updates state.nextUpEpisode,
@@ -1193,6 +1229,7 @@ private fun TvDetailContent(
                                         null
                                     },
                                 )
+                                }
                             },
                         )
                     }
@@ -1398,7 +1435,13 @@ private fun TvDetailContent(
                                         )
                                     }
                                 },
+                                gapRail = gapRail,
+                                onGapFocused = { entry ->
+                                    isShowingSeriesOverview = false
+                                    focusedGapKey = entry.key
+                                },
                                 onEpisodeFocused = { episode ->
+                                    focusedGapKey = null
                                     if (isSeriesDetail) {
                                         // Entering the rail swaps the hero's
                                         // editorial and Play target to the
@@ -2553,6 +2596,8 @@ private fun EpisodesSection(
     onSeasonSelected: (org.siloserver.silo.model.catalog.Season) -> Unit,
     onEpisodeSelected: (EpisodeListItem) -> Unit,
     onEpisodeFocused: (EpisodeListItem) -> Unit = {},
+    gapRail: org.siloserver.silo.common.episodegaps.EpisodeGapRail? = null,
+    onGapFocused: (org.siloserver.silo.model.catalog.EpisodeRailEntry) -> Unit = {},
     onCarouselEdgeRequested: (String, Int) -> Unit,
     onCarouselFocusLost: () -> Unit,
     onSetEpisodeWatched: (contentId: String, watched: Boolean) -> Unit,
@@ -2659,6 +2704,8 @@ private fun EpisodesSection(
                             favoriteStates = state.episodeFavoriteStates,
                             onEpisodeSelected = onEpisodeSelected,
                             onEpisodeFocused = onEpisodeFocused.takeIf { isSeries },
+                            gapRail = gapRail.takeIf { isSeries },
+                            onGapFocused = onGapFocused.takeIf { isSeries },
                             onSetWatched = onSetEpisodeWatched,
                             onSetFavorite = onSetEpisodeFavorite,
                             // Up returns to the hero only when the season chips aren't above

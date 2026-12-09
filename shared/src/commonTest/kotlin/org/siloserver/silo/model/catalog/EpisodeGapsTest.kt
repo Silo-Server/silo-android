@@ -1,0 +1,145 @@
+package org.siloserver.silo.model.catalog
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+class EpisodeGapsTest {
+    private fun episode(
+        id: String,
+        number: Int = 1,
+        airDate: String? = null,
+        season: Int = 1,
+        still: String? = null,
+        stillIsEpisodeStill: Boolean? = null,
+    ) = EpisodeListItem(
+        contentId = id,
+        seasonNumber = season,
+        episodeNumber = number,
+        airDate = airDate,
+        stillUrl = still,
+        stillIsEpisodeStill = stillIsEpisodeStill,
+    )
+
+    @Test
+    fun splitsByTheLocalDateWithTodayCountingAsUpcoming() {
+        val gaps = EpisodeGaps.split(
+            unavailable = listOf(
+                episode("aired", 1, "2026-11-29"),
+                episode("yesterday", 2, "2026-12-07"),
+                episode("today", 3, "2026-12-08"),
+                episode("later", 4, "2027-01-03"),
+                episode("undated", 5, null),
+                episode("garbage", 6, "soon"),
+            ),
+            listed = emptyList(),
+            today = "2026-12-08",
+        )
+        assertEquals(
+            listOf(
+                "aired" to EpisodeGapKind.Missing,
+                "yesterday" to EpisodeGapKind.Missing,
+                "today" to EpisodeGapKind.Upcoming,
+                "later" to EpisodeGapKind.Upcoming,
+            ),
+            gaps.map { it.episode.contentId to it.kind },
+        )
+    }
+
+    @Test
+    fun leavesOutAnEpisodeTheSeasonAlreadyLists() {
+        val gaps = EpisodeGaps.split(
+            unavailable = listOf(episode("early", 1, "2026-12-20"), episode("found", 2, "2026-11-01")),
+            listed = listOf(episode("early"), episode("found")),
+            today = "2026-12-08",
+        )
+        assertEquals(emptyList(), gaps)
+    }
+
+    @Test
+    fun artPrefersTheEpisodesOwnStillThenSeasonThenSeriesPoster() {
+        val season = GapImage("/season.webp", "s")
+        val series = GapImage("/series.webp", "p")
+        assertEquals(
+            GapImage("/still.webp", null),
+            EpisodeGaps.artwork(episode("a", still = "/still.webp", stillIsEpisodeStill = true), season, series),
+        )
+        // A still the server filled in from series artwork is not the episode's own.
+        assertEquals(
+            season,
+            EpisodeGaps.artwork(episode("b", still = "/backdrop.webp", stillIsEpisodeStill = false), season, series),
+        )
+        assertEquals(series, EpisodeGaps.artwork(episode("c"), GapImage(null, null), series))
+        assertEquals(null, EpisodeGaps.artwork(episode("d"), null, GapImage("", null)))
+    }
+
+    private fun shape(groups: List<MissingGroup<Int>>): List<String> = groups.map { group ->
+        when (group) {
+            is MissingGroup.Single -> "${group.item}"
+            is MissingGroup.Stack -> "${group.items.first()}-${group.items.last()}"
+        }
+    }
+
+    @Test
+    fun foldsRunsLongerThanThreeBetweenShownCards() {
+        val groups = EpisodeGaps.groupMissingRuns(
+            missing = listOf(2, 3, 4, 10, 11, 13, 14, 15, 16, 17),
+            shownNumbers = listOf(1, 5, 9, 12),
+            number = { it },
+        )
+        assertEquals(listOf("2", "3", "4", "10", "11", "13-17"), shape(groups))
+    }
+
+    @Test
+    fun numberingGapsAloneDoNotBreakARun() {
+        val groups = EpisodeGaps.groupMissingRuns(
+            missing = listOf(101, 102, 150, 199, 200),
+            shownNumbers = listOf(100, 201),
+            number = { it },
+        )
+        assertEquals(listOf("101-200"), shape(groups))
+    }
+
+    private fun keys(entries: List<EpisodeRailEntry>) = entries.map(EpisodeRailEntry::key)
+
+    @Test
+    fun railPlacesGapsByNumberAndFoldsLongRuns() {
+        val real = listOf(episode("e1", 1), episode("e3", 3), episode("e9", 9))
+        val unavailable = listOf(
+            episode("m2", 2, "2026-01-02"),
+            episode("m4", 4, "2026-01-04"),
+            episode("m5", 5, "2026-01-05"),
+            episode("m6", 6, "2026-01-06"),
+            episode("m7", 7, "2026-01-07"),
+            episode("u10", 10, "2027-01-01"),
+        )
+        val folded = EpisodeGaps.rail(real, unavailable, today = "2026-12-08", unfolded = emptySet())
+        assertEquals(listOf("e1", "m2", "e3", "gap-run:m4", "e9", "u10"), keys(folded))
+
+        val unfolded = EpisodeGaps.rail(real, unavailable, today = "2026-12-08", unfolded = setOf("gap-run:m4"))
+        assertEquals(
+            listOf("e1", "m2", "e3", "gap-run:m4", "m4", "m5", "m6", "m7", "gap-run:m4:end", "e9", "u10"),
+            keys(unfolded),
+        )
+        // The first Fold card takes the stack's own slot, so focus stays put as the run unfolds.
+        assertEquals(false, (unfolded[3] as EpisodeRailEntry.Fold).atEnd)
+    }
+
+    @Test
+    fun railKeepsTheRealEpisodeFirstAtAnEqualNumberAndShowsGapsOfAnEmptySeason() {
+        val entries = EpisodeGaps.rail(
+            episodes = listOf(episode("e2", 2)),
+            unavailable = listOf(episode("dup2", 2, "2026-01-01")),
+            today = "2026-12-08",
+            unfolded = emptySet(),
+        )
+        assertEquals(listOf("e2", "dup2"), keys(entries))
+
+        val empty = EpisodeGaps.rail(
+            episodes = emptyList(),
+            unavailable = listOf(episode("u1", 1, "2027-01-01")),
+            today = "2026-12-08",
+            unfolded = emptySet(),
+        )
+        assertEquals(listOf("u1"), keys(empty))
+    }
+}

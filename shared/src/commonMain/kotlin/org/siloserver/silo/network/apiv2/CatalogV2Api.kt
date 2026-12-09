@@ -224,6 +224,29 @@ class CatalogV2Api(
             }
         }) { it.requireComplete(); EpisodesResponse(it.items.map { row -> row.toDomain() }) }
 
+    /**
+     * Whether the server lists a season's fileless episodes
+     * (`GET /api/v2/capabilities/unavailable-episodes` answers `available`).
+     */
+    suspend fun unavailableEpisodesAvailable(): ApiResult<Boolean> =
+        read<UnavailableEpisodesCapabilityV2, Boolean>({ scope ->
+            client.get("/api/v2/capabilities/unavailable-episodes") { scope?.let { authScope(it) } }
+        }) { it.state == "available" }
+
+    /**
+     * Every listed, dated episode of season [id] the library has no file for,
+     * aired or not (`listCatalogItemUnavailableEpisodes`), in the episode
+     * list's shape. Only a server whose capability is available has it.
+     */
+    suspend fun itemUnavailableEpisodes(id: String, libraryId: Int? = null, widths: ArtworkWidths? = null): ApiResult<EpisodesResponse> =
+        read<DetailCollectionReadV2<EpisodeListItemReadV2>, EpisodesResponse>({ scope ->
+            client.get("/api/v2/catalog/items/${id.encodeURLPathPart()}/unavailable-episodes") {
+                scope?.let { authScope(it) }
+                libraryId?.let { parameter("library_id", it) }
+                artworkWidths(widths, scope)
+            }
+        }) { it.requireComplete(); EpisodesResponse(it.items.map { row -> row.toDomain() }) }
+
     /** A box set's movies in [libraryId] that the viewer can see, in collection order. */
     suspend fun boxSet(id: String, libraryId: String, widths: ArtworkWidths? = null): ApiResult<CatalogBoxSetDetail> =
         read<CatalogBoxSetDetailWireV2, CatalogBoxSetDetail>({ scope ->
@@ -318,3 +341,6 @@ class CatalogV2Api(
     private fun ApiResult.Error.restartMessage() = if (error == "invalid_cursor")
         copy(message = "This result expired or changed. Reload from the first page.") else this
 }
+
+@kotlinx.serialization.Serializable
+internal data class UnavailableEpisodesCapabilityV2(val state: String = "")
