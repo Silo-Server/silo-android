@@ -12,6 +12,7 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -44,6 +45,10 @@ class EpisodeGapsControllerTest {
         var create: Pair<HttpStatusCode, String> = HttpStatusCode.Created to RECORD
         /** Throws instead of answering, as a dropped connection does. */
         var createDrops = false
+        /** Saves the request, then drops the connection before answering. */
+        var createDropsAfterSaving = false
+        /** Seasons whose request-state answer arrives a minute after it was read. */
+        val slowSeasons = mutableSetOf<Int>()
         var requestStateFails: HttpStatusCode? = null
         /** Seasons whose request-state read fails while the others answer. */
         val failingSeasons = mutableSetOf<Int>()
@@ -64,10 +69,12 @@ class EpisodeGapsControllerTest {
             addHandler { request ->
                 val path = request.url.encodedPath
                 server.calls += "${request.method.value} $path"
+                var slow = false
                 val (status, body) = when {
                     path == "/api/v2/capabilities/unavailable-episodes" -> server.capability
                     path.endsWith("/request-state") -> {
                         val season = path.substringAfter("season-").substringBefore('/').toInt()
+                        slow = season in server.slowSeasons
                         (server.requestStateFails ?: HttpStatusCode.ServiceUnavailable.takeIf { season in server.failingSeasons })
                             ?.let { it to PROBLEM } ?: (HttpStatusCode.OK to requestState(season, server.requested))
                     }
@@ -82,10 +89,13 @@ class EpisodeGapsControllerTest {
                         if (server.createDrops) throw IllegalStateException("connection reset")
                         server.create.also {
                             if (it.first.value < 300) server.requested += Regex(""""seasons":\[(\d+)]""").find(sent)!!.groupValues[1].toInt()
+                            if (server.createDropsAfterSaving) throw IllegalStateException("connection reset")
                         }
                     }
                     else -> error("unexpected $path")
                 }
+                // The answer was decided when the read reached the server.
+                if (slow) delay(1.minutes)
                 respond(body, status, if (status.value >= 400) problem else json)
             }
         })) { install(ContentNegotiation) { json(SiloJson) } }
@@ -263,12 +273,51 @@ class EpisodeGapsControllerTest {
         assertEquals(GapRequestState.Pending, gaps.state.value.requestState(37))
 
         server.requestStateFails = null
+        val season38Reads = server.calls.count { it.endsWith("/season-38/request-state") }
         gaps.load("season-37")
         advanceUntilIdle()
         assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(37))
+        // A visit retries only the season shown: 38 waits for its own.
+        assertEquals(season38Reads, server.calls.count { it.endsWith("/season-38/request-state") })
+        assertEquals(GapRequestState.Pending, gaps.state.value.requestState(38))
+        gaps.load("season-38")
+        advanceUntilIdle()
         assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(38))
         // Never sent again on its own.
         assertEquals(1, server.posted.size)
+    }
+
+    @Test
+    fun aReadThatStartedBeforeARequestCannotOfferRequestAfterIt() = runTest {
+        for (dropsAfterSaving in listOf(false, true)) {
+            val server = Server().apply { createDropsAfterSaving = dropsAfterSaving }
+            val gaps = loaded(server, "season-37")
+            // Season 38's first read leaves before the request and answers after it.
+            server.slowSeasons += 38
+            gaps.load("season-38")
+            runCurrent()
+            server.slowSeasons.clear()
+
+            gaps.request(37)
+            advanceUntilIdle()
+            assertEquals(GapRequestState.None, gaps.state.value.requestState(38), "drops after saving: $dropsAfterSaving")
+            assertEquals(1, server.posted.size)
+        }
+    }
+
+    @Test
+    fun theFirstFreshAnswerReleasesTheTitleWhileOtherSeasonsAreStillReading() = runTest {
+        val server = Server().apply { createDrops = true }
+        val gaps = loaded(server, "season-37", "season-38")
+        server.slowSeasons += 37
+
+        gaps.request(38)
+        runCurrent()
+        assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(38))
+        // 37's answer predates the request until its own read comes back.
+        assertEquals(GapRequestState.Pending, gaps.state.value.requestState(37))
+        advanceUntilIdle()
+        assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(37))
     }
 
     @Test

@@ -1,6 +1,7 @@
 package org.siloserver.silo.viewmodel
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -111,6 +112,13 @@ class EpisodeGapsController(
     val state: StateFlow<EpisodeGapsState> = _state.asStateFlow()
 
     private var available: Boolean? = null
+    /**
+     * Bumped when a request is sent and when it settles: a request-state
+     * read that began before then answers for a title that has since changed.
+     */
+    private var requestGeneration = 0
+    /** Season content id → its request-state read in flight, with the generation it began in. */
+    private val stateReads = mutableMapOf<String, Pair<Int, Deferred<SeasonRequestOffer?>>>()
     private val loading = mutableSetOf<String>()
     /** Season number → its content id, for re-reading after a request. */
     private val seasonIds = mutableMapOf<Int, String>()
@@ -149,11 +157,10 @@ class EpisodeGapsController(
                 val current = _state.value
                 if (!current.requestsOffered) return@launch
                 val number = seasonIds.entries.firstOrNull { it.value == seasonContentId }?.key
-                val stale = current.staleSeasons.mapNotNull { seasonIds[it] }.toSet()
-                // Unread, stale or held: ask again, with every other stale
-                // season, and never re-POST.
+                // Unread, stale or held: ask again for this season (sharing a
+                // read in flight), and never re-POST.
                 if (number == null || number in current.staleSeasons || current.awaitingReRead) {
-                    readRequestStates(stale + seasonContentId)
+                    reads.withPermit { readRequestState(seasonContentId) }
                 }
             } finally {
                 loading.remove(seasonContentId)
@@ -181,12 +188,28 @@ class EpisodeGapsController(
     }
 
     /**
-     * The season's request state. An answer is authoritative: it freshens the
+     * The season's request state, sharing a read of it already in flight
+     * since the last request. An answer is authoritative: it freshens the
      * season and releases the title's hold. A failed read leaves an unread
-     * season offering nothing and marks a known one stale.
+     * season offering nothing and marks a known one stale. A read that began
+     * before the latest request changed the title counts for nothing.
      */
     private suspend fun readRequestState(seasonContentId: String): SeasonRequestOffer? {
-        val offer = (catalog.getSeasonRequestState(seasonContentId, libraryId) as? ApiResult.Success)?.data
+        val generation = requestGeneration
+        stateReads[seasonContentId]?.takeIf { it.first == generation }?.let { return it.second.await() }
+        val read = scope.async { fetchRequestState(seasonContentId, generation) }
+        stateReads[seasonContentId] = generation to read
+        try {
+            return read.await()
+        } finally {
+            if (stateReads[seasonContentId]?.second === read) stateReads.remove(seasonContentId)
+        }
+    }
+
+    private suspend fun fetchRequestState(seasonContentId: String, generation: Int): SeasonRequestOffer? {
+        val result = catalog.getSeasonRequestState(seasonContentId, libraryId)
+        if (generation != requestGeneration) return null
+        val offer = (result as? ApiResult.Success)?.data
         if (offer == null) {
             val number = seasonIds.entries.firstOrNull { it.value == seasonContentId }?.key
             if (number != null) _state.update { it.copy(staleSeasons = it.staleSeasons + number) }
@@ -218,8 +241,10 @@ class EpisodeGapsController(
         val body = current.seasonRequests[seasonNumber]?.request ?: return
         val seasonId = seasonIds[seasonNumber] ?: return
         _state.update { it.copy(requestingSeason = seasonNumber, requestError = null) }
+        requestGeneration++
         scope.launch {
             val created = requests.create(body)
+            requestGeneration++
             // As on the request page: say why, and leave the season
             // requestable so it can be tried again.
             val uncertain = RequestMutationFailure.isUncertain(created)
@@ -237,15 +262,14 @@ class EpisodeGapsController(
             // Whatever the outcome, the server's answer decides what each
             // loaded season offers now: one season's request changes what the
             // title's others offer, and an unknown outcome is settled by it.
-            // Held until some read answers; each season whose read fails
-            // stays unoffered until its own read does.
-            _state.update { it.copy(awaitingReRead = true) }
-            val offer = readRequestStates(seasonIds.values.toSet())[seasonId]
+            // The title is held until the first fresh answer; every season's
+            // earlier answer is stale until its own read answers.
             _state.update {
-                it.copy(
-                    requestingSeason = null,
-                    requestError = error.takeUnless { offer?.state == SeasonRequestOffer.State.Requested },
-                )
+                it.copy(requestingSeason = null, awaitingReRead = true, staleSeasons = it.staleSeasons + seasonIds.keys)
+            }
+            val offer = readRequestStates(seasonIds.values.toSet() + missingSeasons)[seasonId]
+            _state.update {
+                it.copy(requestError = error.takeUnless { offer?.state == SeasonRequestOffer.State.Requested })
             }
         }
     }
