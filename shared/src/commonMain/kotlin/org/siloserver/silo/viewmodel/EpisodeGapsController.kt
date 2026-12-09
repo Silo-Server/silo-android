@@ -11,11 +11,11 @@ import org.siloserver.silo.model.catalog.EpisodeGapKind
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.common.i18n.SharedString
-import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.RequestActionMessage
 import org.siloserver.silo.model.request.RequestMutationFailure
 import org.siloserver.silo.model.request.RequestMediaDetail
 import org.siloserver.silo.model.request.RequestMediaType
+import org.siloserver.silo.model.request.toCreateMediaRequest
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.RequestsRepository
@@ -132,20 +132,7 @@ class EpisodeGapsController(
         if (current.requestState(seasonNumber) != GapRequestState.Requestable) return
         _state.update { it.copy(pendingSeasons = it.pendingSeasons + seasonNumber, requestError = null) }
         scope.launch {
-            val created = requests.create(
-                CreateMediaRequest(
-                    mediaType = detail.mediaType,
-                    tmdbId = detail.tmdbId,
-                    tvdbId = detail.tvdbId,
-                    imdbId = detail.imdbId,
-                    title = detail.title,
-                    year = detail.year,
-                    overview = detail.overview,
-                    posterPath = detail.posterPath,
-                    backdropPath = detail.backdropPath,
-                    seasons = listOf(seasonNumber),
-                ),
-            )
+            val created = requests.create(detail.toCreateMediaRequest(seasons = listOf(seasonNumber)))
             // As on the request page: say why, and leave the season
             // requestable so it can be tried again. The re-read settles a
             // create that may have reached the server without an answer.

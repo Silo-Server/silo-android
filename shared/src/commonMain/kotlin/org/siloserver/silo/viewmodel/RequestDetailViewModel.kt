@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.siloserver.silo.model.feature.RequestsFeatureStore
-import org.siloserver.silo.model.request.CreateMediaRequest
+import org.siloserver.silo.model.request.toCreateMediaRequest
 import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.RequestActionHold
 import org.siloserver.silo.model.request.RequestActionMessage
@@ -515,17 +515,5 @@ class RequestDetailViewModel(
     private fun RequestDetailUiState.releasingSubmissionHold(): RequestDetailUiState = copy(
         isSubmissionUnconfirmed = false,
         actionErrorMessage = actionErrorMessage.takeUnless { it == RequestActionMessage.UnconfirmedSubmit },
-    )
-
-    private fun RequestMediaDetail.toCreateMediaRequest(): CreateMediaRequest = CreateMediaRequest(
-        mediaType = mediaType,
-        tmdbId = tmdbId,
-        tvdbId = tvdbId,
-        imdbId = imdbId,
-        title = title,
-        year = year,
-        overview = overview,
-        posterPath = posterPath,
-        backdropPath = backdropPath,
     )
 }

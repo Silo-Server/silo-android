@@ -211,6 +211,20 @@ data class CreateMediaRequest(
     val seasons: List<Int>? = null,
 )
 
+/** A request for this title, as the request page sends it; [seasons] narrows a series to those seasons. */
+fun RequestMediaDetail.toCreateMediaRequest(seasons: List<Int>? = null): CreateMediaRequest = CreateMediaRequest(
+    mediaType = mediaType,
+    tmdbId = tmdbId,
+    tvdbId = tvdbId,
+    imdbId = imdbId,
+    title = title,
+    year = year,
+    overview = overview,
+    posterPath = posterPath,
+    backdropPath = backdropPath,
+    seasons = seasons,
+)
+
 @Serializable
 data class RequestTarget(
     val id: String,
