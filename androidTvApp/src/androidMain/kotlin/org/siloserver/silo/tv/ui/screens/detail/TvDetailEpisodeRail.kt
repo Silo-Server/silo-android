@@ -277,11 +277,13 @@ internal fun TvDetailEpisodeRail(
     // if that was the placeholder it would fall back to index 0 and snap the
     // rail to the series' first episode. Put the episode that replaces the
     // placeholder in the placeholder's exact slot instead, so nothing moves.
-    val lastFirstEpisodeId = remember { arrayOfNulls<String>(1) }
+    // Tracked by the rail's first row, which can be a gap card before the
+    // season's first real episode.
+    val lastFirstRowKey = remember { arrayOfNulls<String>(1) }
     SideEffect {
-        val newFirstId = episodes.first().contentId
-        val oldFirstId = lastFirstEpisodeId[0]
-        lastFirstEpisodeId[0] = newFirstId
+        val newFirstId = entries.first().key
+        val oldFirstId = lastFirstRowKey[0]
+        lastFirstRowKey[0] = newFirstId
         if (oldFirstId == null || oldFirstId == newFirstId) return@SideEffect
         if (listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key != PreviousSeasonPlaceholderKey) {
             return@SideEffect
