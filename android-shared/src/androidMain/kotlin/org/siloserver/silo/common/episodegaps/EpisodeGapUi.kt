@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -62,6 +63,9 @@ import java.util.Locale
 import org.koin.mp.KoinPlatform
 import org.siloserver.silo.common.R
 import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.i18n.currentFormatLocale
+import org.siloserver.silo.common.i18n.displayUppercase
+import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.model.catalog.EpisodeCardCaption
@@ -84,8 +88,11 @@ import org.siloserver.silo.viewmodel.GapRequestState
 /** amber-500. */
 val GapAmber = Color(0xFFF59E0B)
 
-/** The pill colour of an upcoming card: the apps' primary. */
-val GapAccent = Color(0xFFEDEDED)
+/**
+ * The upcoming pill and tag colour: the app theme's primary, which each
+ * app's theme provides (white until it does).
+ */
+val LocalGapAccent = staticCompositionLocalOf { Color.White }
 
 private val GapSurface = Color(0xFF1E1E22)
 
@@ -128,8 +135,9 @@ fun daysUntilAirs(gap: EpisodeGap, today: LocalDate = LocalDate.now()): Long? =
     gap.episode.airDate?.take(10)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         ?.let { ChronoUnit.DAYS.between(today, it) }
 
-/** "Oct 18, 2026" in the viewer's locale. */
-fun gapAirDate(gap: EpisodeGap, locale: Locale = LocaleFormat.locale()): String {
+/** "Oct 18, 2026" in the viewer's locale; recomposes after an in-place language change. */
+@Composable
+fun gapAirDate(gap: EpisodeGap, locale: Locale = currentFormatLocale()): String {
     val raw = gap.episode.airDate?.take(10).orEmpty()
     return runCatching { LocalDate.parse(raw).format(LocaleFormat.dateFormatter("yMMMd", "MMM d, yyyy", locale)) }
         .getOrDefault(raw)
@@ -164,7 +172,7 @@ fun gapRelativeText(gap: EpisodeGap): String? {
 }
 
 @Composable
-fun gapAccessibilityLabel(resources: Resources, gap: EpisodeGap): String = stringResource(
+fun gapAccessibilityLabel(resources: Resources, gap: EpisodeGap): String = stringResourceWithNames(
     if (gap.kind == EpisodeGapKind.Upcoming) R.string.detail_upcoming_accessibilityLabel else R.string.detail_missing_accessibilityLabel,
     gapTitle(resources, gap),
     gapAirDate(gap),
@@ -240,7 +248,7 @@ fun EpisodeGapStill(
             GapPill(
                 text = pillText ?: gapPillText(gap),
                 icon = if (upcoming) Icons.Outlined.CalendarMonth else Icons.Outlined.ErrorOutline,
-                color = if (upcoming) GapAccent else GapAmber,
+                color = if (upcoming) LocalGapAccent.current else GapAmber,
                 scale = scale,
                 // Callers label the still with everything the pill says.
                 modifier = Modifier.testTag(GAP_PILL_TAG).clearAndSetSemantics {},
@@ -267,7 +275,7 @@ fun Modifier.gapOutline(kind: EpisodeGapKind, cornerRadius: Dp, scale: Float = 1
         val inset = width / 2
         val radius = cornerRadius.toPx() - inset
         drawRoundRect(
-            color = if (kind == EpisodeGapKind.Upcoming) Color.White.copy(alpha = 0.35f) else GapAmber.copy(alpha = 0.85f),
+            color = if (kind == EpisodeGapKind.Upcoming) Color.White.copy(alpha = 0.35f) else GapAmber.copy(alpha = 0.6f),
             topLeft = Offset(inset, inset),
             size = androidx.compose.ui.geometry.Size(size.width - width, size.height - width),
             cornerRadius = CornerRadius(radius, radius),
@@ -331,10 +339,10 @@ fun GapPill(text: String, icon: ImageVector, color: Color, scale: Float, modifie
 /** "UPCOMING" / "MISSING" outlined tag. */
 @Composable
 fun EpisodeGapTag(kind: EpisodeGapKind, scale: Float = 1f) {
-    val color = if (kind == EpisodeGapKind.Upcoming) GapAccent else GapAmber
+    val color = if (kind == EpisodeGapKind.Upcoming) LocalGapAccent.current else GapAmber
     val text = stringResource(if (kind == EpisodeGapKind.Upcoming) R.string.detail_upcoming_tag else R.string.detail_missing_tag)
     BasicText(
-        text = text.uppercase(LocaleFormat.locale()),
+        text = text.displayUppercase(),
         style = TextStyle(color = color, fontSize = 9.5.sp * scale, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.6.sp * scale),
         maxLines = 1,
         modifier = Modifier

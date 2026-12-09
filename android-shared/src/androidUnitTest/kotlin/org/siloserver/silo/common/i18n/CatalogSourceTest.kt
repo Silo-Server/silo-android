@@ -48,6 +48,7 @@ class CatalogSourceTest {
         "android-shared/src/androidMain/kotlin/org/siloserver/silo/common/diagnostics",
         "android-shared/src/androidMain/kotlin/org/siloserver/silo/common/downloads",
         "android-shared/src/androidMain/kotlin/org/siloserver/silo/common/ebook",
+        "android-shared/src/androidMain/kotlin/org/siloserver/silo/common/episodegaps",
         "android-shared/src/androidMain/kotlin/org/siloserver/silo/common/lan",
         "android-shared/src/androidMain/kotlin/org/siloserver/silo/common/overlays",
         "android-shared/src/androidMain/kotlin/org/siloserver/silo/common/pairing",
