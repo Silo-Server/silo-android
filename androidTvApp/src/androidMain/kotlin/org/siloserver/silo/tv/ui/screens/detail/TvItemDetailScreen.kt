@@ -890,9 +890,9 @@ private fun TvDetailContent(
     // the Compose analogue of Apple's `focusScope` Up traversal into the hero
     // actions section.
     val returnToHero: () -> Boolean = {
-        // A gap hero with no button has nothing to focus: Up leaves the gap
-        // and lands on the page's own hero actions instead of staying put.
-        if (gapHero != null && gapHero.button == null) focusedGapKey = null
+        // A gap hero with no button to act on has nothing to focus: Up leaves
+        // the gap and lands on the page's own hero actions instead of staying put.
+        if (gapHero != null && gapHero.button?.onClick == null) focusedGapKey = null
         coroutineScope.launch {
             // Land on the hero action the viewer left; otherwise fall back to
             // Play (audiobooks, or the next-up placeholder pill). Focus moves
@@ -1168,6 +1168,9 @@ private fun TvDetailContent(
                                             icon = button.icon,
                                             title = button.label,
                                             onClick = { button.onClick?.invoke() },
+                                            // Airs, Requesting and Requested only show a
+                                            // state: dimmed, and focus skips them.
+                                            enabled = button.onClick != null,
                                             modifier = Modifier
                                                 .widthIn(min = 170.dp)
                                                 .alpha(if (button.onClick != null) 1f else 0.5f)

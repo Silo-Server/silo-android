@@ -127,6 +127,8 @@ fun TvPrimaryPillButton(
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
     stableHero: Boolean = false,
+    /** False shows a state, not an action: the pill can't take focus or be clicked. */
+    enabled: Boolean = true,
 ) {
     SquaredPill(
         kind = PillKind.Primary,
@@ -136,6 +138,7 @@ fun TvPrimaryPillButton(
         modifier = modifier,
         focusRequester = focusRequester,
         stableHero = stableHero,
+        enabled = enabled,
     )
 }
 
@@ -174,6 +177,7 @@ private fun SquaredPill(
     modifier: Modifier,
     focusRequester: FocusRequester?,
     stableHero: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val primary = kind == PillKind.Primary
     SquaredPillSurface(
@@ -181,6 +185,7 @@ private fun SquaredPill(
         onClick = onClick,
         modifier = if (stableHero) modifier.height(38.dp) else modifier,
         focusRequester = focusRequester,
+        enabled = enabled,
         capsule = true,
         stableHero = stableHero,
         contentPadding = PaddingValues(
