@@ -21,4 +21,22 @@ object PlaybackDebugState {
 
     @Volatile
     var screenDurationSec: Double? = null
+
+    /**
+     * What subtitle brightness the player is drawing at, for scripted HDR and
+     * Dolby Vision checks over adb: the decoder's standard, the range it
+     * resolved to on this display, the stored per-range values and the
+     * effective percentage. Null while no player is open.
+     */
+    data class SubtitleBrightness(
+        val decodedDynamicRange: String,
+        val activeDynamicRange: String,
+        val sdr: Int,
+        val hdr: Int,
+        val dolbyVision: Int,
+        val effectivePercent: Int,
+    )
+
+    @Volatile
+    var subtitleBrightness: SubtitleBrightness? = null
 }

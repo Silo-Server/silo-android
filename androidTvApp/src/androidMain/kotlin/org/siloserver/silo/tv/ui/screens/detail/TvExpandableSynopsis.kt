@@ -37,6 +37,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +56,15 @@ import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.theme.DarkSurfaceElevated
+
+/** The clamped synopsis text, also used for a line that stands in its place. */
+internal val TvSynopsisPreviewStyle = TextStyle(
+    fontWeight = FontWeight.Normal,
+    fontSize = 13.sp,
+    lineHeight = 17.5.sp,
+    color = Color.White.copy(alpha = 0.82f),
+    textAlign = TextAlign.Start,
+)
 
 /**
  * The hero's clamped overview and entry point to its full-description popup.
@@ -115,11 +125,7 @@ internal fun TvExpandableSynopsis(
         // Match tvOS's three-line synopsis inside the reserved hero slot.
         Text(
             text = previewText,
-            fontWeight = FontWeight.Normal,
-            fontSize = 13.sp,
-            lineHeight = 17.5.sp,
-            color = Color.White.copy(alpha = 0.82f),
-            textAlign = TextAlign.Start,
+            style = TvSynopsisPreviewStyle,
             maxLines = collapsedMaxLines,
             overflow = TextOverflow.Ellipsis,
         )

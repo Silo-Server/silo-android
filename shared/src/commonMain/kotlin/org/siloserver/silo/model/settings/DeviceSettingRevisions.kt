@@ -13,7 +13,12 @@ object DeviceSettingRevisions {
 
     private val THEME_MUSIC_KEYS = setOf(SettingKeys.UI_THEME_MUSIC_ENABLED, SettingKeys.UI_THEME_MUSIC_LOOP)
 
+    /** Revision that introduced `playback.subtitle_brightness`. */
+    const val SUBTITLE_BRIGHTNESS = SubtitleBrightness.MIN_MANIFEST_REVISION
+
     /** The revision [key] needs, or null for a key every supported server stores. */
     fun minimumRevision(key: String): Int? =
-        CellularQuality.minimumRevision(key) ?: THEME_MUSIC.takeIf { key in THEME_MUSIC_KEYS }
+        CellularQuality.minimumRevision(key)
+            ?: THEME_MUSIC.takeIf { key in THEME_MUSIC_KEYS }
+            ?: SUBTITLE_BRIGHTNESS.takeIf { key == SettingKeys.PLAYBACK_SUBTITLE_BRIGHTNESS }
 }

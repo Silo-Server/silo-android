@@ -45,6 +45,7 @@ import org.siloserver.silo.network.httpOrigin
 import org.siloserver.silo.network.localroute.LocalRouteHeaders
 import org.siloserver.silo.network.localroute.LocalRoutes
 import org.siloserver.silo.common.player.audio.DelayAudioProcessor
+import org.siloserver.silo.common.player.audio.DirectPassthroughAudioOutputProvider
 import org.siloserver.silo.common.player.audio.HdmiSinkDtsSupport
 import org.siloserver.silo.common.player.audio.PassthroughSuppressingAudioSink
 import org.siloserver.silo.common.player.subtitle.OffsetSubtitleParserFactory
@@ -164,6 +165,21 @@ class SiloPlayerFactory(
             playerBaseLayerMismatches[player] ?: NO_BASE_LAYER_MISMATCH
         }
 
+    private val playerDecodedDynamicRanges =
+        WeakHashMap<Player, MutableStateFlow<DecodedVideoDynamicRangeSample>>()
+
+    /**
+     * The dynamic range [player]'s video decoder last put out, tagged with the
+     * mount it was reading. Starts Unknown and goes back to Unknown whenever
+     * the renderer moves to another mount, so a reading from a previous item
+     * never describes the next one. When the decoder is reused across the
+     * mount change, the renderer reports its reading again for the new mount.
+     */
+    fun decodedDynamicRange(player: Player): StateFlow<DecodedVideoDynamicRangeSample> =
+        synchronized(playerMismatchLock) {
+            playerDecodedDynamicRanges[player] ?: NO_DECODED_DYNAMIC_RANGE
+        }
+
     /** Sidecar subtitles: always the address their URL names. */
     private val dataSourceFactory = AuthenticatedDataSourceFactory(
         context = context,
@@ -277,12 +293,17 @@ class SiloPlayerFactory(
         // across players because Koin gives us a single DelayAudioProcessor
         // instance; in practice SiloPlaybackService creates exactly
         // one ExoPlayer per process so there's no contention.
+        val audioOutputProvider = DirectPassthroughAudioOutputProvider(context)
+        val defaultAudioSink = DefaultAudioSink.Builder(context)
+            .setAudioProcessorChain(
+                DefaultAudioSink.DefaultAudioProcessorChain(delayProcessor),
+            )
+            .setAudioOutputProvider(audioOutputProvider)
+            .build()
+
         val audioSink: AudioSink = PassthroughSuppressingAudioSink(
-            DefaultAudioSink.Builder(context)
-                .setAudioProcessorChain(
-                    DefaultAudioSink.DefaultAudioProcessorChain(delayProcessor),
-                )
-                .build(),
+            defaultAudioSink,
+            audioCapabilities = { audioOutputProvider.audioCapabilities },
             forceDecode = { format ->
                 val decodeDtsWithFfmpeg = preferFfmpegAudio &&
                     HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(context, format.sampleMimeType)
@@ -292,6 +313,7 @@ class SiloPlayerFactory(
         )
 
         val playerBaseLayerMismatch = MutableStateFlow<BaseLayerDecoderMismatch?>(null)
+        val playerDecodedDynamicRange = MutableStateFlow(DecodedVideoDynamicRangeSample.UNKNOWN)
 
         val media3RenderersFactory = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(
@@ -340,7 +362,12 @@ class SiloPlayerFactory(
                     onBaseLayerDecoderMismatch = { mismatch ->
                         playerBaseLayerMismatch.value = mismatch
                     },
+                    onDecodedDynamicRange = { mountInstanceId, range ->
+                        playerDecodedDynamicRange.value = DecodedVideoDynamicRangeSample(mountInstanceId, range)
+                    },
                     onActiveMountChanged = { activeMountInstanceId ->
+                        playerDecodedDynamicRange.value =
+                            DecodedVideoDynamicRangeSample(activeMountInstanceId, DecodedVideoDynamicRange.Unknown)
                         playerBaseLayerMismatch.update { current ->
                             if (current != null && current.mountInstanceId != activeMountInstanceId) {
                                 null
@@ -483,6 +510,7 @@ class SiloPlayerFactory(
         return builder.build().also { player ->
             synchronized(playerMismatchLock) {
                 playerBaseLayerMismatches[player] = playerBaseLayerMismatch
+                playerDecodedDynamicRanges[player] = playerDecodedDynamicRange
             }
             libassBridge.initialize(player)
             player.addListener(loadControl.playingListener)
@@ -493,6 +521,7 @@ class SiloPlayerFactory(
     fun releasePlayer(player: Player) {
         synchronized(playerMismatchLock) {
             playerBaseLayerMismatches.remove(player)?.value = null
+            playerDecodedDynamicRanges.remove(player)?.value = DecodedVideoDynamicRangeSample.UNKNOWN
         }
         player.release()
         (player as? ExoPlayer)?.let(libassBridge::releasePlayer)
@@ -688,6 +717,7 @@ class SiloPlayerFactory(
                     dolbyVisionBaseLayerRoute =
                         org.siloserver.silo.model.playback.CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM in activeClaims,
                     plannedBitrateBps = plannedBitrateBps?.takeIf { it > 0L },
+                    isServerTranscode = playMethod == PlayMethod.TRANSCODE,
                     runtimeCorrections = effectiveRuntimeCorrections,
                 ),
             )
@@ -949,6 +979,8 @@ class SiloPlayerFactory(
 
     private companion object {
         val NO_BASE_LAYER_MISMATCH: StateFlow<BaseLayerDecoderMismatch?> = MutableStateFlow(null)
+        val NO_DECODED_DYNAMIC_RANGE: StateFlow<DecodedVideoDynamicRangeSample> =
+            MutableStateFlow(DecodedVideoDynamicRangeSample.UNKNOWN)
 
         /**
          * Two minutes of captions ahead of the playhead. The loader can read

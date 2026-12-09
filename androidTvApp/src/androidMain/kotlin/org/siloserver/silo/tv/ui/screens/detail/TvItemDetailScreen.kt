@@ -120,6 +120,7 @@ import org.siloserver.silo.common.ui.openYoutubeTrailer
 import org.siloserver.silo.metadata.DescriptionTranslationPhase
 import org.siloserver.silo.model.catalog.isEpisodeDescriptionTranslating
 import org.siloserver.silo.model.catalog.hasMachineTranslatedOverview
+import org.siloserver.silo.model.catalog.EpisodeRange
 import org.siloserver.silo.model.catalog.pendingEpisodeTranslationLanguage
 import org.siloserver.silo.model.audiobook.AudiobookNarration
 import org.siloserver.silo.model.catalog.EpisodeListItem
@@ -779,6 +780,13 @@ private fun TvDetailContent(
     val activeSeriesPlaybackDetail = state.nextUpPlaybackDetail.takeIf { playbackDetail ->
         activeSeriesEpisode?.contentId == playbackDetail?.contentId
     }
+    // A video holding several episodes is listed as its first (the anchor);
+    // an episode folded into one is focused only when opened directly.
+    val rangeAnchor = activeSeriesEpisode?.takeIf(EpisodeRange::isMultiEpisode)
+    val foldedAnchor = activeSeriesEpisode?.takeIf { rangeAnchor == null }?.let { episode ->
+        EpisodeRange.anchorOf(state.carouselEpisodes.ifEmpty { state.episodes }, episode.contentId)
+    }
+    var selectedPartIndex by remember(rangeAnchor?.contentId) { mutableStateOf(0) }
     val heroTitle = activeSeriesEpisode?.let { episode ->
         activeSeriesPlaybackDetail?.title
             ?: episode.title
@@ -804,6 +812,17 @@ private fun TvDetailContent(
             activeSeriesPlaybackDetail?.overview ?: episode.overview
         } ?: detail.overview
     }
+    // Episode tabs when the anchor's episodes have different descriptions;
+    // spoiler protection hides the description, and the tabs with it.
+    val partTabs = EpisodeRange.partTabs(rangeAnchor, hidesHeroOverview, selectedPartIndex)
+    val shownPartIndex = partTabs?.selectedIndex ?: 0
+    // Past the first tab, a tab shows its own episode's title (or "Episode 5")
+    // and description.
+    val shownHeroTitle = partTabs?.takeIf { it.selectedIndex > 0 }?.selected?.let { part ->
+        part.title?.trim()?.takeIf { it.isNotEmpty() }
+            ?: resources.getString(CommonR.string.detail_episode, LocaleFormat.integer(part.episodeNumber))
+    } ?: heroTitle
+    val shownHeroOverview = if (partTabs != null) partTabs.overview(heroOverview) else heroOverview
     // Always derive the Series credit from the Show itself. Episode focus can
     // replace the synopsis and playback target, but must never make Starring or
     // the controls underneath it jump to a different position.
@@ -919,6 +938,8 @@ private fun TvDetailContent(
         hasMachineTranslatedOverview(detail.machineTranslatedFields) &&
             translationPhase != DescriptionTranslationPhase.Translating
     } && !heroOverview.isNullOrBlank()
+    val shownHeroMachineTranslated =
+        partTabs?.isMachineTranslated(heroMachineTranslated) ?: heroMachineTranslated
     // The focused episode's description while its season's job fills it. The
     // loaded playback detail tracks the rail's pending language once loaded.
     val activeEpisodeTranslating = activeSeriesEpisode != null && isEpisodeDescriptionTranslating(
@@ -1060,7 +1081,7 @@ private fun TvDetailContent(
                         )
                     } else {
                         TvDetailHero(
-                            title = heroTitle,
+                            title = shownHeroTitle,
                             seriesTitle = when {
                                 activeSeriesEpisode != null -> detail.title
                                 detail.type == "episode" -> detail.seriesTitle
@@ -1071,20 +1092,38 @@ private fun TvDetailContent(
                             backdropThumbhash = heroArtwork.thumbhash,
                             sourceTokens = heroSourceTokens,
                             ratingChip = TvDetailMetadata.ratingChip(detail),
-                            overview = heroOverview,
+                            overview = shownHeroOverview,
                             tagline = detail.tagline.takeIf { activeSeriesEpisode == null },
                             factsLine = heroFactsLine,
                             directorText = heroCreditText,
                             translation = when {
                                 hidesHeroOverview -> null
                                 activeSeriesEpisode == null -> translationSlot
-                                activeEpisodeTranslating -> {
+                                shownPartIndex == 0 && activeEpisodeTranslating -> {
                                     { TvTranslatingDescriptionLabel() }
                                 }
                                 else -> null
                             },
-                            machineTranslated = heroMachineTranslated && !hidesHeroOverview &&
-                                !activeEpisodeTranslating,
+                            machineTranslated = shownHeroMachineTranslated && !hidesHeroOverview &&
+                                !(shownPartIndex == 0 && activeEpisodeTranslating),
+                            partOfLink = foldedAnchor?.let { anchor ->
+                                {
+                                    TvEpisodePartOfLink(
+                                        anchor = anchor,
+                                        onClick = { viewModel.onFoldedEpisodeAnchorRequested(anchor.contentId) },
+                                    )
+                                }
+                            },
+                            episodeTabs = partTabs?.let { tabs ->
+                                {
+                                    TvEpisodePartTabs(
+                                        parts = tabs.parts,
+                                        selectedIndex = tabs.selectedIndex,
+                                        onSelect = { selectedPartIndex = it },
+                                        downFocus = playFocus,
+                                    )
+                                }
+                            },
                             compactSeries = isSeriesDetail,
                             playbackSummary = {
                                 TvDetailPlaybackSelectionSummary(
@@ -2147,11 +2186,13 @@ private fun HeroActionRow(
                     // Android's half-scale canvas maps that to 170dp, keeping
                     // every circular action on a fixed x-position as episode
                     // titles and progress state change.
-                    // A date-labeled series (sports) reads "Play Nov 20, 2026", which
-                    // outgrows that slot, so its pill grows from the same minimum.
+                    // A date-labeled series (sports) reads "Play Nov 20, 2026", and a
+                    // multi-episode video "Resume S1·E4–E5"; both outgrow that slot,
+                    // so their pill grows from the same minimum.
                     modifier = when {
                         detail.type != "series" -> Modifier
                         EpisodeLabel.labelsByAirDate(detail.episodeLabels) -> Modifier.widthIn(min = 170.dp)
+                        nextUp?.let(EpisodeRange::isMultiEpisode) == true -> Modifier.widthIn(min = 170.dp)
                         else -> Modifier.width(170.dp)
                     }.rememberHeroAction(focus, focus.play),
                     focusRequester = focus.play,
@@ -3138,7 +3179,8 @@ private fun sectionItemToAudiobookRelatedItem(item: SectionItem): MediaRelatedIt
 
 private fun ItemDetail.resumePositionSeconds(): Double? = userData?.resumePositionSeconds()
 
-private fun org.siloserver.silo.model.catalog.LeafItemUserData.resumePositionSeconds(): Double? {
+/** The position the hero's Resume starts from; null offers Play. */
+internal fun org.siloserver.silo.model.catalog.LeafItemUserData.resumePositionSeconds(): Double? {
     val pos = positionSeconds ?: return null
     val dur = durationSeconds ?: return null
     if (pos <= 30 || dur <= 0 || pos >= dur - 5) return null
@@ -3149,7 +3191,9 @@ private fun org.siloserver.silo.model.catalog.LeafItemUserData.resumePositionSec
  * Hero Play button label. Movie / episode detail keep the plain Play /
  * Resume<hms> form; series / season detail target the next-up episode and read
  * "Play S2:E3" / "Resume S2:E3" (series) or "Play E4" / "Resume E4"
- * (season), mirroring silo-apple's `playButtonLabel(for:)`.
+ * (season). A multi-episode video reads its range on both, "Play S1·E4–E5"
+ * / "Resume S1·E4–E5", and a date-labeled series its air date ("Play Nov 20,
+ * 2026") or a plain "Resume". Mirrors silo-apple's `playButtonLabel(for:)`.
  */
 private fun playButtonLabel(
     resources: Resources,
@@ -3169,6 +3213,12 @@ private fun playButtonLabel(
         } else {
             resources.getString(CommonR.string.detail_playEpisodeCode, airDate.text(resources))
         }
+    }
+    // A video holding several episodes plays its range: "Play S1·E4–E5",
+    // "Resume S1·E4–E5", on a season page too.
+    if (isSeriesOrSeason && nextUp != null && EpisodeRange.isMultiEpisode(nextUp)) {
+        val label = if (hasResume) CommonR.string.detail_resumeEpisodeCode else CommonR.string.detail_playEpisodeCode
+        return resources.getString(label, EpisodeLabel.code(nextUp, EpisodeCodeStyle.Dotted).text(resources))
     }
     if (isSeriesOrSeason && nextUp != null) {
         val season = LocaleFormat.codeNumber(nextUp.seasonNumber)

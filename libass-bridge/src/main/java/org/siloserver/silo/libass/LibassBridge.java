@@ -1,8 +1,12 @@
 package org.siloserver.silo.libass;
 
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.Paint;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -73,6 +77,12 @@ public final class LibassBridge {
     private ExoPlayer initializedPlayer;
     private Player.Listener activeMediaLifecycleListener;
     private AssHandler activeAssListener;
+    /** Colour scale for the overlay, 0.1..1; kept so a later overlay starts dimmed. */
+    private float brightness = 1f;
+    /** The colour filter for {@link #brightness}; null at full brightness. */
+    private Paint brightnessPaint;
+    private WeakReference<View> dimmedChild = new WeakReference<>(null);
+    private Paint dimmedChildPaint;
 
     private final Player.Listener frameSizeSyncListener = new Player.Listener() {
         @Override
@@ -333,6 +343,54 @@ public final class LibassBridge {
         handlerSlot.releaseActivePlayer();
     }
 
+    /**
+     * Dims the libass overlay to {@code scale} (clamped to 0.1..1) of its
+     * normal brightness without changing its opacity. Kept on the bridge, so an
+     * overlay attached later starts at the same brightness.
+     */
+    public void setBrightness(float scale) {
+        float clamped = Float.isNaN(scale) ? 1f : Math.max(0.1f, Math.min(1f, scale));
+        if (clamped == brightness) return;
+        brightness = clamped;
+        if (clamped < 1f) {
+            ColorMatrix matrix = new ColorMatrix();
+            matrix.setScale(clamped, clamped, clamped, 1f);
+            brightnessPaint = new Paint();
+            brightnessPaint.setColorFilter(new ColorMatrixColorFilter(matrix));
+        } else {
+            brightnessPaint = null;
+        }
+        AssSubtitleView overlay = overlayRef.get();
+        if (overlay != null) applyBrightness(overlay);
+    }
+
+    /**
+     * ass-media adds its render view to the overlay once the overlay is
+     * attached: a {@link TextureView} for {@code OVERLAY_OPEN_GL}, a plain
+     * canvas view for {@code OVERLAY_CANVAS}. The TextureView takes the colour
+     * filter on the paint it composites its texture with, which costs no extra
+     * buffer; the canvas view is drawn through a hardware layer with the same
+     * filter. At full brightness both go back to drawing directly. A child
+     * already carrying the current paint is left alone, since re-applying it
+     * redraws the overlay.
+     */
+    private void applyBrightness(AssSubtitleView overlay) {
+        Paint paint = brightnessPaint;
+        for (int index = 0; index < overlay.getChildCount(); index++) {
+            View child = overlay.getChildAt(index);
+            if (child == dimmedChild.get() && paint == dimmedChildPaint) continue;
+            if (child instanceof TextureView) {
+                ((TextureView) child).setLayerPaint(paint);
+            } else if (paint != null) {
+                child.setLayerType(View.LAYER_TYPE_HARDWARE, paint);
+            } else if (child.getLayerType() == View.LAYER_TYPE_HARDWARE) {
+                child.setLayerType(View.LAYER_TYPE_NONE, null);
+            }
+            dimmedChild = new WeakReference<>(child);
+            dimmedChildPaint = paint;
+        }
+    }
+
     /** Adds one libass overlay beneath Media3's normal text cue layer. */
     public void attachTo(SubtitleView host) {
         ManagedHandler current = currentHandler();
@@ -348,6 +406,17 @@ public final class LibassBridge {
             // stream exposes both representations at once.
             host.addView(overlay, 0, params);
             AssSubtitleView added = overlay;
+            // The render view arrives when the overlay attaches; dim it then.
+            overlay.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener() {
+                @Override
+                public void onChildViewAdded(View parent, View child) {
+                    applyBrightness(added);
+                }
+
+                @Override
+                public void onChildViewRemoved(View parent, View child) {
+                }
+            });
             overlay.addOnLayoutChangeListener((view, left, top, right, bottom,
                     oldLeft, oldTop, oldRight, oldBottom) -> {
                 syncOverlayFrameSize();
@@ -355,6 +424,7 @@ public final class LibassBridge {
             });
         }
         overlayRef = new WeakReference<>(overlay);
+        applyBrightness(overlay);
         fitOverlayAboveHostPadding(host, overlay);
         syncOverlayFrameSizeLater();
     }

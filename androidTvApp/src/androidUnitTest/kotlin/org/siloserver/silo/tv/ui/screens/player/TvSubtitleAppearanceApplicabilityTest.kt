@@ -22,6 +22,7 @@ class TvSubtitleAppearanceApplicabilityTest {
             val applicability = tvSubtitleAppearanceApplicability(identity(codec))
             assertTrue(applicability.geometryApplies, codec)
             assertTrue(applicability.stylingApplies, codec)
+            assertTrue(applicability.brightnessApplies, codec)
             assertNull(applicability.note, codec)
         }
     }
@@ -38,6 +39,7 @@ class TvSubtitleAppearanceApplicabilityTest {
             val applicability = tvSubtitleAppearanceApplicability(identity(codec))
             assertTrue(applicability.geometryApplies, codec)
             assertFalse(applicability.stylingApplies, codec)
+            assertTrue(applicability.brightnessApplies, codec)
             assertNotNull(applicability.note, codec)
         }
     }
@@ -53,6 +55,7 @@ class TvSubtitleAppearanceApplicabilityTest {
 
         assertFalse(applicability.geometryApplies)
         assertFalse(applicability.stylingApplies)
+        assertFalse(applicability.brightnessApplies)
         assertNotNull(applicability.note)
     }
 
@@ -62,7 +65,20 @@ class TvSubtitleAppearanceApplicabilityTest {
             val applicability = tvSubtitleAppearanceApplicability(identity)
             assertTrue(applicability.geometryApplies)
             assertTrue(applicability.stylingApplies)
+            assertTrue(applicability.brightnessApplies)
             assertNull(applicability.note)
         }
+    }
+
+    @Test
+    fun `brightness reaches text, image and ASS tracks but not a burn-in`() {
+        listOf("subrip", "pgs", "dvbsub", "ass", "ssa").forEach { codec ->
+            assertTrue(tvSubtitleAppearanceApplicability(identity(codec)).brightnessApplies, codec)
+        }
+        assertFalse(
+            tvSubtitleAppearanceApplicability(
+                SubtitleIdentity.ServerBurnIn(serverIndex = 1, media = SubtitleMediaIdentity(codecFamily = "pgs")),
+            ).brightnessApplies,
+        )
     }
 }

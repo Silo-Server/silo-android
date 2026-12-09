@@ -78,6 +78,7 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.ServerDrivenConfigRefresher
 import org.siloserver.silo.common.startup.StartupArtworkPlan
 import org.siloserver.silo.common.startup.warmAuthenticatedStartup
+import org.siloserver.silo.common.startup.warmPlaybackStartup
 import org.siloserver.silo.common.startup.warmProfileSelectionStartup
 import org.siloserver.silo.common.ui.components.StartupSplashVideo
 import org.siloserver.silo.network.ServerRegistry
@@ -790,6 +791,28 @@ class MainActivity : ComponentActivity() {
                 ),
                 serverUrl = get<ServerRegistry>(ServerRegistry::class.java).activeEntry.value?.url,
                 artworkPlan = StartupArtworkPlan.phone(),
+                warmPlayback = {
+                    val entry = get<ServerRegistry>(ServerRegistry::class.java).activeEntry.value
+                    warmPlaybackStartup(
+                        playerSettingsStore = get(org.siloserver.silo.common.settings.PlayerSettingsStore::class.java),
+                        playbackRepository = get(org.siloserver.silo.repository.PlaybackRepository::class.java),
+                        capabilityDetector = get(org.siloserver.silo.common.player.PlaybackCapabilityDetector::class.java),
+                        mediaClient = get(
+                            okhttp3.OkHttpClient::class.java,
+                            org.siloserver.silo.common.di.PLAYER_TRANSPORT_OKHTTP_QUALIFIER,
+                        ),
+                        serverUrl = entry?.url,
+                        warmOfflineMedia = {
+                            get<org.siloserver.silo.common.downloads.OfflineMediaResolver>(
+                                org.siloserver.silo.common.downloads.OfflineMediaResolver::class.java,
+                            ).warm(
+                                serverId = entry?.id.orEmpty(),
+                                accountId = entry?.accountId.orEmpty(),
+                                profileId = entry?.profileId.orEmpty(),
+                            )
+                        },
+                    )
+                },
             )
         }
     }

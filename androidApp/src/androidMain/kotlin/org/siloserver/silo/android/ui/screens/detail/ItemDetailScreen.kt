@@ -115,6 +115,7 @@ import org.siloserver.silo.android.cast.engagedStatus
 import org.siloserver.silo.android.ui.components.SiloMenuHeader
 import org.siloserver.silo.common.audiobook.AudiobookText
 import org.siloserver.silo.model.catalog.EpisodeLabel
+import org.siloserver.silo.model.catalog.EpisodeRange
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 
 internal data class SeriesDetailRedirect(
@@ -788,9 +789,7 @@ fun ItemDetailScreen(
                         } else {
                             playbackResumePosition(detail.userData)
                         }
-                        val selectedEpisode = state.episodes.firstOrNull {
-                            it.contentId == state.selectedEpisodeContentId
-                        }
+                        val selectedEpisode = EpisodeRange.rowFor(state.episodes, state.selectedEpisodeContentId)
                         val selectedEpisodeDetail = state.selectedEpisodeDetail
                         // Auto resolves like the movie page and playback, so
                         // the version shown is the one Play and Download use.
