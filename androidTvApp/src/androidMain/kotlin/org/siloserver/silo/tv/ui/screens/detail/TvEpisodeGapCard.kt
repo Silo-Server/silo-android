@@ -116,6 +116,11 @@ internal fun TvEpisodeGapCard(
         is EpisodeRailEntry.Gap -> requestIfOffered.takeIf { entry.gap.kind == EpisodeGapKind.Missing }
         else -> null
     }
+    // TalkBack names the request where a press makes it: select on a single
+    // missing card, and long press on it or a stack (select unfolds a stack).
+    val requestHint = stringResource(CommonR.string.detail_missing_requestHint, season)
+        .takeIf { requestState == GapRequestState.Requestable }
+    val isMissingCard = entry is EpisodeRailEntry.Gap && entry.gap.kind == EpisodeGapKind.Missing
 
     Column(
         modifier = modifier
@@ -123,7 +128,9 @@ internal fun TvEpisodeGapCard(
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
+                onClickLabel = requestHint.takeIf { isMissingCard },
                 onClick = onClick,
+                onLongClickLabel = requestHint.takeIf { onLongClick != null },
                 onLongClick = onLongClick,
             ),
         // A stack's edges fill the gap above its caption.
