@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -71,7 +72,8 @@ import org.siloserver.silo.viewmodel.GapRequestState
  * its season, on a stack unfolds it, and on a Fold card folds the run back
  * ([onFoldedFromEnd] when that was the run's end card, whose slot goes away).
  * Long press on a missing card or a stack requests the season. Upcoming
- * cards do nothing.
+ * cards, and missing ones that can't be requested now, offer no action and
+ * are only focusable.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -101,19 +103,22 @@ internal fun TvEpisodeGapCard(
         is EpisodeRailEntry.Episode -> entry.episode.seasonNumber
     }
     val requestState = rail.requestState(season)
-    val requestIfOffered = { if (requestState == GapRequestState.Requestable) rail.request(season) }
-    val onClick: () -> Unit = when (entry) {
-        is EpisodeRailEntry.Gap -> if (entry.gap.kind == EpisodeGapKind.Missing) requestIfOffered else ({})
+    val request: (() -> Unit)? = { rail.request(season) }.takeIf { requestState == GapRequestState.Requestable }
+    // Only the actions a press really takes: an upcoming card, or a missing
+    // one whose season can't be requested now, offers none and is only
+    // focusable, for the hero.
+    val onClick: (() -> Unit)? = when (entry) {
+        is EpisodeRailEntry.Gap -> request.takeIf { entry.gap.kind == EpisodeGapKind.Missing }
         is EpisodeRailEntry.Stack -> ({ rail.toggleRun(entry.run) })
         is EpisodeRailEntry.Fold -> ({
             rail.toggleRun(entry.run)
             if (entry.atEnd) onFoldedFromEnd(entry.run)
         })
-        is EpisodeRailEntry.Episode -> ({})
+        is EpisodeRailEntry.Episode -> null
     }
     val onLongClick: (() -> Unit)? = when (entry) {
-        is EpisodeRailEntry.Stack -> requestIfOffered
-        is EpisodeRailEntry.Gap -> requestIfOffered.takeIf { entry.gap.kind == EpisodeGapKind.Missing }
+        is EpisodeRailEntry.Stack -> request
+        is EpisodeRailEntry.Gap -> request.takeIf { entry.gap.kind == EpisodeGapKind.Missing }
         else -> null
     }
     // TalkBack names the request where a press makes it: select on a single
@@ -125,13 +130,19 @@ internal fun TvEpisodeGapCard(
     Column(
         modifier = modifier
             .width(cardWidth)
-            .combinedClickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClickLabel = requestHint.takeIf { isMissingCard },
-                onClick = onClick,
-                onLongClickLabel = requestHint.takeIf { onLongClick != null },
-                onLongClick = onLongClick,
+            .then(
+                if (onClick == null && onLongClick == null) {
+                    Modifier.focusable(interactionSource = interactionSource)
+                } else {
+                    Modifier.combinedClickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClickLabel = requestHint.takeIf { isMissingCard },
+                        onClick = onClick ?: {},
+                        onLongClickLabel = requestHint.takeIf { onLongClick != null },
+                        onLongClick = onLongClick,
+                    )
+                },
             ),
         // A stack's edges fill the gap above its caption.
         verticalArrangement = Arrangement.spacedBy(if (entry is EpisodeRailEntry.Stack) 0.dp else SeriesStillToCaption),
