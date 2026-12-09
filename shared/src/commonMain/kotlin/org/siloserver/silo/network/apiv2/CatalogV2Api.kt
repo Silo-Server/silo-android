@@ -366,9 +366,14 @@ internal data class CatalogItemRequestStateV2(
     @kotlinx.serialization.SerialName("season_number") val seasonNumber: Int = 0,
     val request: CreateMediaRequest? = null,
 ) {
-    /** An unknown state, or a requestable one without its body, offers nothing. */
+    /**
+     * An unknown state, or a requestable one whose body is not a series
+     * request for exactly this season, offers nothing: sent as given, a
+     * broader body would ask for more than the viewer chose.
+     */
     fun toDomain(): SeasonRequestOffer = when {
-        state == "requestable" && request != null -> SeasonRequestOffer(seasonNumber, SeasonRequestOffer.State.Requestable, request)
+        state == "requestable" && request?.mediaType == "series" && request.seasons == listOf(seasonNumber) ->
+            SeasonRequestOffer(seasonNumber, SeasonRequestOffer.State.Requestable, request)
         state == "requested" -> SeasonRequestOffer(seasonNumber, SeasonRequestOffer.State.Requested)
         else -> SeasonRequestOffer(seasonNumber, SeasonRequestOffer.State.None)
     }
