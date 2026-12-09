@@ -179,4 +179,20 @@ class EpisodeGapsTest {
         // With no real episodes at all, one season's gaps are the rail.
         assertEquals(listOf("s1u3"), keys(EpisodeGaps.seasonsRail(emptyList(), mapOf(1 to gaps.getValue(1)), "2026-12-08", emptySet())))
     }
+    @Test
+    fun anEdgeJumpLandsOnTheSeasonsFirstEntryInTheDirectionOfTravel() {
+        val real = listOf(episode("s1e1", 1), episode("s1e2", 2), episode("s2e5", 5, season = 2))
+        val gaps = mapOf(
+            1 to listOf(episode("s1u3", 3, "2027-01-01")),
+            2 to (1..4).map { episode("s2m$it", it, "2026-01-0$it", season = 2) },
+        )
+        val entries = EpisodeGaps.seasonsRail(real, gaps, today = "2026-12-08", unfolded = emptySet())
+        // Forward into season 2 meets its leading stack before E05.
+        assertEquals("gap-run:s2m1", EpisodeGaps.edgeEntry(entries, "s2e5", direction = 1)?.key)
+        // Backward into season 1 meets its trailing upcoming card before E02.
+        assertEquals("s1u3", EpisodeGaps.edgeEntry(entries, "s1e2", direction = -1)?.key)
+        // A season with no gaps on the near side lands on the episode itself.
+        assertEquals("s1e1", EpisodeGaps.edgeEntry(entries, "s1e1", direction = 1)?.key)
+        assertEquals(null, EpisodeGaps.edgeEntry(entries, "absent", direction = 1))
+    }
 }

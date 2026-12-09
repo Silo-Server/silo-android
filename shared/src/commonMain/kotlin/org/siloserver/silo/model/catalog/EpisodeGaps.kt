@@ -217,4 +217,21 @@ object EpisodeGaps {
         }
         return runs.flatMap { run -> rail(run, unavailable[run.first().seasonNumber].orEmpty(), today, unfolded) }
     }
+
+    /**
+     * Where a jump across a season boundary lands on a continuous rail: the
+     * entry of [targetKey]'s season run nearest the side focus came from. Moving
+     * forward ([direction] > 0) that is the run's first entry, so leading gap
+     * and stack cards come before its first playable episode; moving backward
+     * it is the run's last entry, after any trailing gaps. Null when
+     * [targetKey] isn't on the rail.
+     */
+    fun edgeEntry(entries: List<EpisodeRailEntry>, targetKey: String, direction: Int): EpisodeRailEntry? {
+        var index = entries.indexOfFirst { it.key == targetKey }
+        if (index < 0) return null
+        val season = entries[index].seasonNumber
+        val step = if (direction > 0) -1 else if (direction < 0) 1 else return entries[index]
+        while (entries.getOrNull(index + step)?.seasonNumber == season) index += step
+        return entries[index]
+    }
 }

@@ -1993,7 +1993,7 @@ class TvItemDetailViewModel(
         if (target != null) {
             pendingCarouselEdge = null
             _uiState.update {
-                it.copy(carouselJump = TvEpisodeCarouselJump(target.contentId, ++carouselJumpRevision, true))
+                it.copy(carouselJump = TvEpisodeCarouselJump(target.contentId, ++carouselJumpRevision, true, pending.second))
             }
         }
     }

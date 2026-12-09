@@ -60,4 +60,6 @@ data class TvEpisodeCarouselJump(
     val contentId: String,
     val revision: Int,
     val requestFocus: Boolean = false,
+    /** Set when crossing a season edge: +1 forward, -1 backward, 0 otherwise. */
+    val direction: Int = 0,
 )

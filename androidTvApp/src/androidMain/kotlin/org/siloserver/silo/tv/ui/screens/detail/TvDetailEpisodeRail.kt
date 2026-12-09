@@ -107,6 +107,7 @@ import org.siloserver.silo.common.i18n.isRightToLeftText
 import org.siloserver.silo.common.ui.components.WatchProgressBar
 import org.siloserver.silo.common.ui.components.WatchProgressBarDefaults
 import org.siloserver.silo.common.episodegaps.EpisodeGapRail
+import org.siloserver.silo.model.catalog.EpisodeGaps
 import org.siloserver.silo.model.catalog.EpisodeRailEntry
 import androidx.compose.runtime.DisposableEffect
 
@@ -230,16 +231,18 @@ internal fun TvDetailEpisodeRail(
         episodes.any { it.contentId == carouselJump.contentId }
     LaunchedEffect(carouselJump, jumpTargetPresent) {
         val jump = carouselJump ?: return@LaunchedEffect
-        val index = entries.indexOfFirst { it.key == jump.contentId }
-        if (index < 0) return@LaunchedEffect
-        rememberedFocusedContentId = jump.contentId
+        // Crossing a season edge lands on that season's nearest entry, so its
+        // leading (or trailing) gap and stack cards aren't skipped.
+        val target = EpisodeGaps.edgeEntry(entries, jump.contentId, jump.direction) ?: return@LaunchedEffect
+        val index = entries.indexOf(target)
+        rememberedFocusedContentId = target.key
         listState.scrollToItem(index + if (hasPreviousEpisodes) 1 else 0)
         if (jump.requestFocus) {
             requestFocusUntilObserved(
                 maxAttempts = 8,
                 awaitAttempt = { withFrameNanos { } },
                 requestFocus = defaultFocusRequester::requestFocus,
-                isFocused = { observedFocusedContentId == jump.contentId },
+                isFocused = { observedFocusedContentId == target.key },
             )
         }
     }
