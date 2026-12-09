@@ -71,9 +71,15 @@ fun rememberEpisodeGapRail(
     controller: EpisodeGapsController = rememberEpisodeGapsController(series.contentId, libraryId),
     railSeasons: List<Season> = listOfNotNull(season),
     prefetch: List<Season> = emptyList(),
+    /**
+     * Unfolded runs (keyed by their first episode) fold back when this
+     * changes: the season on a one-season rail, the page's seasons on a
+     * continuous one, where the selected season follows focus.
+     */
+    unfoldResetKey: Any? = season?.contentId,
 ): EpisodeGapRail? {
     val state by controller.state.collectAsState()
-    var unfolded by remember(season?.contentId) { mutableStateOf(emptySet<String>()) }
+    var unfolded by remember(unfoldResetKey) { mutableStateOf(emptySet<String>()) }
     val today = rememberGapToday()
     // Again on a new day: a season whose episode has just aired may now
     // offer its request.

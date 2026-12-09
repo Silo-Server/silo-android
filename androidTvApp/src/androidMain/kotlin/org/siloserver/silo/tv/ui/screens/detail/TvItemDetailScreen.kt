@@ -792,6 +792,9 @@ private fun TvDetailContent(
         episodesLoading = state.episodesLoading,
         libraryId = libraryId,
         railSeasons = state.seasons,
+        // The selected season follows focus along the rail; runs stay as the
+        // viewer left them until the page's seasons change.
+        unfoldResetKey = state.seasons.map { it.contentId },
         prefetch = if (selectedSeasonIndex < 0) emptyList() else
             listOfNotNull(state.seasons.getOrNull(selectedSeasonIndex - 1), state.seasons.getOrNull(selectedSeasonIndex + 1)),
     )
