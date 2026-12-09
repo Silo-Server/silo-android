@@ -87,10 +87,16 @@ object EpisodeGaps {
      * The art a gap card shows: the episode's own still, then the season
      * poster, then the series poster; null for a blank card. A still the
      * server filled in from series artwork (`still_is_episode_still` false)
-     * does not count as the episode's own.
+     * does not count as the episode's own. [hideStill] skips the episode's
+     * still: the profile hides images of unwatched episodes, which a gap is.
      */
-    fun artwork(episode: EpisodeListItem, seasonPoster: GapImage?, seriesPoster: GapImage?): GapImage? {
-        val still = episode.stillUrl?.takeIf { it.isNotBlank() && episode.stillIsEpisodeStill != false }
+    fun artwork(
+        episode: EpisodeListItem,
+        seasonPoster: GapImage?,
+        seriesPoster: GapImage?,
+        hideStill: Boolean = false,
+    ): GapImage? {
+        val still = episode.stillUrl?.takeIf { !hideStill && it.isNotBlank() && episode.stillIsEpisodeStill != false }
         if (still != null) return GapImage(still, episode.stillThumbhash)
         return listOfNotNull(seasonPoster, seriesPoster).firstOrNull { !it.url.isNullOrBlank() }
     }

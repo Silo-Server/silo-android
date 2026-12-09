@@ -82,6 +82,15 @@ class EpisodeGapsTest {
         assertEquals(null, EpisodeGaps.artwork(episode("d"), null, GapImage("", null)))
     }
 
+    @Test
+    fun artSkipsTheEpisodesStillWhenTheProfileHidesEpisodeImages() {
+        val season = GapImage("/season.webp", "s")
+        val series = GapImage("/series.webp", "p")
+        val withStill = episode("a", still = "/still.webp", stillIsEpisodeStill = true)
+        assertEquals(season, EpisodeGaps.artwork(withStill, season, series, hideStill = true))
+        assertEquals(series, EpisodeGaps.artwork(withStill, null, series, hideStill = true))
+    }
+
     private fun shape(groups: List<MissingGroup<Int>>): List<String> = groups.map { group ->
         when (group) {
             is MissingGroup.Single -> "${group.item}"

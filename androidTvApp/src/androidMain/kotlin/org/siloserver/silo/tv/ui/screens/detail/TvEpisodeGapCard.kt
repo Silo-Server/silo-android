@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.tv.material3.Text
+import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.episodegaps.EpisodeGapFoldStill
 import org.siloserver.silo.common.episodegaps.EpisodeGapRail
@@ -311,17 +312,19 @@ internal fun rememberTvGapHero(entry: EpisodeRailEntry, rail: EpisodeGapRail, ep
         )
     }
     val shown = requireNotNull(gap)
+    val spoilers = LocalEpisodeSpoilerPrefs.current
     val upcoming = shown.kind == EpisodeGapKind.Upcoming
     return TvGapHero(
         title = shown.episode.title?.trim()?.takeIf { it.isNotEmpty() } ?: gapTitle(resources, shown),
-        overview = shown.episode.overview,
+        // A gap is never watched, so the profile's spoiler settings always apply.
+        overview = shown.episode.overview.takeUnless { spoilers.hidesOverview(unwatched = true) },
         sourceTokens = listOf(
             stringResource(if (upcoming) CommonR.string.detail_upcoming_tag else CommonR.string.detail_missing_tag),
         ) + TvDetailMetadata.seriesEpisodeSourceTokens(resources, shown.episode, episodeLabels),
         facts = listOfNotNull(
             TvDetailMetadata.abbreviatedDate(shown.episode.airDate)?.let { TvHeroFactToken.TextToken(it) },
         ),
-        still = EpisodeGaps.artwork(shown.episode, null, null),
+        still = EpisodeGaps.artwork(shown.episode, null, null, hideStill = spoilers.hidesImage(unwatched = true)),
         button = button,
     )
 }
