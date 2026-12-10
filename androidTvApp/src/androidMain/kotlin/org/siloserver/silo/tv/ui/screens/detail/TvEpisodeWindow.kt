@@ -63,3 +63,43 @@ data class TvEpisodeCarouselJump(
     /** Set when crossing a season edge: +1 forward, -1 backward, 0 otherwise. */
     val direction: Int = 0,
 )
+
+/**
+ * The jump the rail last landed. Focusing its landing clears the published
+ * jump, yet a season's gap cards can arrive after its episodes: the rail
+ * keeps a season-edge jump while the viewer stays where it put them, so a
+ * leading (or trailing) gap that shows up later still gets the landing.
+ */
+internal class TvEpisodeJumpLanding {
+    private var jump: TvEpisodeCarouselJump? = null
+    private var key: String? = null
+    /** Focus reached the landing; until then a re-landing still takes it. */
+    private var reached = false
+
+    /**
+     * The jump to land: [published], else the last edge jump while the viewer
+     * is still on its landing. Called with the rail's focused card on every
+     * pass, so it also notes when focus reaches the landing.
+     */
+    fun active(published: TvEpisodeCarouselJump?, rememberedKey: String?, focusedKey: String?): TvEpisodeCarouselJump? {
+        if (key != null && focusedKey == key) reached = true
+        return published ?: jump?.takeIf { it.direction != 0 && rememberedKey == key }
+    }
+
+    /**
+     * Lands [jump] on [targetKey]. Null when there is nothing to do: it
+     * already landed there, or the viewer has moved since. Otherwise whether
+     * to take focus: a re-landing takes it only while the rail still holds
+     * it on the landing (or focus is still on its way there), so a viewer who
+     * went up to the hero is never pulled back.
+     */
+    fun land(jump: TvEpisodeCarouselJump, targetKey: String, rememberedKey: String?, focusedKey: String?): Boolean? {
+        val relanding = jump == this.jump
+        if (relanding && (targetKey == key || rememberedKey != key)) return null
+        val holdsFocus = !relanding || !reached || focusedKey == key
+        this.jump = jump
+        key = targetKey
+        reached = focusedKey == targetKey
+        return jump.requestFocus && holdsFocus
+    }
+}

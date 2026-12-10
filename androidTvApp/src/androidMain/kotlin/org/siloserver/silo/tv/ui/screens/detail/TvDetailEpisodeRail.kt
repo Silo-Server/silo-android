@@ -231,20 +231,19 @@ internal fun TvDetailEpisodeRail(
     // leading (or trailing) gap card that shows up after it landed.
     // Crossing a season edge lands on that season's nearest entry, so its
     // gap and stack cards aren't skipped.
-    val jumpLandingKey = carouselJump?.let { EpisodeGaps.edgeEntry(entries, it.contentId, it.direction)?.key }
-    val lastJumpLanding = remember { arrayOfNulls<Any>(2) }
-    LaunchedEffect(carouselJump, jumpLandingKey) {
-        val jump = carouselJump ?: return@LaunchedEffect
+    val jumpLanding = remember { TvEpisodeJumpLanding() }
+    val activeJump = jumpLanding.active(carouselJump, rememberedFocusedContentId, observedFocusedContentId)
+    val jumpLandingKey = activeJump?.let { EpisodeGaps.edgeEntry(entries, it.contentId, it.direction)?.key }
+    LaunchedEffect(activeJump, jumpLandingKey) {
+        val jump = activeJump ?: return@LaunchedEffect
         val targetKey = jumpLandingKey ?: return@LaunchedEffect
-        // Re-land the same jump only while the viewer is still where it put them.
-        if (lastJumpLanding[0] == jump && rememberedFocusedContentId != lastJumpLanding[1]) return@LaunchedEffect
-        lastJumpLanding[0] = jump
-        lastJumpLanding[1] = targetKey
+        val takesFocus = jumpLanding.land(jump, targetKey, rememberedFocusedContentId, observedFocusedContentId)
+            ?: return@LaunchedEffect
         val index = entries.indexOfFirst { it.key == targetKey }.takeIf { it >= 0 } ?: return@LaunchedEffect
         val target = entries[index]
         rememberedFocusedContentId = target.key
         listState.scrollToItem(index + if (hasPreviousEpisodes) 1 else 0)
-        if (jump.requestFocus) {
+        if (takesFocus) {
             requestFocusUntilObserved(
                 maxAttempts = 8,
                 awaitAttempt = { withFrameNanos { } },

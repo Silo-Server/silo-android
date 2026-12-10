@@ -90,4 +90,46 @@ class TvEpisodeWindowTest {
         window.retainNear(seasons(10), 1)
         assertEquals(episodes(1) + episodes(10), window.snapshot(seasons(10), 1).episodes)
     }
+
+    @Test
+    fun anEdgeJumpReLandsOnALateGapAfterTheViewModelClearsIt() {
+        val landing = TvEpisodeJumpLanding()
+        val jump = TvEpisodeCarouselJump("2-2", revision = 1, requestFocus = true, direction = 1)
+        // The jump lands on the season's first playable episode and takes focus.
+        assertEquals(jump, landing.active(jump, rememberedKey = null, focusedKey = "1-9"))
+        assertEquals(true, landing.land(jump, "2-2", rememberedKey = null, focusedKey = "1-9"))
+        // Focusing it clears the published jump; the rail keeps it while the viewer stays.
+        assertEquals(jump, landing.active(null, rememberedKey = "2-2", focusedKey = "2-2"))
+        // The season's leading gap arrives: re-land there with focus.
+        assertEquals(true, landing.land(jump, "gap-2-1", rememberedKey = "2-2", focusedKey = "2-2"))
+        // Landed there already: nothing more to do.
+        assertNull(landing.land(jump, "gap-2-1", rememberedKey = "gap-2-1", focusedKey = "gap-2-1"))
+    }
+
+    @Test
+    fun aGapArrivingBeforeFocusReachedTheLandingStillTakesFocus() {
+        val landing = TvEpisodeJumpLanding()
+        val jump = TvEpisodeCarouselJump("2-2", revision = 1, requestFocus = true, direction = 1)
+        landing.land(jump, "2-2", rememberedKey = null, focusedKey = "1-9")
+        assertEquals(jump, landing.active(jump, rememberedKey = "2-2", focusedKey = "1-9"))
+        assertEquals(true, landing.land(jump, "gap-2-1", rememberedKey = "2-2", focusedKey = "1-9"))
+    }
+
+    @Test
+    fun anEdgeJumpForgetsItselfOnceTheViewerMovesAndNeverPullsFocusBack() {
+        val jump = TvEpisodeCarouselJump("2-2", revision = 1, requestFocus = true, direction = 1)
+        val moved = TvEpisodeJumpLanding().apply { land(jump, "2-2", null, "2-2") }
+        assertNull(moved.active(null, rememberedKey = "2-3", focusedKey = "2-3"))
+        assertNull(moved.land(jump, "gap-2-1", rememberedKey = "2-3", focusedKey = "2-3"))
+
+        // Up to the hero: the rail still remembers the card but no longer holds focus.
+        val up = TvEpisodeJumpLanding().apply { land(jump, "2-2", null, "2-2") }
+        assertEquals(jump, up.active(null, rememberedKey = "2-2", focusedKey = null))
+        assertEquals(false, up.land(jump, "gap-2-1", rememberedKey = "2-2", focusedKey = null))
+
+        // A plain jump (no season edge) isn't kept once it's cleared.
+        val plain = TvEpisodeCarouselJump("2-2", revision = 2, requestFocus = true)
+        val kept = TvEpisodeJumpLanding().apply { land(plain, "2-2", null, "2-2") }
+        assertNull(kept.active(null, rememberedKey = "2-2", focusedKey = "2-2"))
+    }
 }
