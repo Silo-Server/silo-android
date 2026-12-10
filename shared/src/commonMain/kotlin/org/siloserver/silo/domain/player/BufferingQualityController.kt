@@ -130,6 +130,8 @@ data class BufferingPlanSummary(
      * share it, so they can go out as the same event.
      */
     val adoptionId: String = planId,
+    /** Continuous playing time since plan adoption or last counted stall (>= STALL_MIN_MS). */
+    val cleanPlayedMs: Long = 0L,
 )
 
 /**
@@ -219,6 +221,8 @@ class BufferingQualityController(
      * and that any lowering needs to claim a slow link.
      */
     private val planThroughputKbps: () -> Int?,
+    /** Invoked when a counted stall (>= STALL_MIN_MS) ends so recovery meters discard pre-stall data. */
+    private val onCountedStall: () -> Unit = {},
 ) {
     companion object {
         const val STARTUP_GRACE_MS: Long = 10_000L
@@ -982,7 +986,11 @@ class BufferingQualityController(
     // ---- Summary -----------------------------------------------------------
 
     private fun stopPlayedClock(state: PlanState, now: Long) {
-        state.playingSince?.let { state.playedMs += (now - it).coerceAtLeast(0L) }
+        state.playingSince?.let {
+            val elapsed = (now - it).coerceAtLeast(0L)
+            state.playedMs += elapsed
+            state.cleanPlayedMs += elapsed
+        }
         state.playingSince = null
     }
 
@@ -993,7 +1001,11 @@ class BufferingQualityController(
      */
     private fun recordStallStat(state: PlanState, durationMs: Long, count: Boolean = true) {
         if (durationMs <= 0L) return
-        if (count && durationMs >= STALL_MIN_MS) state.stallCount += 1
+        if (count && durationMs >= STALL_MIN_MS) {
+            state.stallCount += 1
+            state.cleanPlayedMs = 0L
+            onCountedStall()
+        }
         state.stallTotalMs += durationMs
         state.stallLongestMs = max(state.stallLongestMs, durationMs)
     }
@@ -1007,16 +1019,18 @@ class BufferingQualityController(
     private fun summaryOf(state: PlanState, now: Long): BufferingPlanSummary {
         val playingMs = state.playingSince?.let { (now - it).coerceAtLeast(0L) } ?: 0L
         val stallMs = state.statsStallStartedAt?.let { now - it }?.takeIf { it > 0L } ?: 0L
+        val activeCountedStall = stallMs >= STALL_MIN_MS
         return BufferingPlanSummary(
             planId = state.plan.serverPlanId,
             playedMs = state.playedMs + playingMs,
-            stallCount = state.stallCount + if (stallMs >= STALL_MIN_MS) 1 else 0,
+            stallCount = state.stallCount + if (activeCountedStall) 1 else 0,
             stallTotalMs = state.stallTotalMs + stallMs,
             stallLongestMs = max(state.stallLongestMs, stallMs),
             deliveredKbps = state.plan.deliveredKbps,
             mode = mode,
             action = state.action,
             adoptionId = state.plan.planId,
+            cleanPlayedMs = if (activeCountedStall) 0L else state.cleanPlayedMs + playingMs,
         )
     }
 
@@ -1273,6 +1287,7 @@ class BufferingQualityController(
 
         var playingSince: Long? = null
         var playedMs: Long = 0L
+        var cleanPlayedMs: Long = 0L
 
         /**
          * When the stall in progress started, for the summary. Unlike the

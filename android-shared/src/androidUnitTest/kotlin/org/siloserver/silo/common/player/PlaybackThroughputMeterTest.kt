@@ -153,4 +153,46 @@ class PlaybackThroughputMeterTest {
         end(segment, 10_999)
         assertNull(meter.takeKbps())
     }
+
+    @Test
+    fun `headroom requires two clean minutes and eight qualifying completed segments`() {
+        repeat(8) { i ->
+            val endAt = 1_000L + i * 200L
+            meter.recordCompletedMediaLoad(bytesLoaded = 375_000L, loadDurationMs = 30L, completedAtMs = endAt)
+        }
+        assertNull(meter.takePlanMeasurements(cleanPlayedMs = 119_999L).headroomKbps)
+
+        repeat(8) { i ->
+            val endAt = 10_000L + i * 200L
+            meter.recordCompletedMediaLoad(bytesLoaded = 375_000L, loadDurationMs = 30L, completedAtMs = endAt)
+        }
+        // 8 x 375,000 bytes over 240 ms union span = 100,000 kbps raw -> 40,000 kbps at 0.4x.
+        val measured = meter.takePlanMeasurements(cleanPlayedMs = 120_000L)
+        assertNull(measured.throughputKbps)
+        assertEquals(40_000, measured.headroomKbps)
+    }
+
+    @Test
+    fun `resetRecovery discards pre-stall bytes and segments while keeping full-plan throughput`() {
+        val stream = Source()
+        bytes(stream, 0, 1)
+        bytes(stream, 2_000, 20_000_000) // 80,000 kbps before stall
+        repeat(8) { i ->
+            meter.recordCompletedMediaLoad(bytesLoaded = 500_000L, loadDurationMs = 20L, completedAtMs = 2_500L + i * 100L)
+        }
+        now = 5_000L
+        meter.resetRecovery()
+        // A load that began before the stall reset does not count toward post-stall headroom.
+        meter.recordCompletedMediaLoad(bytesLoaded = 500_000L, loadDurationMs = 200L, completedAtMs = 5_100L)
+        // Same progressive source resumes slowly post-stall: first read re-anchors clean window,
+        // next 2 MB over 2,000 ms = 8,000 kbps clean sustained.
+        bytes(stream, 6_000, 64_000)
+        bytes(stream, 8_000, 2_000_000)
+        end(stream, 8_000)
+
+        val measured = meter.takePlanMeasurements(cleanPlayedMs = 120_000L)
+        assertEquals(8_000, measured.headroomKbps)
+        // Full-plan throughput covers [0, 8000] with 22,064,000 bytes -> 22,064 kbps.
+        assertEquals(22_064, measured.throughputKbps)
+    }
 }

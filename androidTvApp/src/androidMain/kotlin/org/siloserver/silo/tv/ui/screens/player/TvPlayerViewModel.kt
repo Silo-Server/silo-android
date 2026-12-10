@@ -1820,6 +1820,7 @@ class TvPlayerViewModel(
         onNotice = ::showBufferingQualityNotice,
         onPlanSummary = { playbackSessionManager.emitPlanSummary(it) },
         planThroughputKbps = playbackSessionManager::observedPlanThroughputKbps,
+        onCountedStall = { throughputMeter?.resetRecovery() },
     )
 
     /**
@@ -1833,6 +1834,9 @@ class TvPlayerViewModel(
         bufferingQualityController.asPlaybackEventSink(),
         lastMediaByteAtMs = { throughputMeter?.lastByteAtMs() },
         loadingReplacement = { bufferingQualityController.loadingReplacement },
+        onMediaLoadCompleted = { bytesLoaded, loadDurationMs, completedAtMs ->
+            throughputMeter?.recordCompletedMediaLoad(bytesLoaded, loadDurationMs, completedAtMs)
+        },
     )
 
     /** The buffering pill. The screen consumes this directly. */

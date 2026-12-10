@@ -140,11 +140,13 @@ val playerInfraModule = module {
     // video's throughput; the audiobook managers the apps register do neither.
     single {
         val playerSettings = get<PlayerSettingsStore>()
+        val meter = get<org.siloserver.silo.common.player.PlaybackThroughputMeter>()
         org.siloserver.silo.common.player.PlaybackSessionManager(
             get(), get(), get(),
             bandwidthEstimates = get(),
-            throughputKbps = get<org.siloserver.silo.common.player.PlaybackThroughputMeter>()::takeKbps,
-            playingPlanThroughputKbps = get<org.siloserver.silo.common.player.PlaybackThroughputMeter>()::peekKbps,
+            throughputKbps = meter::takeKbps,
+            takePlanMeasurements = meter::takePlanMeasurements,
+            playingPlanThroughputKbps = meter::peekKbps,
             // The profile's mode as last stored on this device, which the
             // store answers locally, so no start goes out before it is known.
             bufferingQualityMode = { playerSettings.bufferingQualityModeFlow.first() },

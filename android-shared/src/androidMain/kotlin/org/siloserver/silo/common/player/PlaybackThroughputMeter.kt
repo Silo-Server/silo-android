@@ -34,6 +34,12 @@ import org.siloserver.silo.domain.player.SpeedTestMeter
  * It also keeps when a media request last received bytes, which the
  * buffering-quality adapter reads to tell a dead link from a slow one.
  */
+/** Per-plan sustained throughput and conservative post-stall headroom measurements. */
+data class PlanThroughputMeasurement(
+    val throughputKbps: Int?,
+    val headroomKbps: Int?,
+)
+
 @OptIn(UnstableApi::class)
 class PlaybackThroughputMeter(
     private val clock: () -> Long = { SystemClock.elapsedRealtime() },
@@ -43,6 +49,10 @@ class PlaybackThroughputMeter(
     private class Request(var firstMs: Long) {
         var lastMs = firstMs
         var bytes = 0L
+        var cleanStarted = true
+        var cleanFirstMs = firstMs
+        var cleanLastMs = firstMs
+        var cleanBytes = 0L
     }
 
     private val lock = Any()
@@ -53,6 +63,14 @@ class PlaybackThroughputMeter(
     /** The receiving spans of the requests counted since the last [takeKbps], and their bytes. */
     private val counted = mutableListOf<LongRange>()
     private var countedBytes = 0L
+
+    /** Post-stall sustained (>= 1 s) and short-segment recovery accumulators. */
+    private var recoveryResetAtMs = Long.MIN_VALUE
+    private val cleanCounted = mutableListOf<LongRange>()
+    private var cleanCountedBytes = 0L
+    private val cleanSegmentSpans = mutableListOf<LongRange>()
+    private var cleanSegmentBytes = 0L
+    private var cleanSegmentCount = 0
 
     /** When a request last received bytes, on [clock]; see [lastByteAtMs]. */
     @Volatile private var lastByteAt: Long? = null
@@ -81,13 +99,54 @@ class PlaybackThroughputMeter(
             } else {
                 request.bytes += bytesTransferred
                 request.lastMs = now
+                if (!request.cleanStarted) {
+                    request.cleanStarted = true
+                    request.cleanFirstMs = now
+                    request.cleanLastMs = now
+                    request.cleanBytes = 0L
+                } else {
+                    request.cleanBytes += bytesTransferred
+                    request.cleanLastMs = now
+                }
             }
         }
     }
 
     override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
         synchronized(lock) {
-            receiving.remove(source)?.let(::count)
+            receiving.remove(source)?.let {
+                count(it)
+                countClean(it)
+            }
+        }
+    }
+
+    /** Records one completed main media load (from Media3 `onLoadCompleted`) for post-stall headroom. */
+    fun recordCompletedMediaLoad(
+        bytesLoaded: Long,
+        loadDurationMs: Long,
+        completedAtMs: Long = clock(),
+    ) = synchronized(lock) {
+        noteNetwork()
+        if (bytesLoaded < MIN_HEADROOM_SEGMENT_BYTES || loadDurationMs <= 0L) return
+        val startMs = completedAtMs - loadDurationMs
+        if (startMs < recoveryResetAtMs) return
+        cleanSegmentBytes += bytesLoaded
+        cleanSegmentSpans += startMs..completedAtMs
+        cleanSegmentCount += 1
+    }
+
+    /** Discards pre-stall recovery bytes and completed segments after a counted stall. */
+    fun resetRecovery() = synchronized(lock) {
+        recoveryResetAtMs = clock()
+        cleanCounted.clear()
+        cleanCountedBytes = 0L
+        cleanSegmentSpans.clear()
+        cleanSegmentBytes = 0L
+        cleanSegmentCount = 0
+        for (request in receiving.values) {
+            request.cleanStarted = false
+            request.cleanBytes = 0L
         }
     }
 
@@ -100,8 +159,15 @@ class PlaybackThroughputMeter(
      * [MIN_RECEIVING_MS], the rate is under [SpeedTestMeter.MIN_KBPS] (the
      * bounds the server accepts, as for a speed test), or the network changed.
      */
-    fun takeKbps(): Int? = synchronized(lock) {
-        val kbps = kbpsSoFar()
+    fun takeKbps(): Int? = takePlanMeasurements(cleanPlayedMs = 0L).throughputKbps
+
+    /**
+     * Returns both sustained `throughput_kbps` and conservative post-stall
+     * `headroom_kbps` for the ending plan, then resets all per-plan counts.
+     */
+    fun takePlanMeasurements(cleanPlayedMs: Long): PlanThroughputMeasurement = synchronized(lock) {
+        val throughput = kbpsSoFar()
+        val headroom = headroomKbpsSoFar(cleanPlayedMs)
         // A long request still open has been counted so far and carries on
         // into the next count from its last byte.
         for (request in receiving.values) {
@@ -109,12 +175,27 @@ class PlaybackThroughputMeter(
                 request.firstMs = request.lastMs
                 request.bytes = 0
             }
+            if (request.cleanStarted && countsClean(request)) {
+                request.cleanFirstMs = request.cleanLastMs
+                request.cleanBytes = 0
+            } else if (!request.cleanStarted) {
+                request.cleanStarted = true
+                request.cleanFirstMs = request.lastMs
+                request.cleanLastMs = request.lastMs
+                request.cleanBytes = 0
+            }
         }
         counted.clear()
         countedBytes = 0
+        recoveryResetAtMs = Long.MIN_VALUE
+        cleanCounted.clear()
+        cleanCountedBytes = 0L
+        cleanSegmentSpans.clear()
+        cleanSegmentBytes = 0L
+        cleanSegmentCount = 0
         countNetwork = networkId()
         networkChanged = false
-        kbps
+        PlanThroughputMeasurement(throughputKbps = throughput, headroomKbps = headroom)
     }
 
     /**
@@ -135,8 +216,37 @@ class PlaybackThroughputMeter(
         return kbps.takeIf { it >= SpeedTestMeter.MIN_KBPS }?.coerceAtMost(SpeedTestMeter.MAX_KBPS.toLong())?.toInt()
     }
 
+    /** Conservative post-stall headroom once [cleanPlayedMs] reaches [MIN_HEADROOM_CLEAN_PLAYED_MS]. Under [lock]. */
+    private fun headroomKbpsSoFar(cleanPlayedMs: Long): Int? {
+        noteNetwork()
+        if (networkChanged || cleanPlayedMs < MIN_HEADROOM_CLEAN_PLAYED_MS) return null
+        val openClean = receiving.values.filter { it.cleanStarted && countsClean(it) }
+        val sustainedMs = unionMs(cleanCounted + openClean.map { it.cleanFirstMs..it.cleanLastMs })
+        val sustained = if (sustainedMs >= MIN_RECEIVING_MS) {
+            val kbps = (cleanCountedBytes + openClean.sumOf { it.cleanBytes }) * 8 / sustainedMs
+            kbps.takeIf { it >= SpeedTestMeter.MIN_KBPS }?.coerceAtMost(SpeedTestMeter.MAX_KBPS.toLong())?.toInt()
+        } else {
+            null
+        }
+        val shortFloor = if (cleanSegmentCount >= MIN_HEADROOM_SEGMENTS) {
+            val ms = maxOf(unionMs(cleanSegmentSpans), MIN_HEADROOM_DURATION_MS)
+            val raw = (cleanSegmentBytes * 8) / ms
+            val discounted = (raw * HEADROOM_BURST_NUMERATOR) / HEADROOM_BURST_DENOMINATOR
+            discounted.takeIf { it >= SpeedTestMeter.MIN_KBPS }?.coerceAtMost(SpeedTestMeter.MAX_KBPS.toLong())?.toInt()
+        } else {
+            null
+        }
+        return when {
+            sustained == null -> shortFloor
+            shortFloor == null -> sustained
+            else -> maxOf(sustained, shortFloor)
+        }
+    }
+
     /** [request] received for [MIN_RECEIVING_MS], so it counts. */
     private fun counts(request: Request): Boolean = request.lastMs - request.firstMs >= MIN_RECEIVING_MS
+
+    private fun countsClean(request: Request): Boolean = request.cleanLastMs - request.cleanFirstMs >= MIN_RECEIVING_MS
 
     /** Counts a finished [request] if it received long enough. */
     private fun count(request: Request) {
@@ -145,9 +255,26 @@ class PlaybackThroughputMeter(
         countedBytes += request.bytes
     }
 
+    private fun countClean(request: Request) {
+        if (!request.cleanStarted || !countsClean(request)) return
+        cleanCounted += request.cleanFirstMs..request.cleanLastMs
+        cleanCountedBytes += request.cleanBytes
+    }
+
     companion object {
         /** A request that received for less than this does not count, and neither does less than this in all. */
         const val MIN_RECEIVING_MS = 1_000L
+        /** Minimum completed main media segment size to count toward post-stall headroom. */
+        const val MIN_HEADROOM_SEGMENT_BYTES = 262_144L
+        /** Minimum completed media segments required before emitting short-segment headroom. */
+        const val MIN_HEADROOM_SEGMENTS = 8
+        /** Minimum denominator ms to avoid clock-quantization spikes on very fast links. */
+        const val MIN_HEADROOM_DURATION_MS = 10L
+        /** Continuous stall-free playing time required before emitting headroom. */
+        const val MIN_HEADROOM_CLEAN_PLAYED_MS = 120_000L
+        /** Conservative 0.4x burst-discount factor for short HLS segments (exact integer * 4 / 10). */
+        private const val HEADROOM_BURST_NUMERATOR = 4L
+        private const val HEADROOM_BURST_DENOMINATOR = 10L
 
         /** How long [spans] cover between them, overlaps once. */
         private fun unionMs(spans: List<LongRange>): Long {

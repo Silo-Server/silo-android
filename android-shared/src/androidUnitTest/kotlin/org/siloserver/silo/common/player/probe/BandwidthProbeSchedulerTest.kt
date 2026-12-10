@@ -930,6 +930,54 @@ class BandwidthProbeSchedulerTest {
         assertEquals(1, harness.server.downloads, "it proves nothing")
     }
 
+    @Test
+    fun retestAfterDefersEarlyProbingAndWakesUpWhenDue() = runTest {
+        val harness = Harness(this)
+        harness.server.serve(probeTarget(targetKbps = 50_000))
+        val deadlineMs = 1_760_000_000_000L + 15 * 60_000L
+        harness.server.stored = StoredReadingLookup.Found(
+            probe = BandwidthEstimate(10_000, "wifi", 1_760_000_000_000L - 15 * 60_000L, lowerBound = false),
+            sample = null,
+            learnedLimitPresent = false,
+            retestAfterEpochMs = deadlineMs,
+        )
+        harness.foreground()
+        advanceThrough(PROBE_START_DELAY_MS + QUICK_TEST_MS)
+        assertEquals(0, harness.server.downloads, "must not probe before retest_after")
+
+        // Advance to deadline: wakeup fires, sees retest_after <= now, and probes.
+        advanceThrough(15 * 60_000L + PROBE_START_DELAY_MS + QUICK_TEST_MS)
+        assertEquals(1, harness.server.downloads, "wakes up and probes once retest_after arrives")
+    }
+
+    @Test
+    fun playbackExitRechecksWhenConstrainedAndRecoveryDropsStaleLocalProbe() = runTest {
+        val harness = Harness(this)
+        harness.server.serve(probeTarget(targetKbps = 50_000))
+        harness.server.stored = StoredReadingLookup.Found(
+            probe = BandwidthEstimate(10_000, "wifi", 1_760_000_000_000L - 10 * 60_000L, lowerBound = false),
+            sample = null,
+            learnedLimitPresent = true,
+            retestAfterEpochMs = 1_760_000_000_000L + 20 * 60_000L,
+        )
+        harness.foreground()
+        assertEquals(10_000, harness.scheduler.freshEstimateKbps())
+
+        // Clean post-stall recovery drops the stale 10 Mbps settled probe locally so next start isn't capped.
+        harness.scheduler.notePlaybackRecovery(headroomKbps = 40_000, cleanPlayedMs = 180_000L)
+        runCurrent()
+        assertNull(harness.scheduler.freshEstimateKbps())
+
+        // Playback runs past quiet window, then exits: triggers a background check because constrained.
+        harness.media.value = true
+        runCurrent()
+        advanceThrough(PLAYBACK_START_QUIET_MS + 1_000L)
+        val checksBeforeExit = harness.server.storedChecks
+        harness.media.value = false
+        runCurrent()
+        assertEquals(checksBeforeExit + 1, harness.server.storedChecks)
+    }
+
     private companion object {
         /** Long enough for any timer the scheduler might wrongly keep. */
         const val IDLE_MS = 60 * 60 * 1000L

@@ -261,8 +261,9 @@ class SequencedPlayback(
      */
     private fun JsonObject.withoutThroughput(): JsonObject {
         val diagnostics = this["diagnostics"] as? JsonObject ?: return this
-        if ("throughput_kbps" !in diagnostics) return this
-        return JsonObject(this + ("diagnostics" to JsonObject(diagnostics - "throughput_kbps")))
+        val drop = listOf("throughput_kbps", "headroom_kbps", "clean_played_ms").filter { it in diagnostics }
+        if (drop.isEmpty()) return this
+        return JsonObject(this + ("diagnostics" to JsonObject(diagnostics - drop.toSet())))
     }
 
     /**

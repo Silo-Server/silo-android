@@ -848,4 +848,44 @@ class BufferingQualityControllerTest {
         assertEquals(BufferingAction.IGNORED, summary.action)
         assertEquals(BufferingQualityMode.NEVER, summary.mode)
     }
+
+    @Test
+    fun `cleanPlayedMs skips pauses, resets on counted stalls, and invokes onCountedStall`() = runTest {
+        var resets = 0
+        val controller = BufferingQualityController(
+            scope = backgroundScope,
+            clock = { testScheduler.currentTime },
+            onReplan = replans::add,
+            onNotice = notices::add,
+            onPlanSummary = summaries::add,
+            planThroughputKbps = { planThroughputKbps },
+            onCountedStall = { resets += 1 },
+        )
+        controller.setMode(BufferingQualityMode.NEVER)
+        controller.onPlanAdopted(plan("p1"))
+        controller.onPlaying()
+        at(30_000)
+        controller.onPause()
+        at(50_000)
+        controller.onPlaying()
+        at(60_000)
+        // Brief wait < 1,000 ms does not reset cleanPlayedMs.
+        controller.onWaiting()
+        at(60_500)
+        controller.onPlaying()
+        at(70_500)
+        assertEquals(0, resets)
+        // Counted stall (>= 1,000 ms) resets cleanPlayedMs and notifies recovery meters.
+        controller.onWaiting()
+        at(72_000)
+        controller.onPlaying()
+        assertEquals(1, resets)
+        at(197_000)
+        controller.onPlaybackStopped()
+
+        val summary = summaries.single()
+        assertEquals(1, summary.stallCount)
+        assertEquals(175_000L, summary.playedMs)
+        assertEquals(125_000L, summary.cleanPlayedMs)
+    }
 }

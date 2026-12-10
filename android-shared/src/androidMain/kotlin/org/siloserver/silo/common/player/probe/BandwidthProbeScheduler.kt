@@ -83,6 +83,15 @@ interface PlaybackBandwidthEstimates {
     /** Playback is starting: stop a running probe and hold off new ones while the media loads. */
     fun playbackStarting() = Unit
 
+    /** Marks the active connection constrained (e.g. a plan carrying `bandwidth_limit`). */
+    fun noteConstrainedPlayback() = Unit
+
+    /**
+     * Drops a stale local settled probe outgrown by clean post-stall playback
+     * headroom so an immediate next-item start does not resend the old slow probe.
+     */
+    fun notePlaybackRecovery(headroomKbps: Int, cleanPlayedMs: Long) = Unit
+
     companion object {
         /** No probe: playback requests carry no estimate. */
         val None: PlaybackBandwidthEstimates = object : PlaybackBandwidthEstimates {
@@ -202,7 +211,12 @@ class BandwidthProbeTarget(
 /** The readings the server holds for this device on its current connection ([BandwidthProbeServer.storedReading]). */
 sealed interface StoredReadingLookup {
     /** The [probe] and [sample] held for this device on this connection, current or not; null when none has a time. */
-    data class Found(val probe: BandwidthEstimate?, val sample: PlaybackSample?) : StoredReadingLookup
+    data class Found(
+        val probe: BandwidthEstimate?,
+        val sample: PlaybackSample?,
+        val learnedLimitPresent: Boolean = false,
+        val retestAfterEpochMs: Long? = null,
+    ) : StoredReadingLookup
 
     data class Failed(val cause: Throwable?) : StoredReadingLookup
 }
@@ -321,7 +335,13 @@ class PlaybackV2BandwidthProbeServer(
                 val sample = result.data.playbackSample?.let { stored ->
                     stored.measuredAt?.let(::parseRfc3339ToEpochMillis)?.let { PlaybackSample(stored.kbps, it) }
                 }
-                StoredReadingLookup.Found(probe, sample)
+                val retestAfterEpochMs = result.data.retestAfter?.let(::parseRfc3339ToEpochMillis)
+                StoredReadingLookup.Found(
+                    probe = probe,
+                    sample = sample,
+                    learnedLimitPresent = result.data.learnedLimit != null,
+                    retestAfterEpochMs = retestAfterEpochMs,
+                )
             }
             is ApiResult.Error -> if (result.code == 404) StoredReadingLookup.Found(null, null) else StoredReadingLookup.Failed(null)
             is ApiResult.NetworkError -> StoredReadingLookup.Failed(result.exception)
@@ -405,6 +425,7 @@ class BandwidthProbeScheduler(
         val sample: PlaybackSample?,
         val lifetimeMs: Long,
         val targetKbps: Int?,
+        val retestAfterEpochMs: Long? = null,
     )
 
     /** One check or test, and the outcome it ends with when something cancels it. */
@@ -435,6 +456,8 @@ class BandwidthProbeScheduler(
     // Confined to the scope.
     private var foreground = false
     private var checkJob: Job? = null
+    private var retestWakeupJob: Job? = null
+    private var constrained = false
     private var inFlight: ProbeRun? = null
 
     /**
@@ -503,7 +526,15 @@ class BandwidthProbeScheduler(
             profileSwitches.collect { onProfileSwitched() }
         }
         scope.launch {
-            mediaActive.filter { it }.collect { onPlaybackActive() }
+            var wasActive = mediaActive.value
+            mediaActive.collect { active ->
+                if (active) {
+                    onPlaybackActive()
+                } else if (wasActive && constrained && activeServer.value != null) {
+                    check()
+                }
+                wasActive = active
+            }
         }
     }
 
@@ -520,6 +551,27 @@ class BandwidthProbeScheduler(
     override fun playbackStarting() {
         lastPlaybackAtElapsedMs = elapsedClock()
         scope.launch { cancelTest(ProbeOutcome.PlaybackActive) }
+    }
+
+    override fun noteConstrainedPlayback() {
+        scope.launch { constrained = true }
+    }
+
+    override fun notePlaybackRecovery(headroomKbps: Int, cleanPlayedMs: Long) {
+        if (headroomKbps !in READING_KBPS || cleanPlayedMs < 120_000L) return
+        scope.launch {
+            val current = cached ?: return@launch
+            val probe = current.probe ?: return@launch
+            if (probe.lowerBound) return@launch
+            val cutoff = wallClock() - cleanPlayedMs
+            if (probe.measuredAtEpochMs > cutoff) return@launch
+            val target = current.targetKbps
+            if (target != null && probe.kbps >= target) return@launch
+            val threshold = (probe.kbps * 5 + 3) / 4
+            if (headroomKbps < threshold) return@launch
+            cached = current.copy(probe = null)
+            _lastMeasurement.value = null
+        }
     }
 
     /**
@@ -543,6 +595,8 @@ class BandwidthProbeScheduler(
         foreground = false
         checkJob?.cancel()
         checkJob = null
+        retestWakeupJob?.cancel()
+        retestWakeupJob = null
         // A result already measured still goes to the server.
         if (inFlight?.reporting != true) cancelInFlight(ProbeOutcome.Interrupted)
     }
@@ -583,6 +637,9 @@ class BandwidthProbeScheduler(
 
     private fun forget() {
         cached = null
+        constrained = false
+        retestWakeupJob?.cancel()
+        retestWakeupJob = null
         _lastMeasurement.value = null
     }
 
@@ -645,11 +702,28 @@ class BandwidthProbeScheduler(
      * holding a lower bound into a test.
      */
     private fun provesTheLink(entry: Cached): Boolean {
+        val retestAfter = entry.retestAfterEpochMs
+        if (retestAfter != null) {
+            return wallClock() < retestAfter
+        }
         val target = entry.targetKbps
         val probe = entry.probe?.takeIf { isCurrent(it.measuredAtEpochMs, entry) }
         val sample = entry.sample?.takeIf { isCurrent(it.measuredAtEpochMs, entry) }
         if (probe != null && (!probe.lowerBound || target == null || probe.kbps >= target)) return true
         return sample != null && (target == null || sample.kbps >= target)
+    }
+
+    private fun scheduleRetestWakeup(retestAfterEpochMs: Long?, automatic: Boolean) {
+        retestWakeupJob?.cancel()
+        retestWakeupJob = null
+        if (!automatic || !foreground || retestAfterEpochMs == null) return
+        val delayMs = retestAfterEpochMs - wallClock()
+        if (delayMs <= 0L) return
+        retestWakeupJob = scope.launch {
+            delay(delayMs)
+            retestWakeupJob = null
+            if (foreground && activeServer.value != null && !mediaActive.value) check()
+        }
     }
 
     private suspend fun probeOnce(manual: Boolean): ProbeOutcome {
@@ -693,8 +767,16 @@ class BandwidthProbeScheduler(
                 is StoredReadingLookup.Failed -> return ProbeOutcome.NetworkError(lookup.cause)
             }
             val now = wallClock()
-            val entry = remember(target, networkKey, stored.probe?.fromServer(now), stored.sample?.fromServer(now))
+            constrained = stored.learnedLimitPresent || stored.retestAfterEpochMs != null
+            val entry = remember(
+                target = target,
+                networkKey = networkKey,
+                probe = stored.probe?.fromServer(now),
+                sample = stored.sample?.fromServer(now),
+                retestAfterEpochMs = stored.retestAfterEpochMs,
+            )
             if (provesTheLink(entry)) {
+                scheduleRetestWakeup(stored.retestAfterEpochMs, target.automatic)
                 SiloLog.i(
                     DiagnosticsLogCategory.PLAYBACK,
                     TAG,
@@ -703,6 +785,8 @@ class BandwidthProbeScheduler(
                 )
                 return ProbeOutcome.NotTested
             }
+            retestWakeupJob?.cancel()
+            retestWakeupJob = null
             if (!target.automatic) return ProbeOutcome.NotTested
             // Under a link Android does not name, a phone could be on mobile
             // data, so it tests only when the viewer asks.
@@ -799,6 +883,7 @@ class BandwidthProbeScheduler(
         sample: PlaybackSample?,
         stored: Boolean = true,
         keepSample: Boolean = true,
+        retestAfterEpochMs: Long? = null,
     ): Cached {
         val kept = cached?.takeIf { it.serverId == target.serverId && it.networkKey == networkKey }
         val entry = Cached(
@@ -808,6 +893,7 @@ class BandwidthProbeScheduler(
             sample = sample ?: kept?.sample?.takeIf { keepSample },
             lifetimeMs = target.readingLifetimeMs,
             targetKbps = target.targetKbps,
+            retestAfterEpochMs = retestAfterEpochMs,
         )
         cached = entry
         if (stored) _lastMeasurement.value = newer(_lastMeasurement.value.takeIf { kept != null }, probe)

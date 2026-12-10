@@ -136,6 +136,8 @@ class BufferingQualityPlayerAdapter(
     private val resumeAfterRebufferMs: Long = PlaybackBufferPolicy.REBUFFER_MS.toLong(),
     /** [BufferingQualityController.loadingReplacement]: the controller does not time this plan's waits. */
     private val loadingReplacement: () -> Boolean = { false },
+    /** Reports completed main media loads (`C.DATA_TYPE_MEDIA`, non-text) for post-stall headroom. */
+    private val onMediaLoadCompleted: (bytesLoaded: Long, loadDurationMs: Long, completedAtMs: Long) -> Unit = { _, _, _ -> },
 ) : Player.Listener, AnalyticsListener {
 
     private val sink: BufferingPlaybackEventSink = sink.logged {
@@ -435,6 +437,8 @@ class BufferingQualityPlayerAdapter(
             bytesLoaded = loadEventInfo.bytesLoaded,
             // A playlist refresh says nothing about the video arriving.
             carriesMedia = mediaLoadData.dataType == C.DATA_TYPE_MEDIA,
+            loadDurationMs = loadEventInfo.loadDurationMs,
+            completedAtMs = loadEventInfo.elapsedRealtimeMs.takeIf { it > 0L } ?: clock(),
         )
     }
 
@@ -479,10 +483,18 @@ class BufferingQualityPlayerAdapter(
      * A completed media load with bytes is the plan's data arriving, which
      * ends load trouble. A playlist refresh or an empty load ends nothing.
      */
-    internal fun onLoadFinished(bytesLoaded: Long, carriesMedia: Boolean = true) {
+    internal fun onLoadFinished(
+        bytesLoaded: Long,
+        carriesMedia: Boolean = true,
+        loadDurationMs: Long = 0L,
+        completedAtMs: Long = clock(),
+    ) {
         if (!carriesMedia || bytesLoaded <= 0) return
         lastDataAtMs = clock()
         setTrouble(load = false, offline = offline)
+        if (loadDurationMs > 0L) {
+            onMediaLoadCompleted(bytesLoaded, loadDurationMs, completedAtMs)
+        }
     }
 
     private fun updatePhase() {
