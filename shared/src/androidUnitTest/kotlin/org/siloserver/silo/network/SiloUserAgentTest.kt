@@ -3,6 +3,9 @@ package org.siloserver.silo.network
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respondOk
+import io.ktor.http.headersOf
+import io.ktor.http.HttpStatusCode
+import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import org.siloserver.silo.network.api.createHostedDiagnosticsClient
@@ -79,6 +82,42 @@ class SiloUserAgentTest {
                 "silo.test/api/v2/system/info" to FULL_AGENT,
                 "peer.test/api/v2/system/identity" to ANONYMOUS_USER_AGENT,
                 "elsewhere.test/poster.jpg" to ANONYMOUS_USER_AGENT,
+            ),
+            sent,
+        )
+    }
+
+    // Ktor follows redirects itself, so each hop goes through the auth
+    // plugin's send checks rather than an OkHttp interceptor.
+    @Test
+    fun redirectAwayFromTheServerCarriesOnlyTheProductName() = runTest {
+        SiloUserAgent.installValue(FULL_AGENT)
+        val tokenManager = TokenManagerImpl().apply {
+            setServerUrl("https://silo.test")
+            saveTokens("access", "refresh", 3600)
+        }
+        val sent = mutableMapOf<String, String?>()
+        val client = HttpClient(MockEngine { request ->
+            sent[request.url.host + request.url.encodedPath] = request.headers[HttpHeaders.UserAgent]
+            if (request.url.host == "silo.test") {
+                respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "https://elsewhere.test" + request.url.encodedPath))
+            } else {
+                respondOk("{}")
+            }
+        }) {
+            install(SiloUserAgentPlugin)
+            install(SiloAuthPlugin) { this.tokenManager = tokenManager }
+        }
+
+        client.get("https://silo.test/api/v2/downloads/1/file")
+        client.get("https://silo.test/api/v2/system/identity") { skipSiloAuth() }
+
+        assertEquals<Map<String, String?>>(
+            mapOf(
+                "silo.test/api/v2/downloads/1/file" to FULL_AGENT,
+                "elsewhere.test/api/v2/downloads/1/file" to ANONYMOUS_USER_AGENT,
+                "silo.test/api/v2/system/identity" to FULL_AGENT,
+                "elsewhere.test/api/v2/system/identity" to ANONYMOUS_USER_AGENT,
             ),
             sent,
         )
