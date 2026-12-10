@@ -137,4 +137,21 @@ class TvEpisodeWindowTest {
         val kept = TvEpisodeJumpLanding().apply { land(plain, "2-2", null, "2-2") }
         assertNull(kept.active(null, rememberedKey = "2-2"))
     }
+
+    @Test
+    fun unfoldingAStackAnEdgeJumpLandedOnNeverMovesFocus() {
+        val jump = TvEpisodeCarouselJump("2-9", revision = 1, requestFocus = true, direction = -1)
+        // The season's gaps were in place: the backward jump lands on its trailing stack.
+        val onStack = TvEpisodeJumpLanding().apply { land(jump, "gap-run:2-10", null, "3-1") }
+        assertNull(onStack.active(null, rememberedKey = "gap-run:2-10"))
+        // Unfolding it makes the run's end Fold the season's last entry: focus stays put.
+        assertNull(onStack.land(jump, "gap-run:2-10:end", rememberedKey = "gap-run:2-10", focusedKey = "gap-run:2-10"))
+
+        // The same once a late stack took the landing from the episode.
+        val relanded = TvEpisodeJumpLanding().apply {
+            land(jump, "2-9", null, "3-1")
+            land(jump, "gap-run:2-10", rememberedKey = "2-9", focusedKey = "2-9")
+        }
+        assertNull(relanded.land(jump, "gap-run:2-10:end", rememberedKey = "gap-run:2-10", focusedKey = "gap-run:2-10"))
+    }
 }

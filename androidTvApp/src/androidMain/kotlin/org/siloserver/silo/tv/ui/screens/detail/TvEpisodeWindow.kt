@@ -67,10 +67,10 @@ data class TvEpisodeCarouselJump(
 /**
  * The jump the rail last landed. Focusing its landing clears the published
  * jump, yet a season's gap cards can arrive after its episodes: the rail
- * keeps a season-edge jump while the viewer stays where it put them, so a
- * leading (or trailing) gap that shows up later still gets the landing.
- * Once the viewer has been on the landing and moved off it, the jump is
- * spent, even if they come back.
+ * keeps a season-edge jump that landed on an episode while the viewer stays
+ * there, so a leading (or trailing) gap that shows up later still gets the
+ * landing. Once the viewer has been on the landing and moved off it, the
+ * jump is spent, even if they come back.
  */
 internal class TvEpisodeJumpLanding {
     private var jump: TvEpisodeCarouselJump? = null
@@ -89,7 +89,7 @@ internal class TvEpisodeJumpLanding {
 
     /**
      * The jump to land: [published], else the last edge jump while the viewer
-     * is still on its landing.
+     * is still on the episode it landed on.
      */
     fun active(published: TvEpisodeCarouselJump?, rememberedKey: String?): TvEpisodeCarouselJump? =
         published ?: jump?.takeIf { it.direction != 0 && keepsLanding(it, rememberedKey) }
@@ -112,6 +112,11 @@ internal class TvEpisodeJumpLanding {
         return jump.requestFocus && holdsFocus
     }
 
+    /**
+     * Only a landing on the jump's own episode moves for late gaps; a landing
+     * already on a gap, stack or fold card stays put, even when unfolding a
+     * stack changes which card is the season's edge.
+     */
     private fun keepsLanding(jump: TvEpisodeCarouselJump, rememberedKey: String?): Boolean =
-        !left && rememberedKey == key
+        !left && key == jump.contentId && rememberedKey == key
 }
