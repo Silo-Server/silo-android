@@ -1284,6 +1284,23 @@ fun TvPlayerScreen(
                 }
                 return@handler true
             }
+            // A media pause while HDMI settles after a display mode switch is
+            // dropped here, ahead of the loading and overlay checks below:
+            // passed on, it would reveal the controls on its way to the session.
+            if (DisplayModeSwitchGuard.shouldIgnorePauseKey(
+                    keyCode = event.keyCode,
+                    playWhenReady = mediaController?.playWhenReady == true,
+                )
+            ) {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    Log.i(
+                        DisplayModeSwitchGuard.LOG_TAG,
+                        "Ignored media pause during display mode switch " +
+                            "(window, key=${KeyEvent.keyCodeToString(event.keyCode)})",
+                    )
+                }
+                return@handler true
+            }
             // Until the item's first frame there are no controls to drive, so
             // the remote does nothing but Back (the BackHandler), as during the
             // session request.
@@ -1591,23 +1608,6 @@ fun TvPlayerScreen(
                     } else {
                         viewModel.setControlsVisible(false)
                     }
-                }
-                return@handler true
-            }
-
-            if ((action == TvPlayerRemoteKeyAction.PlayPause ||
-                    action == TvPlayerRemoteKeyAction.ConsumeOnly) &&
-                DisplayModeSwitchGuard.shouldIgnorePauseKey(
-                    keyCode = event.keyCode,
-                    playWhenReady = mediaController?.playWhenReady == true,
-                )
-            ) {
-                if (event.action == KeyEvent.ACTION_DOWN) {
-                    Log.i(
-                        DisplayModeSwitchGuard.LOG_TAG,
-                        "Ignored media pause during display mode switch " +
-                            "(window, key=${KeyEvent.keyCodeToString(event.keyCode)})",
-                    )
                 }
                 return@handler true
             }
