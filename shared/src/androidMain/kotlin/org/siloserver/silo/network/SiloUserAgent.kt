@@ -21,12 +21,16 @@ import okhttp3.Response
  * stats name the app on every request.
  */
 object SiloUserAgent {
-    private const val UNINSTALLED = "Silo-Android"
+    /**
+     * The product name alone, for requests to an address that has not proven
+     * it is the user's server, and the value before [install] runs.
+     */
+    const val ANONYMOUS = "Silo-Android"
 
     @Volatile
     private var installed: String? = null
 
-    val value: String get() = installed ?: UNINSTALLED
+    val value: String get() = installed ?: ANONYMOUS
 
     /**
      * @param product `Silo-Android` or `Silo-Android-TV`.
@@ -62,7 +66,7 @@ object SiloUserAgent {
             androidRelease?.let(::commentPart)?.let { "Android $it" },
             device?.let(::commentPart),
         )
-        val agent = "${token(product, UNINSTALLED)}/${token(version, "unknown")}"
+        val agent = "${token(product, ANONYMOUS)}/${token(version, "unknown")}"
         return if (comment.isEmpty()) agent else "$agent (${comment.joinToString("; ")})"
     }
 
