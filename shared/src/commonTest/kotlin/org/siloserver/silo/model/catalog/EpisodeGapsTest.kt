@@ -153,6 +153,15 @@ class EpisodeGapsTest {
         )
         assertEquals(listOf("e2", "dup2"), keys(entries))
 
+        // An unfolded run keeps the real episode first at its last number too.
+        val run = EpisodeGaps.rail(
+            episodes = listOf(episode("e1", 1), episode("e5", 5)),
+            unavailable = (2..5).map { episode("m$it", it, "2026-01-0$it") },
+            today = "2026-12-08",
+            unfolded = setOf("gap-run:m2"),
+        )
+        assertEquals(listOf("e1", "gap-run:m2", "m2", "m3", "m4", "e5", "m5", "gap-run:m2:end"), keys(run))
+
         val empty = EpisodeGaps.rail(
             episodes = emptyList(),
             unavailable = listOf(episode("u1", 1, "2027-01-01")),

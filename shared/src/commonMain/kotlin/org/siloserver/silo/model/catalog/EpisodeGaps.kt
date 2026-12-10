@@ -154,9 +154,10 @@ object EpisodeGaps {
         val upcoming = gaps.filter { it.kind == EpisodeGapKind.Upcoming }
         val shownNumbers = seasonEpisodes.flatMap { listOfNotNull(it.episodeNumber, it.episodeNumberEnd) } +
             upcoming.map { it.episodeNumber }
-        // Each inserted card with the number it sorts by. A run's cards all
-        // carry its first episode's number, so the stable sort keeps Fold,
-        // the episodes, Fold together and in that order.
+        // Each inserted card with the number it sorts by. An unfolded run's
+        // episodes carry their own numbers and its Folds the run's first and
+        // last, so a real episode still comes before a missing one of its
+        // number, and the stable sort keeps the Folds at the run's ends.
         val inserts = mutableListOf<Pair<Int, EpisodeRailEntry>>()
         upcoming.forEach { inserts += it.episodeNumber to EpisodeRailEntry.Gap(it) }
         groupMissingRuns(gaps.filter { it.kind == EpisodeGapKind.Missing }, shownNumbers) { it.episodeNumber }
@@ -168,8 +169,8 @@ object EpisodeGaps {
                         val number = run.first.episodeNumber
                         if (run.key in unfolded) {
                             inserts += number to EpisodeRailEntry.Fold(run, atEnd = false)
-                            run.gaps.forEach { inserts += number to EpisodeRailEntry.Gap(it) }
-                            inserts += number to EpisodeRailEntry.Fold(run, atEnd = true)
+                            run.gaps.forEach { inserts += it.episodeNumber to EpisodeRailEntry.Gap(it) }
+                            inserts += run.last.episodeNumber to EpisodeRailEntry.Fold(run, atEnd = true)
                         } else {
                             inserts += number to EpisodeRailEntry.Stack(run)
                         }
