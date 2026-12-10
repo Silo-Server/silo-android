@@ -80,11 +80,14 @@ internal class TvEpisodeJumpLanding {
     /** The viewer reached the landing and then moved off it. */
     private var left = false
 
-    /** Notes where the rail's focus is now; call it after every composition. */
-    fun observe(rememberedKey: String?, focusedKey: String?) {
+    /**
+     * A rail card gained focus. Called from each focus change rather than
+     * after a composition, so a move away and back between frames still
+     * counts as leaving.
+     */
+    fun focused(cardKey: String) {
         val landing = key ?: return
-        if (focusedKey == landing) reached = true
-        if (reached && rememberedKey != landing) left = true
+        if (cardKey == landing) reached = true else if (reached) left = true
     }
 
     /**

@@ -119,11 +119,11 @@ class TvEpisodeWindowTest {
     fun anEdgeJumpForgetsItselfOnceTheViewerMovesAndNeverPullsFocusBack() {
         val jump = TvEpisodeCarouselJump("2-2", revision = 1, requestFocus = true, direction = 1)
         val moved = TvEpisodeJumpLanding().apply { land(jump, "2-2", null, "2-2") }
-        moved.observe(rememberedKey = "2-3", focusedKey = "2-3")
+        moved.focused("2-3")
         assertNull(moved.active(null, rememberedKey = "2-3"))
         assertNull(moved.land(jump, "gap-2-1", rememberedKey = "2-3", focusedKey = "2-3"))
         // Back on the landing when the season's leading gap arrives: the jump stays spent.
-        moved.observe(rememberedKey = "2-2", focusedKey = "2-2")
+        moved.focused("2-2")
         assertNull(moved.active(null, rememberedKey = "2-2"))
         assertNull(moved.land(jump, "gap-2-1", rememberedKey = "2-2", focusedKey = "2-2"))
 
@@ -136,6 +136,24 @@ class TvEpisodeWindowTest {
         val plain = TvEpisodeCarouselJump("2-2", revision = 2, requestFocus = true)
         val kept = TvEpisodeJumpLanding().apply { land(plain, "2-2", null, "2-2") }
         assertNull(kept.active(null, rememberedKey = "2-2"))
+    }
+
+    @Test
+    fun aMoveAwayAndBackBetweenFramesStillSpendsTheJump() {
+        val jump = TvEpisodeCarouselJump("2-2", revision = 1, requestFocus = true, direction = 1)
+        // Right then Left before a frame commits: the rail only ever sees the landing remembered.
+        val quick = TvEpisodeJumpLanding().apply { land(jump, "2-2", null, "2-2") }
+        quick.focused("2-3")
+        quick.focused("2-2")
+        assertNull(quick.active(null, rememberedKey = "2-2"))
+        assertNull(quick.land(jump, "gap-2-1", rememberedKey = "2-2", focusedKey = "2-2"))
+
+        // Landed without focus: focus reaching the landing, leaving and coming back spends it too.
+        val late = TvEpisodeJumpLanding().apply { land(jump, "2-2", null, null) }
+        late.focused("2-2")
+        late.focused("2-1")
+        late.focused("2-2")
+        assertNull(late.active(null, rememberedKey = "2-2"))
     }
 
     @Test

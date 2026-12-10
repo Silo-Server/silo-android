@@ -232,7 +232,6 @@ internal fun TvDetailEpisodeRail(
     // Crossing a season edge lands on that season's nearest entry, so its
     // gap and stack cards aren't skipped.
     val jumpLanding = remember { TvEpisodeJumpLanding() }
-    SideEffect { jumpLanding.observe(rememberedFocusedContentId, observedFocusedContentId) }
     val activeJump = jumpLanding.active(carouselJump, rememberedFocusedContentId)
     val jumpLandingKey = activeJump?.let { EpisodeGaps.edgeEntry(entries, it.contentId, it.direction)?.key }
     LaunchedEffect(activeJump, jumpLandingKey) {
@@ -429,6 +428,7 @@ internal fun TvDetailEpisodeRail(
                             if (focusState.isFocused) {
                                 observedFocusedContentId = entry.key
                                 rememberedFocusedContentId = entry.key
+                                jumpLanding.focused(entry.key)
                                 onGapFocused?.invoke(entry)
                             } else if (observedFocusedContentId == entry.key) {
                                 observedFocusedContentId = null
@@ -461,6 +461,7 @@ internal fun TvDetailEpisodeRail(
                         if (focusState.isFocused) {
                             observedFocusedContentId = episode.contentId
                             rememberedFocusedContentId = episode.contentId
+                            jumpLanding.focused(episode.contentId)
                             onEpisodeFocused?.invoke(episode)
                         } else if (observedFocusedContentId == episode.contentId) {
                             observedFocusedContentId = null
