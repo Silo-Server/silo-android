@@ -295,15 +295,23 @@ internal class DirectPassthroughAudioOutputProvider(
     }
 }
 
+/**
+ * A direct passthrough [AudioTrack] whose head position and timestamps go through
+ * [DirectPassthroughHeadPositionFilter]. [trackEncoding] is the platform encoding the track
+ * opens with; app-packed passthrough passes `AudioFormat.ENCODING_IEC61937` while
+ * [outputConfig] describes its carrier as 16-bit PCM, since its bursts open the same kind of
+ * direct HDMI output on the reused session.
+ */
 @UnstableApi
-private class DirectPassthroughAudioTrack(
+internal class DirectPassthroughAudioTrack(
     outputConfig: AudioOutputProvider.OutputConfig,
+    trackEncoding: Int = outputConfig.encoding,
 ) : AudioTrack(
     DirectPassthroughAudioOutputProvider.audioTrackAttributes(outputConfig),
     Util.getAudioFormat(
         outputConfig.sampleRate,
         outputConfig.channelMask,
-        outputConfig.encoding,
+        trackEncoding,
     ),
     outputConfig.bufferSize,
     MODE_STREAM,
@@ -311,7 +319,7 @@ private class DirectPassthroughAudioTrack(
 ) {
     private val filterLock = Any()
     private val passThroughZeroWhilePlaying = Build.VERSION.SDK_INT <= 29
-    private val encoding = outputConfig.encoding
+    private val encoding = trackEncoding
     private val configuredSampleRate = outputConfig.sampleRate
     private val filter = DirectPassthroughHeadPositionFilter(
         sampleRate = super.getSampleRate().takeIf { it > 0 } ?: outputConfig.sampleRate,

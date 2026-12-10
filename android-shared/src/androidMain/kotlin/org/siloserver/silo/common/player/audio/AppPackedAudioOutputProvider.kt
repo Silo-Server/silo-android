@@ -3,7 +3,6 @@ package org.siloserver.silo.common.player.audio
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.os.Build
 import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -329,11 +328,26 @@ internal class AppPackedAudioOutput(
     private val packer: Iec61937Packer,
     initialCarrier: Iec61937Carrier,
     private val clock: Clock,
-    private val audioTrackFactory: (OutputConfig, Iec61937Carrier, Int) -> AudioTrack = ::buildIec61937AudioTrack,
+    /**
+     * Opens the `ENCODING_IEC61937` AudioTrack from the carrier's PCM config, which already
+     * holds its rate, channel mask, buffer size and session. A [DirectPassthroughAudioTrack]:
+     * a seek releases the old output asynchronously and opens this one on the same session,
+     * where a reused direct HDMI output can report the stale playback head #1132 filters.
+     */
+    private val audioTrackFactory: (OutputConfig, Iec61937Carrier, Int) -> AudioTrack = { innerConfig, _, _ ->
+        DirectPassthroughAudioTrack(innerConfig, trackEncoding = AudioFormat.ENCODING_IEC61937)
+    },
     /** Told once, on the playback thread, when the IEC 61937 track would not open. */
     private val onOpenFailed: () -> Unit = {},
 ) : AudioOutput {
     private var carrier: Iec61937Carrier = initialCarrier
+
+    /**
+     * The session the track opens under: the config's, or, after [switchCarrier],
+     * the one the platform gave the track opened up front, which the sink has
+     * already read back.
+     */
+    private var sessionId: Int = config.audioSessionId
 
     /**
      * Opened on the first write that has bursts, once the stream's first
@@ -446,7 +460,7 @@ internal class AppPackedAudioOutput(
             return null
         }
         val opened = try {
-            buildInner(carrier, config.audioSessionId)
+            buildInner(carrier, sessionId)
         } catch (e: AudioOutputProvider.InitializationException) {
             fallbackRequestedAtMs = clock.elapsedRealtime()
             onOpenFailed()
@@ -477,6 +491,7 @@ internal class AppPackedAudioOutput(
             throw AudioOutput.WriteException(ERROR_CARRIER_CHANGED, /* isRecoverable= */ true)
         }
         Log.i(APP_PACKED_PASSTHROUGH_LOG_TAG, "Carrier $carrier -> $next before the first write")
+        sessionId = old.audioSessionId
         listeners.forEach(old::removeListener)
         old.removeListener(logListener)
         old.release()
@@ -575,7 +590,7 @@ internal class AppPackedAudioOutput(
 
     override fun isOffloadedPlayback(): Boolean = false
 
-    override fun getAudioSessionId(): Int = inner?.audioSessionId ?: config.audioSessionId
+    override fun getAudioSessionId(): Int = inner?.audioSessionId ?: sessionId
 
     /** The stream's rate: the sink converts its own frame counts with this. */
     override fun getSampleRate(): Int = config.sampleRate
@@ -698,22 +713,4 @@ internal class AppPackedAudioOutput(
             return size - size % carrier.frameSize
         }
     }
-}
-
-/** The `ENCODING_IEC61937` AudioTrack, built the way Media3 builds its own. */
-@UnstableApi
-private fun buildIec61937AudioTrack(config: OutputConfig, carrier: Iec61937Carrier, sessionId: Int): AudioTrack {
-    val format = AudioFormat.Builder()
-        .setEncoding(AudioFormat.ENCODING_IEC61937)
-        .setSampleRate(carrier.sampleRate)
-        .setChannelMask(AppPackedStreams.channelMask(carrier))
-        .build()
-    val builder = AudioTrack.Builder()
-        .setAudioAttributes(config.audioAttributes.platformAudioAttributes)
-        .setAudioFormat(format)
-        .setTransferMode(AudioTrack.MODE_STREAM)
-        .setBufferSizeInBytes(config.bufferSize)
-        .setSessionId(sessionId)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setOffloadedPlayback(false)
-    return builder.build()
 }
