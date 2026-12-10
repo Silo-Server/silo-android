@@ -69,37 +69,49 @@ data class TvEpisodeCarouselJump(
  * jump, yet a season's gap cards can arrive after its episodes: the rail
  * keeps a season-edge jump while the viewer stays where it put them, so a
  * leading (or trailing) gap that shows up later still gets the landing.
+ * Once the viewer has been on the landing and moved off it, the jump is
+ * spent, even if they come back.
  */
 internal class TvEpisodeJumpLanding {
     private var jump: TvEpisodeCarouselJump? = null
     private var key: String? = null
     /** Focus reached the landing; until then a re-landing still takes it. */
     private var reached = false
+    /** The viewer reached the landing and then moved off it. */
+    private var left = false
 
-    /**
-     * The jump to land: [published], else the last edge jump while the viewer
-     * is still on its landing. Called with the rail's focused card on every
-     * pass, so it also notes when focus reaches the landing.
-     */
-    fun active(published: TvEpisodeCarouselJump?, rememberedKey: String?, focusedKey: String?): TvEpisodeCarouselJump? {
-        if (key != null && focusedKey == key) reached = true
-        return published ?: jump?.takeIf { it.direction != 0 && rememberedKey == key }
+    /** Notes where the rail's focus is now; call it after every composition. */
+    fun observe(rememberedKey: String?, focusedKey: String?) {
+        val landing = key ?: return
+        if (focusedKey == landing) reached = true
+        if (reached && rememberedKey != landing) left = true
     }
 
     /**
+     * The jump to land: [published], else the last edge jump while the viewer
+     * is still on its landing.
+     */
+    fun active(published: TvEpisodeCarouselJump?, rememberedKey: String?): TvEpisodeCarouselJump? =
+        published ?: jump?.takeIf { it.direction != 0 && keepsLanding(it, rememberedKey) }
+
+    /**
      * Lands [jump] on [targetKey]. Null when there is nothing to do: it
-     * already landed there, or the viewer has moved since. Otherwise whether
-     * to take focus: a re-landing takes it only while the rail still holds
-     * it on the landing (or focus is still on its way there), so a viewer who
-     * went up to the hero is never pulled back.
+     * already landed there, or it is spent. Otherwise whether to take focus:
+     * a re-landing takes it only while the rail still holds it on the
+     * landing (or focus is still on its way there), so a viewer who went up
+     * to the hero is never pulled back.
      */
     fun land(jump: TvEpisodeCarouselJump, targetKey: String, rememberedKey: String?, focusedKey: String?): Boolean? {
         val relanding = jump == this.jump
-        if (relanding && (targetKey == key || rememberedKey != key)) return null
+        if (relanding && (targetKey == key || !keepsLanding(jump, rememberedKey))) return null
         val holdsFocus = !relanding || !reached || focusedKey == key
         this.jump = jump
         key = targetKey
         reached = focusedKey == targetKey
+        left = false
         return jump.requestFocus && holdsFocus
     }
+
+    private fun keepsLanding(jump: TvEpisodeCarouselJump, rememberedKey: String?): Boolean =
+        !left && rememberedKey == key
 }
