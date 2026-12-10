@@ -428,6 +428,13 @@ class BandwidthProbeScheduler(
         val retestAfterEpochMs: Long? = null,
     )
 
+    /** Local invalidation of a stale settled probe until the server clears or replaces it. */
+    private data class RecoveredProbeCutoff(
+        val serverId: String,
+        val networkKey: String,
+        val cutoffEpochMs: Long,
+    )
+
     /** One check or test, and the outcome it ends with when something cancels it. */
     private class ProbeRun(val manual: Boolean) {
         lateinit var result: Deferred<ProbeOutcome>
@@ -458,6 +465,7 @@ class BandwidthProbeScheduler(
     private var checkJob: Job? = null
     private var retestWakeupJob: Job? = null
     private var constrained = false
+    private var recoveredProbeCutoff: RecoveredProbeCutoff? = null
     private var inFlight: ProbeRun? = null
 
     /**
@@ -569,6 +577,14 @@ class BandwidthProbeScheduler(
             if (target != null && probe.kbps >= target) return@launch
             val threshold = (probe.kbps * 5 + 3) / 4
             if (headroomKbps < threshold) return@launch
+            val previousCutoff = recoveredProbeCutoff
+                ?.takeIf { it.serverId == current.serverId && it.networkKey == current.networkKey }
+                ?.cutoffEpochMs
+            recoveredProbeCutoff = RecoveredProbeCutoff(
+                serverId = current.serverId,
+                networkKey = current.networkKey,
+                cutoffEpochMs = maxOf(cutoff, previousCutoff ?: Long.MIN_VALUE),
+            )
             cached = current.copy(probe = null)
             _lastMeasurement.value = null
         }
@@ -595,8 +611,7 @@ class BandwidthProbeScheduler(
         foreground = false
         checkJob?.cancel()
         checkJob = null
-        retestWakeupJob?.cancel()
-        retestWakeupJob = null
+        cancelRetestWakeup()
         // A result already measured still goes to the server.
         if (inFlight?.reporting != true) cancelInFlight(ProbeOutcome.Interrupted)
     }
@@ -619,7 +634,7 @@ class BandwidthProbeScheduler(
     }
 
     private fun onServerChanged(serverId: String?) {
-        if (cached?.serverId != serverId) forget()
+        if (cached?.serverId != serverId || recoveredProbeCutoff?.let { it.serverId != serverId } == true) forget()
         cancelInFlight(ProbeOutcome.Interrupted)
         if (serverId != null) check() else checkJob?.cancel()
     }
@@ -637,9 +652,9 @@ class BandwidthProbeScheduler(
 
     private fun forget() {
         cached = null
+        recoveredProbeCutoff = null
         constrained = false
-        retestWakeupJob?.cancel()
-        retestWakeupJob = null
+        cancelRetestWakeup()
         _lastMeasurement.value = null
     }
 
@@ -714,16 +729,27 @@ class BandwidthProbeScheduler(
     }
 
     private fun scheduleRetestWakeup(retestAfterEpochMs: Long?, automatic: Boolean) {
-        retestWakeupJob?.cancel()
-        retestWakeupJob = null
-        if (!automatic || !foreground || retestAfterEpochMs == null) return
-        val delayMs = retestAfterEpochMs - wallClock()
-        if (delayMs <= 0L) return
+        val delayMs = retestAfterEpochMs?.let { it - wallClock() }
+        if (delayMs == null || delayMs <= 0L) {
+            cancelRetestWakeup()
+            return
+        }
+        scheduleRetestWakeupAfter(delayMs, automatic)
+    }
+
+    private fun scheduleRetestWakeupAfter(delayMs: Long, automatic: Boolean) {
+        cancelRetestWakeup()
+        if (!automatic || !foreground || delayMs <= 0L) return
         retestWakeupJob = scope.launch {
             delay(delayMs)
             retestWakeupJob = null
             if (foreground && activeServer.value != null && !mediaActive.value) check()
         }
+    }
+
+    private fun cancelRetestWakeup() {
+        retestWakeupJob?.cancel()
+        retestWakeupJob = null
     }
 
     private suspend fun probeOnce(manual: Boolean): ProbeOutcome {
@@ -776,7 +802,7 @@ class BandwidthProbeScheduler(
                 retestAfterEpochMs = stored.retestAfterEpochMs,
             )
             if (provesTheLink(entry)) {
-                scheduleRetestWakeup(stored.retestAfterEpochMs, target.automatic)
+                scheduleRetestWakeup(entry.retestAfterEpochMs, target.automatic)
                 SiloLog.i(
                     DiagnosticsLogCategory.PLAYBACK,
                     TAG,
@@ -785,8 +811,7 @@ class BandwidthProbeScheduler(
                 )
                 return ProbeOutcome.NotTested
             }
-            retestWakeupJob?.cancel()
-            retestWakeupJob = null
+            cancelRetestWakeup()
             if (!target.automatic) return ProbeOutcome.NotTested
             // Under a link Android does not name, a phone could be on mobile
             // data, so it tests only when the viewer asks.
@@ -802,7 +827,16 @@ class BandwidthProbeScheduler(
                 if (waitMs > 0) return ProbeOutcome.NotTested
             }
         }
-        gate(manual)?.let { return it }
+        gate(manual)?.let { outcome ->
+            if (!manual && outcome == ProbeOutcome.PlaybackActive && constrained && !mediaActive.value) {
+                val lastPlayback = lastPlaybackAtElapsedMs
+                if (lastPlayback != null) {
+                    val remainingMs = (lastPlayback + PLAYBACK_START_QUIET_MS - elapsedClock()).coerceAtLeast(1L)
+                    scheduleRetestWakeupAfter(remainingMs, target.automatic)
+                }
+            }
+            return outcome
+        }
         run.testing = true
         val mode = if (manual) SpeedTestMode.ACCURATE else SpeedTestMode.QUICK
         val measured = when (
@@ -857,6 +891,7 @@ class BandwidthProbeScheduler(
             ProbeReport.UNSENT -> remember(target, networkKey, estimate, sample = null, stored = false, keepSample = !manual)
             ProbeReport.REFUSED -> Unit
         }
+        run.reporting = false
         SiloLog.i(
             DiagnosticsLogCategory.PLAYBACK,
             TAG,
@@ -867,7 +902,58 @@ class BandwidthProbeScheduler(
                     ProbeReport.UNSENT -> " (report failed)"
                 },
         )
+        val mayStayConstrained = !manual &&
+            report == ProbeReport.STORED &&
+            target.automatic &&
+            (constrained || (target.targetKbps != null && !estimate.lowerBound && estimate.kbps < target.targetKbps))
+        if (mayStayConstrained &&
+            foreground &&
+            activeServer.value == target.serverId &&
+            networkKey(network.snapshot(), localRoute.value) == networkKey
+        ) {
+            val refreshed = server.storedReading(target) as? StoredReadingLookup.Found
+            if (refreshed != null &&
+                activeServer.value == target.serverId &&
+                networkKey(network.snapshot(), localRoute.value) == networkKey
+            ) {
+                val refreshedNow = wallClock()
+                constrained = refreshed.learnedLimitPresent || refreshed.retestAfterEpochMs != null
+                val refreshedEntry = remember(
+                    target = target,
+                    networkKey = networkKey,
+                    probe = refreshed.probe?.fromServer(refreshedNow),
+                    sample = refreshed.sample?.fromServer(refreshedNow),
+                    retestAfterEpochMs = refreshed.retestAfterEpochMs,
+                )
+                scheduleRetestWakeup(refreshedEntry.retestAfterEpochMs, target.automatic)
+            }
+        }
         return ProbeOutcome.Measured(estimate, saved = report == ProbeReport.STORED)
+    }
+
+    /**
+     * Drops a stale settled probe that [notePlaybackRecovery] already cleared on
+     * this connection, preventing a racing `GET /connection` from restoring it
+     * before the queued `plan_summary` reaches the server. Clears the cutoff once
+     * a strictly newer server-stored probe arrives or the connection changes.
+     */
+    private fun applyRecoveryCutoff(
+        serverId: String,
+        networkKey: String,
+        probe: BandwidthEstimate?,
+        stored: Boolean,
+    ): BandwidthEstimate? {
+        val activeCutoff = recoveredProbeCutoff ?: return probe
+        if (activeCutoff.serverId != serverId || activeCutoff.networkKey != networkKey) {
+            recoveredProbeCutoff = null
+            return probe
+        }
+        if (probe == null) return null
+        if (probe.measuredAtEpochMs > activeCutoff.cutoffEpochMs) {
+            if (stored) recoveredProbeCutoff = null
+            return probe
+        }
+        return if (!probe.lowerBound) null else probe
     }
 
     /**
@@ -886,17 +972,18 @@ class BandwidthProbeScheduler(
         retestAfterEpochMs: Long? = null,
     ): Cached {
         val kept = cached?.takeIf { it.serverId == target.serverId && it.networkKey == networkKey }
+        val acceptedProbe = applyRecoveryCutoff(target.serverId, networkKey, probe, stored)
         val entry = Cached(
             serverId = target.serverId,
             networkKey = networkKey,
-            probe = newer(kept?.probe, probe),
+            probe = newer(kept?.probe, acceptedProbe),
             sample = sample ?: kept?.sample?.takeIf { keepSample },
             lifetimeMs = target.readingLifetimeMs,
             targetKbps = target.targetKbps,
             retestAfterEpochMs = retestAfterEpochMs,
         )
         cached = entry
-        if (stored) _lastMeasurement.value = newer(_lastMeasurement.value.takeIf { kept != null }, probe)
+        if (stored) _lastMeasurement.value = newer(_lastMeasurement.value.takeIf { kept != null }, acceptedProbe)
         return entry
     }
 

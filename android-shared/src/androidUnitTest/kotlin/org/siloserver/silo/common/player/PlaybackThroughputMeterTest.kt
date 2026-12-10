@@ -195,4 +195,29 @@ class PlaybackThroughputMeterTest {
         // Full-plan throughput covers [0, 8000] with 22,064,000 bytes -> 22,064 kbps.
         assertEquals(22_064, measured.throughputKbps)
     }
+
+    @Test
+    fun `takePlanMeasurements fences out loads that started under the previous plan`() {
+        now = 10_000L
+        assertNull(meter.takePlanMeasurements(cleanPlayedMs = 0L).headroomKbps)
+
+        // Started before the plan reset (9,900..10,100) and finished after: must not count for the new plan.
+        meter.recordCompletedMediaLoad(bytesLoaded = 500_000L, loadDurationMs = 200L, completedAtMs = 10_100L)
+        repeat(7) { i ->
+            val endAt = 10_500L + i * 200L
+            meter.recordCompletedMediaLoad(bytesLoaded = 375_000L, loadDurationMs = 30L, completedAtMs = endAt)
+        }
+        assertNull(meter.takePlanMeasurements(cleanPlayedMs = 120_000L).headroomKbps)
+
+        // With 8 qualifying post-reset loads, a fast load straddling the plan reset must not inflate headroom.
+        now = 20_000L
+        assertNull(meter.takePlanMeasurements(cleanPlayedMs = 0L).headroomKbps)
+        meter.recordCompletedMediaLoad(bytesLoaded = 5_000_000L, loadDurationMs = 50L, completedAtMs = 20_025L)
+        repeat(8) { i ->
+            val endAt = 21_000L + i * 200L
+            meter.recordCompletedMediaLoad(bytesLoaded = 375_000L, loadDurationMs = 30L, completedAtMs = endAt)
+        }
+        // 8 x 375,000 bytes over 240 ms union span = 100,000 kbps raw -> 40,000 kbps at 0.4x.
+        assertEquals(40_000, meter.takePlanMeasurements(cleanPlayedMs = 120_000L).headroomKbps)
+    }
 }

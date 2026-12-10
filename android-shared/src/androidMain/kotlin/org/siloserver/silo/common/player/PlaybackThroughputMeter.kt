@@ -187,7 +187,7 @@ class PlaybackThroughputMeter(
         }
         counted.clear()
         countedBytes = 0
-        recoveryResetAtMs = Long.MIN_VALUE
+        recoveryResetAtMs = clock()
         cleanCounted.clear()
         cleanCountedBytes = 0L
         cleanSegmentSpans.clear()
