@@ -42,6 +42,10 @@ import kotlin.time.Duration.Companion.seconds
 class EpisodeGapsControllerTest {
     private class Server {
         var capability: Pair<HttpStatusCode, String> = HttpStatusCode.OK to """{"state":"available"}"""
+        /** A series' seasons with no file (`unavailable-seasons`). */
+        var seasons: Pair<HttpStatusCode, String> = HttpStatusCode.OK to SEASONS
+        /** The `today` each unavailable-seasons read sent. */
+        val seasonsToday = mutableListOf<String?>()
         /** Aired fileless episodes per season, so each season has a missing card. */
         var list: Pair<HttpStatusCode, String> = HttpStatusCode.OK to
             """{"items":[{"content_id":"e9","season_number":38,"episode_number":9,"air_date":"2026-01-01"}]}"""
@@ -89,6 +93,10 @@ class EpisodeGapsControllerTest {
                 var slow = false
                 val (status, body) = when {
                     path == "/api/v2/capabilities/unavailable-episodes" -> server.capability
+                    path.endsWith("/unavailable-seasons") -> {
+                        server.seasonsToday += request.url.parameters["today"]
+                        server.seasons
+                    }
                     path.endsWith("/request-state") -> {
                         val season = path.substringAfter("season-").substringBefore('/').toInt()
                         slow = season in server.slowSeasons
@@ -700,7 +708,69 @@ class EpisodeGapsControllerTest {
         assertEquals(GapRequestState.NotifyMe, gaps.state.value.requestState(38))
     }
 
+    @Test
+    fun listsTheSeriesMissingAndUpcomingSeasonsAsOfTheViewersDate() = runTest {
+        val server = Server().apply { capability = HttpStatusCode.OK to SEASONS_CAPABILITY }
+        val (gaps, _) = controller(server)
+        gaps.loadSeasons("series-1")
+        advanceUntilIdle()
+
+        assertEquals(listOf(2 to "missing", 3 to "upcoming"), gaps.state.value.unavailableSeasons.map { it.seasonNumber to it.state })
+        assertEquals(listOf<String?>("2026-12-09"), server.seasonsToday)
+        assertTrue("GET /api/v2/catalog/items/series-1/unavailable-seasons" in server.calls)
+    }
+
+    @Test
+    fun aServerWithoutTheSeasonListOrAFailingListAddsNoSeasons() = runTest {
+        // The capability predates the list (no field), says no, or the read fails.
+        for (capability in listOf("""{"state":"available"}""", """{"state":"available","unavailable_seasons":false}""")) {
+            val server = Server().apply { this.capability = HttpStatusCode.OK to capability }
+            val (gaps, _) = controller(server)
+            gaps.loadSeasons("series-1")
+            advanceUntilIdle()
+            assertEquals(emptyList(), gaps.state.value.unavailableSeasons, capability)
+            assertTrue(server.calls.none { it.endsWith("/unavailable-seasons") }, capability)
+        }
+        val failing = Server().apply {
+            capability = HttpStatusCode.OK to SEASONS_CAPABILITY
+            seasons = HttpStatusCode.InternalServerError to PROBLEM
+        }
+        val (gaps, _) = controller(failing)
+        gaps.loadSeasons("series-1")
+        advanceUntilIdle()
+        assertEquals(emptyList(), gaps.state.value.unavailableSeasons)
+        val unavailable = Server().apply { capability = HttpStatusCode.NotFound to PROBLEM }
+        val (none, _) = controller(unavailable)
+        none.loadSeasons("series-1")
+        advanceUntilIdle()
+        assertEquals(emptyList(), none.state.value.unavailableSeasons)
+    }
+
+    @Test
+    fun selectingAMissingSeasonReadsItsGapsAndRequestState() = runTest {
+        val server = Server().apply { capability = HttpStatusCode.OK to SEASONS_CAPABILITY }
+        val (gaps, feature) = controller(server)
+        feature.refresh()
+        gaps.loadSeasons("series-1")
+        advanceUntilIdle()
+        val missing = gaps.state.value.unavailableSeasons.first { !it.isUpcoming }
+
+        gaps.load(missing.contentId)
+        advanceUntilIdle()
+
+        assertTrue("GET /api/v2/catalog/items/season-2/unavailable-episodes" in server.calls)
+        assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(2))
+        // The capability was read once for the page.
+        assertEquals(1, server.calls.count { it.endsWith("/capabilities/unavailable-episodes") })
+    }
+
     private companion object {
+        const val SEASONS_CAPABILITY = """{"state":"available","unavailable_seasons":true}"""
+        const val SEASONS = """{"items":[""" +
+            """{"content_id":"season-2","season_number":2,"title":"Season 2","state":"missing","first_air_date":"2026-01-08",""" +
+            """"last_air_date":"2026-04-16","aired_episode_count":15,"upcoming_episode_count":0},""" +
+            """{"content_id":"season-3","season_number":3,"title":"Season 3","state":"upcoming","first_air_date":"2027-01-07",""" +
+            """"last_air_date":"2027-04-15","aired_episode_count":0,"upcoming_episode_count":15}]}"""
         const val FOLLOWED = """{"status":"pending","requestable":false,"reason":"already_requested",""" +
             """"following":true,"requested_by_viewer":false,"state":"pending"}"""
         const val REFUSED = """{"type":"about:blank","title":"Validation failed","status":422,"detail":"TMDB lists no season 38"}"""

@@ -17,6 +17,8 @@ import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.model.catalog.EpisodeGapKind
 import org.siloserver.silo.model.catalog.EpisodeGaps
 import org.siloserver.silo.model.catalog.EpisodeListItem
+import org.siloserver.silo.model.catalog.UnavailableSeason
+import org.siloserver.silo.network.apiv2.UnavailableEpisodesSupport
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.RequestActionMessage
 import org.siloserver.silo.model.request.RequestMediaType
@@ -67,6 +69,8 @@ enum class GapHeaderButton(val acts: Boolean = false) {
 data class EpisodeGapsState(
     /** Season content id → that season's fileless episodes, once read. */
     val unavailable: Map<String, List<EpisodeListItem>> = emptyMap(),
+    /** The series' seasons the library has none of, for its season picker; empty until read or when the server has no list. */
+    val unavailableSeasons: List<UnavailableSeason> = emptyList(),
     /** Season number → what it offers for requesting it, read only for seasons with a missing card. */
     val seasonRequests: Map<Int, SeasonRequestOffer> = emptyMap(),
     /** Requests are on and allowed with missing seasons requestable, as the requests feature last said. */
@@ -134,9 +138,11 @@ class EpisodeGapsController(
     private val _state = MutableStateFlow(EpisodeGapsState())
     val state: StateFlow<EpisodeGapsState> = _state.asStateFlow()
 
-    private var available: Boolean? = null
+    private var support: UnavailableEpisodesSupport? = null
     /** The capability read in flight, shared by every season asking meanwhile. */
-    private var capabilityRead: Deferred<Boolean?>? = null
+    private var capabilityRead: Deferred<UnavailableEpisodesSupport?>? = null
+    /** The series whose seasons were read, or are being read. */
+    private var seasonsSeries: String? = null
     /**
      * Bumped when a request or follow is sent and when it settles: a
      * request-state read that began before then answers for a title that has
@@ -215,15 +221,39 @@ class EpisodeGapsController(
         }
     }
 
-    private suspend fun readGaps(seasonContentId: String): List<EpisodeListItem>? {
-        if (available == null) {
-            val read = capabilityRead ?: scope.async { capability() }.also { capabilityRead = it }
-            val answer = read.await()
-            // A failed read is forgotten, so a later season asks again.
-            if (capabilityRead === read) capabilityRead = null
-            if (answer != null) available = answer
+    /**
+     * Reads [seriesContentId]'s seasons the library has none of once, for its
+     * season picker. Nothing is added when the server has no such list or
+     * the read fails; a failed read is tried again on the next call.
+     */
+    fun loadSeasons(seriesContentId: String) {
+        if (seriesContentId.isBlank() || seasonsSeries == seriesContentId) return
+        seasonsSeries = seriesContentId
+        scope.launch {
+            val seasons = if (support()?.seasons == true) {
+                (catalog.getUnavailableSeasons(seriesContentId, today(), libraryId) as? ApiResult.Success)?.data
+            } else null
+            if (seasons == null) {
+                if (seasonsSeries == seriesContentId) seasonsSeries = null
+                return@launch
+            }
+            _state.update { it.copy(unavailableSeasons = seasons) }
         }
-        if (available != true) return null
+    }
+
+    /** The capability, read once per page and shared by every caller meanwhile; null after a failed read. */
+    private suspend fun support(): UnavailableEpisodesSupport? {
+        support?.let { return it }
+        val read = capabilityRead ?: scope.async { capability() }.also { capabilityRead = it }
+        val answer = read.await()
+        // A failed read is forgotten, so a later season asks again.
+        if (capabilityRead === read) capabilityRead = null
+        if (answer != null) support = answer
+        return answer
+    }
+
+    private suspend fun readGaps(seasonContentId: String): List<EpisodeListItem>? {
+        if (support()?.episodes != true) return null
         val episodes = (catalog.getUnavailableEpisodes(seasonContentId, libraryId) as? ApiResult.Success)
             ?.data?.episodes ?: return null
         _state.update { it.copy(unavailable = it.unavailable + (seasonContentId to episodes)) }
@@ -231,12 +261,12 @@ class EpisodeGapsController(
     }
 
     /**
-     * True or false once the server has answered; null after a failed read,
+     * What the server offers once it has answered; null after a failed read,
      * so the next season asks again rather than hiding gaps for the page's life.
      */
-    private suspend fun capability(): Boolean? = when (val read = catalog.unavailableEpisodesAvailable()) {
+    private suspend fun capability(): UnavailableEpisodesSupport? = when (val read = catalog.unavailableEpisodesSupport()) {
         is ApiResult.Success -> read.data
-        is ApiResult.Error -> if (read.code == 404) false else null
+        is ApiResult.Error -> if (read.code == 404) UnavailableEpisodesSupport(episodes = false, seasons = false) else null
         is ApiResult.NetworkError -> null
     }
 

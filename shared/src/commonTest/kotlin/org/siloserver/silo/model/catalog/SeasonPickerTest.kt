@@ -1,0 +1,76 @@
+package org.siloserver.silo.model.catalog
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+class SeasonPickerTest {
+    private fun have(n: Int) = Season(contentId = "have-$n", seasonNumber = n)
+    private fun missing(n: Int) = UnavailableSeason(contentId = "missing-$n", seasonNumber = n, state = "missing")
+    private fun upcoming(n: Int) = UnavailableSeason(contentId = "upcoming-$n", seasonNumber = n, state = "upcoming")
+
+    private fun describe(entries: List<SeasonPickerEntry>) = entries.map { entry ->
+        when (entry) {
+            is SeasonPickerEntry.Library -> entry.season.contentId
+            is SeasonPickerEntry.Unavailable -> entry.season.contentId
+            is SeasonPickerEntry.Run -> "run:" + entry.run.seasons.joinToString(",") { it.seasonNumber.toString() }
+            is SeasonPickerEntry.Fold -> if (entry.atEnd) "fold-end" else "fold"
+        }
+    }
+
+    @Test
+    fun collapsesConsecutiveMissingSeasonsIntoOneRunAndKeepsALoneOneSingle() {
+        // Bob's Burgers: season 1 in the library, 2–16 missing.
+        val bobs = SeasonPicker.entries(listOf(have(1)), (2..16).map(::missing), unfolded = emptySet())
+        assertEquals(listOf("have-1", "run:" + (2..16).joinToString(",")), describe(bobs))
+        // The Pitt: 2 missing, 3 upcoming. Frieren: one missing season.
+        assertEquals(
+            listOf("have-1", "missing-2", "upcoming-3"),
+            describe(SeasonPicker.entries(listOf(have(1)), listOf(missing(2), upcoming(3)), emptySet())),
+        )
+        assertEquals(listOf("have-1", "missing-2"), describe(SeasonPicker.entries(listOf(have(1)), listOf(missing(2)), emptySet())))
+    }
+
+    @Test
+    fun breaksARunAtALibraryOrUpcomingSeasonNeverAtAGapInNumbering() {
+        val entries = SeasonPicker.entries(
+            listOf(have(1), have(5)),
+            listOf(missing(2), missing(3), missing(6), upcoming(7), missing(8), missing(10), missing(11)),
+            emptySet(),
+        )
+        assertEquals(
+            listOf("have-1", "run:2,3", "have-5", "missing-6", "upcoming-7", "run:8,10,11"),
+            describe(entries),
+        )
+    }
+
+    @Test
+    fun neverCollapsesUpcomingSeasonsAndOrdersEverythingBySeasonNumber() {
+        val entries = SeasonPicker.entries(
+            listOf(have(0), have(2)),
+            listOf(upcoming(4), upcoming(3), missing(1)),
+            emptySet(),
+        )
+        assertEquals(listOf("have-0", "missing-1", "have-2", "upcoming-3", "upcoming-4"), describe(entries))
+    }
+
+    @Test
+    fun dropsAnUnavailableSeasonTheLibraryNowHasAndAnySpecials() {
+        val entries = SeasonPicker.entries(
+            listOf(have(1), have(2)),
+            listOf(missing(0), missing(2), missing(3)),
+            emptySet(),
+        )
+        assertEquals(listOf("have-1", "have-2", "missing-3"), describe(entries))
+    }
+
+    @Test
+    fun anUnfoldedRunShowsItsSeasonsBetweenTwoFoldEntries() {
+        val folded = SeasonPicker.entries(listOf(have(1)), listOf(missing(2), missing(3), upcoming(4)), emptySet())
+        val run = (folded[1] as SeasonPickerEntry.Run).run
+        val unfolded = SeasonPicker.entries(listOf(have(1)), listOf(missing(2), missing(3), upcoming(4)), setOf(run.key))
+        assertEquals(listOf("have-1", "fold", "missing-2", "missing-3", "fold-end", "upcoming-4"), describe(unfolded))
+        // The first Fold takes the run's key, so focus and scroll hold as it unfolds.
+        assertEquals(run.key, unfolded[1].key)
+        assertEquals(unfolded.size, unfolded.map { it.key }.toSet().size)
+    }
+}

@@ -3,6 +3,8 @@ package org.siloserver.silo.repository
 import org.siloserver.silo.domain.settings.CatalogLanguageRevision
 import org.siloserver.silo.repository.port.CatalogCacheScope
 import org.siloserver.silo.model.request.SeasonRequestOffer
+import org.siloserver.silo.model.catalog.UnavailableSeason
+import org.siloserver.silo.network.apiv2.UnavailableEpisodesSupport
 import org.siloserver.silo.model.catalog.CatalogBoxSet
 import org.siloserver.silo.model.catalog.CatalogBoxSetDetail
 import org.siloserver.silo.model.catalog.CatalogFiltersResponse
@@ -500,8 +502,12 @@ class CatalogRepository(
     suspend fun getItemEpisodes(contentId: String, libraryId: Int? = null): ApiResult<EpisodesResponse> =
         catalogApi.getItemEpisodes(contentId, libraryId)
 
-    /** Whether the server lists seasons' fileless episodes ([getUnavailableEpisodes]). */
-    suspend fun unavailableEpisodesAvailable(): ApiResult<Boolean> = catalogApi.unavailableEpisodesAvailable()
+    /** Whether the server lists seasons' fileless episodes ([getUnavailableEpisodes]) and series' fileless seasons ([getUnavailableSeasons]). */
+    suspend fun unavailableEpisodesSupport(): ApiResult<UnavailableEpisodesSupport> = catalogApi.unavailableEpisodesSupport()
+
+    /** A series' seasons the library has no file for, as of the viewer's date [today]; uncached. */
+    suspend fun getUnavailableSeasons(seriesContentId: String, today: String, libraryId: Int? = null): ApiResult<List<UnavailableSeason>> =
+        catalogApi.getItemUnavailableSeasons(seriesContentId, today, libraryId, artwork.request(ArtworkSurface.EPISODES))
 
     /** A season's listed episodes the library has no file for, aired or not; uncached. */
     suspend fun getUnavailableEpisodes(seasonContentId: String, libraryId: Int? = null): ApiResult<EpisodesResponse> =
