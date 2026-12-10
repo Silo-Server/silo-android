@@ -3191,6 +3191,15 @@ class TvPlayerViewModel(
                             owner = loadOwner,
                             sessionId = allocatedSessionId,
                             publish = {
+                                // The published stream replaces the item an end
+                                // belonged to (a version switch kept it until now),
+                                // so that end no longer stands. Cleared here, in the
+                                // same step as the publication, so an end the new
+                                // item reports while the confirmation below waits
+                                // on its locks is kept.
+                                endedSinceSeek = false
+                                mediaEnded = false
+                                closeAtEndRequested = false
                                 trackChoiceOwner = loadTrackChoiceOwner
                                 // A staged pick belongs to the playback it was
                                 // made in; TV never finishes a pick through a
@@ -3359,12 +3368,6 @@ class TvPlayerViewModel(
                             fail("Playback publication could not be confirmed.")
                             return@launch
                         }
-                        // The published stream replaces the item an end belonged
-                        // to (a version switch kept it until now), so that end no
-                        // longer stands, even before Media3 mounts the new item.
-                        endedSinceSeek = false
-                        mediaEnded = false
-                        closeAtEndRequested = false
                         if (result.resolvedEpisodeSelection != null) {
                             episodeSelectionHandoffSlot.acknowledgeReady(
                                 episodeSelectionHandoffLease,
