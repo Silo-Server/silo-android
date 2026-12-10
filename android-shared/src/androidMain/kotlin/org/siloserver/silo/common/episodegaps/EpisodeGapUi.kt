@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -33,6 +31,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -434,39 +434,52 @@ fun EpisodeGapStackStill(
 
 /**
  * The two edges peeking out under a folded run's front card, like a pile of
- * notifications: 92% then 84% of the card's width, each [edgeHeight] tall,
- * open at the top and rounded at the bottom. Callers take their height out
- * of the gap above the caption, so the row keeps its height.
+ * notifications: 92% then 84% of the card's width, each [edgeHeight] tall.
+ * Each is the bottom of a card with the front card's [cornerRadius] tucked
+ * behind the one above, so its corners curve like the card's. Callers take
+ * their height out of the gap above the caption, so the row keeps its height.
  */
 @Composable
-fun EpisodeGapStackEdges(edgeHeight: Dp, modifier: Modifier = Modifier, scale: Float = 1f) {
+fun EpisodeGapStackEdges(
+    edgeHeight: Dp,
+    modifier: Modifier = Modifier,
+    scale: Float = 1f,
+    cornerRadius: Dp = 8.dp,
+) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        GapStackEdge(widthFraction = 0.92f, fillAlpha = 0.9f, borderAlpha = 0.45f, edgeHeight = edgeHeight, scale = scale)
-        GapStackEdge(widthFraction = 0.84f, fillAlpha = 0.7f, borderAlpha = 0.25f, edgeHeight = edgeHeight, scale = scale)
+        GapStackEdge(0.92f, fillAlpha = 0.9f, borderAlpha = 0.45f, edgeHeight, cornerRadius * scale, scale)
+        GapStackEdge(0.84f, fillAlpha = 0.7f, borderAlpha = 0.25f, edgeHeight, cornerRadius * scale, scale)
     }
 }
 
 @Composable
-private fun GapStackEdge(widthFraction: Float, fillAlpha: Float, borderAlpha: Float, edgeHeight: Dp, scale: Float) {
-    Canvas(Modifier.fillMaxWidth(widthFraction).height(edgeHeight)) {
+private fun GapStackEdge(
+    widthFraction: Float,
+    fillAlpha: Float,
+    borderAlpha: Float,
+    edgeHeight: Dp,
+    cornerRadius: Dp,
+    scale: Float,
+) {
+    Canvas(Modifier.fillMaxWidth(widthFraction).height(edgeHeight).clipToBounds()) {
         val stroke = 1.5.dp.toPx() * scale
-        val r = minOf(edgeHeight.toPx(), size.height, size.width / 2)
-        val half = stroke / 2
-        // Sides and bottom with rounded bottom corners; no top line.
-        val outline = Path().apply {
-            moveTo(half, 0f)
-            lineTo(half, size.height - r)
-            arcTo(Rect(half, size.height - 2 * r + half, half + 2 * r - stroke, size.height - half), 180f, -90f, false)
-            lineTo(size.width - r, size.height - half)
-            arcTo(Rect(size.width - 2 * r + half, size.height - 2 * r + half, size.width - half, size.height - half), 90f, -90f, false)
-            lineTo(size.width - half, 0f)
-        }
-        val fill = Path().apply {
-            addPath(outline)
-            close()
-        }
-        drawPath(fill, GapSurface.copy(alpha = fillAlpha))
-        drawPath(outline, GapAmber.copy(alpha = borderAlpha), style = Stroke(width = stroke))
+        val r = minOf(cornerRadius.toPx(), size.width / 2)
+        // A whole rounded card whose top sits out of bounds above the strip:
+        // only its bottom shows, with no top line.
+        val top = -2 * r
+        drawRoundRect(
+            GapSurface.copy(alpha = fillAlpha),
+            topLeft = Offset(0f, top),
+            size = Size(size.width, size.height - top),
+            cornerRadius = CornerRadius(r),
+        )
+        drawRoundRect(
+            GapAmber.copy(alpha = borderAlpha),
+            topLeft = Offset(stroke / 2, top),
+            size = Size(size.width - stroke, size.height - top - stroke / 2),
+            cornerRadius = CornerRadius(r),
+            style = Stroke(width = stroke),
+        )
     }
 }
 
