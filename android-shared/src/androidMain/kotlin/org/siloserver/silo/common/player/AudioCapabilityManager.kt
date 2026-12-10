@@ -424,15 +424,18 @@ class AudioCapabilityManager(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             audioManager.registerAudioDeviceCallback(appPackedDeviceCallback, mainHandler)
         }
+        // Republish through the settled route path: a changed claim set is a
+        // planning route change, so the open session replans against it.
+        // Registered before the first publish, which reads the switch: the
+        // TV app sets it from another thread at launch, and a change landing
+        // between that read and a later registration would never republish.
+        appPackedPassthrough.addListener { scheduleRouteRefresh(audio = true, reReadPreQ = true) }
         synchronized(stateLock) {
             latestReceivedCapabilities = initialCapabilities
             publishAudioCapabilitiesLocked(mapCapabilitiesLocked(initialCapabilities))
         }
         (appContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
             ?.registerDisplayListener(displayListener, mainHandler)
-        // Republish through the settled route path: a changed claim set is a
-        // planning route change, so the open session replans against it.
-        appPackedPassthrough.addListener { scheduleRouteRefresh(audio = true, reReadPreQ = true) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2) {
             runCatching { (spatializerBridge as? SpatializerBridge)?.subscribe() }
         }
@@ -509,7 +512,11 @@ class AudioCapabilityManager(
      */
     private fun appPackedRouteIsHdmi(preQ: Boolean, rawSinkReport: HdmiAudioSinkReport?): Boolean =
         if (preQ) {
-            rawSinkReport != null && noOutputCompetesWithHdmi()
+            // Legacy ARC cannot carry the eight-channel high-bit-rate carrier
+            // here either; sinkCategory counts it as "hdmi", so check it apart.
+            rawSinkReport != null && noOutputCompetesWithHdmi() && runCatching {
+                audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none { it.type == AudioDeviceInfo.TYPE_HDMI_ARC }
+            }.getOrDefault(false)
         } else {
             // Legacy ARC cannot carry the eight-channel high-bit-rate carrier.
             val devices = runCatching(::currentOutputDevices).getOrDefault(emptyList())
