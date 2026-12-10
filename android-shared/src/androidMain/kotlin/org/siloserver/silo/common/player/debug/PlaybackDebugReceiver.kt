@@ -112,6 +112,18 @@ class PlaybackDebugReceiver : BroadcastReceiver() {
         PlaybackDebugState.screenError?.let { json.put("screenError", it) }
         PlaybackDebugState.screenPositionSec?.let { json.put("screenPositionSec", it) }
         PlaybackDebugState.screenDurationSec?.let { json.put("screenDurationSec", it) }
+        PlaybackDebugState.subtitleBrightness?.let { brightness ->
+            json.put(
+                "subtitleBrightness",
+                JSONObject()
+                    .put("decodedDynamicRange", brightness.decodedDynamicRange)
+                    .put("activeDynamicRange", brightness.activeDynamicRange)
+                    .put("sdr", brightness.sdr)
+                    .put("hdr", brightness.hdr)
+                    .put("dolbyVision", brightness.dolbyVision)
+                    .put("effectivePercent", brightness.effectivePercent),
+            )
+        }
         if (player == null) {
             return json.put("player", "none")
         }

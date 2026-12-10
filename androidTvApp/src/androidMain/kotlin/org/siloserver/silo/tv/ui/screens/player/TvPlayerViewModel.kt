@@ -1147,6 +1147,15 @@ class TvPlayerViewModel(
      */
     private val seekRecoveryQueue = TvSeekRecoveryQueue()
     private val transportMountGate = TvTransportMountGate()
+
+    /**
+     * The transport nonce last mounted into the player, set when the screen
+     * applies a mount. Kept here rather than in the screen so a screen
+     * recreated around the retained player still knows which mount is
+     * playing, as the phone's mounted subtitle mount does.
+     */
+    private val _mountedTransportNonce = MutableStateFlow<Long?>(null)
+    internal val mountedTransportNonce: StateFlow<Long?> = _mountedTransportNonce
     private var seekRecoveryRollbackInvalidated = false
     private var pendingNativeSeekAfterMount: Double? = null
     private var transportMountSequence = 0L
@@ -1220,6 +1229,8 @@ class TvPlayerViewModel(
     private var seekSequence = 0L
     private var activeSeekId: Long? = null
     private var hasRenderedFirstFrame = false
+    /** The On Deck row waits for the first frame so it never competes with startup. */
+    private var pendingOnDeckLoad = false
     // Mounted-transport extent reported by the screen's position poll: whether
     // the current Media3 window is seekable and how far it reaches in
     // player-local time (-1 = unknown/unset). Feeds
@@ -2113,6 +2124,22 @@ class TvPlayerViewModel(
     /** False when the server is known to discard subtitle text opacity. */
     val subtitleTextOpacitySupported: StateFlow<Boolean> = playerSettingsStore.subtitleTextOpacitySupportedFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    /**
+     * Per-dynamic-range subtitle brightness: the range on screen, the
+     * brightness the subtitle layer draws at, and the in-player edits. The
+     * decoder's reading only counts for the mount it was taken on.
+     */
+    val subtitleBrightnessState = org.siloserver.silo.common.player.SubtitleBrightnessController(
+        scope = viewModelScope,
+        store = playerSettingsStore,
+        mount = _uiState.map {
+            org.siloserver.silo.common.player.SubtitleBrightnessController.Mount(
+                key = it.transportMountNonce,
+                plannedHdrFormat = it.playbackPlan?.source?.hdrFormat,
+            )
+        },
+    )
     /** The AudioTrack's real output path, for the HUD's Mode row and delay gating. */
     val audioOutputPath: StateFlow<AudioOutputPath?> get() = playbackAnalytics.audioOutputPath
 
@@ -2731,6 +2758,7 @@ class TvPlayerViewModel(
      * Compose effect from unblocking reports for a newer timeline.
      */
     fun onTransportMountApplied(nonce: Long) {
+        _mountedTransportNonce.value = nonce
         if (transportMountGate.applied(nonce)) {
             // A matching mount has replaced the item. Discard its predecessor's
             // groups; only the new item's onTracksChanged can resolve subtitles.
@@ -2921,7 +2949,13 @@ class TvPlayerViewModel(
             try {
                 exitSessionId?.let(playbackSessionManager::interruptReplanRetriesForSession)
                 if (!subtitleTransactions.invalidateAndAwaitSettlement()) return@launch
-                runCatching { playerSettingsStore.refreshFromServer() }
+                try {
+                    playerSettingsStore.refreshBeforePlaybackStart(viewModelScope)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // The start reads the values stored here.
+                }
                 if (!loadOwners.owns(loadOwner)) return@launch
                 episodeSelectionHandoffLease = episodeSelectionHandoffSlot.leaseForStart(
                     ownerGeneration = loadOwner.generation,
@@ -3339,7 +3373,7 @@ class TvPlayerViewModel(
                         startIntroAutoSkipObserver()
                         if (!nextUpTransitionGate.isActive) {
                             resolveNextEpisode()
-                            loadOnDeckItems()
+                            pendingOnDeckLoad = true
                         }
                     }
                     is VideoPlayerUiState.Error -> {
@@ -4133,6 +4167,10 @@ class TvPlayerViewModel(
     fun onAudioOnlyPlaybackStarted(transportMountNonce: Long) {
         if (transportMountNonce != _uiState.value.transportMountNonce) return
         _uiState.update { it.copy(startedContentId = it.contentId) }
+        if (pendingOnDeckLoad) {
+            pendingOnDeckLoad = false
+            loadOnDeckItems()
+        }
     }
 
     fun onFirstVideoFrameRendered(transportMountNonce: Long?) {
@@ -4151,7 +4189,11 @@ class TvPlayerViewModel(
                     nextUpCountdownTotalSeconds = NEXT_UP_COUNTDOWN_SECONDS,
                 )
             }
+            pendingOnDeckLoad = false
             resolveNextEpisode()
+            loadOnDeckItems()
+        } else if (pendingOnDeckLoad) {
+            pendingOnDeckLoad = false
             loadOnDeckItems()
         }
     }

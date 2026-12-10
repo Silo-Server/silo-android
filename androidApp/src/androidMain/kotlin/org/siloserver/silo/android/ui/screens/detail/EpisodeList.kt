@@ -75,6 +75,8 @@ import org.siloserver.silo.common.ui.components.WatchProgressBar
 import androidx.compose.runtime.staticCompositionLocalOf
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
+import org.siloserver.silo.model.catalog.EpisodeRange
+import org.siloserver.silo.common.ui.components.EpisodeRangeCountTag
 
 /**
  * PR #212's phone episode carousel: a 240dp card settles in the centre and,
@@ -273,6 +275,8 @@ private fun EpisodeRailCard(
                         imageVector = Icons.Filled.PlayArrow,
                         contentDescription = EpisodeLabel.airDate(LocalEpisodeLabels.current, episode.airDate)
                             ?.let { stringResource(CommonR.string.detail_playEpisodeCode, it.text()) }
+                            ?: EpisodeRange.spoken(episode)
+                                ?.let { stringResource(CommonR.string.detail_playEpisodeCode, it.text()) }
                             ?: stringResource(
                                 CommonR.string.detail_playSeasonEpisode,
                                 LocaleFormat.integer(episode.seasonNumber),
@@ -323,7 +327,8 @@ private fun EpisodeRailCard(
             )?.text()
             val showsTranslationLabel = visibleOverview != null &&
                 hasMachineTranslatedOverview(episode.machineTranslatedFields)
-            if (metadata != null || showsTranslationLabel || reservesLines) {
+            val rangeCount = EpisodeRange.countOrNull(episode)
+            if (metadata != null || showsTranslationLabel || rangeCount != null || reservesLines) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -336,6 +341,14 @@ private fun EpisodeRailCard(
                             maxLines = if (accessibilityText) Int.MAX_VALUE else 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    if (rangeCount != null) {
+                        EpisodeRangeCountTag(
+                            count = rangeCount,
+                            color = DetailSecondaryText,
+                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                            iconSize = 11.dp,
                         )
                     }
                     if (showsTranslationLabel) {
@@ -432,5 +445,4 @@ private fun EpisodeSkeletonLine(width: Dp, height: Dp) {
 }
 
 internal fun episodeNumberText(resources: Resources, episode: EpisodeListItem, episodeLabels: String? = null): String =
-    EpisodeLabel.text(episode.seasonNumber, episode.episodeNumber, episodeLabels, episode.airDate, EpisodeCodeStyle.Dotted)
-        .text(resources)
+    EpisodeLabel.text(episode, episodeLabels, EpisodeCodeStyle.Dotted).text(resources)

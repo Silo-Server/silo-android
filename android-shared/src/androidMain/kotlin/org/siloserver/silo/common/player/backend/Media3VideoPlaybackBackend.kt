@@ -6,6 +6,7 @@ import org.siloserver.silo.common.player.AudioTrackManager
 import org.siloserver.silo.common.player.BaseLayerDecoderMismatch
 import org.siloserver.silo.common.player.SiloPlayerFactory
 import org.siloserver.silo.common.player.VideoPlayerMediaSpec
+import org.siloserver.silo.common.player.currentSiloMountInstanceId
 import org.siloserver.silo.common.player.mountVideoMedia
 import org.siloserver.silo.common.player.refreshMountedVideoMedia
 import org.siloserver.silo.common.player.video.VideoPlayerTrackEntry
@@ -26,14 +27,19 @@ class Media3VideoPlaybackBackend(
     override val capabilities: VideoBackendCapabilities = VideoBackendCapabilities.media3()
 
     private var mountedSpec: VideoPlayerMediaSpec? = null
+    // A recreated screen wraps the player it left playing, so start from the
+    // mount that player already has rather than from no mount at all.
     @Volatile
-    private var currentMountInstanceId: Long? = null
+    private var currentMountInstanceId: Long? = player.currentSiloMountInstanceId()
 
     override val activeMountInstanceId: Long?
         get() = currentMountInstanceId
 
     override val baseLayerDecoderMismatch: kotlinx.coroutines.flow.StateFlow<BaseLayerDecoderMismatch?>
         get() = playerFactory.baseLayerDecoderMismatch(player)
+
+    override val decodedDynamicRange: kotlinx.coroutines.flow.StateFlow<org.siloserver.silo.common.player.DecodedVideoDynamicRangeSample>
+        get() = playerFactory.decodedDynamicRange(player)
 
     override fun mount(
         spec: VideoPlayerMediaSpec,

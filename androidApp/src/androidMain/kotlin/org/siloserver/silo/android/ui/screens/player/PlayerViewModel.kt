@@ -1312,6 +1312,22 @@ class PlayerViewModel(
     /** False when the server is known to discard subtitle text opacity. */
     val subtitleTextOpacitySupported: StateFlow<Boolean> = playerSettingsStore.subtitleTextOpacitySupportedFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    /**
+     * Per-dynamic-range subtitle brightness: the range on screen, the
+     * brightness the subtitle layer draws at, and the in-player edits. The
+     * decoder's reading only counts for the mount it was taken on.
+     */
+    val subtitleBrightnessState = org.siloserver.silo.common.player.SubtitleBrightnessController(
+        scope = viewModelScope,
+        store = playerSettingsStore,
+        mount = _uiState.map {
+            org.siloserver.silo.common.player.SubtitleBrightnessController.Mount(
+                key = it.mediaMountGeneration,
+                plannedHdrFormat = it.playbackPlan?.source?.hdrFormat,
+            )
+        },
+    )
     /** The AudioTrack's real output path, for the audio delay row's gating. */
     val audioOutputPath: StateFlow<AudioOutputPath?> get() = playbackAnalytics.audioOutputPath
 
@@ -1440,6 +1456,7 @@ class PlayerViewModel(
     private var segmentObserverJob: Job? = null
     private var lifecycleObserverJob: Job? = null
     private var resolveNextEpisodeJob: Job? = null
+    private var pendingOnDeckLoad = false
     private val exitPrepared = AtomicBoolean(false)
 
     /**
@@ -1941,7 +1958,7 @@ class PlayerViewModel(
                 }
 
                 try {
-                    playerSettingsStore.refreshFromServer()
+                    playerSettingsStore.refreshBeforePlaybackStart(viewModelScope)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -2149,9 +2166,14 @@ class PlayerViewModel(
         val watchMetadata = ReadyWatchMetadata(
             catalogRepository, watchOwner, playbackState.contentId, playbackState.serverUrl, browseLibraryId,
         ) { ownsLoad(loadOwner) }
-        // A series subtitle choice still waiting to land outranks the
-        // server's older answer (the starter already gave it a chance to).
-        val watchDetail = watchMetadata.read()?.let { detail ->
+        // Reuse the WatchDetail already fetched by the starter when available
+        // instead of blocking ExoPlayer preparation on a duplicate /watch/{id}
+        // round-trip; still verify load/viewer ownership before applying.
+        if (!watchMetadata.current()) {
+            stopStaleReadySession(playbackState.sessionId)
+            return
+        }
+        val watchDetail = (playbackState.watchDetail ?: watchMetadata.read())?.let { detail ->
             (seriesTrackChoiceWriter?.overlayPendingChoice(detail) ?: detail)
                 .withCarriedSeriesTrackChoices(carriedTrackChoices)
         }
@@ -2462,7 +2484,9 @@ class PlayerViewModel(
         // earlier could replace that card while it is still masking the mount.
         if (!nextUpTransitionGate.isActive) {
             resolveNextEpisode()
-            loadOnDeckItems()
+            // Defer fetching the 100KB+ Home/On-Deck carousel until after the
+            // first video frame renders so it never competes with player startup.
+            pendingOnDeckLoad = true
         }
 
         // Schedule controls auto-hide
@@ -3654,6 +3678,10 @@ class PlayerViewModel(
     fun onAudioOnlyPlaybackStarted(mediaMountGeneration: Long) {
         if (mediaMountGeneration != _uiState.value.mediaMountGeneration) return
         _uiState.update { it.copy(startedContentId = it.contentId) }
+        if (pendingOnDeckLoad) {
+            pendingOnDeckLoad = false
+            loadOnDeckItems()
+        }
     }
 
     fun onFirstVideoFrameRendered(mediaMountGeneration: Long?) {
@@ -3671,7 +3699,11 @@ class PlayerViewModel(
                     upNextCountdownSeconds = null,
                 )
             }
+            pendingOnDeckLoad = false
             resolveNextEpisode()
+            loadOnDeckItems()
+        } else if (pendingOnDeckLoad) {
+            pendingOnDeckLoad = false
             loadOnDeckItems()
         }
     }

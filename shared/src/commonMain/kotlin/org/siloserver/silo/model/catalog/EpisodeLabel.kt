@@ -13,15 +13,17 @@ enum class EpisodeCodeStyle(
     internal val minDigits: Int,
     /** The catalog's English spelling, for [EpisodeLabel.englishText]. */
     private val englishSeparator: String,
+    /** How the style spells a multi-episode video's range, when it has a spelling for one. */
+    internal val rangeKey: SharedString? = null,
 ) {
-    /** "S01E02". */
-    Tag(SharedString.EpisodeTag, 2, "E"),
+    /** "S01E02", and "S01E04–E05" for a range. */
+    Tag(SharedString.EpisodeTag, 2, "E", SharedString.EpisodeRangeTag),
 
     /** "S1E2", the tag a download stores. */
     Plain(SharedString.EpisodeTag, 1, "E"),
 
-    /** "S1·E2". */
-    Dotted(SharedString.EpisodeCodeDotted, 1, "·E"),
+    /** "S1·E2", and "S1·E4–E5" for a range. */
+    Dotted(SharedString.EpisodeCodeDotted, 1, "·E", SharedString.EpisodeRangeCode),
 
     /** "S1:E2". */
     Colon(SharedString.EpisodeCodeColon, 1, ":E"),
@@ -56,17 +58,25 @@ object EpisodeLabel {
         if (labelsByAirDate(episodeLabels)) airDate?.let(::calendarDateOrNull) else null
 
     /**
-     * "S01E02" (in [style]). A code is technical, so its numbers stay ASCII in
-     * every language (D78).
+     * "S01E02" (in [style]), or with an [endEpisodeNumber] the range a
+     * multi-episode video plays, "S01E04–E05". A style without a range
+     * spelling shows the first episode alone. A code is technical, so its
+     * numbers stay ASCII in every language (D78).
      */
-    fun code(seasonNumber: Int, episodeNumber: Int, style: EpisodeCodeStyle = EpisodeCodeStyle.Tag): UiText =
-        UiText.Key(
-            style.key,
-            listOf(
-                UiText.Raw(seasonNumber.toString().padStart(style.minDigits, '0')),
-                UiText.Raw(episodeNumber.toString().padStart(style.minDigits, '0')),
-            ),
-        )
+    fun code(
+        seasonNumber: Int,
+        episodeNumber: Int,
+        style: EpisodeCodeStyle = EpisodeCodeStyle.Tag,
+        endEpisodeNumber: Int? = null,
+    ): UiText {
+        val rangeKey = style.rangeKey?.takeIf { endEpisodeNumber != null }
+        val numbers = listOfNotNull(seasonNumber, episodeNumber, endEpisodeNumber?.takeIf { rangeKey != null })
+        return UiText.Key(rangeKey ?: style.key, numbers.map { UiText.Raw(it.toString().padStart(style.minDigits, '0')) })
+    }
+
+    /** [episode]'s code, its range when its video plays several episodes ([EpisodeRange.end]). */
+    fun code(episode: EpisodeListItem, style: EpisodeCodeStyle = EpisodeCodeStyle.Tag): UiText =
+        code(episode.seasonNumber, episode.episodeNumber, style, EpisodeRange.end(episode))
 
     /** The episode's [airDate] label for a date-labeled series, else its [code]. */
     fun text(
@@ -76,6 +86,10 @@ object EpisodeLabel {
         airDate: String?,
         style: EpisodeCodeStyle = EpisodeCodeStyle.Tag,
     ): UiText = airDate(episodeLabels, airDate) ?: code(seasonNumber, episodeNumber, style)
+
+    /** [text] for [episode], whose code names its range when its video plays several episodes. */
+    fun text(episode: EpisodeListItem, episodeLabels: String?, style: EpisodeCodeStyle = EpisodeCodeStyle.Tag): UiText =
+        airDate(episodeLabels, episode.airDate) ?: code(episode, style)
 
     /**
      * [text] in English, for text that is data rather than interface: a Watch

@@ -24,7 +24,7 @@ data class SettingPresentation(
 )
 
 object SettingKeys {
-    const val REVISION = 32
+    const val REVISION = 33
 
     /** Blur unwatched episode images */
     const val CATALOG_HIDE_UNWATCHED_EPISODE_IMAGES = "catalog.hide_unwatched_episode_images"
@@ -88,6 +88,8 @@ object SettingKeys {
     const val PLAYBACK_SHOW_MARKER_SOURCE = "playback.show_marker_source"
     /** Subtitle appearance */
     const val PLAYBACK_SUBTITLE_APPEARANCE = "playback.subtitle_appearance"
+    /** Subtitle brightness */
+    const val PLAYBACK_SUBTITLE_BRIGHTNESS = "playback.subtitle_brightness"
     /** Preferred subtitle language */
     const val PLAYBACK_SUBTITLE_LANGUAGE = "playback.subtitle_language"
     /** Subtitles */
@@ -213,6 +215,7 @@ object SettingKeys {
         PLAYBACK_SHOW_MARKER_CONFIDENCE,
         PLAYBACK_SHOW_MARKER_SOURCE,
         PLAYBACK_SUBTITLE_APPEARANCE,
+        PLAYBACK_SUBTITLE_BRIGHTNESS,
         PLAYBACK_SUBTITLE_LANGUAGE,
         PLAYBACK_SUBTITLE_MODE,
         PLAYER_AUDIO_SYNC_MS,

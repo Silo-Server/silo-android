@@ -37,6 +37,15 @@ interface VideoPlaybackBackend {
     val baseLayerDecoderMismatch: kotlinx.coroutines.flow.StateFlow<BaseLayerDecoderMismatch?>
         get() = kotlinx.coroutines.flow.MutableStateFlow(null)
 
+    /**
+     * The dynamic range the video decoder last put out, tagged with its
+     * mount; read it through
+     * [org.siloserver.silo.common.player.DecodedVideoDynamicRangeSample.rangeFor]
+     * with [activeMountInstanceId]. Unknown for a backend that cannot tell.
+     */
+    val decodedDynamicRange: kotlinx.coroutines.flow.StateFlow<org.siloserver.silo.common.player.DecodedVideoDynamicRangeSample>
+        get() = kotlinx.coroutines.flow.MutableStateFlow(org.siloserver.silo.common.player.DecodedVideoDynamicRangeSample.UNKNOWN)
+
     fun selectSubtitle(track: VideoPlayerTrackEntry?): Boolean
 
     fun selectMountedSubtitle(

@@ -2,6 +2,8 @@ package org.siloserver.silo.repository
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -20,6 +22,9 @@ import org.siloserver.silo.network.*
 import org.siloserver.silo.network.apiv2.*
 import org.siloserver.silo.util.wallClockMillis
 import kotlin.math.abs
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /** Atomic durable writes must complete before returning; failure prevents dispatch. No credentials. */
 interface PlaybackJournalStore {
@@ -77,6 +82,8 @@ class SequencedPlayback(
     private val log: (String) -> Unit = {},
     /** Epoch milliseconds, for the age of journaled route events. */
     private val wallClockMs: () -> Long = ::wallClockMillis,
+    /** Ages the cached startup metadata; a wall-clock step never stretches it. */
+    private val monotonicTime: TimeSource = TimeSource.Monotonic,
     private val newId: () -> String,
 ) {
     private companion object {
@@ -91,7 +98,30 @@ class SequencedPlayback(
 
         /** Login marker for attempts admitted under a temporary remote-playback identity. */
         const val TEMPORARY_LOGIN_PREFIX = "temporary:"
+
+        /** Freshness window for cached playback capabilities and account identity per scope. */
+        val STARTUP_METADATA_CACHE_TTL = 10.minutes
     }
+
+    private data class CachedCapability(
+        val scope: AuthScopeSnapshot,
+        val fetchedAt: TimeMark,
+        val value: PlaybackCapabilitiesV2,
+    )
+
+    private data class CachedAccount(
+        val scope: AuthScopeSnapshot,
+        val loginId: String,
+        val fetchedAt: TimeMark,
+        val accountId: String,
+    )
+
+    private var cachedCapability: CachedCapability? = null
+    private var cachedAccount: CachedAccount? = null
+    // Bumped under [mutex] whenever a start reads capabilities fresh, fills the
+    // account cache, or drops the caches, so a warmup whose fetches began before
+    // cannot publish older answers over them.
+    private var cacheGeneration = 0L
 
     /**
      * Admitted under a phone's temporary remote-playback identity. Those
@@ -319,6 +349,60 @@ class SequencedPlayback(
     }
 
     /**
+     * Best-effort cold-start warmup of playback admission metadata for the
+     * currently active authenticated scope. Keeps the first Play tap off
+     * `/api/v2/playback/capabilities` and `/api/v2/account/me`.
+     *
+     * The metadata is fetched outside [mutex], so a Play tap during a slow
+     * warmup never waits on it; only publishing the answers takes the lock.
+     * Stale sessions are left to [start], which settles them before admission.
+     */
+    suspend fun warmStartupMetadata() {
+        val current = tokens.snapshotCurrentScope() ?: return
+        val live = authorities.snapshotDurableLoginAuthority()
+        val loginId = when {
+            current.credentialGenerationId != null -> TEMPORARY_LOGIN_PREFIX + current.credentialGenerationId
+            live != null && current.isSameIdentityAs(live.scope) && live.scope.credentialGenerationId == null -> live.loginId
+            else -> null
+        } ?: return
+        val (generation, needCap, needAccount) = mutex.withLock {
+            Triple(cacheGeneration, freshCapability(current) == null, freshAccountId(current, loginId) == null)
+        }
+        if (!needCap && !needAccount) return
+        val (capResult, accResult) = coroutineScope {
+            val capDeferred = if (needCap) async { api.capabilities(current) } else null
+            val accDeferred = if (needAccount) async { api.account(current) } else null
+            capDeferred?.await() to accDeferred?.await()
+        }
+        mutex.withLock {
+            if (!current.isSameIdentityAs(tokens.snapshotCurrentScope())) return
+            // A start ran meanwhile and refreshed or dropped these answers.
+            if (cacheGeneration != generation) return
+            (capResult as? ApiResult.Success)?.data
+                ?.takeIf { data ->
+                    SEQUENCED_PROGRESS_FEATURE in data.features &&
+                        data.allowed &&
+                        data.state == PlaybackCapabilityStateV2.AVAILABLE &&
+                        !data.installationId.isNullOrBlank() &&
+                        3 in data.protocolVersions
+                }
+                ?.let { cachedCapability = CachedCapability(current, monotonicTime.markNow(), it) }
+            (accResult as? ApiResult.Success)?.data?.id
+                ?.let { cachedAccount = CachedAccount(current, loginId, monotonicTime.markNow(), it) }
+        }
+    }
+
+    private fun isFresh(fetchedAt: TimeMark): Boolean = fetchedAt.elapsedNow() < STARTUP_METADATA_CACHE_TTL
+
+    private fun freshCapability(current: AuthScopeSnapshot): PlaybackCapabilitiesV2? =
+        cachedCapability?.takeIf { current.isSameIdentityAs(it.scope) && isFresh(it.fetchedAt) }?.value
+
+    private fun freshAccountId(current: AuthScopeSnapshot, loginId: String): String? =
+        cachedAccount?.takeIf {
+            current.isSameIdentityAs(it.scope) && it.loginId == loginId && isFresh(it.fetchedAt)
+        }?.accountId
+
+    /**
      * Admission requires v2; unavailable capabilities never select a legacy transport.
      * [allowsLocalRoute]: see [PlaybackV2Api.start].
      */
@@ -327,13 +411,18 @@ class SequencedPlayback(
         withStableIdentity(null, expectedMetadataOwner, request.profileId) { guard ->
             val current = tokens.snapshotCurrentScope()
                 ?: return@withStableIdentity failure("identity_unavailable", "Playback needs an authenticated profile.")
-            // Probe availability before admission.
-            val capabilityResult = api.capabilities(current)
-            guard()
-            val capability = when (capabilityResult) {
-                is ApiResult.Success -> capabilityResult.data
-                is ApiResult.Error -> if (capabilityResult.code == 404) null else return@withStableIdentity capabilityResult
-                is ApiResult.NetworkError -> return@withStableIdentity capabilityResult
+            // Probe availability and resolve account identity; reuse recently cached
+            // playable capabilities and account ID for the same scope.
+            val freshCap = freshCapability(current)
+            val capability = freshCap ?: run {
+                // Any fresh read supersedes a warmup fetched earlier, including one this start
+                // refuses on: the warmup must not publish an older `allowed` answer afterwards.
+                cacheGeneration++
+                when (val result = api.capabilities(current)) {
+                    is ApiResult.Success -> result.data
+                    is ApiResult.Error -> if (result.code == 404) null else return@withStableIdentity result
+                    is ApiResult.NetworkError -> return@withStableIdentity result
+                }
             }
             if (!current.isSameIdentityAs(tokens.snapshotCurrentScope())) throw IdentityChanged()
             val live = authorities.snapshotDurableLoginAuthority()
@@ -343,6 +432,7 @@ class SequencedPlayback(
             if (!capability.allowed || capability.state != PlaybackCapabilityStateV2.AVAILABLE || capability.installationId.isNullOrBlank() ||
                 3 !in capability.protocolVersions)
                 return@withStableIdentity failure("playback_unavailable", "Sequenced playback is unavailable for this profile.")
+            if (freshCap == null) cachedCapability = CachedCapability(current, monotonicTime.markNow(), capability)
             val loginId = when {
                 current.profileId != request.profileId -> null
                 // A phone launched this title on the TV under its own profile.
@@ -350,8 +440,12 @@ class SequencedPlayback(
                 live != null && current.isSameIdentityAs(live.scope) && live.scope.credentialGenerationId == null -> live.loginId
                 else -> null
             } ?: return@withStableIdentity failure("identity_unavailable", "Sequenced playback needs a saved login and matching profile.")
-            val account = when (val result = api.account(current)) {
-                is ApiResult.Success -> result.data
+            val accountId = freshAccountId(current, loginId) ?: when (val result = api.account(current)) {
+                is ApiResult.Success -> {
+                    cachedAccount = CachedAccount(current, loginId, monotonicTime.markNow(), result.data.id)
+                    cacheGeneration++
+                    result.data.id
+                }
                 is ApiResult.Error -> return@withStableIdentity result
                 is ApiResult.NetworkError -> return@withStableIdentity result
             }
@@ -361,7 +455,7 @@ class SequencedPlayback(
             // server expires a session nobody stops, so a stop that fails now is retried next time.
             try {
                 if (current.credentialGenerationId != null) settleTemporary(current, loginId)
-                else live?.let { settleDurable(it, account.id, capability.installationId) }
+                else live?.let { settleDurable(it, accountId, capability.installationId) }
             } catch (e: CancellationException) { throw e } catch (e: IdentityChanged) { throw e } catch (_: Exception) {}
             guard()
             if (load().any { it.attemptId == request.playbackAttemptId })
@@ -370,7 +464,7 @@ class SequencedPlayback(
             // The server rejects fields it does not know, so the journaled body is the gated one.
             val features = capability.features.toSet()
             val gated = request.gatedForBufferingQuality(features).gatedForHlsSubtitleRenditions(features)
-            val entry = PlaybackJournalEntry(current.serverId, current.serverUrl, loginId, account.id,
+            val entry = PlaybackJournalEntry(current.serverId, current.serverUrl, loginId, accountId,
                 request.profileId, capability.installationId, request.playbackAttemptId, gated.v2Body(capability.installationId))
             save(entry)
             // Unless save() just pruned it: its temporary identity ended in between.
@@ -424,7 +518,14 @@ class SequencedPlayback(
                     } catch (e: IdentityChanged) { throw e } catch (e: Exception) { ApiResult.NetworkError(e) }
                 }
                 // Preserve uncertain starts, including validation responses until pre-admission is proven.
-                is ApiResult.Error -> result
+                is ApiResult.Error -> {
+                    // Any refusal may mean the server changed under the cached answers (a rollback
+                    // drops a feature the body was gated on), so the next start asks again.
+                    cachedCapability = null
+                    cachedAccount = null
+                    cacheGeneration++
+                    result
+                }
                 is ApiResult.NetworkError -> result
             }
         }

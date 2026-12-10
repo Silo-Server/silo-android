@@ -127,6 +127,13 @@ data class SettingsUiState(
         org.siloserver.silo.model.settings.SubtitleAppearance.DEFAULT,
     /** False when the server is known to discard subtitle text opacity. */
     val subtitleTextOpacitySupported: Boolean = true,
+    /** `playback.subtitle_brightness` as this device resolves it. */
+    val subtitleBrightness: org.siloserver.silo.model.settings.SubtitleBrightness =
+        org.siloserver.silo.model.settings.SubtitleBrightness.DEFAULT,
+    /** Subtitle brightness's own "Only on This Device", independent of the appearance's. */
+    val subtitleBrightnessDeviceOverride: Boolean = false,
+    /** False when the server is known to predate subtitle brightness (revision 32). */
+    val subtitleBrightnessSupported: Boolean = true,
     // Up Next card: auto-play the next episode at countdown expiry, and how
     // many seconds before the end to surface the card (0 = only at end).
     val autoPlayNext: Boolean = true,
@@ -404,6 +411,15 @@ class SettingsViewModel(
         }.launchIn(viewModelScope)
         playerSettingsStore.deviceOverrideKeysFlow.onEach { keys ->
             _uiState.update { it.copy(deviceOverrides = keys) }
+        }.launchIn(viewModelScope)
+        playerSettingsStore.subtitleBrightnessFlow.onEach { brightness ->
+            _uiState.update { it.copy(subtitleBrightness = brightness) }
+        }.launchIn(viewModelScope)
+        playerSettingsStore.subtitleBrightnessDeviceOverrideFlow.onEach { enabled ->
+            _uiState.update { it.copy(subtitleBrightnessDeviceOverride = enabled) }
+        }.launchIn(viewModelScope)
+        playerSettingsStore.subtitleBrightnessSupportedFlow.onEach { supported ->
+            _uiState.update { it.copy(subtitleBrightnessSupported = supported) }
         }.launchIn(viewModelScope)
     }
 
@@ -683,6 +699,18 @@ class SettingsViewModel(
 
     fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) {
         viewModelScope.launch { playerSettingsStore.setSubtitleDeviceOverrideEnabled(enabled) }
+    }
+
+    fun setSubtitleBrightness(range: org.siloserver.silo.model.settings.SubtitleDynamicRange, percent: Int) {
+        viewModelScope.launch { playerSettingsStore.updateSubtitleBrightness { it.withRange(range, percent) } }
+    }
+
+    fun setSubtitleBrightnessDeviceOverrideEnabled(enabled: Boolean) {
+        viewModelScope.launch { playerSettingsStore.setSubtitleBrightnessDeviceOverrideEnabled(enabled) }
+    }
+
+    fun resetSubtitleBrightness() {
+        viewModelScope.launch { playerSettingsStore.resetSubtitleBrightness() }
     }
 
     fun setShowAudiobooks(enabled: Boolean) {

@@ -936,6 +936,17 @@ fun PlayerOverlay(
             appearance = viewModel.subtitleAppearance.collectAsState().value,
             showTextOpacity = viewModel.subtitleTextOpacitySupported.collectAsState().value,
             onUpdate = viewModel::onEditSubtitleAppearance,
+            brightness = viewModel.subtitleBrightnessState.let { brightness ->
+                if (!brightness.supported.collectAsState().value) return@let null
+                SubtitleBrightnessControls(
+                    brightness = brightness.brightness.collectAsState().value,
+                    activeRange = brightness.activeDynamicRange.collectAsState().value,
+                    deviceOverride = brightness.deviceOverride.collectAsState().value,
+                    enabled = !brightness.matchesDevice.collectAsState().value,
+                    onChange = brightness::setBrightness,
+                    onDeviceOverrideChanged = brightness::setDeviceOverride,
+                )
+            },
             onDismiss = { subtitleStyleVisible = false },
             onBack = {
                 subtitleStyleVisible = false

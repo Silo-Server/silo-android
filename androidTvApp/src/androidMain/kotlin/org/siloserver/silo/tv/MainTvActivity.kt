@@ -44,6 +44,7 @@ import org.siloserver.silo.common.settings.ServerDrivenConfigRefresher
 import org.siloserver.silo.common.settings.TitleArtStore
 import org.siloserver.silo.common.startup.StartupArtworkPlan
 import org.siloserver.silo.common.startup.warmAuthenticatedStartup
+import org.siloserver.silo.common.startup.warmPlaybackStartup
 import org.siloserver.silo.common.startup.warmProfileSelectionStartup
 import org.siloserver.silo.common.ui.components.StartupSplashVideo
 import org.siloserver.silo.common.ui.components.StartupSplashResizeMode
@@ -589,6 +590,18 @@ class MainTvActivity : ComponentActivity() {
                 // What Home will draw right now (cached answer, else logos on);
                 // never waits on the title art request.
                 showTitleArt = { get<TitleArtStore>(TitleArtStore::class.java).state.value.showTitleArt },
+                warmPlayback = {
+                    warmPlaybackStartup(
+                        playerSettingsStore = get(org.siloserver.silo.common.settings.PlayerSettingsStore::class.java),
+                        playbackRepository = get(org.siloserver.silo.repository.PlaybackRepository::class.java),
+                        capabilityDetector = get(org.siloserver.silo.common.player.PlaybackCapabilityDetector::class.java),
+                        mediaClient = get(
+                            okhttp3.OkHttpClient::class.java,
+                            org.siloserver.silo.common.di.PLAYER_TRANSPORT_OKHTTP_QUALIFIER,
+                        ),
+                        serverUrl = get<ServerRegistry>(ServerRegistry::class.java).activeEntry.value?.url,
+                    )
+                },
             )
         }
     }

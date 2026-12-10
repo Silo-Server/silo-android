@@ -715,6 +715,7 @@ private val NULLABLE_INT_KEYS: Set<String> = setOf(
 /** Keys whose store-side string is itself a JSON object document. */
 private val SETTING_OBJECT_KEYS: Set<String> = setOf(
     SettingKeys.PLAYBACK_SUBTITLE_APPEARANCE,
+    SettingKeys.PLAYBACK_SUBTITLE_BRIGHTNESS,
 )
 
 /**

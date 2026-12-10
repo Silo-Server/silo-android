@@ -105,6 +105,8 @@ sealed interface VideoPlayerUiState {
         val year: Int? = null,
         /** Catalog item type ("movie", "episode", …); the same line names a film. */
         val contentType: String? = null,
+        /** Full WatchDetail already fetched during start so callers need not re-fetch /watch/{id}. */
+        val watchDetail: org.siloserver.silo.model.catalog.WatchDetail? = null,
     ) : VideoPlayerUiState {
         override val hasPlayableMedia: Boolean = true
 
