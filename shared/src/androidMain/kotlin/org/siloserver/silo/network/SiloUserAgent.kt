@@ -6,6 +6,7 @@ import io.ktor.http.HttpHeaders
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
+import org.siloserver.silo.network.localroute.asRoutedFor
 
 /**
  * The `User-Agent` every Silo HTTP client sends, for example
@@ -102,4 +103,23 @@ internal object SiloUserAgentInterceptor : Interceptor {
     }
 }
 
-fun OkHttpClient.Builder.siloUserAgent(): OkHttpClient.Builder = addInterceptor(SiloUserAgentInterceptor)
+/**
+ * Replaces the full agent with [ANONYMOUS_USER_AGENT] on a redirect to another
+ * origin. It runs as a network interceptor, so it sees every hop. A hop to the
+ * call's local route is the same server.
+ */
+internal object CrossOriginUserAgentInterceptor : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val callUrl = chain.call().request().url
+        val hopUrl = request.url.toString()
+        val sameOrigin = isSameHttpOrigin(callUrl.toString(), hopUrl) ||
+            isSameHttpOrigin(callUrl.asRoutedFor(request).toString(), hopUrl)
+        if (sameOrigin) return chain.proceed(request)
+        return chain.proceed(request.newBuilder().header(HttpHeaders.UserAgent, ANONYMOUS_USER_AGENT).build())
+    }
+}
+
+/** Sends [SiloUserAgent] to the call's own origin and only the product name to any other a redirect reaches. */
+fun OkHttpClient.Builder.siloUserAgent(): OkHttpClient.Builder =
+    addInterceptor(SiloUserAgentInterceptor).addNetworkInterceptor(CrossOriginUserAgentInterceptor)
