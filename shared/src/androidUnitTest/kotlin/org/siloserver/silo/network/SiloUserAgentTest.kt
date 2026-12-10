@@ -5,6 +5,7 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respondOk
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import org.siloserver.silo.network.api.createHostedDiagnosticsClient
 import io.ktor.http.HttpHeaders
 import kotlinx.coroutines.test.runTest
 import okhttp3.Headers.Companion.headersOf
@@ -49,5 +50,58 @@ class SiloUserAgentTest {
         client.get("https://silo.test/api") { header(HttpHeaders.UserAgent, "custom/1") }
 
         assertEquals<List<String?>>(listOf(SiloUserAgent.value, "custom/1"), sent)
+    }
+
+    // The full agent follows the device-metadata rule: the user's server gets
+    // it, and an address that has not proven it is that server does not.
+    @Test
+    fun authPluginSendsOnlyTheProductNameAwayFromTheServer() = runTest {
+        SiloUserAgent.installValue(FULL_AGENT)
+        val tokenManager = TokenManagerImpl().apply {
+            setServerUrl("https://silo.test")
+            saveTokens("access", "refresh", 3600)
+        }
+        val sent = mutableMapOf<String, String?>()
+        val client = HttpClient(MockEngine { request ->
+            sent[request.url.host + request.url.encodedPath] = request.headers[HttpHeaders.UserAgent]
+            respondOk("{}")
+        }) {
+            install(SiloUserAgentPlugin)
+            install(SiloAuthPlugin) { this.tokenManager = tokenManager }
+        }
+
+        client.get("https://silo.test/api/v2/system/info")
+        client.get("https://peer.test/api/v2/system/identity") { skipSiloAuth() }
+        client.get("https://elsewhere.test/poster.jpg")
+
+        assertEquals<Map<String, String?>>(
+            mapOf(
+                "silo.test/api/v2/system/info" to FULL_AGENT,
+                "peer.test/api/v2/system/identity" to ANONYMOUS_USER_AGENT,
+                "elsewhere.test/poster.jpg" to ANONYMOUS_USER_AGENT,
+            ),
+            sent,
+        )
+    }
+
+    // Capability lookups run before upload consent is checked.
+    @Test
+    fun hostedDiagnosticsSendsOnlyTheProductName() = runTest {
+        SiloUserAgent.installValue(FULL_AGENT)
+        var sent: String? = null
+        val platform = HttpClient(MockEngine { request ->
+            sent = request.headers[HttpHeaders.UserAgent]
+            respondOk("{}")
+        }) {
+            install(SiloUserAgentPlugin)
+        }
+
+        createHostedDiagnosticsClient("http://127.0.0.1", platform).get("/v1/capabilities")
+
+        assertEquals(ANONYMOUS_USER_AGENT, sent)
+    }
+
+    private companion object {
+        const val FULL_AGENT = "Silo-Android/9.9.9 (build 42; release; Android 16; Test Device)"
     }
 }

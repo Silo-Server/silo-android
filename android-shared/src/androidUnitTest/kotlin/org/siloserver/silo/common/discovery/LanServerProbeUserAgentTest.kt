@@ -3,6 +3,7 @@ package org.siloserver.silo.common.discovery
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import org.siloserver.silo.network.ANONYMOUS_USER_AGENT
 import org.siloserver.silo.network.SiloUserAgent
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -23,6 +24,6 @@ class LanServerProbeUserAgentTest {
 
         LanServerProbe().identity(server.url("/").toString())
 
-        assertEquals(SiloUserAgent.ANONYMOUS, server.takeRequest().getHeader("User-Agent"))
+        assertEquals(ANONYMOUS_USER_AGENT, server.takeRequest().getHeader("User-Agent"))
     }
 }

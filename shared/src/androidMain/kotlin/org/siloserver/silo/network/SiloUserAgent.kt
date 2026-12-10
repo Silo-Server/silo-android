@@ -21,16 +21,11 @@ import okhttp3.Response
  * stats name the app on every request.
  */
 object SiloUserAgent {
-    /**
-     * The product name alone, for requests to an address that has not proven
-     * it is the user's server, and the value before [install] runs.
-     */
-    const val ANONYMOUS = "Silo-Android"
-
     @Volatile
     private var installed: String? = null
 
-    val value: String get() = installed ?: ANONYMOUS
+    /** The full agent once [install] has run, [ANONYMOUS_USER_AGENT] before. */
+    val value: String get() = installed ?: ANONYMOUS_USER_AGENT
 
     /**
      * @param product `Silo-Android` or `Silo-Android-TV`.
@@ -39,7 +34,7 @@ object SiloUserAgent {
      * @param channel `release`, `sideload` or `dev`.
      */
     fun install(product: String, version: String, build: String?, channel: String?) {
-        installed = format(
+        installValue(format(
             product = product,
             version = version,
             build = build,
@@ -49,7 +44,11 @@ object SiloUserAgent {
                 .filter { it.isNotEmpty() }
                 .distinct()
                 .joinToString(" "),
-        )
+        ))
+    }
+
+    internal fun installValue(agent: String) {
+        installed = agent
     }
 
     internal fun format(
@@ -66,7 +65,7 @@ object SiloUserAgent {
             androidRelease?.let(::commentPart)?.let { "Android $it" },
             device?.let(::commentPart),
         )
-        val agent = "${token(product, ANONYMOUS)}/${token(version, "unknown")}"
+        val agent = "${token(product, ANONYMOUS_USER_AGENT)}/${token(version, "unknown")}"
         return if (comment.isEmpty()) agent else "$agent (${comment.joinToString("; ")})"
     }
 

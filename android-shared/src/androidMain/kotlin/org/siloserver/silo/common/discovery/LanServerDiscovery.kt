@@ -29,7 +29,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.siloserver.silo.common.ui.marquee.ServerBranding
 import org.siloserver.silo.network.SiloJson
-import org.siloserver.silo.network.SiloUserAgent
+import org.siloserver.silo.network.ANONYMOUS_USER_AGENT
 import org.siloserver.silo.network.api.DefaultServerIdentityApi
 import org.siloserver.silo.network.api.ServerIdentityProbe
 import org.siloserver.silo.network.createPlatformHttpClient
@@ -352,7 +352,7 @@ class LanServerProbe {
     private suspend fun readObject(serverUrl: String, path: String): JsonObject? = try {
         client.prepareGet(serverUrl.trimEnd('/') + path) {
             // The full agent names the app version and device.
-            header(HttpHeaders.UserAgent, SiloUserAgent.ANONYMOUS)
+            header(HttpHeaders.UserAgent, ANONYMOUS_USER_AGENT)
         }.execute { response ->
             if (!response.status.isSuccess()) return@execute null
             val body = response.bodyAsChannel().readRemaining(MAX_BODY_BYTES + 1L).readByteArray()

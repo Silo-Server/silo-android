@@ -418,12 +418,15 @@ val SiloAuthPlugin = createClientPlugin("SiloAuthPlugin", ::SiloAuthConfig) {
             request.removeSiloCredentialHeaders()
             if (sameOrigin) {
                 request.attachSiloDeviceMetadataHeaders(deviceMetadataProvider)
+            } else {
+                request.useAnonymousUserAgent()
             }
             return@onRequest
         }
 
         if (!sameOrigin) {
             request.removeSiloCredentialHeaders()
+            request.useAnonymousUserAgent()
             if (diagnosticsAuthorization != null) {
                 throw SiloAuthUnavailableException(
                     SiloAuthUnavailableException.REQUIRED_AUTH_UNAVAILABLE,

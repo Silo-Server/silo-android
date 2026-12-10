@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.siloserver.silo.network.ANONYMOUS_USER_AGENT
 import org.siloserver.silo.network.CleartextOriginConsent
 import org.siloserver.silo.network.CleartextOriginNotApprovedException
 import org.siloserver.silo.network.isSameHttpOrigin
@@ -106,6 +107,7 @@ internal class CleartextConsentNetworkInterceptor(
 
 private fun Request.withoutCrossOriginCredentials(): Request =
     newBuilder()
+        .header("User-Agent", ANONYMOUS_USER_AGENT)
         .removeHeader("Authorization")
         .removeHeader("X-Profile-Id")
         .removeHeader("X-Profile-Token")
