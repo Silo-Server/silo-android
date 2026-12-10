@@ -2434,6 +2434,13 @@ private fun TvServerSettingsPane(
             @Suppress("UNUSED_VARIABLE")
             val changes = org.siloserver.silo.common.emby.EmbyClient.changes.intValue
             SettingsGroup(title = "Media Servers") {
+                // Silo+: every saved Silo server, switched to from the hub.
+                val siloCount = org.siloserver.silo.common.plus.SiloPlusSiloServers.rows().size
+                SettingsValueRow(
+                    label = "Silo servers",
+                    value = if (siloCount == 1) "1 saved · add or switch" else "$siloCount saved · add or switch",
+                    onClick = { org.siloserver.silo.common.emby.MediaServersActivity.start(context) },
+                )
                 org.siloserver.silo.common.emby.EmbyClient.KINDS.forEach { kind ->
                     val signedIn = org.siloserver.silo.common.emby.EmbyClient.account(context, kind) != null
                     SettingsValueRow(

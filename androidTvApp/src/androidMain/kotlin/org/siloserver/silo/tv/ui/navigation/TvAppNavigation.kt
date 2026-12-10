@@ -1059,6 +1059,23 @@ fun TvAppNavigation(
         }
     }
 
+    // Silo+ "Silo servers": a switch or an add asked for in the Media Servers
+    // hub. A switch goes through Change Account, which runs the app's own
+    // account switch (see TvChangeAccountScreen); an add opens server setup.
+    val plusSiloRequest by org.siloserver.silo.common.plus.SiloPlusSiloServers.pending.collectAsState()
+    LaunchedEffect(plusSiloRequest) {
+        val request = plusSiloRequest ?: return@LaunchedEffect
+        navController.currentBackStackEntryFlow.first()
+        when (request) {
+            org.siloserver.silo.common.plus.SiloPlusSiloServers.Request.AddServer -> {
+                org.siloserver.silo.common.plus.SiloPlusSiloServers.take()
+                navController.navigate(TvRoute.ServerSetup.route) { launchSingleTop = true }
+            }
+            is org.siloserver.silo.common.plus.SiloPlusSiloServers.Request.SwitchTo ->
+                navController.navigate(TvRoute.ChangeAccount().route) { launchSingleTop = true }
+        }
+    }
+
     ProvideTitleArt(store = titleArtStore, sessionKey = overlaySessionKey) {
     Box(modifier = Modifier.fillMaxSize()) {
     // The first-run screens draw over one shared brand-light backdrop that

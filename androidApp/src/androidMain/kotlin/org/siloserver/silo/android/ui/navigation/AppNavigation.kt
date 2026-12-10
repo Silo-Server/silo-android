@@ -774,6 +774,23 @@ fun AppNavigation(
         )
     }
 
+    // Silo+ "Silo servers": a switch or an add asked for in the Media Servers
+    // hub. A switch goes through Change Account, which runs the app's own
+    // account switch (see ChangeAccountScreen); an add opens server setup.
+    val plusSiloRequest by org.siloserver.silo.common.plus.SiloPlusSiloServers.pending.collectAsState()
+    LaunchedEffect(plusSiloRequest) {
+        val request = plusSiloRequest ?: return@LaunchedEffect
+        navController.currentBackStackEntryFlow.first()
+        when (request) {
+            org.siloserver.silo.common.plus.SiloPlusSiloServers.Request.AddServer -> {
+                org.siloserver.silo.common.plus.SiloPlusSiloServers.take()
+                navController.navigate(Route.ServerSetup.route) { launchSingleTop = true }
+            }
+            is org.siloserver.silo.common.plus.SiloPlusSiloServers.Request.SwitchTo ->
+                navController.navigate(Route.ChangeAccount().route) { launchSingleTop = true }
+        }
+    }
+
     // Re-read the authenticated profile id whenever the current destination
     // changes (Login → ProfileSelection → Main). This drives card-overlay
     // hydration off the authenticated identity instead of a one-shot at app

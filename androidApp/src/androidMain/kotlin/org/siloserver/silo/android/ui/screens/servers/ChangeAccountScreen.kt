@@ -129,6 +129,19 @@ fun ChangeAccountScreen(
             ChangeAccountDestination.SignIn -> onSignIn()
         }
     }
+    // Silo+ "Silo servers": the Media Servers hub asked to open a saved
+    // server. Its most recently used account opens as a tap on it would, and
+    // a server with no account goes to sign-in.
+    val plusPending by org.siloserver.silo.common.plus.SiloPlusSiloServers.pending.collectAsState()
+    LaunchedEffect(plusPending, state.groups, state.isWorking) {
+        if (plusPending !is org.siloserver.silo.common.plus.SiloPlusSiloServers.Request.SwitchTo) return@LaunchedEffect
+        if (state.groups.isEmpty() || state.isWorking) return@LaunchedEffect
+        val serverId = org.siloserver.silo.common.plus.SiloPlusSiloServers.takeSwitch() ?: return@LaunchedEffect
+        val group = state.groups.firstOrNull { it.server.id == serverId } ?: return@LaunchedEffect
+        val card = group.accounts.firstOrNull { it.isCurrent }
+            ?: group.accounts.maxByOrNull { it.account.lastUsedAtEpochMs }
+        if (card == null) viewModel.onAddAccount(serverId) else viewModel.onAccount(card)
+    }
     BackHandler(enabled = onBack != null && !state.isWorking) { onBack?.invoke() }
 
     val listState = rememberLazyListState()

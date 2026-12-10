@@ -47,7 +47,7 @@ class MediaServersActivity : Activity() {
         }
         col.addView(text(if (isTv) 28f else 24f, bold = true).apply { text = "Media Servers" })
         col.addView(text(14f, muted = true).apply {
-            text = "Sign in to your Emby, Jellyfin and Plex servers, or add a network share. Their films and shows play in Silo+."
+            text = "Your Silo servers, Emby, Jellyfin and Plex, and network shares, all in Silo+. Add as many Silo servers as you like and switch between them here."
             setPadding(0, dp(6), 0, dp(16))
         })
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -65,6 +65,39 @@ class MediaServersActivity : Activity() {
         val focusKind = (currentFocus?.tag as? String) ?: intent.getStringExtra(EXTRA_KIND)
         list.removeAllViews()
         var toFocus: View? = null
+        // Silo+ "Silo servers": every saved Silo server, switched to in one tap.
+        list.addView(sectionLabel("Silo servers"))
+        org.siloserver.silo.common.plus.SiloPlusSiloServers.rows().forEach { silo ->
+            val tagId = "silo-${silo.server.id}"
+            val row = serverRow(
+                tag = tagId,
+                badge = MediaServerBadge.view(this, MediaServerBadge.SILO, dp(if (isTv) 44 else 40)),
+                title = silo.name,
+                subtitle = silo.status,
+                action = when {
+                    silo.isActive && silo.account != null && !silo.account.needsSignIn -> "Open  ›"
+                    silo.account == null || silo.account.needsSignIn -> "Sign in  ›"
+                    else -> "Switch  ›"
+                },
+            ) { org.siloserver.silo.common.plus.SiloPlusSiloServers.open(this, silo) }
+            list.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
+            if (tagId == focusKind) toFocus = row
+        }
+        val addSilo = serverRow(
+            tag = "silo-add",
+            badge = text(26f, bold = true).apply {
+                text = "+"
+                gravity = Gravity.CENTER
+                setTextColor(p.primary.toArgb())
+            },
+            title = "Add a Silo server",
+            subtitle = "Keep several Silo servers in Silo+ and switch between them here",
+            action = "Add  ›",
+        ) { org.siloserver.silo.common.plus.SiloPlusSiloServers.add(this) }
+        list.addView(addSilo, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(18) })
+        if (focusKind == "silo-add") toFocus = addSilo
+
+        list.addView(sectionLabel("Emby, Jellyfin and Plex"))
         EmbyClient.KINDS.forEach { kind ->
             val acc = EmbyClient.account(this, kind)
             val row = LinearLayout(this).apply {
@@ -147,7 +180,41 @@ class MediaServersActivity : Activity() {
         list.addView(sharesRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         if (focusKind == "shares") toFocus = sharesRow
 
-        (toFocus ?: list.getChildAt(0))?.requestFocus()
+        (toFocus ?: (0 until list.childCount).map { list.getChildAt(it) }.firstOrNull { it.isFocusable })?.requestFocus()
+    }
+
+    private fun sectionLabel(label: String) = text(13f, bold = true, muted = true).apply {
+        text = label.uppercase()
+        letterSpacing = 0.08f
+        setPadding(dp(4), dp(4), 0, dp(8))
+    }
+
+    /** A focusable hub row: badge, title and status, and its action on the right. */
+    private fun serverRow(tag: String, badge: View, title: String, subtitle: String, action: String, onClick: () -> Unit): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isFocusable = true
+            isClickable = true
+            this.tag = tag
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = rowBackground()
+            setOnClickListener { onClick() }
+        }
+        val size = dp(if (isTv) 44 else 40)
+        row.addView(badge, LinearLayout.LayoutParams(size, size))
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), 0, dp(8), 0)
+        }
+        texts.addView(text(18f, bold = true).apply { text = title })
+        texts.addView(text(14f, muted = true).apply { text = subtitle })
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(text(15f, bold = true).apply {
+            text = action
+            setTextColor(p.primary.toArgb())
+        })
+        return row
     }
 
     private fun rowBackground() = StateListDrawable().apply {

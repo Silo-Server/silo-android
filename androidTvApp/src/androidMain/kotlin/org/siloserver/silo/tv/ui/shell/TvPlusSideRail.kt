@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Home
@@ -132,6 +133,9 @@ internal fun TvPlusSideRail(
             RailItem(open, focused, "games", Icons.Rounded.SportsEsports, "Games", false) { org.siloserver.silo.common.games.GamesActivity.start(context) }
             RailItem(open, focused, "multiview", Icons.Rounded.GridView, "Multi view", false) {
                 org.siloserver.silo.common.plugins.MultiViewActivity.start(context)
+            }
+            RailItem(open, focused, "siloservers", Icons.Rounded.Dns, "Silo servers", false) {
+                org.siloserver.silo.common.emby.MediaServersActivity.start(context)
             }
             RailItem(open, focused, "emby", org.siloserver.silo.common.emby.MediaServerBadge.Emby, "Emby", false) {
                 org.siloserver.silo.common.emby.EmbyActivity.start(context, org.siloserver.silo.common.emby.EmbyClient.EMBY)

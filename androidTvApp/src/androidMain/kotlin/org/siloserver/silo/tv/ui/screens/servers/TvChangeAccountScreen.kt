@@ -163,6 +163,20 @@ fun TvChangeAccountScreen(
         }
     }
 
+    // Silo+ "Silo servers": the Media Servers hub asked to open a saved
+    // server. Its most recently used account opens as choosing it would, and
+    // a server with no account goes to sign-in.
+    val plusPending by org.siloserver.silo.common.plus.SiloPlusSiloServers.pending.collectAsState()
+    LaunchedEffect(plusPending, state.loaded, groups) {
+        if (plusPending !is org.siloserver.silo.common.plus.SiloPlusSiloServers.Request.SwitchTo) return@LaunchedEffect
+        if (!state.loaded || groups.isEmpty()) return@LaunchedEffect
+        val serverId = org.siloserver.silo.common.plus.SiloPlusSiloServers.takeSwitch() ?: return@LaunchedEffect
+        val group = groups.firstOrNull { it.server.id == serverId } ?: return@LaunchedEffect
+        val card = group.accounts.firstOrNull { it.isCurrent }
+            ?: group.accounts.maxByOrNull { it.account.lastUsedAtEpochMs }
+        if (card == null) viewModel.onAddAccount(serverId) else viewModel.onAccountChosen(card)
+    }
+
     var shownServerId by rememberSaveable { mutableStateOf(addAccountOn) }
     val shown = groups.firstOrNull { it.server.id == shownServerId } ?: groups.firstOrNull()
 
