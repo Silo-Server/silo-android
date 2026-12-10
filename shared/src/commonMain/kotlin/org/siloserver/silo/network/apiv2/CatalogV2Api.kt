@@ -374,7 +374,8 @@ internal data class CatalogItemRequestStateV2(
      * An unknown state, or a requestable one whose body is not a series
      * request for exactly this season, offers nothing: sent as given, a
      * broader body would ask for more than the viewer chose. Someone else's
-     * request can be followed only with the title's TMDB id to follow it by.
+     * request can be followed only with the title's TMDB id (a positive one)
+     * to follow it by.
      */
     fun toDomain(): SeasonRequestOffer = when {
         state == "requestable" && request?.mediaType == "series" && request.seasons == listOf(seasonNumber) ->
@@ -382,7 +383,7 @@ internal data class CatalogItemRequestStateV2(
         state == "requested" -> SeasonRequestOffer(
             seasonNumber,
             SeasonRequestOffer.State.Requested,
-            follow = tmdbId?.takeIf { requestedByViewer == false }?.let { SeasonRequestOffer.Follow(it, following) },
+            follow = tmdbId?.takeIf { it > 0 && requestedByViewer == false }?.let { SeasonRequestOffer.Follow(it, following) },
         )
         else -> SeasonRequestOffer(seasonNumber, SeasonRequestOffer.State.None)
     }

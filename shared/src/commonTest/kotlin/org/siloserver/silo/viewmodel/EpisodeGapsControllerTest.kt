@@ -500,9 +500,15 @@ class EpisodeGapsControllerTest {
     fun aServerWithoutTheFollowFieldsShowsPlainRequested() = runTest {
         val server = Server().apply { othersRequested += 38; oldServer = true }
         assertEquals(GapRequestState.Requested, loaded(server).state.value.requestState(38))
-        // Either field missing reads as the viewer's own request.
+        // Either field missing, or no usable TMDB id, reads as the viewer's own request.
         server.oldServer = false
-        for (fields in listOf(""""following":false,"tmdb_id":456""", """"requested_by_viewer":false,"following":false""")) {
+        for (
+            fields in listOf(
+                """"following":false,"tmdb_id":456""",
+                """"requested_by_viewer":false,"following":false""",
+                """"requested_by_viewer":false,"following":false,"tmdb_id":0""",
+            )
+        ) {
             server.othersFields = fields
             assertEquals(GapRequestState.Requested, loaded(server).state.value.requestState(38), fields)
         }
