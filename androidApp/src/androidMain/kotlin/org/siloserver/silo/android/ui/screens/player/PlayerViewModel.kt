@@ -1328,6 +1328,12 @@ class PlayerViewModel(
          * the first provider-status answer. A failed probe offers search.
          */
         val providerSearchAvailable: Boolean? = null,
+        /**
+         * Media file the search fields belong to. The player changes episode
+         * in place, so results for another file are cleared rather than shown
+         * or downloaded onto the file now playing.
+         */
+        val searchFileId: Int? = null,
         val searchLoading: Boolean = false,
         val searchAttempted: Boolean = false,
         val searchResults: List<SubtitleResult> = emptyList(),
@@ -1350,7 +1356,23 @@ class PlayerViewModel(
         val activeJobNote: PlayerMessage? = null,
         /** One-shot: an AI job completed and its track was auto-selected — sheet dismisses on this. */
         val jobJustCompleted: Boolean = false,
-    )
+    ) {
+        /** This state for [fileId]: another file's search results, error and pending download are cleared. */
+        fun searchOwnedBy(fileId: Int?): SubtitleToolsUiState =
+            if (searchFileId == null || searchFileId == fileId) {
+                this
+            } else {
+                copy(
+                    searchFileId = null,
+                    searchLoading = false,
+                    searchAttempted = false,
+                    searchResults = emptyList(),
+                    searchWarnings = emptyList(),
+                    searchError = null,
+                    downloadingKey = null,
+                )
+            }
+    }
 
     private val _subtitleTools = MutableStateFlow(SubtitleToolsUiState())
     val subtitleTools: StateFlow<SubtitleToolsUiState> = _subtitleTools.asStateFlow()
@@ -1509,6 +1531,23 @@ class PlayerViewModel(
                 .map { it.mediaFileId }
                 .distinctUntilChanged()
                 .collect { org.siloserver.silo.common.player.ActivePlaybackFile.set(it) }
+        }
+        // Provider search results belong to one file. Clear them when the
+        // player moves to another (next episode, file-changing replan), even
+        // with the sheet open.
+        viewModelScope.launch {
+            _uiState
+                .map { it.mediaFileId }
+                .distinctUntilChanged()
+                .collect { fileId ->
+                    val searchedFileId = _subtitleTools.value.searchFileId
+                    if (searchedFileId != null && searchedFileId != fileId) {
+                        // Results from the old file's search or download never land here.
+                        searchJob?.cancel()
+                        subtitleDownloadGeneration++
+                    }
+                    _subtitleTools.update { it.searchOwnedBy(fileId) }
+                }
         }
         // The Quality menu reads the session's own preference, which comes
         // from the saved settings unless the viewer picked one.
@@ -5994,7 +6033,8 @@ class PlayerViewModel(
         val mediaFileId = _uiState.value.mediaFileId ?: return
         searchJob?.cancel()
         _subtitleTools.update {
-            it.copy(
+            it.searchOwnedBy(mediaFileId).copy(
+                searchFileId = mediaFileId,
                 searchLoading = true,
                 searchAttempted = true,
                 searchError = null,
@@ -6027,6 +6067,10 @@ class PlayerViewModel(
     fun downloadSubtitle(result: SubtitleResult) {
         val mediaFileId = _uiState.value.mediaFileId ?: return
         val sessionId = _uiState.value.sessionId
+        // A result found for another file must never be stored on this one,
+        // including a row still on screen after a new search cleared it.
+        val tools = _subtitleTools.value
+        if (tools.searchFileId != mediaFileId || result !in tools.searchResults) return
         if (_subtitleTools.value.downloadingKey != null) return
         val key = "${result.provider}:${result.id}"
         _subtitleTools.update { it.copy(downloadingKey = key, searchError = null) }

@@ -900,6 +900,12 @@ data class SubtitleSearchUiState(
      */
     val providerAvailable: Boolean? = null,
     val language: String = "en",
+    /**
+     * Media file the search state belongs to. The player changes episode in
+     * place, so results for another file are cleared rather than shown or
+     * downloaded onto the file now playing.
+     */
+    val fileId: Int? = null,
     val isSearching: Boolean = false,
     val hasSearched: Boolean = false,
     val results: List<SubtitleResult> = emptyList(),
@@ -909,7 +915,27 @@ data class SubtitleSearchUiState(
     /** [SubtitleResult.id] currently downloading (inline row spinner), or null. */
     val downloadingResultId: String? = null,
     val completedNonce: Int = 0,
-)
+) {
+    /**
+     * This state for [fileId]: another file's results, error and pending work
+     * are cleared. Language, provider availability and [completedNonce] stay,
+     * so an open dialog neither switches language nor reads a reset as done.
+     */
+    fun ownedBy(fileId: Int?): SubtitleSearchUiState =
+        if (this.fileId == null || this.fileId == fileId) {
+            this
+        } else {
+            copy(
+                fileId = null,
+                isSearching = false,
+                hasSearched = false,
+                results = emptyList(),
+                warnings = emptyList(),
+                error = null,
+                downloadingResultId = null,
+            )
+        }
+}
 
 /** Lifecycle of the in-dialog AI job for the TV AI translate dialog. */
 sealed interface AiJobPhase {
@@ -2164,6 +2190,23 @@ class TvPlayerViewModel(
                 }
                 .distinctUntilChanged()
                 .collect { (mediaFileId, syncKeys) -> subtitleSync.bind(mediaFileId, syncKeys) }
+        }
+        // Provider search results belong to one file. Clear them when the
+        // player moves to another (next episode, file-changing replan), even
+        // with the dialog open.
+        viewModelScope.launch {
+            _uiState
+                .map { it.mediaFileId }
+                .distinctUntilChanged()
+                .collect { fileId ->
+                    val searchedFileId = _subtitleSearch.value.fileId
+                    if (searchedFileId != null && searchedFileId != fileId) {
+                        // Results from the old file's search or download never land here.
+                        subtitleSearchGeneration++
+                        subtitleDownloadGeneration++
+                    }
+                    _subtitleSearch.update { it.ownedBy(fileId) }
+                }
         }
         // Seek previews follow the streamed file.
         trickplay?.let { previews ->
@@ -7250,9 +7293,12 @@ class TvPlayerViewModel(
 
     fun openSubtitleSearchDialog() {
         val defaultLang = LanguageNames.searchCode(_uiState.value.preferredTextLanguage)
+        val fileId = _uiState.value.mediaFileId
         _subtitleSearch.update {
-            // Keep prior results/language when reopening mid-session.
-            if (it.hasSearched) it else it.copy(language = defaultLang)
+            // Results stay only for the same file; a language the viewer
+            // searched with stays across episodes.
+            val owned = it.ownedBy(fileId)
+            if (subtitleSearchedThisSession) owned else owned.copy(language = defaultLang)
         }
         _uiState.update { it.copy(showSubtitleSearchDialog = true) }
     }
@@ -7281,16 +7327,38 @@ class TvPlayerViewModel(
         _subtitleSearch.update { it.copy(language = code) }
     }
 
+    private var subtitleSearchGeneration = 0L
+    private var subtitleSearchedThisSession = false
+
     fun searchSubtitles() {
         val mediaFileId = _uiState.value.mediaFileId ?: return
-        if (_subtitleSearch.value.isSearching) return
+        // ownedBy here and in the checks below covers the moment between a
+        // file change and the collector in init clearing the old state.
+        if (_subtitleSearch.value.ownedBy(mediaFileId).isSearching) return
         val language = _subtitleSearch.value.language
         _subtitleSearch.update {
-            it.copy(isSearching = true, hasSearched = true, error = null, results = emptyList(), warnings = emptyList())
+            it.ownedBy(mediaFileId).copy(
+                fileId = mediaFileId,
+                isSearching = true,
+                hasSearched = true,
+                error = null,
+                results = emptyList(),
+                warnings = emptyList(),
+            )
         }
+        subtitleSearchedThisSession = true
+        val generation = ++subtitleSearchGeneration
         viewModelScope.launch {
             val request = SubtitleSearchRequest(mediaFileId = mediaFileId, languages = listOf(language))
-            when (val r = subtitlesRepository.search(request)) {
+            val r = subtitlesRepository.search(request)
+            // A newer search started, or the player moved to another file.
+            if (generation != subtitleSearchGeneration ||
+                _subtitleSearch.value.fileId != mediaFileId ||
+                _uiState.value.mediaFileId != mediaFileId
+            ) {
+                return@launch
+            }
+            when (r) {
                 is ApiResult.Success -> _subtitleSearch.update {
                     it.copy(isSearching = false, results = r.data.results, warnings = r.data.warnings)
                 }
@@ -7308,6 +7376,10 @@ class TvPlayerViewModel(
     fun downloadSubtitle(result: SubtitleResult) {
         val mediaFileId = _uiState.value.mediaFileId ?: return
         val sessionId = _uiState.value.sessionId
+        // A result found for another file must never be stored on this one,
+        // including a row still on screen after a new search cleared it.
+        val search = _subtitleSearch.value
+        if (search.fileId != mediaFileId || result !in search.results) return
         if (_subtitleSearch.value.downloadingResultId != null) return
         _subtitleSearch.update { it.copy(downloadingResultId = result.id, error = null) }
         val generation = ++subtitleDownloadGeneration
