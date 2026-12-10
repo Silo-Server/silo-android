@@ -176,6 +176,7 @@ import androidx.annotation.StringRes
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import org.siloserver.silo.common.i18n.stringResourceWithNames
@@ -1199,6 +1200,9 @@ private fun TvDetailContent(
                                                     button.toggle?.let { toggle -> Modifier.semantics { toggleableState = toggle } }
                                                         ?: Modifier,
                                                 )
+                                                // It keeps its press for focus, but TalkBack
+                                                // isn't offered one the controller ignores.
+                                                .then(if (button.pending) Modifier.semantics { disabled() } else Modifier)
                                                 .rememberHeroAction(heroActionFocus, heroActionFocus.play),
                                             focusRequester = heroActionFocus.play,
                                         )

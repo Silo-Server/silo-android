@@ -122,6 +122,21 @@ class TvEpisodeGapCardSemanticsTest {
         composeRule.onNodeWithTag("card").requestFocus()
         followPending.value = true
         composeRule.onNodeWithTag("card").assertIsFocused().assert(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick))
+            // TalkBack doesn't offer a press the controller ignores.
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Disabled))
+    }
+
+    @Test
+    fun aStackStillUnfoldsButOffersNoFollowWhileOneIsInFlight() {
+        show(EpisodeRailEntry.Stack(run), GapRequestState.NotifyMe)
+        val stack = composeRule.onNodeWithTag("card")
+        stack.requestFocus()
+        stack.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick))
+        followPending.value = true
+        stack.assertIsFocused()
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick))
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnLongClick))
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Disabled))
     }
 
     @Test

@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
@@ -120,8 +121,12 @@ internal fun TvEpisodeGapCard(
         })
         is EpisodeRailEntry.Episode -> null
     }
+    // A follow in flight: the controller ignores another press, so TalkBack
+    // isn't offered one. A single card keeps its press for focus but reads
+    // as disabled; a stack still unfolds, so it only loses its long press.
+    val followWaits = rail.followPending && requestState.followToggleState() != null
     val onLongClick: (() -> Unit)? = when (entry) {
-        is EpisodeRailEntry.Stack -> request
+        is EpisodeRailEntry.Stack -> request.takeUnless { followWaits }
         is EpisodeRailEntry.Gap -> request.takeIf { entry.gap.kind == EpisodeGapKind.Missing }
         else -> null
     }
@@ -150,7 +155,8 @@ internal fun TvEpisodeGapCard(
                     )
                 },
             )
-            .then(if (followToggle != null) Modifier.semantics { toggleableState = followToggle } else Modifier),
+            .then(if (followToggle != null) Modifier.semantics { toggleableState = followToggle } else Modifier)
+            .then(if (isMissingCard && followWaits) Modifier.semantics { disabled() } else Modifier),
         // A stack's edges fill the gap above its caption.
         verticalArrangement = Arrangement.spacedBy(if (entry is EpisodeRailEntry.Stack) 0.dp else SeriesStillToCaption),
     ) {
