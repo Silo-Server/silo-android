@@ -159,7 +159,6 @@ internal fun TvEpisodeGapCard(
                     gap = gap,
                     art = rail.art(gap),
                     scale = drawScale,
-                    pillAtTop = gap.kind == EpisodeGapKind.Missing && requestState != GapRequestState.None,
                     modifier = stillModifier.semantics { contentDescription = label },
                     accessory = {
                         if (gap.kind == EpisodeGapKind.Missing) GapRequestChip(requestState, scale = drawScale)

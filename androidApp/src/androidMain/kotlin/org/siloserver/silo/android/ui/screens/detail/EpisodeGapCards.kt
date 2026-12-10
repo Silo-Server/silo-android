@@ -77,9 +77,6 @@ internal fun EpisodeGapRailCard(
                 EpisodeGapStill(
                     gap = gap,
                     art = rail.art(gap),
-                    // The narrow phone card keeps the pill clear of the chip.
-                    pillAtTop = gap.kind == EpisodeGapKind.Missing &&
-                        rail.requestState(gap.episode.seasonNumber) != GapRequestState.None,
                     modifier = stillModifier.semantics { contentDescription = label },
                     accessory = { if (gap.kind == EpisodeGapKind.Missing) RequestChip(rail, gap.episode.seasonNumber) },
                 )

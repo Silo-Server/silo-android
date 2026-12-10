@@ -194,7 +194,6 @@ private val grayscale = ColorFilter.colorMatrix(ColorMatrix().apply { setToSatur
 /**
  * A gap card's artwork box: faded grayscale art (hatched for upcoming), the
  * centred pill ([pillText] replaces the air-date pill) and the kind's outline.
- * [pillAtTop] keeps the pill clear of a bottom chip on a narrow card.
  */
 @Composable
 fun EpisodeGapStill(
@@ -204,7 +203,6 @@ fun EpisodeGapStill(
     scale: Float = 1f,
     cornerRadius: Dp = 8.dp,
     pillText: String? = null,
-    pillAtTop: Boolean = false,
     /** A line under the pill, such as a run's air dates. */
     pillSubtext: String? = null,
     outlined: Boolean = true,
@@ -238,8 +236,7 @@ fun EpisodeGapStill(
         if (upcoming) GapHatch(scale)
         Column(
             modifier = Modifier
-                .align(if (pillAtTop) Alignment.TopCenter else Alignment.Center)
-                .padding(top = if (pillAtTop) 10.dp * scale else 0.dp)
+                .align(Alignment.Center)
                 // A long date or translation ellipsizes clear of the outline.
                 .padding(horizontal = 8.dp * scale),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -418,7 +415,6 @@ fun EpisodeGapStackStill(
             scale = scale,
             cornerRadius = cornerRadius,
             pillText = stackCountText(run),
-            pillAtTop = maxWidth <= 300.dp,
             // The run's air dates, when the card is wide enough to read them.
             pillSubtext = stackAiredText(run).takeIf { maxWidth / scale >= MinStackAiredWidth },
             outlined = false,
