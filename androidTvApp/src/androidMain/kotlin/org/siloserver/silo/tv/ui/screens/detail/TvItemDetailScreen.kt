@@ -65,6 +65,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -788,6 +789,8 @@ private fun TvDetailContent(
     // run, and the neighbours' are read ahead, so moving on from one season
     // meets the next one's leading missing episodes in episode order.
     val selectedSeasonIndex = state.seasons.indexOfFirst { it.seasonNumber == state.selectedSeason }
+    // Counts the viewer's explicit picks in the season picker.
+    var seasonPicks by remember(detail.contentId) { mutableIntStateOf(0) }
     val gapRail = rememberEpisodeGapRail(
         series = detail,
         season = state.seasons.getOrNull(selectedSeasonIndex)?.takeIf { isSeriesDetail },
@@ -796,8 +799,9 @@ private fun TvDetailContent(
         libraryId = libraryId,
         railSeasons = state.seasons,
         // The selected season follows focus along the rail; runs stay as the
-        // viewer left them until the page's seasons change.
-        unfoldResetKey = state.seasons.map { it.contentId },
+        // viewer left them until the page's seasons change or the viewer
+        // picks a season.
+        unfoldResetKey = state.seasons.map { it.contentId } to seasonPicks,
         prefetch = if (selectedSeasonIndex < 0) emptyList() else
             listOfNotNull(state.seasons.getOrNull(selectedSeasonIndex - 1), state.seasons.getOrNull(selectedSeasonIndex + 1)),
     )
@@ -1431,6 +1435,7 @@ private fun TvDetailContent(
                                     if (detail.type == "series") {
                                         isShowingSeriesOverview = false
                                         focusedGapKey = null
+                                        seasonPicks++
                                         viewModel.onSeasonSelected(season.seasonNumber)
                                     } else if (season.contentId != detail.contentId) {
                                         // Season/episode pages own their hero and
