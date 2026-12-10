@@ -176,6 +176,8 @@ import androidx.annotation.StringRes
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.currentNumberLocale
@@ -1187,11 +1189,16 @@ private fun TvDetailContent(
                                             // Airs, Requesting and Requested only show a
                                             // state: dimmed, and focus skips them on the
                                             // way in, but one already focused keeps it.
+                                            // A follow in flight dims the toggle too.
                                             enabled = button.onClick != null || gapButtonFocused,
                                             modifier = Modifier
                                                 .onFocusChanged { gapButtonFocused = it.isFocused }
                                                 .widthIn(min = 170.dp)
-                                                .alpha(if (button.onClick != null) 1f else 0.5f)
+                                                .alpha(if (button.onClick != null && !button.pending) 1f else 0.5f)
+                                                .then(
+                                                    button.toggle?.let { toggle -> Modifier.semantics { toggleableState = toggle } }
+                                                        ?: Modifier,
+                                                )
                                                 .rememberHeroAction(heroActionFocus, heroActionFocus.play),
                                             focusRequester = heroActionFocus.play,
                                         )

@@ -27,6 +27,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -292,6 +293,10 @@ internal class TvGapHeroButton(
     val label: String,
     val icon: ImageVector,
     val onClick: (() -> Unit)?,
+    /** Off for Notify me, On for Notifying; null for the other buttons. */
+    val toggle: ToggleableState? = null,
+    /** A follow is in flight: the button waits, dimmed, and keeps its focus. */
+    val pending: Boolean = false,
 )
 
 /**
@@ -333,10 +338,13 @@ internal fun rememberTvGapHero(entry: EpisodeRailEntry, rail: EpisodeGapRail, ep
             // The follow toggle keeps its press while a follow is in flight
             // (the controller ignores it then), so it keeps focus; Request
             // gives way to the dimmed Requesting.
-            onClick = when (shown) {
-                GapHeaderButton.NotifyMe, GapHeaderButton.Notifying -> ({ rail.toggleFollow(season) })
-                else -> if (shown.acts) ({ rail.request(season) }) else null
+            onClick = when {
+                shown.follows -> ({ rail.toggleFollow(season) })
+                shown.acts -> ({ rail.request(season) })
+                else -> null
             },
+            toggle = requestState.followToggleState().takeIf { shown.follows },
+            pending = shown.follows && rail.followPending,
         )
     }
     if (run != null) {

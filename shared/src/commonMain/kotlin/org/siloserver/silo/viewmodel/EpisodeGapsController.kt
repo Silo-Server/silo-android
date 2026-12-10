@@ -48,6 +48,9 @@ enum class GapHeaderButton(val acts: Boolean = false) {
     Airs,
     ;
 
+    /** Notify me and Notifying toggle following someone else's request. */
+    val follows: Boolean get() = this == NotifyMe || this == Notifying
+
     companion object {
         fun of(kind: EpisodeGapKind, state: GapRequestState): GapHeaderButton? = when {
             kind == EpisodeGapKind.Upcoming -> Airs
