@@ -487,9 +487,11 @@ class AudioCapabilityManager(
             maxChannels = maxChannels,
             entries = entries,
         )
-        if (!appPackedPassthrough.enabled) return probed
+        // The TV app toggles the switch from another thread; a verdict is kept
+        // only if no toggle landed while this mapping read the route.
+        val switchGeneration = appPackedPassthrough.generationIfEnabled() ?: return probed
         val hdmi = appPackedRouteIsHdmi(preQ, rawSinkReport)
-        appPackedPassthrough.publishRoute(hdmi = hdmi, decodesDts = hdmi && sinkDecodesDts)
+        appPackedPassthrough.publishRoute(switchGeneration, hdmi = hdmi, decodesDts = hdmi && sinkDecodesDts)
         if (!hdmi) {
             Log.i(APP_PACKED_PASSTHROUGH_LOG_TAG, "App-packed passthrough on, but HDMI does not own the media route")
             return probed

@@ -30,10 +30,14 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
 
     private val listeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
 
+    /** Advances on every change; guarded by `this`. */
+    private var generation = 0L
+
     fun set(value: Boolean) {
         val changed = synchronized(this) {
             if (enabled == value) return
             enabled = value
+            generation++
             // A verdict from before a toggle may be stale (the route can
             // change while the switch is off, when nothing republishes it):
             // pack nothing until the capability manager maps the route again.
@@ -64,9 +68,23 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
     @Volatile private var routeIsHdmi = false
     @Volatile private var routeDecodesDts = false
 
-    internal fun publishRoute(hdmi: Boolean, decodesDts: Boolean) {
-        routeIsHdmi = hdmi
-        routeDecodesDts = decodesDts
+    /**
+     * The generation to pass to [publishRoute] for a mapping that starts now,
+     * or null while the switch is off and nothing is mapped.
+     */
+    internal fun generationIfEnabled(): Long? = synchronized(this) { if (enabled) generation else null }
+
+    /**
+     * Records the verdict of a mapping that began at [generation]. A mapping
+     * that a toggle overtook is dropped: it read the route before the toggle,
+     * and the toggle's own refresh maps it again.
+     */
+    internal fun publishRoute(generation: Long, hdmi: Boolean, decodesDts: Boolean) {
+        synchronized(this) {
+            if (generation != this.generation) return
+            routeIsHdmi = hdmi
+            routeDecodesDts = decodesDts
+        }
     }
 
     /** Whether the output may pack a stream now; [dts] for the DTS family. */
