@@ -6067,8 +6067,10 @@ class PlayerViewModel(
     fun downloadSubtitle(result: SubtitleResult) {
         val mediaFileId = _uiState.value.mediaFileId ?: return
         val sessionId = _uiState.value.sessionId
-        // A result found for another file must never be stored on this one.
-        if (_subtitleTools.value.searchFileId != mediaFileId) return
+        // A result found for another file must never be stored on this one,
+        // including a row still on screen after a new search cleared it.
+        val tools = _subtitleTools.value
+        if (tools.searchFileId != mediaFileId || result !in tools.searchResults) return
         if (_subtitleTools.value.downloadingKey != null) return
         val key = "${result.provider}:${result.id}"
         _subtitleTools.update { it.copy(downloadingKey = key, searchError = null) }

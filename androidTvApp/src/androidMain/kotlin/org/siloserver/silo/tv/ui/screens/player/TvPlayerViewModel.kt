@@ -7295,9 +7295,10 @@ class TvPlayerViewModel(
         val defaultLang = LanguageNames.searchCode(_uiState.value.preferredTextLanguage)
         val fileId = _uiState.value.mediaFileId
         _subtitleSearch.update {
-            // Keep prior results/language when reopening on the same file.
+            // Results stay only for the same file; a language the viewer
+            // searched with stays across episodes.
             val owned = it.ownedBy(fileId)
-            if (owned.hasSearched) owned else owned.copy(language = defaultLang)
+            if (subtitleSearchedThisSession) owned else owned.copy(language = defaultLang)
         }
         _uiState.update { it.copy(showSubtitleSearchDialog = true) }
     }
@@ -7327,6 +7328,7 @@ class TvPlayerViewModel(
     }
 
     private var subtitleSearchGeneration = 0L
+    private var subtitleSearchedThisSession = false
 
     fun searchSubtitles() {
         val mediaFileId = _uiState.value.mediaFileId ?: return
@@ -7344,6 +7346,7 @@ class TvPlayerViewModel(
                 warnings = emptyList(),
             )
         }
+        subtitleSearchedThisSession = true
         val generation = ++subtitleSearchGeneration
         viewModelScope.launch {
             val request = SubtitleSearchRequest(mediaFileId = mediaFileId, languages = listOf(language))
@@ -7373,8 +7376,10 @@ class TvPlayerViewModel(
     fun downloadSubtitle(result: SubtitleResult) {
         val mediaFileId = _uiState.value.mediaFileId ?: return
         val sessionId = _uiState.value.sessionId
-        // A result found for another file must never be stored on this one.
-        if (_subtitleSearch.value.fileId != mediaFileId) return
+        // A result found for another file must never be stored on this one,
+        // including a row still on screen after a new search cleared it.
+        val search = _subtitleSearch.value
+        if (search.fileId != mediaFileId || result !in search.results) return
         if (_subtitleSearch.value.downloadingResultId != null) return
         _subtitleSearch.update { it.copy(downloadingResultId = result.id, error = null) }
         val generation = ++subtitleDownloadGeneration
