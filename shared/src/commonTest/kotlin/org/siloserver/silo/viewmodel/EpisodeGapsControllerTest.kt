@@ -61,6 +61,8 @@ class EpisodeGapsControllerTest {
         /** Seasons someone else requested; the viewer follows them while [following]. */
         val othersRequested = mutableSetOf<Int>()
         var following = false
+        /** Seasons still requestable while another season of the title has an active request. */
+        val requestableSeasons = mutableSetOf<Int>()
         /** Answers `requested` without the follow fields, as servers before them did. */
         var oldServer = false
         /** Replaces the follow fields of an [othersRequested] season's answer. */
@@ -587,6 +589,21 @@ class EpisodeGapsControllerTest {
         assertEquals(GapRequestState.NotifyMe, gaps.state.value.requestState(37))
     }
 
+    @Test
+    fun aFollowWhoseReReadAlsoFailsLeavesAnotherSeasonRequestable() = runTest {
+        val server = Server().apply { othersRequested += 38; requestableSeasons += 37 }
+        val gaps = loaded(server, "season-37", "season-38")
+        assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(37))
+        // The network drops: the follow and its re-read both fail.
+        server.followFails = HttpStatusCode.ServiceUnavailable
+        server.requestStateFails = HttpStatusCode.ServiceUnavailable
+        gaps.toggleFollow(38)
+        advanceUntilIdle()
+        // A follow can't change what another season offers, so it isn't held as if requesting.
+        assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(37))
+        assertEquals(GapRequestState.NotifyMe, gaps.state.value.requestState(38))
+    }
+
     private companion object {
         const val FOLLOWED = """{"status":"pending","requestable":false,"reason":"already_requested",""" +
             """"following":true,"requested_by_viewer":false,"state":"pending"}"""
@@ -608,6 +625,7 @@ class EpisodeGapsControllerTest {
             else if (server.othersFields != null) """{"state":"requested","season_number":$season,${server.othersFields}}"""
             else """{"state":"requested","season_number":$season,"requested_by_viewer":false,""" +
                 """"following":${server.following},"tmdb_id":456}"""
+            in server.requestableSeasons -> """{"state":"requestable","season_number":$season,"request":${requestBody(season)}}"""
             // Another season of the title has an active request.
             else -> if (server.requested.isNotEmpty() || server.othersRequested.isNotEmpty()) """{"state":"none","season_number":$season}"""
             else """{"state":"requestable","season_number":$season,"request":${requestBody(season)}}"""

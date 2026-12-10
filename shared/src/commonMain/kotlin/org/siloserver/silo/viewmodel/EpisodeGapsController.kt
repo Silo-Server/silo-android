@@ -237,13 +237,15 @@ class EpisodeGapsController(
      * The season's request state, sharing a read of it already in flight
      * since the last request. An answer is authoritative: it freshens the
      * season and releases the title's hold. A failed read leaves an unread
-     * season offering nothing and marks a known one stale. A read that began
-     * before the latest request changed the title counts for nothing.
+     * season offering nothing and marks a known one stale, unless [holdOnFailure]
+     * is off: a follow can't change what another season offers, so its failed
+     * re-read leaves the season's answer as it was. A read that began before
+     * the latest request changed the title counts for nothing.
      */
-    private suspend fun readRequestState(seasonContentId: String): SeasonRequestOffer? {
+    private suspend fun readRequestState(seasonContentId: String, holdOnFailure: Boolean = true): SeasonRequestOffer? {
         val generation = requestGeneration
         stateReads[seasonContentId]?.takeIf { it.first == generation }?.let { return it.second.await() }
-        val read = scope.async { fetchRequestState(seasonContentId, generation) }
+        val read = scope.async { fetchRequestState(seasonContentId, generation, holdOnFailure) }
         stateReads[seasonContentId] = generation to read
         try {
             return read.await()
@@ -252,11 +254,12 @@ class EpisodeGapsController(
         }
     }
 
-    private suspend fun fetchRequestState(seasonContentId: String, generation: Int): SeasonRequestOffer? {
+    private suspend fun fetchRequestState(seasonContentId: String, generation: Int, holdOnFailure: Boolean): SeasonRequestOffer? {
         val result = catalog.getSeasonRequestState(seasonContentId, libraryId)
         if (generation != requestGeneration) return null
         val offer = (result as? ApiResult.Success)?.data
         if (offer == null) {
+            if (!holdOnFailure) return null
             val number = seasonIds.entries.firstOrNull { it.value == seasonContentId }?.key
             if (number != null) _state.update { it.copy(staleSeasons = it.staleSeasons + number) }
             return null
@@ -273,9 +276,12 @@ class EpisodeGapsController(
     }
 
     /** Reads [seasonContentIds] a few at a time. */
-    private suspend fun readRequestStates(seasonContentIds: Collection<String>): Map<String, SeasonRequestOffer?> =
+    private suspend fun readRequestStates(
+        seasonContentIds: Collection<String>,
+        holdOnFailure: Boolean = true,
+    ): Map<String, SeasonRequestOffer?> =
         coroutineScope {
-            seasonContentIds.map { id -> async { id to reads.withPermit { readRequestState(id) } } }.awaitAll().toMap()
+            seasonContentIds.map { id -> async { id to reads.withPermit { readRequestState(id, holdOnFailure) } } }.awaitAll().toMap()
         }
 
     fun dismissRequestError() = _state.update { it.copy(requestError = null) }
@@ -356,7 +362,7 @@ class EpisodeGapsController(
             // As after a request: whatever the outcome, the server's answer
             // decides what each loaded season offers now, and a first read the
             // follow overtook is asked again.
-            val offer = readRequestStates(seasonIds.values.toSet() + missingSeasons)[seasonIds[seasonNumber]]
+            val offer = readRequestStates(seasonIds.values.toSet() + missingSeasons, holdOnFailure = false)[seasonIds[seasonNumber]]
             _state.update {
                 it.copy(followPending = false, requestError = error.takeUnless { offer?.follow?.following == on })
             }
