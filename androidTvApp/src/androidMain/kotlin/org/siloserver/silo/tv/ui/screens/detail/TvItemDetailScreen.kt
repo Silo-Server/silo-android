@@ -36,6 +36,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import org.siloserver.silo.common.episodegaps.EpisodeGapRail
 import org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail
+import org.siloserver.silo.common.episodegaps.rememberEpisodeGapsController
+import org.siloserver.silo.common.episodegaps.rememberSeasonPicker
+import org.siloserver.silo.common.episodegaps.SeasonPickerModel
 import org.siloserver.silo.model.catalog.EpisodeRailEntry
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -788,18 +791,31 @@ private fun TvDetailContent(
     // Counts the viewer's explicit picks in the season picker.
     var seasonPicks by remember(detail.contentId) { mutableIntStateOf(0) }
     // Only a Series page can show gaps, so only it starts the gap controller
-    // (with its requests probe and date timer).
-    val gapRail = if (!isSeriesDetail) null else rememberEpisodeGapRail(
+    // (with its requests probe and date timer). The season picker also lists
+    // the seasons the library has none of. One of them selected is a rail of
+    // its own: its gap cards, with no episodes.
+    val gapsController = if (!isSeriesDetail) null else rememberEpisodeGapsController(detail.contentId, libraryId)
+    LaunchedEffect(gapsController, detail.contentId) {
+        gapsController?.loadSeasons(detail.contentId)
+    }
+    val unavailableSeasons = if (gapsController == null) emptyList() else
+        gapsController.state.collectAsState().value.unavailableSeasons
+    val seasonPicker = rememberSeasonPicker(state.seasons, unavailableSeasons, resetKey = detail.contentId)
+    val selectedUnavailableSeason = state.selectedSeason
+        ?.takeIf { selectedSeasonIndex < 0 && gapsController != null }
+        ?.let(seasonPicker::season)
+    val gapRail = if (gapsController == null) null else rememberEpisodeGapRail(
         series = detail,
-        season = state.seasons.getOrNull(selectedSeasonIndex),
-        episodes = state.carouselEpisodes.ifEmpty { state.episodes },
+        season = selectedUnavailableSeason ?: state.seasons.getOrNull(selectedSeasonIndex),
+        episodes = if (selectedUnavailableSeason != null) emptyList() else state.carouselEpisodes.ifEmpty { state.episodes },
         episodesLoading = state.episodesLoading,
         libraryId = libraryId,
-        railSeasons = state.seasons,
+        controller = gapsController,
+        railSeasons = selectedUnavailableSeason?.let(::listOf) ?: state.seasons,
         // The selected season follows focus along the rail; runs stay as the
         // viewer left them until the page's seasons change or the viewer
         // picks a season.
-        unfoldResetKey = state.seasons.map { it.contentId } to seasonPicks,
+        unfoldResetKey = (state.seasons.map { it.contentId } + listOfNotNull(selectedUnavailableSeason?.contentId)) to seasonPicks,
         prefetch = if (selectedSeasonIndex < 0) emptyList() else
             listOfNotNull(state.seasons.getOrNull(selectedSeasonIndex - 1), state.seasons.getOrNull(selectedSeasonIndex + 1)),
     )
@@ -892,6 +908,7 @@ private fun TvDetailContent(
         selectedFileId = heroSelectedFileId,
         selectedEditionId = state.selectedEditionId,
         includePlaybackFormats = false,
+        librarySeasons = state.seasons.takeIf { isSeriesDetail }.orEmpty(),
     )
     val heroArtwork = resolveTvDetailHeroArtwork(detail, state.nextUpEpisode, spoilerPrefs)
     val detailPageTint = rememberAmbientBackdropTintState()
@@ -1167,7 +1184,7 @@ private fun TvDetailContent(
                             compactSeries = isSeriesDetail,
                             namesEpisodeWithoutSynopsis = gapHero != null,
                             playbackSummary = {
-                                if (gapHero == null) {
+                                if (gapHero == null && selectedUnavailableSeason == null) {
                                     TvDetailPlaybackSelectionSummary(
                                         detail = detail,
                                         state = state,
@@ -1185,6 +1202,9 @@ private fun TvDetailContent(
                                         modifier = Modifier.rememberHeroAction(heroActionFocus, heroActionFocus.play),
                                         focusRequester = heroActionFocus.play,
                                     )
+                                } else if (selectedUnavailableSeason != null) {
+                                    // A missing or upcoming season has nothing
+                                    // to play: no Play, selectors or More.
                                 } else {
                                 // Series keeps the full action row whether the
                                 // hero shows the series or an episode. Because
@@ -1397,6 +1417,7 @@ private fun TvDetailContent(
                                 entryEpisodeContentId = initialEpisodeContentId
                                     ?.takeUnless { state.entryEpisodeSelectionApplied },
                                 showsSeasonChips = showsSeasonChips,
+                                seasonPicker = seasonPicker.takeIf { isSeriesDetail },
                                 onReturnToHero = returnToHero,
                                 onReturnToHeroAction = if (isSeriesDetail) {
                                     {
@@ -2615,6 +2636,8 @@ private fun EpisodesSection(
     showsSeasonChips: Boolean,
     onReturnToHero: () -> Boolean,
     onReturnToHeroAction: (() -> Boolean)? = null,
+    /** A series' seasons with the ones the library has none of. */
+    seasonPicker: SeasonPickerModel? = null,
     onSeasonSelected: (org.siloserver.silo.model.catalog.Season) -> Unit,
     onEpisodeSelected: (EpisodeListItem) -> Unit,
     onEpisodeFocused: (EpisodeListItem) -> Unit = {},
@@ -2626,7 +2649,16 @@ private fun EpisodesSection(
     onSetEpisodeFavorite: (contentId: String, favorite: Boolean) -> Unit,
 ) {
     val isSeries = detail.type == "series"
-    val railEpisodes = if (isSeries) state.carouselEpisodes.ifEmpty { state.episodes } else state.episodes
+    // A selected season the library has none of has no episodes, only gaps;
+    // until it loads, the previous rail stays mounted.
+    val showsUnavailableSeason = isSeries && !state.episodesLoading &&
+        state.seasons.none { it.seasonNumber == state.selectedSeason } &&
+        state.selectedSeason?.let { seasonPicker?.season(it) } != null
+    val railEpisodes = when {
+        showsUnavailableSeason -> emptyList()
+        isSeries -> state.carouselEpisodes.ifEmpty { state.episodes }
+        else -> state.episodes
+    }
     Column(verticalArrangement = Arrangement.spacedBy(if (isSeries) 7.dp else 20.dp)) {
         if (!isSeries) {
             Row(
@@ -2660,6 +2692,7 @@ private fun EpisodesSection(
                     seasons = state.seasons,
                     selectedSeason = state.selectedSeason,
                     onSeasonSelected = onSeasonSelected,
+                    picker = seasonPicker,
                     // Return to the hero action the viewer left, else Play.
                     onDirectionUp = onReturnToHeroAction ?: onReturnToHero,
                     horizontalContentPadding = TvDetailHorizontalInset,
@@ -2705,7 +2738,8 @@ private fun EpisodesSection(
                 // and left nothing to show): keep the section and chips mounted and
                 // say so, rather than unmounting everything and stranding the user
                 // (T15a).
-                railEpisodes.isEmpty() -> {
+                // A season the library has none of shows its gap cards alone.
+                railEpisodes.isEmpty() && gapRail == null -> {
                     Text(
                         text = stringResource(CommonR.string.detail_episodes_empty),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),

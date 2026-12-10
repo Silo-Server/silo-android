@@ -1,5 +1,21 @@
 package org.siloserver.silo.tv.ui.screens.detail
 
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.tv.material3.Icon
+import org.siloserver.silo.common.episodegaps.SeasonPickerModel
+import org.siloserver.silo.common.episodegaps.accent
+import org.siloserver.silo.common.episodegaps.holds
+import org.siloserver.silo.common.episodegaps.icon
+import org.siloserver.silo.common.episodegaps.seasonPickerAccessibilityLabel
+import org.siloserver.silo.common.episodegaps.seasonPickerOutline
+import org.siloserver.silo.common.episodegaps.seasonRunText
+import org.siloserver.silo.model.catalog.SeasonPickerEntry
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.localizedResources
 import androidx.compose.animation.animateColorAsState
@@ -148,6 +164,11 @@ fun TvSeasonPicker(
  * since the rail below still lists its episodes; More > Show Series Info
  * returns the hero to the series. These are true capsules with a fixed
  * footprint and no focus scale, so lateral movement never shifts its neighbours.
+ *
+ * With a [picker] the row also lists the seasons the library has none of. A
+ * missing or upcoming season is selected by focus like any other; a run of
+ * missing seasons unfolds, and its Fold entries fold it back, only on Select,
+ * and focus stays on the run's place in the row.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -158,14 +179,30 @@ fun TvSeriesModePicker(
     modifier: Modifier = Modifier,
     horizontalContentPadding: Dp = 0.dp,
     onDirectionUp: (() -> Boolean)? = null,
+    picker: SeasonPickerModel? = null,
 ) {
+    val entries = picker?.entries ?: remember(seasons) { seasons.map { SeasonPickerEntry.Library(it) } }
     val listState = rememberLazyListState()
-    val selectedFocusRequester = remember { FocusRequester() }
-    val selectedIndex = remember(selectedSeason, seasons) {
-        seasons.indexOfFirst { it.seasonNumber == selectedSeason }.takeIf { it >= 0 }
+    val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    val selectedIndex = remember(selectedSeason, entries) {
+        entries.indexOfFirst { it.holds(selectedSeason) }.takeIf { it >= 0 }
+    }
+    // A run folding or unfolding replaces the focused entry: focus moves to
+    // the entry that now holds the run's key (the run, or its first Fold).
+    var pendingFocusKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(pendingFocusKey, entries) {
+        val key = pendingFocusKey ?: return@LaunchedEffect
+        repeat(8) {
+            withFrameNanos { }
+            if (focusRequesters[key]?.requestFocus() == true) {
+                pendingFocusKey = null
+                return@LaunchedEffect
+            }
+        }
+        pendingFocusKey = null
     }
 
-    LaunchedEffect(selectedIndex, seasons.size) {
+    LaunchedEffect(selectedIndex, entries.size) {
         val idx = selectedIndex ?: return@LaunchedEffect
         listState.scrollToItem(idx)
         val info = listState.layoutInfo
@@ -181,8 +218,8 @@ fun TvSeriesModePicker(
             // Only a tab for the selected season holds the requester; while
             // seasons load or none is selected, keep the default entry.
             .focusProperties {
-                selectedIndex?.let {
-                    enter = { selectedFocusRequester }
+                selectedIndex?.let { index ->
+                    focusRequesters[entries[index].key]?.let { requester -> enter = { requester } }
                 }
             }
             .then(
@@ -204,21 +241,72 @@ fun TvSeriesModePicker(
         contentPadding = PaddingValues(horizontal = horizontalContentPadding, vertical = 2.dp),
     ) {
         items(
-            seasons,
-            key = { "series-season-${it.seasonNumber}-${it.contentId}" },
+            entries,
+            key = { "series-season-${it.key}" },
             contentType = { "series-mode" },
-        ) { season ->
-            val selected = season.seasonNumber == selectedSeason
-            TvSeriesModeTab(
-                title = tvSeasonPickerLabel(localizedResources(), season),
+        ) { entry ->
+            val selected = entry.holds(selectedSeason)
+            val season = (entry as? SeasonPickerEntry.Library)?.season
+                ?: (entry as? SeasonPickerEntry.Unavailable)?.season?.toSeason()
+            val title = season?.let { tvSeasonPickerLabel(localizedResources(), it) } ?: seasonRunText(entry).orEmpty()
+            val accessibilityLabel = seasonPickerAccessibilityLabel(entry, title)
+            val requester = remember(entry.key) { FocusRequester() }
+            DisposableEffect(entry.key, requester) {
+                focusRequesters[entry.key] = requester
+                onDispose { if (focusRequesters[entry.key] === requester) focusRequesters.remove(entry.key) }
+            }
+            TvModeTab(
                 isSelected = selected,
-                onActivated = { onSeasonSelected(season) },
-                modifier = if (selected) {
-                    Modifier.focusRequester(selectedFocusRequester)
-                } else {
-                    Modifier
+                onActivated = {
+                    when (entry) {
+                        is SeasonPickerEntry.Run -> {
+                            pendingFocusKey = entry.run.key
+                            picker?.toggleRun(entry.run)
+                        }
+                        is SeasonPickerEntry.Fold -> {
+                            pendingFocusKey = entry.run.key
+                            picker?.toggleRun(entry.run)
+                        }
+                        else -> season?.let(onSeasonSelected)
+                    }
                 },
-            )
+                // Moving across a run or a Fold entry must not unfold or fold it.
+                selectsOnFocus = season != null,
+                entry = entry,
+                modifier = Modifier
+                    .focusRequester(requester)
+                    .then(
+                        if (accessibilityLabel != null) {
+                            Modifier.semantics { contentDescription = accessibilityLabel }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) { labelColor ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = if (accessibilityLabel != null) Modifier.clearAndSetSemantics {} else Modifier,
+                ) {
+                    entry.icon?.let { icon ->
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (labelColor == Color.Black) Color.Black else entry.accent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 14.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = labelColor,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }
@@ -258,6 +346,8 @@ internal fun TvModeTab(
     onActivated: () -> Unit,
     modifier: Modifier = Modifier,
     selectsOnFocus: Boolean = true,
+    /** A season the library has none of, or a run of them: drawn with its amber or dashed outline. */
+    entry: SeasonPickerEntry? = null,
     content: @Composable (labelColor: Color) -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -277,7 +367,9 @@ internal fun TvModeTab(
         animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
         label = "seriesModeLabel",
     )
+    val ownOutline = entry != null && entry !is SeasonPickerEntry.Library
     val borderWidth = when {
+        ownOutline && !isFocused -> 0.dp
         isFocused -> 0.75.dp
         isSelected -> 1.dp
         else -> 0.75.dp
@@ -308,6 +400,7 @@ internal fun TvModeTab(
             .seriesModeFocusRing(visible = isFocused)
             .background(fill, CircleShape)
             .border(borderWidth, borderColor, CircleShape)
+            .then(if (entry != null) Modifier.seasonPickerOutline(entry, cornerRadius = { it.height / 2 }, visible = !isFocused) else Modifier)
             // tvOS treats each season as a focus-driven mode: moving
             // laterally updates the page immediately, without an extra Select.
             // The ViewModel ignores the already-selected season and generation-

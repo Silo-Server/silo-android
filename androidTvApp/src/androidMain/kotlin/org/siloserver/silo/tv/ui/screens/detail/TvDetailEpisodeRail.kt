@@ -197,7 +197,7 @@ internal fun TvDetailEpisodeRail(
     /** A gap card took focus; the hero shows it in place of an episode. */
     onGapFocused: ((EpisodeRailEntry) -> Unit)? = null,
 ) {
-    if (episodes.isEmpty()) return
+    if (episodes.isEmpty() && gapRail?.entries.isNullOrEmpty()) return
     val entries = gapRail?.entries ?: remember(episodes) { episodes.map { EpisodeRailEntry.Episode(it) } }
 
     val layoutDirection = LocalLayoutDirection.current
@@ -211,7 +211,7 @@ internal fun TvDetailEpisodeRail(
     // retain that exact episode for every Up/Down round-trip through the
     // selector and supporting rails. Keying by the first episode resets this
     // memory on legacy routes. Series keeps it across prepends and appends.
-    val episodeSetKey = if (usesSeriesGeometry) "continuous-series" else episodes.first().contentId
+    val episodeSetKey = if (usesSeriesGeometry) "continuous-series" else entries.first().key
     var rememberedFocusedContentId by remember(episodeSetKey) { mutableStateOf<String?>(null) }
     val entryIndex = remember(rememberedFocusedContentId, currentRowId, entries) {
         val targetId = rememberedFocusedContentId
@@ -403,8 +403,8 @@ internal fun TvDetailEpisodeRail(
                         (direction == 1 && index == entries.lastIndex)
                 )) {
                     if ((direction < 0 && hasPreviousEpisodes) || (direction > 0 && hasNextEpisodes)) {
-                        val edgeEpisode = if (direction < 0) episodes.first() else episodes.last()
-                        onCarouselEdgeRequested(edgeEpisode.contentId, direction)
+                        val edgeEpisode = if (direction < 0) episodes.firstOrNull() else episodes.lastOrNull()
+                        edgeEpisode?.let { onCarouselEdgeRequested(it.contentId, direction) }
                     }
                     // At the real series ends, horizontal input stays in this rail.
                     true
