@@ -660,7 +660,7 @@ fun MainScreen(
             ) {
                 when (currentTab) {
                     // Silo+ screen tabs open their own activity; never a page here.
-                    Tab.LiveTv, Tab.MediaServers, Tab.Games -> Unit
+                    Tab.LiveTv, Tab.MediaServers, Tab.Media -> Unit
                     Tab.Home -> {
                         val homeViewModel = koinViewModel<HomeViewModel>()
                         HomeScreen(

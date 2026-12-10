@@ -3,26 +3,30 @@ package org.siloserver.silo.android.ui.navigation
 import android.content.Context
 import androidx.compose.runtime.staticCompositionLocalOf
 import org.siloserver.silo.common.emby.MediaServersActivity
-import org.siloserver.silo.common.games.GamesActivity
+import org.siloserver.silo.common.plus.PlusOtherServers
 import org.siloserver.silo.common.plugins.PluginAppsActivity
 import org.siloserver.silo.model.navigation.MediaModeCapabilities
 
 /** Silo+ tabs that open their own screen instead of a tab page. */
 val Tab.isPlusScreen: Boolean
-    get() = this == Tab.LiveTv || this == Tab.MediaServers || this == Tab.Games
+    get() = this == Tab.LiveTv || this == Tab.MediaServers || this == Tab.Media
 
 /** Opens a Silo+ screen tab. */
 fun Tab.openPlusScreen(context: Context) {
     when (this) {
         Tab.LiveTv -> PluginAppsActivity.startLiveTv(context)
         Tab.MediaServers -> MediaServersActivity.start(context)
-        Tab.Games -> GamesActivity.start(context)
+        // Media opens the Emby, Jellyfin or Plex library used last, or the
+        // sign-in list while none is signed in.
+        Tab.Media -> PlusOtherServers.preferredKind(context)
+            ?.let { MediaServersActivity.open(context, it) }
+            ?: MediaServersActivity.start(context)
         else -> Unit
     }
 }
 
 /**
- * Silo+ bottom bar: Home · Libraries · Live TV · Servers · Games. For You,
+ * Silo+ bottom bar: Home · Libraries · Live TV · Servers · Media. For You,
  * Calendar and Downloads move to the profile menu; while one of them is open
  * (or the app starts offline on Downloads) it shows in the bar too, so the
  * bar always has the current page.
@@ -32,7 +36,7 @@ fun plusBarTabs(current: Tab): List<Tab> = buildList {
     add(Tab.Libraries)
     add(Tab.LiveTv)
     add(Tab.MediaServers)
-    add(Tab.Games)
+    add(Tab.Media)
     if (current == Tab.ForYou || current == Tab.Calendar || current == Tab.Downloads) add(current)
 }
 

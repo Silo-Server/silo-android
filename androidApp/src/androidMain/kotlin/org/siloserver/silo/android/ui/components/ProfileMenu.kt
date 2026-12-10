@@ -115,7 +115,7 @@ fun ProfileMenu(
     // Apps (the server's plugin pages) is always listed, so the group always has a row.
     val hasFeatureGroup = true
     val context = LocalContext.current
-    // In the tab shell, Live TV, Servers and Games are on the bottom bar and
+    // In the tab shell, Live TV, Servers and Media are on the bottom bar and
     // For You, Calendar and Downloads live here instead.
     val openTab = LocalOpenTab.current
 

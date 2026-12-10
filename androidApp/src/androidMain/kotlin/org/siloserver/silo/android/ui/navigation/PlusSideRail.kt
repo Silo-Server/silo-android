@@ -46,7 +46,7 @@ val plusSideTabs: List<Tab> = listOf(
     Tab.Libraries,
     Tab.LiveTv,
     Tab.MediaServers,
-    Tab.Games,
+    Tab.Media,
     Tab.ForYou,
     Tab.Calendar,
     Tab.Downloads,

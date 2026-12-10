@@ -176,7 +176,7 @@ private fun ThemeSettingsScreen(onBack: () -> Unit) {
             SectionTitle("Menu", p.secondaryText)
             MenuOption(
                 name = "Bottom bar",
-                description = "Home, Libraries, Live TV, Servers and Games along the bottom",
+                description = "Home, Libraries, Live TV, Servers and Media along the bottom",
                 selected = SiloPlusThemes.phoneMenu != "side",
                 onClick = { SiloPlusThemes.setPhoneMenu(context, "bottom") },
             )
