@@ -253,7 +253,18 @@ object MediaCodecCapabilitiesProbe {
             maxWidth = limits?.maxWidth?.takeIf { it > 0 },
             maxHeight = limits?.maxHeight?.takeIf { it > 0 },
             maxFrameRate = limits?.maxFrameRate?.takeIf { it > 0.0 },
-            maxBitrateKbps = ((video?.bitrateRange?.upper ?: 0) / 1_000).takeIf { it > 0 },
+            // bitrateRange comes from spec tables (the bitrate of the highest
+            // level the decoder advertises: 40 Mbps for AV1 level 5.1) or the
+            // vendor's codec list, and nothing enforces it at decode time. The
+            // server refuses to play the original above it, so sending it
+            // transcodes streams the device plays (#238). H.264 keeps it
+            // because the server sizes the H.264 it encodes for this device
+            // to fit it.
+            maxBitrateKbps = if (codec == "h264") {
+                ((video?.bitrateRange?.upper ?: 0) / 1_000).takeIf { it > 0 }
+            } else {
+                null
+            },
             hardware = true,
         )
     }
