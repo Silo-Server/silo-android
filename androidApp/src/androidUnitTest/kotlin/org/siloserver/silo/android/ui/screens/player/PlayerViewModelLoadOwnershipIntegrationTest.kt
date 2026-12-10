@@ -653,6 +653,33 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     }
 
     @Test
+    fun nextUpOffKeepsAQuickSkipPressedJustBeforeTheEnd() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope, nextUpEnabled = flowOf(false))
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            val closes = mutableListOf<Unit>()
+            backgroundScope.launch { viewModel.closeAtEndRequests.collect { closes += it } }
+            viewModel.loadContent("episode-a", preferredFileId = 1)
+            starter.awaitRequestCount(1)
+            starter.complete(0, ready(starter.request(0), "session-a"))
+            viewModel.awaitState { it.sessionId == "session-a" && !it.isLoading }
+            viewModel.onMediaMountApplied(viewModel.uiState.value.mediaMountGeneration)
+            viewModel.onPositionChanged(1_199_900L, 1_200_000L)
+
+            // Skip back pressed in the last moment: the stream ends while the
+            // skip waits out its debounce. The skip decides, not the end.
+            viewModel.onSkipBy(-10.0)
+            viewModel.onApproachingEnd(videoEnded = true)
+            runCurrent()
+            assertTrue(closes.isEmpty())
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
     fun nextUpTurnedOffDuringTheEndCountdownClosesInsteadOfAdvancing() = runTest(dispatcher) {
         val starter = DeferredNonCooperativeStarter()
         val nextUpEnabled = MutableStateFlow(true)

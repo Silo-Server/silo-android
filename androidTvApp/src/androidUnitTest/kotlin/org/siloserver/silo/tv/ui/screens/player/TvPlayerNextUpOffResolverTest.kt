@@ -143,6 +143,36 @@ class TvPlayerNextUpOffResolverTest {
     }
 
     @Test
+    fun offKeepsAQuickSkipPressedJustBeforeTheEnd() = runTest(dispatcher) {
+        val lookupGate = CompletableDeferred<Unit>()
+        val settings = FakePlayerSettingsStore()
+        settings.nextUpEnabledFlow.value = false
+        val viewModel = tvPlayerViewModel(backgroundScope, settings, catalogClient(lookupGate))
+        val store = ViewModelStore().also { it.put("player", viewModel) }
+        try {
+            var closes = 0
+            backgroundScope.launch { viewModel.closeAtEndRequests.collect { closes++ } }
+            viewModel.mutableUiState().update {
+                it.copy(
+                    isLoading = false, contentId = "s1e1", seriesId = "show",
+                    seasonNumber = 1, episodeNumber = 1, duration = 0.0, position = 1200.0,
+                )
+            }
+            runCurrent()
+
+            // Skip back pressed in the last moment: the stream ends while the
+            // skip waits out its debounce. The skip decides, not the end.
+            viewModel.onSkipBy(-10.0)
+            viewModel.onApproachingEnd(videoEnded = true)
+            runCurrent()
+            assertEquals(0, closes)
+        } finally {
+            lookupGate.complete(Unit)
+            store.clear()
+        }
+    }
+
+    @Test
     fun offDuringAReloadFromTheEndDoesNotClose() = runTest(dispatcher) {
         val lookupGate = CompletableDeferred<Unit>()
         val settings = FakePlayerSettingsStore()

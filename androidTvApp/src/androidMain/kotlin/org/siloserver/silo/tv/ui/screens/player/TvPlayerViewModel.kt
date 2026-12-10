@@ -6313,6 +6313,10 @@ class TvPlayerViewModel(
         // A later end sets it again; a stale one must not close resumed playback.
         pendingApproachingEndVideoEnded = null
         _uiState.update { it.copy(showNextUp = false, nextUpCountdownSeconds = null) }
+        // A quick skip still waiting out its debounce is the viewer moving
+        // playback, so it decides: its seek leaves the end, or lands there
+        // and ends again.
+        if (quickSkipAccumulator.pending != null) return
         closeAtEndRequested = true
         _closeAtEndRequests.tryEmit(Unit)
     }
