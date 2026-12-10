@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.common.episodegaps.rememberEpisodeGapsController
+import org.siloserver.silo.common.episodegaps.rememberSeasonPicker
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.localizedResources
 import android.content.res.Resources
@@ -52,6 +54,7 @@ import org.siloserver.silo.model.catalog.isEpisodeDescriptionTranslating
 import org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalDensity
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
@@ -130,15 +133,23 @@ fun SeriesDetailContent(
     var showSubtitlePicker by remember { mutableStateOf(false) }
 
     val sourceTokens = HeroMetadata.seriesSourceTokens(detail)
-    val factsLine = HeroMetadata.seriesFactsLine(detail)
+    val factsLine = HeroMetadata.seriesFactsLine(detail, seasons)
 
+    // The season picker also lists the seasons the library has none of;
+    // selecting one shows its episodes as gap cards.
+    val gapsController = rememberEpisodeGapsController(detail.contentId, libraryId)
+    LaunchedEffect(gapsController, detail.contentId) { gapsController.loadSeasons(detail.contentId) }
+    val unavailableSeasons = gapsController.state.collectAsState().value.unavailableSeasons
+    val seasonPicker = rememberSeasonPicker(seasons, unavailableSeasons, resetKey = detail.contentId)
     val selectedSeason = seasons.firstOrNull { it.seasonNumber == selectedSeasonNumber }
+        ?: seasonPicker.season(selectedSeasonNumber)
     val gapRail = rememberEpisodeGapRail(
         series = detail,
         season = selectedSeason,
         episodes = episodes,
         episodesLoading = isLoadingEpisodes,
         libraryId = libraryId,
+        controller = gapsController,
     )
     // An episode folded into another row's video (opened from search or an
     // old link) is no rail row; its page shows it from that row's video.
@@ -307,6 +318,7 @@ fun SeriesDetailContent(
                     selectedSeasonNumber = selectedSeasonNumber,
                     onSeasonSelected = onSeasonSelected,
                     onSeasonWatchedChange = onSeasonWatchedChange,
+                    picker = seasonPicker,
                 )
             }
             if (showsEpisodeDetails) {

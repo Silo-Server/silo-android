@@ -79,6 +79,17 @@ sealed interface SeasonPickerEntry {
  */
 object SeasonPicker {
     /**
+     * The number of seasons a series page shows ("2 Seasons"): the
+     * library's numbered seasons, never its missing or upcoming ones. Until
+     * the library's seasons are read, the server's [serverCount] stands.
+     * Null when there is none to show.
+     */
+    fun seasonCount(library: List<Season>, serverCount: Int?): Int? {
+        val count = if (library.isEmpty()) serverCount else library.count { !it.isSpecialsForDisplay() }
+        return count?.takeIf { it > 0 }
+    }
+
+    /**
      * [library] and [unavailable] merged in season order. Consecutive missing
      * seasons (no library or upcoming season between them) of more than one
      * become one run entry, unless its key is in [unfolded], where a Fold

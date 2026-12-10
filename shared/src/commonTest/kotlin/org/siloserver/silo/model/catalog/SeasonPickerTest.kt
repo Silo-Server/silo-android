@@ -73,4 +73,13 @@ class SeasonPickerTest {
         assertEquals(run.key, unfolded[1].key)
         assertEquals(unfolded.size, unfolded.map { it.key }.toSet().size)
     }
+
+    @Test
+    fun theSeasonCountIsTheLibrarysNumberedSeasonsOnly() {
+        // The Pitt: the server's metadata lists three seasons, the library has one plus specials.
+        assertEquals(1, SeasonPicker.seasonCount(listOf(have(0), have(1)), serverCount = 3))
+        // Until the library's seasons are read, the server's count stands.
+        assertEquals(3, SeasonPicker.seasonCount(emptyList(), serverCount = 3))
+        assertEquals(null, SeasonPicker.seasonCount(listOf(have(0)), serverCount = null))
+    }
 }

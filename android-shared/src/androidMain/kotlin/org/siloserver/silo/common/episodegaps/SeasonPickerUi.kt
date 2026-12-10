@@ -1,0 +1,148 @@
+package org.siloserver.silo.common.episodegaps
+
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.UnfoldLess
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import java.time.LocalDate
+import org.siloserver.silo.common.R
+import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.i18n.currentFormatLocale
+import org.siloserver.silo.common.i18n.stringResourceWithNames
+import androidx.compose.ui.res.pluralStringResource
+import org.siloserver.silo.model.catalog.MissingSeasonRun
+import org.siloserver.silo.model.catalog.Season
+import org.siloserver.silo.model.catalog.SeasonPicker
+import org.siloserver.silo.model.catalog.SeasonPickerEntry
+import org.siloserver.silo.model.catalog.UnavailableSeason
+
+/*
+ * Drawing and text shared by the phone and TV season pickers for the seasons
+ * a library has none of: a missing season (amber, alert icon), an upcoming
+ * one (dashed, calendar icon), a folded run of missing seasons, and the Fold
+ * entry at each end of an unfolded run.
+ */
+
+/**
+ * A series page's season picker: the library's [seasons] with the
+ * [unavailable] ones, and which runs of missing seasons are unfolded. The
+ * runs fold back when [resetKey] (the title) changes.
+ */
+class SeasonPickerModel(
+    val entries: List<SeasonPickerEntry>,
+    private val unavailable: List<UnavailableSeason>,
+    /** Unfolds a folded run, or folds an unfolded one. */
+    val toggleRun: (MissingSeasonRun) -> Unit,
+) {
+    /** The unavailable season numbered [seasonNumber], as the page's season reads take it. */
+    fun season(seasonNumber: Int): Season? = unavailable.firstOrNull { it.seasonNumber == seasonNumber }?.toSeason()
+}
+
+@Composable
+fun rememberSeasonPicker(seasons: List<Season>, unavailable: List<UnavailableSeason>, resetKey: Any?): SeasonPickerModel {
+    var unfolded by remember(resetKey) { mutableStateOf(emptySet<String>()) }
+    val entries = remember(seasons, unavailable, unfolded) { SeasonPicker.entries(seasons, unavailable, unfolded) }
+    return SeasonPickerModel(entries, unavailable) { run ->
+        unfolded = if (run.key in unfolded) unfolded - run.key else unfolded + run.key
+    }
+}
+
+/** Whether [this] entry stands for season [seasonNumber]: the season itself, or a folded run holding it. */
+fun SeasonPickerEntry.holds(seasonNumber: Int?): Boolean = when (this) {
+    is SeasonPickerEntry.Library -> season.seasonNumber == seasonNumber
+    is SeasonPickerEntry.Unavailable -> season.seasonNumber == seasonNumber
+    is SeasonPickerEntry.Run -> run.seasons.any { it.seasonNumber == seasonNumber }
+    is SeasonPickerEntry.Fold -> false
+}
+
+/** The icon an entry for a season the library has none of leads with; null for a library season. */
+val SeasonPickerEntry.icon: ImageVector?
+    get() = when (this) {
+        is SeasonPickerEntry.Library -> null
+        is SeasonPickerEntry.Unavailable -> if (season.isUpcoming) Icons.Outlined.CalendarMonth else Icons.Outlined.ErrorOutline
+        is SeasonPickerEntry.Run -> Icons.Outlined.ErrorOutline
+        is SeasonPickerEntry.Fold -> Icons.Outlined.UnfoldLess
+    }
+
+/** The icon's colour: amber for missing seasons and Fold, the outline's white for upcoming ones. */
+val SeasonPickerEntry.accent: Color
+    get() = if (this is SeasonPickerEntry.Unavailable && season.isUpcoming) Color.White.copy(alpha = 0.8f) else GapAmber
+
+/** "Seasons 2–16" for a folded run, "Fold" at either end of an unfolded one; null for a season's own entry. */
+@Composable
+fun seasonRunText(entry: SeasonPickerEntry): String? = when (entry) {
+    is SeasonPickerEntry.Run -> stringResource(R.string.detail_seasons_missingRun, entry.run.first.seasonNumber, entry.run.last.seasonNumber)
+    is SeasonPickerEntry.Fold -> stringResource(R.string.detail_missing_fold)
+    else -> null
+}
+
+/** The premiere date of an upcoming season in the viewer's locale ("Jan 7, 2027"). */
+@Composable
+fun seasonPremiereDate(season: UnavailableSeason): String {
+    val raw = season.firstAirDate?.take(10).orEmpty()
+    val locale = currentFormatLocale()
+    return runCatching { LocalDate.parse(raw).format(LocaleFormat.dateFormatter("yMMMd", "MMM d, yyyy", locale)) }
+        .getOrDefault(raw)
+}
+
+/**
+ * What a screen reader says for an entry of a season the library has none
+ * of; null for a library season, which keeps its own label. [name] is the
+ * season's name as the picker shows it ("Season 5").
+ */
+@Composable
+fun seasonPickerAccessibilityLabel(entry: SeasonPickerEntry, name: String): String? = when (entry) {
+    is SeasonPickerEntry.Library -> null
+    is SeasonPickerEntry.Unavailable -> if (entry.season.isUpcoming) {
+        stringResourceWithNames(R.string.detail_seasons_upcomingLabel, name, seasonPremiereDate(entry.season))
+    } else {
+        val count = entry.season.airedEpisodeCount
+        pluralStringResource(R.plurals.detail_seasons_missingLabel, count, name, count)
+    }
+    is SeasonPickerEntry.Run -> {
+        val count = entry.run.seasons.size
+        pluralStringResource(R.plurals.detail_seasons_missingRunLabel, count, entry.run.first.seasonNumber, entry.run.last.seasonNumber, count)
+    }
+    is SeasonPickerEntry.Fold -> stringResource(R.string.detail_seasons_foldRunLabel, entry.run.first.seasonNumber, entry.run.last.seasonNumber)
+}
+
+/**
+ * The outline of an entry for a season the library has none of: solid amber
+ * for a missing season or run, dashed white for an upcoming one, dashed amber
+ * for Fold. Drawn inside the bounds; a library season's entry gets none.
+ */
+fun Modifier.seasonPickerOutline(entry: SeasonPickerEntry, cornerRadius: (Size) -> Float, visible: Boolean = true): Modifier {
+    if (entry is SeasonPickerEntry.Library) return this
+    val upcoming = entry is SeasonPickerEntry.Unavailable && entry.season.isUpcoming
+    val dashed = upcoming || entry is SeasonPickerEntry.Fold
+    return drawWithContent {
+        drawContent()
+        if (!visible) return@drawWithContent
+        val width = 1.5.dp.toPx()
+        val inset = width / 2
+        val radius = cornerRadius(size) - inset
+        drawRoundRect(
+            color = if (upcoming) Color.White.copy(alpha = 0.45f) else GapAmber.copy(alpha = 0.7f),
+            topLeft = Offset(inset, inset),
+            size = Size(size.width - width, size.height - width),
+            cornerRadius = CornerRadius(radius, radius),
+            style = Stroke(width, pathEffect = if (dashed) PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())) else null),
+        )
+    }
+}
