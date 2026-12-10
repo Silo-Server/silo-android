@@ -25,6 +25,7 @@ import org.siloserver.silo.network.HttpOrigin
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.api.DefaultServerIdentityApi
 import org.siloserver.silo.network.api.ServerIdentityV2
+import org.siloserver.silo.network.siloUserAgent
 
 /**
  * The two reads the local route rests on, each on a client of its own that
@@ -52,6 +53,7 @@ class LocalRouteProbe(
         .followSslRedirects(false)
         .retryOnConnectionFailure(false)
         .cache(null)
+        .siloUserAgent()
         .build()
 
     private val savedClient = this.base.newBuilder()
