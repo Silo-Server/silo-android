@@ -425,8 +425,7 @@ fun GapRequestChip(
     ) {
         val color = when {
             spinning -> Color.White.copy(alpha = 0.7f)
-            state == GapRequestState.Notifying -> LocalGapAccent.current
-            state == GapRequestState.Requestable || state == GapRequestState.NotifyMe -> Color.White
+            state == GapRequestState.Requestable || following -> Color.White
             else -> Color.White.copy(alpha = 0.7f)
         }
         if (spinning) GapSpinner(color, 13.dp * scale) else GapIcon(icon, color, 13.dp * scale)
