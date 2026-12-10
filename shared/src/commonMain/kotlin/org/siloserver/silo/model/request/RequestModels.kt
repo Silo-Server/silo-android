@@ -207,8 +207,13 @@ data class SeasonRequestOffer(
     val state: State,
     /** Set exactly when [state] is [State.Requestable]; it names only this season. */
     val request: CreateMediaRequest? = null,
+    /** Someone else requested the season ([State.Requested]): the viewer can follow that request. */
+    val follow: Follow? = null,
 ) {
     enum class State { Requestable, Requested, None }
+
+    /** The series' request, followed by its [tmdbId]; [following] when the viewer already hears of it. */
+    data class Follow(val tmdbId: Int, val following: Boolean)
 }
 
 /** A request for this title, as the request page sends it. */

@@ -35,6 +35,9 @@ class EpisodeGapRail(
     private val hideStills: Boolean,
     private val requestStates: (Int) -> GapRequestState,
     private val onRequest: (Int) -> Unit,
+    /** A follow of the title's request is in flight: Notify me / Notifying wait. */
+    val followPending: Boolean = false,
+    private val onToggleFollow: (Int) -> Unit = {},
     /** Unfolds a folded run, or folds an unfolded one. */
     val toggleRun: (MissingRun) -> Unit,
     /** Reads again what an earlier read of the season could not settle, as a new visit does. */
@@ -46,6 +49,19 @@ class EpisodeGapRail(
 
     /** Requests [seasonNumber] when its missing cards offer it. */
     fun request(seasonNumber: Int) = onRequest(seasonNumber)
+
+    /** Follows or stops following someone else's request for [seasonNumber]. */
+    fun toggleFollow(seasonNumber: Int) = onToggleFollow(seasonNumber)
+
+    /**
+     * What pressing [seasonNumber]'s chip does now: request it, or toggle the
+     * follow of someone else's request; null while nothing can be done.
+     */
+    fun chipAction(seasonNumber: Int): (() -> Unit)? = when (requestState(seasonNumber)) {
+        GapRequestState.Requestable -> ({ request(seasonNumber) })
+        GapRequestState.NotifyMe, GapRequestState.Notifying -> ({ toggleFollow(seasonNumber) }).takeUnless { followPending }
+        else -> null
+    }
 
     /** For a gap gaining focus: its season is read again where an earlier read left it unsettled. */
     fun revisit(entry: EpisodeRailEntry) = onRevisit(entry.seasonNumber)
@@ -110,6 +126,8 @@ fun rememberEpisodeGapRail(
         hideStills = LocalGapSpoilerPrefs.current.hidesImage(unwatched = true),
         requestStates = state::requestState,
         onRequest = controller::request,
+        followPending = state.followPending,
+        onToggleFollow = controller::toggleFollow,
         toggleRun = { run ->
             unfolded = if (run.key in unfolded) unfolded - run.key else unfolded + run.key
         },

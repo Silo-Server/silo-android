@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,6 +41,8 @@ import org.siloserver.silo.common.episodegaps.EpisodeGapStackStill
 import org.siloserver.silo.common.episodegaps.EpisodeGapStill
 import org.siloserver.silo.common.episodegaps.EpisodeGapTag
 import org.siloserver.silo.common.episodegaps.GapRequestChip
+import org.siloserver.silo.common.episodegaps.followToggleState
+import org.siloserver.silo.common.episodegaps.gapChipHint
 import org.siloserver.silo.common.episodegaps.gapAccessibilityLabel
 import org.siloserver.silo.common.episodegaps.gapRelativeText
 import org.siloserver.silo.common.episodegaps.gapTitle
@@ -48,7 +51,6 @@ import org.siloserver.silo.common.episodegaps.stackAiredText
 import org.siloserver.silo.common.episodegaps.stackCountText
 import org.siloserver.silo.model.catalog.EpisodeGapKind
 import org.siloserver.silo.model.catalog.EpisodeRailEntry
-import org.siloserver.silo.viewmodel.GapRequestState
 
 /**
  * A phone season rail card for an episode the library has no file for:
@@ -125,17 +127,29 @@ internal fun EpisodeGapRailCard(
 
 private val StillToCaption = 8.dp
 
-/** Request / Requesting… / Requested in the corner; only Request acts. */
+/**
+ * Request / Requesting… / Requested, or Notify me / Notifying, in the corner;
+ * only Request and the follow toggle act, and the toggle waits while a follow
+ * is in flight.
+ */
 @Composable
 private fun RequestChip(rail: EpisodeGapRail, seasonNumber: Int) {
     val state = rail.requestState(seasonNumber)
-    val hint = stringResource(CommonR.string.detail_missing_requestHint, seasonNumber)
+    val hint = gapChipHint(state, seasonNumber)
+    val action = rail.chipAction(seasonNumber)
+    val toggle = state.followToggleState()
     GapRequestChip(
         state = state,
-        modifier = if (state == GapRequestState.Requestable) {
+        followPending = rail.followPending,
+        modifier = if (action != null || toggle != null) {
             Modifier
                 .clip(RoundedCornerShape(50))
-                .clickable(role = Role.Button, onClickLabel = hint) { rail.request(seasonNumber) }
+                .clickable(
+                    enabled = action != null,
+                    role = if (toggle != null) Role.Switch else Role.Button,
+                    onClickLabel = hint,
+                ) { action?.invoke() }
+                .then(if (toggle != null) Modifier.semantics { toggleableState = toggle } else Modifier)
         } else {
             Modifier
         },

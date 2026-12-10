@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,6 +44,8 @@ import org.siloserver.silo.common.episodegaps.EpisodeGapStill
 import org.siloserver.silo.common.episodegaps.EpisodeGapTag
 import org.siloserver.silo.common.episodegaps.GapIcons
 import org.siloserver.silo.common.episodegaps.GapRequestChip
+import org.siloserver.silo.common.episodegaps.followToggleState
+import org.siloserver.silo.common.episodegaps.gapChipHint
 import org.siloserver.silo.common.episodegaps.gapAirDate
 import org.siloserver.silo.common.episodegaps.gapAccessibilityLabel
 import org.siloserver.silo.common.episodegaps.gapRelativeText
@@ -98,10 +101,15 @@ internal fun TvEpisodeGapCard(
     )
     val season = entry.seasonNumber
     val requestState = rail.requestState(season)
-    val request: (() -> Unit)? = { rail.request(season) }.takeIf { requestState == GapRequestState.Requestable }
+    // Request the season, or follow someone else's request for it. A follow
+    // card keeps its press while the follow is in flight (the controller
+    // ignores it then): dropping it would swap the card's focus target and
+    // focus would fall to the hero.
+    val request: (() -> Unit)? = rail.chipAction(season)
+        ?: { rail.toggleFollow(season) }.takeIf { requestState.followToggleState() != null }
     // Only the actions a press really takes: an upcoming card, or a missing
-    // one whose season can't be requested now, offers none and is only
-    // focusable, for the hero.
+    // one whose season can't be requested or followed now, offers none and
+    // is only focusable, for the hero.
     val onClick: (() -> Unit)? = when (entry) {
         is EpisodeRailEntry.Gap -> request.takeIf { entry.gap.kind == EpisodeGapKind.Missing }
         is EpisodeRailEntry.Stack -> ({ rail.toggleRun(entry.run) })
@@ -116,11 +124,13 @@ internal fun TvEpisodeGapCard(
         is EpisodeRailEntry.Gap -> request.takeIf { entry.gap.kind == EpisodeGapKind.Missing }
         else -> null
     }
-    // TalkBack names the request where a press makes it: select on a single
-    // missing card, and long press on it or a stack (select unfolds a stack).
-    val requestHint = stringResource(CommonR.string.detail_missing_requestHint, season)
-        .takeIf { requestState == GapRequestState.Requestable }
+    // TalkBack names the request or follow where a press makes it: select on
+    // a single missing card, and long press on it or a stack (select unfolds
+    // a stack).
+    val requestHint = gapChipHint(requestState, season).takeIf { request != null }
     val isMissingCard = entry is EpisodeRailEntry.Gap && entry.gap.kind == EpisodeGapKind.Missing
+    // A single missing card toggles the follow, so it reads as a switch.
+    val followToggle = requestState.followToggleState().takeIf { isMissingCard }
 
     Column(
         modifier = modifier
@@ -138,7 +148,8 @@ internal fun TvEpisodeGapCard(
                         onLongClick = onLongClick,
                     )
                 },
-            ),
+            )
+            .then(if (followToggle != null) Modifier.semantics { toggleableState = followToggle } else Modifier),
         // A stack's edges fill the gap above its caption.
         verticalArrangement = Arrangement.spacedBy(if (entry is EpisodeRailEntry.Stack) 0.dp else SeriesStillToCaption),
     ) {
@@ -161,7 +172,9 @@ internal fun TvEpisodeGapCard(
                     scale = drawScale,
                     modifier = stillModifier.semantics { contentDescription = label },
                     accessory = {
-                        if (gap.kind == EpisodeGapKind.Missing) GapRequestChip(requestState, scale = drawScale)
+                        if (gap.kind == EpisodeGapKind.Missing) {
+                            GapRequestChip(requestState, scale = drawScale, followPending = rail.followPending)
+                        }
                     },
                 )
                 GapCaption(gapTitle(resources, gap), italic = gap.kind == EpisodeGapKind.Upcoming) {
@@ -188,11 +201,19 @@ internal fun TvEpisodeGapCard(
                             .then(focusLook)
                             .semantics { contentDescription = "$code, $count, $aired" },
                         accessory = {
+                            // Focused, the chip says a long press acts.
+                            val holdLabel = when (requestState) {
+                                GapRequestState.Requestable ->
+                                    stringResource(CommonR.string.detail_missing_holdToRequest, run.seasonNumber)
+                                GapRequestState.NotifyMe -> stringResource(CommonR.string.detail_missing_holdToNotify)
+                                GapRequestState.Notifying -> stringResource(CommonR.string.detail_missing_holdToStopNotifying)
+                                else -> null
+                            }
                             GapRequestChip(
                                 requestState,
                                 scale = drawScale,
-                                label = stringResource(CommonR.string.detail_missing_holdToRequest, run.seasonNumber)
-                                    .takeIf { isFocused },
+                                label = holdLabel.takeIf { isFocused && !rail.followPending },
+                                followPending = rail.followPending,
                             )
                         },
                     )
@@ -295,6 +316,8 @@ internal fun rememberTvGapHero(entry: EpisodeRailEntry, rail: EpisodeGapRail, ep
                 GapHeaderButton.Request -> stringResource(CommonR.string.detail_missing_requestSeason, season)
                 GapHeaderButton.Requesting -> stringResource(CommonR.string.detail_missing_requesting)
                 GapHeaderButton.Requested -> stringResource(CommonR.string.detail_missing_requested)
+                GapHeaderButton.NotifyMe -> stringResource(CommonR.string.detail_missing_notifyMe)
+                GapHeaderButton.Notifying -> stringResource(CommonR.string.detail_missing_notifying)
                 GapHeaderButton.Airs -> stringResource(
                     CommonR.string.detail_upcoming_airsButton,
                     gapAirDate(requireNotNull(gap)),
@@ -303,9 +326,17 @@ internal fun rememberTvGapHero(entry: EpisodeRailEntry, rail: EpisodeGapRail, ep
             icon = when (shown) {
                 GapHeaderButton.Request -> GapIcons.Request
                 GapHeaderButton.Requesting, GapHeaderButton.Requested -> GapIcons.Requested
+                GapHeaderButton.NotifyMe -> GapIcons.NotifyMe
+                GapHeaderButton.Notifying -> GapIcons.Notifying
                 GapHeaderButton.Airs -> GapIcons.AirDate
             },
-            onClick = if (shown.acts) ({ rail.request(season) }) else null,
+            // The follow toggle keeps its press while a follow is in flight
+            // (the controller ignores it then), so it keeps focus; Request
+            // gives way to the dimmed Requesting.
+            onClick = when (shown) {
+                GapHeaderButton.NotifyMe, GapHeaderButton.Notifying -> ({ rail.toggleFollow(season) })
+                else -> if (shown.acts) ({ rail.request(season) }) else null
+            },
         )
     }
     if (run != null) {

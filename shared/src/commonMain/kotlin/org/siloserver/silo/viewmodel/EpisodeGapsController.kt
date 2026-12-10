@@ -19,24 +19,32 @@ import org.siloserver.silo.model.catalog.EpisodeGaps
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.RequestActionMessage
+import org.siloserver.silo.model.request.RequestMediaType
 import org.siloserver.silo.model.request.RequestMutationFailure
 import org.siloserver.silo.model.request.SeasonRequestOffer
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.RequestsRepository
 
-/** What a missing episode's card offers. Requests name seasons, so it asks for the whole season. */
-enum class GapRequestState { None, Requestable, Pending, Requested }
+/**
+ * What a missing episode's card offers. Requests name seasons, so it asks for
+ * the whole season. Someone else's request for it can be followed: Notify me,
+ * then Notifying.
+ */
+enum class GapRequestState { None, Requestable, Pending, Requested, NotifyMe, Notifying }
 
 /**
  * The one button a TV header shows for a focused gap: the upcoming air date,
- * or the season's request state. Only Request acts; the others are shown
- * dimmed. A missing episode whose season can't be requested gets no button.
+ * or the season's request state. Request and the follow toggle (Notify me /
+ * Notifying) act; the others are shown dimmed. A missing episode whose
+ * season can't be requested gets no button.
  */
 enum class GapHeaderButton(val acts: Boolean = false) {
     Request(acts = true),
     Requesting,
     Requested,
+    NotifyMe(acts = true),
+    Notifying(acts = true),
     Airs,
     ;
 
@@ -46,6 +54,8 @@ enum class GapHeaderButton(val acts: Boolean = false) {
             state == GapRequestState.Requestable -> Request
             state == GapRequestState.Pending -> Requesting
             state == GapRequestState.Requested -> Requested
+            state == GapRequestState.NotifyMe -> NotifyMe
+            state == GapRequestState.Notifying -> Notifying
             else -> null
         }
     }
@@ -72,7 +82,12 @@ data class EpisodeGapsState(
     val staleSeasons: Set<Int> = emptySet(),
     /** Seasons whose request the server refused (4xx): not offered again on this page. */
     val refusedSeasons: Set<Int> = emptySet(),
-    /** Why the last season request failed, until it is dismissed or tried again. */
+    /**
+     * A follow or unfollow of the title's request is in flight, or its
+     * re-read is: every Notify me / Notifying chip waits, untappable.
+     */
+    val followPending: Boolean = false,
+    /** Why the last season request (or follow) failed, until it is dismissed or tried again. */
     val requestError: RequestActionMessage? = null,
 ) {
     /**
@@ -83,8 +98,13 @@ data class EpisodeGapsState(
      */
     fun requestState(seasonNumber: Int): GapRequestState {
         if (!requestsOffered) return GapRequestState.None
-        return when (seasonRequests[seasonNumber]?.state) {
-            SeasonRequestOffer.State.Requested -> GapRequestState.Requested
+        val offer = seasonRequests[seasonNumber]
+        return when (offer?.state) {
+            SeasonRequestOffer.State.Requested -> when (offer.follow?.following) {
+                null -> GapRequestState.Requested
+                true -> GapRequestState.Notifying
+                false -> GapRequestState.NotifyMe
+            }
             SeasonRequestOffer.State.Requestable ->
                 if (seasonNumber in refusedSeasons) GapRequestState.None
                 else if (requestingSeason != null || awaitingReRead || seasonNumber in staleSeasons) GapRequestState.Pending
@@ -298,6 +318,44 @@ class EpisodeGapsController(
         }
     }
 
+    /**
+     * Follows someone else's request for [seasonNumber] (Notify me), or stops
+     * following it (Notifying). A follow covers the title's request, not one
+     * season, so every loaded season is read again once it succeeds. A
+     * failure keeps what the chips showed and says why.
+     */
+    fun toggleFollow(seasonNumber: Int) {
+        val current = _state.value
+        if (current.followPending) return
+        if (current.requestState(seasonNumber) !in FollowStates) return
+        val follow = current.seasonRequests[seasonNumber]?.follow ?: return
+        val on = !follow.following
+        _state.update { it.copy(followPending = true, requestError = null) }
+        requestGeneration++
+        scope.launch {
+            val result: ApiResult<*> =
+                if (on) requests.follow(RequestMediaType.Series, follow.tmdbId) else requests.unfollow(RequestMediaType.Series, follow.tmdbId)
+            requestGeneration++
+            if (result !is ApiResult.Success) {
+                _state.update {
+                    it.copy(followPending = false, requestError = RequestActionMessage.failure(result, SharedString.RequestFollowFailed))
+                }
+                return@launch
+            }
+            // Every season the request covers shows the answer at once; the
+            // re-read replaces it where it answers.
+            _state.update { s ->
+                s.copy(
+                    seasonRequests = s.seasonRequests.mapValues { (_, offer) ->
+                        if (offer.follow?.tmdbId == follow.tmdbId) offer.copy(follow = offer.follow.copy(following = on)) else offer
+                    },
+                )
+            }
+            readRequestStates(seasonIds.values.toSet() + missingSeasons)
+            _state.update { it.copy(followPending = false) }
+        }
+    }
+
     /** Shows the season requested at once; the re-read replaces it when it answers. */
     private fun markRequested(seasonNumber: Int) = _state.update {
         val offer = it.seasonRequests[seasonNumber] ?: return@update it
@@ -309,5 +367,7 @@ class EpisodeGapsController(
 
         /** 4xx answers that don't refuse the season: 401, 408, 409 and 429. */
         val NotRefusals = setOf(401, 408, 409, 429)
+
+        val FollowStates = setOf(GapRequestState.NotifyMe, GapRequestState.Notifying)
     }
 }

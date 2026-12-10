@@ -6,6 +6,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsFocused
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import org.junit.Rule
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -32,22 +34,24 @@ class TvEpisodeGapCardSemanticsTest {
     val composeRule = createComposeRule()
 
     private val state = mutableStateOf(GapRequestState.None)
+    private val followPending = mutableStateOf(false)
 
     private fun show(kind: EpisodeGapKind, initial: GapRequestState) {
         state.value = initial
         val gap = EpisodeRailEntry.Gap(
             EpisodeGap(EpisodeListItem(contentId = "e9", seasonNumber = 3, episodeNumber = 9, airDate = "2026-01-01"), kind),
         )
-        val rail = EpisodeGapRail(
-            entries = listOf(gap),
-            seasonPosters = emptyMap(),
-            seriesPoster = null,
-            hideStills = true,
-            requestStates = { state.value },
-            onRequest = {},
-            toggleRun = {},
-        )
         composeRule.setContent {
+            val rail = EpisodeGapRail(
+                entries = listOf(gap),
+                seasonPosters = emptyMap(),
+                seriesPoster = null,
+                hideStills = true,
+                requestStates = { state.value },
+                onRequest = {},
+                followPending = followPending.value,
+                toggleRun = {},
+            )
             TvEpisodeGapCard(gap, rail, onFoldedFromEnd = {}, modifier = Modifier.testTag("card"))
         }
     }
@@ -86,5 +90,50 @@ class TvEpisodeGapCardSemanticsTest {
         composeRule.onNodeWithTag("card")
             .assert(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick))
             .assert(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick))
+    }
+
+    @Test
+    fun someoneElsesRequestIsASwitch() {
+        show(EpisodeGapKind.Missing, GapRequestState.NotifyMe)
+        val card = composeRule.onNodeWithTag("card")
+        card.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.Off))
+        state.value = GapRequestState.Notifying
+        card.assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.On))
+    }
+
+    @Test
+    fun aFocusedFollowCardKeepsItsPressWhileTheFollowIsInFlight() {
+        // Dropping the press would swap the card's focus target, and on a
+        // device focus then falls to the hero; the controller ignores a press
+        // while a follow is in flight.
+        show(EpisodeGapKind.Missing, GapRequestState.NotifyMe)
+        composeRule.onNodeWithTag("card").requestFocus()
+        followPending.value = true
+        composeRule.onNodeWithTag("card").assertIsFocused().assert(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick))
+    }
+
+    @Test
+    fun theHeroFollowButtonKeepsItsPressWhileTheFollowIsInFlight() {
+        // As for the card: a button that lost its press would lose focus to the hero overview.
+        val entry = EpisodeRailEntry.Gap(
+            EpisodeGap(EpisodeListItem(contentId = "e9", seasonNumber = 3, episodeNumber = 9, airDate = "2026-01-01"), EpisodeGapKind.Missing),
+        )
+        var hero: TvGapHero? = null
+        composeRule.setContent {
+            val rail = EpisodeGapRail(
+                entries = listOf(entry),
+                seasonPosters = emptyMap(),
+                seriesPoster = null,
+                hideStills = true,
+                requestStates = { GapRequestState.Notifying },
+                onRequest = {},
+                followPending = true,
+                toggleRun = {},
+            )
+            hero = rememberTvGapHero(entry, rail, episodeLabels = null)
+        }
+        composeRule.waitForIdle()
+        assertNotNull(hero?.button?.onClick)
     }
 }

@@ -21,7 +21,16 @@ class GapHeaderButtonTest {
     }
 
     @Test
-    fun onlyRequestActs() {
-        assertEquals(listOf(GapHeaderButton.Request), GapHeaderButton.entries.filter { it.acts })
+    fun someoneElsesRequestShowsTheFollowToggle() {
+        assertEquals(GapHeaderButton.NotifyMe, GapHeaderButton.of(EpisodeGapKind.Missing, GapRequestState.NotifyMe))
+        assertEquals(GapHeaderButton.Notifying, GapHeaderButton.of(EpisodeGapKind.Missing, GapRequestState.Notifying))
+    }
+
+    @Test
+    fun onlyRequestAndTheFollowToggleAct() {
+        assertEquals(
+            listOf(GapHeaderButton.Request, GapHeaderButton.NotifyMe, GapHeaderButton.Notifying),
+            GapHeaderButton.entries.filter { it.acts },
+        )
     }
 }

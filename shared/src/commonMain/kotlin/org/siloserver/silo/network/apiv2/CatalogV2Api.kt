@@ -365,16 +365,25 @@ internal data class CatalogItemRequestStateV2(
     val state: String = "",
     @kotlinx.serialization.SerialName("season_number") val seasonNumber: Int = 0,
     val request: CreateMediaRequest? = null,
+    /** Absent on servers before following from a season page: read as the viewer's own request. */
+    @kotlinx.serialization.SerialName("requested_by_viewer") val requestedByViewer: Boolean? = null,
+    val following: Boolean = false,
+    @kotlinx.serialization.SerialName("tmdb_id") val tmdbId: Int? = null,
 ) {
     /**
      * An unknown state, or a requestable one whose body is not a series
      * request for exactly this season, offers nothing: sent as given, a
-     * broader body would ask for more than the viewer chose.
+     * broader body would ask for more than the viewer chose. Someone else's
+     * request can be followed only with the title's TMDB id to follow it by.
      */
     fun toDomain(): SeasonRequestOffer = when {
         state == "requestable" && request?.mediaType == "series" && request.seasons == listOf(seasonNumber) ->
             SeasonRequestOffer(seasonNumber, SeasonRequestOffer.State.Requestable, request)
-        state == "requested" -> SeasonRequestOffer(seasonNumber, SeasonRequestOffer.State.Requested)
+        state == "requested" -> SeasonRequestOffer(
+            seasonNumber,
+            SeasonRequestOffer.State.Requested,
+            follow = tmdbId?.takeIf { requestedByViewer == false }?.let { SeasonRequestOffer.Follow(it, following) },
+        )
         else -> SeasonRequestOffer(seasonNumber, SeasonRequestOffer.State.None)
     }
 }

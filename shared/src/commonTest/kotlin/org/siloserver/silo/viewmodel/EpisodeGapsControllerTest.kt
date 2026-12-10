@@ -29,6 +29,7 @@ import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.RequestsRepository
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -57,6 +58,14 @@ class EpisodeGapsControllerTest {
         val upcomingOnly = mutableSetOf<String>()
         var missingSeasonsRequestable = true
         val requested = mutableSetOf<Int>()
+        /** Seasons someone else requested; the viewer follows them while [following]. */
+        val othersRequested = mutableSetOf<Int>()
+        var following = false
+        /** Answers `requested` without the follow fields, as servers before them did. */
+        var oldServer = false
+        /** Replaces the follow fields of an [othersRequested] season's answer. */
+        var othersFields: String? = null
+        var followFails: HttpStatusCode? = null
         val calls = mutableListOf<String>()
         val posted = mutableListOf<String>()
     }
@@ -77,13 +86,19 @@ class EpisodeGapsControllerTest {
                         val season = path.substringAfter("season-").substringBefore('/').toInt()
                         slow = season in server.slowSeasons
                         (server.requestStateFails ?: HttpStatusCode.ServiceUnavailable.takeIf { season in server.failingSeasons })
-                            ?.let { it to PROBLEM } ?: (HttpStatusCode.OK to requestState(season, server.requested))
+                            ?.let { it to PROBLEM } ?: (HttpStatusCode.OK to requestState(season, server))
                     }
                     path.endsWith("/unavailable-episodes") ->
                         if (path.substringAfter("/items/").substringBefore('/') in server.upcomingOnly) HttpStatusCode.OK to UPCOMING
                         else server.list
                     path == "/api/v2/requests/status" -> HttpStatusCode.OK to
                         """{"requests_enabled":true,"allowed":true,"state":"available","missing_seasons_requestable":${server.missingSeasonsRequestable}}"""
+                    path == "/api/v2/requests/follows/series/456" -> {
+                        server.followFails?.let { it to PROBLEM } ?: when (request.method.value) {
+                            "PUT" -> { server.following = true; HttpStatusCode.OK to FOLLOWED }
+                            else -> { server.following = false; HttpStatusCode.NoContent to "" }
+                        }
+                    }
                     path == "/api/v2/requests" -> {
                         val sent = (request.body as io.ktor.http.content.TextContent).text
                         server.posted += sent
@@ -469,7 +484,78 @@ class EpisodeGapsControllerTest {
         assertTrue(gaps.state.value.unavailable.isEmpty())
     }
 
+    @Test
+    fun someoneElsesRequestOffersNotifyMeAndAFollowedOneNotifying() = runTest {
+        val server = Server().apply { othersRequested += 38 }
+        assertEquals(GapRequestState.NotifyMe, loaded(server).state.value.requestState(38))
+        server.following = true
+        assertEquals(GapRequestState.Notifying, loaded(server).state.value.requestState(38))
+    }
+
+    @Test
+    fun aServerWithoutTheFollowFieldsShowsPlainRequested() = runTest {
+        val server = Server().apply { othersRequested += 38; oldServer = true }
+        assertEquals(GapRequestState.Requested, loaded(server).state.value.requestState(38))
+        // Either field missing reads as the viewer's own request.
+        server.oldServer = false
+        for (fields in listOf(""""following":false,"tmdb_id":456""", """"requested_by_viewer":false,"following":false""")) {
+            server.othersFields = fields
+            assertEquals(GapRequestState.Requested, loaded(server).state.value.requestState(38), fields)
+        }
+    }
+
+    @Test
+    fun notifyMeFollowsTheTitleAndNotifyingStopsItReadingEveryLoadedSeasonAgain() = runTest {
+        val server = Server().apply { othersRequested += setOf(37, 38) }
+        val gaps = loaded(server, "season-37", "season-38")
+
+        gaps.toggleFollow(38)
+        advanceUntilIdle()
+        assertEquals(listOf("PUT /api/v2/requests/follows/series/456"), server.calls.filter { "/follows/" in it })
+        assertEquals(GapRequestState.Notifying, gaps.state.value.requestState(38))
+        assertEquals(GapRequestState.Notifying, gaps.state.value.requestState(37))
+        assertEquals(2, server.calls.count { it == "GET /api/v2/catalog/items/season-37/request-state" })
+
+        gaps.toggleFollow(37)
+        advanceUntilIdle()
+        assertEquals("DELETE /api/v2/requests/follows/series/456", server.calls.last { "/follows/" in it })
+        assertEquals(GapRequestState.NotifyMe, gaps.state.value.requestState(38))
+        assertEquals(GapRequestState.NotifyMe, gaps.state.value.requestState(37))
+        assertEquals(3, server.calls.count { it == "GET /api/v2/catalog/items/season-38/request-state" })
+    }
+
+    @Test
+    fun aDoubleTapSendsOneFollowAndTheChipWaitsMeanwhile() = runTest {
+        val server = Server().apply { othersRequested += 38 }
+        val gaps = loaded(server)
+        gaps.toggleFollow(38)
+        gaps.toggleFollow(38)
+        assertTrue(gaps.state.value.followPending)
+        advanceUntilIdle()
+        assertEquals(1, server.calls.count { "/follows/" in it })
+        assertEquals(GapRequestState.Notifying, gaps.state.value.requestState(38))
+        assertFalse(gaps.state.value.followPending)
+    }
+
+    @Test
+    fun aFailedFollowOrUnfollowKeepsTheChipAndSaysWhy() = runTest {
+        for (following in listOf(false, true)) {
+            val server = Server().apply { othersRequested += 38; this.following = following; followFails = HttpStatusCode.ServiceUnavailable }
+            val gaps = loaded(server)
+            val before = gaps.state.value.requestState(38)
+            gaps.toggleFollow(38)
+            advanceUntilIdle()
+            assertEquals(before, gaps.state.value.requestState(38), "following: $following")
+            assertIs<RequestActionMessage.Failed>(gaps.state.value.requestError, "following: $following")
+            assertFalse(gaps.state.value.followPending)
+            // Nothing changed, so nothing is read again.
+            assertEquals(1, server.calls.count { it.endsWith("/request-state") })
+        }
+    }
+
     private companion object {
+        const val FOLLOWED = """{"status":"pending","requestable":false,"reason":"already_requested",""" +
+            """"following":true,"requested_by_viewer":false,"state":"pending"}"""
         const val REFUSED = """{"type":"about:blank","title":"Validation failed","status":422,"detail":"TMDB lists no season 38"}"""
         const val UPCOMING = """{"items":[{"content_id":"e9","season_number":38,"episode_number":9,"air_date":"2027-01-01"}]}"""
         const val PROBLEM = """{"type":"about:blank","title":"Server error","status":500,"detail":"boom"}"""
@@ -480,11 +566,16 @@ class EpisodeGapsControllerTest {
             """{"media_type":"series","tmdb_id":456,"tvdb_id":71663,"imdb_id":"tt0096697","title":"The Show",""" +
                 """"year":1989,"overview":"A family.","seasons":[$season]}"""
 
-        fun requestState(season: Int, requested: Set<Int>) = when (season) {
+        fun requestState(season: Int, server: Server) = when (season) {
             // The server leaves `request` out when the season can't be requested now.
-            in requested -> """{"state":"requested","season_number":$season}"""
+            in server.requested -> if (server.oldServer) """{"state":"requested","season_number":$season}"""
+            else """{"state":"requested","season_number":$season,"requested_by_viewer":true,"following":true,"tmdb_id":456}"""
+            in server.othersRequested -> if (server.oldServer) """{"state":"requested","season_number":$season}"""
+            else if (server.othersFields != null) """{"state":"requested","season_number":$season,${server.othersFields}}"""
+            else """{"state":"requested","season_number":$season,"requested_by_viewer":false,""" +
+                """"following":${server.following},"tmdb_id":456}"""
             // Another season of the title has an active request.
-            else -> if (requested.isNotEmpty()) """{"state":"none","season_number":$season}"""
+            else -> if (server.requested.isNotEmpty() || server.othersRequested.isNotEmpty()) """{"state":"none","season_number":$season}"""
             else """{"state":"requestable","season_number":$season,"request":${requestBody(season)}}"""
         }
     }

@@ -21,6 +21,14 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.NotificationsNone
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.getValue
 import androidx.compose.material.icons.outlined.UnfoldLess
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
@@ -50,6 +58,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -100,6 +109,8 @@ private val GapSurface = Color(0xFF1E1E22)
 object GapIcons {
     val Request: ImageVector get() = Icons.Filled.Add
     val Requested: ImageVector get() = Icons.Outlined.Schedule
+    val NotifyMe: ImageVector get() = Icons.Outlined.NotificationsNone
+    val Notifying: ImageVector get() = Icons.Filled.NotificationsActive
     val AirDate: ImageVector get() = Icons.Outlined.CalendarMonth
 }
 
@@ -306,6 +317,36 @@ private fun GapHatch(scale: Float) {
     }
 }
 
+/** What pressing a chip in [state] does, for screen readers; null when it does nothing. */
+@Composable
+fun gapChipHint(state: GapRequestState, seasonNumber: Int): String? = when (state) {
+    GapRequestState.Requestable -> stringResource(R.string.detail_missing_requestHint, seasonNumber)
+    GapRequestState.NotifyMe -> stringResource(R.string.detail_missing_notifyHint, seasonNumber)
+    GapRequestState.Notifying -> stringResource(R.string.detail_missing_stopNotifyHint, seasonNumber)
+    else -> null
+}
+
+/** Notify me / Notifying read as a switch, off or on; other chips have no toggle state. */
+fun GapRequestState.followToggleState(): ToggleableState? = when (this) {
+    GapRequestState.NotifyMe -> ToggleableState.Off
+    GapRequestState.Notifying -> ToggleableState.On
+    else -> null
+}
+
+/** A small turning arc, for a chip whose action is in flight. */
+@Composable
+fun GapSpinner(color: Color, size: Dp, modifier: Modifier = Modifier) {
+    val turn by rememberInfiniteTransition(label = "gapSpinner").animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(durationMillis = 900, easing = LinearEasing)),
+        label = "gapSpinnerTurn",
+    )
+    Canvas(modifier.size(size).padding(1.dp)) {
+        drawArc(color, startAngle = turn, sweepAngle = 270f, useCenter = false, style = Stroke(width = this.size.minDimension / 7f))
+    }
+}
+
 @Composable
 private fun GapIcon(icon: ImageVector, color: Color, size: Dp, modifier: Modifier = Modifier) {
     Image(imageVector = icon, contentDescription = null, colorFilter = tint(color), modifier = modifier.size(size))
@@ -350,8 +391,10 @@ fun EpisodeGapTag(kind: EpisodeGapKind, scale: Float = 1f) {
 
 /**
  * The Request chip in a missing card's corner: Request / Requesting… /
- * Requested; nothing when the season can't be requested. [label] replaces the
- * Request text (TV's "Hold to request Season N").
+ * Requested, or Notify me / Notifying for someone else's request; nothing
+ * when the season can't be requested. [label] replaces the Request, Notify
+ * me or Notifying text (TV's "Hold to request Season N"). While a follow is
+ * [followPending] the follow chips spin instead of showing their bell.
  */
 @Composable
 fun GapRequestChip(
@@ -359,13 +402,18 @@ fun GapRequestChip(
     modifier: Modifier = Modifier,
     scale: Float = 1f,
     label: String? = null,
+    followPending: Boolean = false,
 ) {
     val (icon, text) = when (state) {
         GapRequestState.None -> return
         GapRequestState.Requestable -> Icons.Filled.Add to (label ?: stringResource(R.string.detail_missing_request))
         GapRequestState.Pending -> Icons.Outlined.Schedule to stringResource(R.string.detail_missing_requesting)
         GapRequestState.Requested -> Icons.Outlined.Schedule to stringResource(R.string.detail_missing_requested)
+        GapRequestState.NotifyMe -> GapIcons.NotifyMe to (label ?: stringResource(R.string.detail_missing_notifyMe))
+        GapRequestState.Notifying -> GapIcons.Notifying to (label ?: stringResource(R.string.detail_missing_notifying))
     }
+    val following = state == GapRequestState.NotifyMe || state == GapRequestState.Notifying
+    val spinning = following && followPending
     Row(
         modifier = modifier
             .padding(8.dp * scale)
@@ -375,8 +423,13 @@ fun GapRequestChip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp * scale),
     ) {
-        val color = if (state == GapRequestState.Requestable) Color.White else Color.White.copy(alpha = 0.7f)
-        GapIcon(icon, color, 13.dp * scale)
+        val color = when {
+            spinning -> Color.White.copy(alpha = 0.7f)
+            state == GapRequestState.Notifying -> LocalGapAccent.current
+            state == GapRequestState.Requestable || state == GapRequestState.NotifyMe -> Color.White
+            else -> Color.White.copy(alpha = 0.7f)
+        }
+        if (spinning) GapSpinner(color, 13.dp * scale) else GapIcon(icon, color, 13.dp * scale)
         BasicText(
             text = text,
             style = TextStyle(color = color, fontSize = 12.sp * scale, fontWeight = FontWeight.SemiBold),
