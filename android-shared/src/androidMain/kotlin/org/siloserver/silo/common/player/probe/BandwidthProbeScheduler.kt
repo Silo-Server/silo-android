@@ -426,6 +426,10 @@ class BandwidthProbeScheduler(
         val lifetimeMs: Long,
         val targetKbps: Int?,
         val retestAfterEpochMs: Long? = null,
+        /** False only when [probe] is a local measurement whose report never reached the server (`UNSENT`). */
+        val probeStored: Boolean = probe != null,
+        /** Unclamped server `measured_at` epoch ms when [probe] came from `GET /connection`. */
+        val probeServerMeasuredAtEpochMs: Long? = null,
     )
 
     /** Local invalidation of a stale settled probe until the server clears or replaces it. */
@@ -433,6 +437,13 @@ class BandwidthProbeScheduler(
         val serverId: String,
         val networkKey: String,
         val cutoffEpochMs: Long,
+        val invalidatedServerMeasuredAtEpochMs: Long? = null,
+    )
+
+    /** Result of checking an incoming probe against [recoveredProbeCutoff]. */
+    private data class RecoveryCutoffResult(
+        val probe: BandwidthEstimate?,
+        val stripped: Boolean,
     )
 
     /** One check or test, and the outcome it ends with when something cancels it. */
@@ -579,13 +590,21 @@ class BandwidthProbeScheduler(
             if (headroomKbps < threshold) return@launch
             val previousCutoff = recoveredProbeCutoff
                 ?.takeIf { it.serverId == current.serverId && it.networkKey == current.networkKey }
-                ?.cutoffEpochMs
+            val invalidatedServerMeasuredAt = listOfNotNull(
+                current.probeServerMeasuredAtEpochMs,
+                previousCutoff?.invalidatedServerMeasuredAtEpochMs,
+            ).maxOrNull()
             recoveredProbeCutoff = RecoveredProbeCutoff(
                 serverId = current.serverId,
                 networkKey = current.networkKey,
-                cutoffEpochMs = maxOf(cutoff, previousCutoff ?: Long.MIN_VALUE),
+                cutoffEpochMs = maxOf(cutoff, previousCutoff?.cutoffEpochMs ?: Long.MIN_VALUE),
+                invalidatedServerMeasuredAtEpochMs = invalidatedServerMeasuredAt,
             )
-            cached = current.copy(probe = null)
+            cached = current.copy(
+                probe = null,
+                probeStored = false,
+                probeServerMeasuredAtEpochMs = null,
+            )
             _lastMeasurement.value = null
         }
     }
@@ -794,12 +813,16 @@ class BandwidthProbeScheduler(
             }
             val now = wallClock()
             constrained = stored.learnedLimitPresent || stored.retestAfterEpochMs != null
+            val rawServerProbe = stored.probe?.takeIf { it.kbps in READING_KBPS }
             val entry = remember(
                 target = target,
                 networkKey = networkKey,
-                probe = stored.probe?.fromServer(now),
+                probe = rawServerProbe?.fromServer(now),
                 sample = stored.sample?.fromServer(now),
+                fromServer = true,
+                serverMeasuredAtEpochMs = rawServerProbe?.measuredAtEpochMs,
                 retestAfterEpochMs = stored.retestAfterEpochMs,
+                learnedLimitPresent = stored.learnedLimitPresent,
             )
             if (provesTheLink(entry)) {
                 scheduleRetestWakeup(entry.retestAfterEpochMs, target.automatic)
@@ -918,12 +941,16 @@ class BandwidthProbeScheduler(
             ) {
                 val refreshedNow = wallClock()
                 constrained = refreshed.learnedLimitPresent || refreshed.retestAfterEpochMs != null
+                val rawRefreshedProbe = refreshed.probe?.takeIf { it.kbps in READING_KBPS }
                 val refreshedEntry = remember(
                     target = target,
                     networkKey = networkKey,
-                    probe = refreshed.probe?.fromServer(refreshedNow),
+                    probe = rawRefreshedProbe?.fromServer(refreshedNow),
                     sample = refreshed.sample?.fromServer(refreshedNow),
+                    fromServer = true,
+                    serverMeasuredAtEpochMs = rawRefreshedProbe?.measuredAtEpochMs,
                     retestAfterEpochMs = refreshed.retestAfterEpochMs,
+                    learnedLimitPresent = refreshed.learnedLimitPresent,
                 )
                 scheduleRetestWakeup(refreshedEntry.retestAfterEpochMs, target.automatic)
             }
@@ -934,33 +961,56 @@ class BandwidthProbeScheduler(
     /**
      * Drops a stale settled probe that [notePlaybackRecovery] already cleared on
      * this connection, preventing a racing `GET /connection` from restoring it
-     * before the queued `plan_summary` reaches the server. Clears the cutoff once
-     * a strictly newer server-stored probe arrives or the connection changes.
+     * before the queued `plan_summary` reaches the server. Compares both the
+     * unclamped server timestamp (when known) and the client cutoff so clock
+     * skew clamping in [fromServer] cannot masquerade a stale probe as newer.
+     * Clears the cutoff once the server confirms clearance (`probe == null`),
+     * a strictly newer server-stored probe arrives, or the connection changes.
      */
     private fun applyRecoveryCutoff(
         serverId: String,
         networkKey: String,
         probe: BandwidthEstimate?,
         stored: Boolean,
-    ): BandwidthEstimate? {
-        val activeCutoff = recoveredProbeCutoff ?: return probe
+        fromServer: Boolean,
+        serverMeasuredAtEpochMs: Long?,
+    ): RecoveryCutoffResult {
+        val activeCutoff = recoveredProbeCutoff ?: return RecoveryCutoffResult(probe, stripped = false)
         if (activeCutoff.serverId != serverId || activeCutoff.networkKey != networkKey) {
             recoveredProbeCutoff = null
-            return probe
+            return RecoveryCutoffResult(probe, stripped = false)
         }
-        if (probe == null) return null
-        if (probe.measuredAtEpochMs > activeCutoff.cutoffEpochMs) {
+        if (probe == null) {
+            if (fromServer) recoveredProbeCutoff = null
+            return RecoveryCutoffResult(null, stripped = false)
+        }
+        val staleByServerClock = activeCutoff.invalidatedServerMeasuredAtEpochMs != null &&
+            serverMeasuredAtEpochMs != null &&
+            serverMeasuredAtEpochMs <= activeCutoff.invalidatedServerMeasuredAtEpochMs
+        val clampedWithoutServerBaseline = activeCutoff.invalidatedServerMeasuredAtEpochMs == null &&
+            serverMeasuredAtEpochMs != null &&
+            serverMeasuredAtEpochMs > probe.measuredAtEpochMs
+        val staleByClientClock = probe.measuredAtEpochMs <= activeCutoff.cutoffEpochMs
+        if (!staleByServerClock && !clampedWithoutServerBaseline && !staleByClientClock) {
             if (stored) recoveredProbeCutoff = null
-            return probe
+            return RecoveryCutoffResult(probe, stripped = false)
         }
-        return if (!probe.lowerBound) null else probe
+        return if (!probe.lowerBound) {
+            RecoveryCutoffResult(null, stripped = true)
+        } else {
+            RecoveryCutoffResult(probe, stripped = false)
+        }
     }
 
     /**
-     * Keeps the readings for [target]'s server on [networkKey]: the newer of
-     * [probe] and the probe already kept for it, and [sample] or, with
-     * [keepSample], the kept one. A [probe] the server does not hold ([stored]
-     * false) is kept for starts only, not for [lastMeasurement].
+     * Keeps the readings for [target]'s server on [networkKey].
+     *
+     * An authoritative server read ([fromServer] true) replaces any previously
+     * cached server-stored probe — clearing both the cache and [lastMeasurement]
+     * when the server reports none — while preserving an unsaved local
+     * measurement (`UNSENT`) that is at least as new. A local measurement
+     * ([fromServer] false) updates the cache when it is at least as new as the
+     * kept probe, and updates [lastMeasurement] only when [stored] is true.
      */
     private fun remember(
         target: BandwidthProbeTarget,
@@ -968,22 +1018,93 @@ class BandwidthProbeScheduler(
         probe: BandwidthEstimate?,
         sample: PlaybackSample?,
         stored: Boolean = true,
+        fromServer: Boolean = false,
+        serverMeasuredAtEpochMs: Long? = null,
         keepSample: Boolean = true,
         retestAfterEpochMs: Long? = null,
+        learnedLimitPresent: Boolean = false,
     ): Cached {
         val kept = cached?.takeIf { it.serverId == target.serverId && it.networkKey == networkKey }
-        val acceptedProbe = applyRecoveryCutoff(target.serverId, networkKey, probe, stored)
+        val cutoffResult = applyRecoveryCutoff(
+            serverId = target.serverId,
+            networkKey = networkKey,
+            probe = probe,
+            stored = stored,
+            fromServer = fromServer,
+            serverMeasuredAtEpochMs = serverMeasuredAtEpochMs,
+        )
+        val acceptedProbe = cutoffResult.probe
+        val effectiveRetestAfterEpochMs = retestAfterEpochMs.takeUnless {
+            cutoffResult.stripped && !learnedLimitPresent
+        }
+
+        val nextProbe: BandwidthEstimate?
+        val nextProbeStored: Boolean
+        val nextProbeServerMeasuredAtEpochMs: Long?
+        val nextLastMeasurement: BandwidthEstimate?
+
+        if (fromServer) {
+            val serverProbe = acceptedProbe?.let { incoming ->
+                if (kept?.probe != null &&
+                    kept.probeStored &&
+                    serverMeasuredAtEpochMs != null &&
+                    kept.probeServerMeasuredAtEpochMs == serverMeasuredAtEpochMs &&
+                    kept.probe.kbps == incoming.kbps &&
+                    kept.probe.lowerBound == incoming.lowerBound &&
+                    kept.probe.transport == incoming.transport
+                ) {
+                    incoming.copy(measuredAtEpochMs = minOf(kept.probe.measuredAtEpochMs, incoming.measuredAtEpochMs))
+                } else {
+                    incoming
+                }
+            }
+            val unsavedLocal = kept?.probe?.takeIf { !kept.probeStored }
+            if (unsavedLocal != null && (serverProbe == null || serverProbe.measuredAtEpochMs <= unsavedLocal.measuredAtEpochMs)) {
+                nextProbe = unsavedLocal
+                nextProbeStored = false
+                nextProbeServerMeasuredAtEpochMs = null
+            } else {
+                nextProbe = serverProbe
+                nextProbeStored = serverProbe != null
+                nextProbeServerMeasuredAtEpochMs = if (serverProbe != null) serverMeasuredAtEpochMs else null
+            }
+            nextLastMeasurement = serverProbe
+        } else {
+            val keptProbe = kept?.probe
+            if (acceptedProbe != null && (keptProbe == null || acceptedProbe.measuredAtEpochMs >= keptProbe.measuredAtEpochMs)) {
+                nextProbe = acceptedProbe
+                nextProbeStored = stored
+                nextProbeServerMeasuredAtEpochMs = null
+            } else {
+                nextProbe = keptProbe
+                nextProbeStored = kept?.probeStored ?: false
+                nextProbeServerMeasuredAtEpochMs = kept?.probeServerMeasuredAtEpochMs
+            }
+            val keptLast = _lastMeasurement.value.takeIf { kept != null }
+            nextLastMeasurement = if (stored) {
+                if (acceptedProbe != null && (keptLast == null || acceptedProbe.measuredAtEpochMs >= keptLast.measuredAtEpochMs)) {
+                    acceptedProbe
+                } else {
+                    keptLast
+                }
+            } else {
+                keptLast
+            }
+        }
+
         val entry = Cached(
             serverId = target.serverId,
             networkKey = networkKey,
-            probe = newer(kept?.probe, acceptedProbe),
-            sample = sample ?: kept?.sample?.takeIf { keepSample },
+            probe = nextProbe,
+            sample = if (fromServer) sample else sample ?: kept?.sample?.takeIf { keepSample },
             lifetimeMs = target.readingLifetimeMs,
             targetKbps = target.targetKbps,
-            retestAfterEpochMs = retestAfterEpochMs,
+            retestAfterEpochMs = effectiveRetestAfterEpochMs,
+            probeStored = nextProbeStored,
+            probeServerMeasuredAtEpochMs = nextProbeServerMeasuredAtEpochMs,
         )
         cached = entry
-        if (stored) _lastMeasurement.value = newer(_lastMeasurement.value.takeIf { kept != null }, acceptedProbe)
+        _lastMeasurement.value = nextLastMeasurement
         return entry
     }
 
@@ -1010,9 +1131,6 @@ class BandwidthProbeScheduler(
         }
 
         fun BandwidthEstimate.describe(): String = "$kbps kbps" + if (lowerBound) " (lower bound)" else ""
-
-        fun newer(a: BandwidthEstimate?, b: BandwidthEstimate?): BandwidthEstimate? =
-            listOfNotNull(a, b).maxByOrNull { it.measuredAtEpochMs }
 
         /**
          * The bounds of a reading playback can send as `bandwidth_estimate_kbps`.

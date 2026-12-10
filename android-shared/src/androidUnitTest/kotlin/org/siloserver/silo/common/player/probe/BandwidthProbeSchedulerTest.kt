@@ -39,7 +39,9 @@ class BandwidthProbeSchedulerTest {
         override val updates: Flow<PlaybackNetworkSnapshot> get() = state
     }
 
-    private class Server : BandwidthProbeServer {
+    private class Server(
+        private val nowMs: () -> Long,
+    ) : BandwidthProbeServer {
         var lookup: BandwidthProbeTargetLookup = BandwidthProbeTargetLookup.Found(probeTarget())
         var lookups = 0
         val modes = mutableListOf<SpeedTestMode>()
@@ -78,7 +80,20 @@ class BandwidthProbeSchedulerTest {
         }
 
         /** What a report answers; the server stores it by default. */
-        var report: suspend () -> ProbeReport = { ProbeReport.STORED }
+        var report: suspend () -> ProbeReport = {
+            val latest = reports.last()
+            val previous = stored as? StoredReadingLookup.Found
+            stored = StoredReadingLookup.Found(
+                probe = BandwidthEstimate(
+                    kbps = latest.kbps,
+                    transport = latest.transport,
+                    measuredAtEpochMs = nowMs(),
+                    lowerBound = latest.lowerBound == true,
+                ),
+                sample = previous?.sample?.takeIf { latest.manual != true },
+            )
+            ProbeReport.STORED
+        }
 
         override suspend fun report(target: BandwidthProbeTarget, result: PlaybackBandwidthProbeResultV2): ProbeReport {
             reports += result
@@ -95,7 +110,7 @@ class BandwidthProbeSchedulerTest {
         phoneOrTablet: Boolean = false,
     ) {
         val network = Network(snapshot)
-        val server = Server()
+        val server = Server(nowMs = { 1_760_000_000_000 + test.currentTime })
         val media = MutableStateFlow(false)
         val activeServer = MutableStateFlow<String?>("server-1")
         val profileSwitches = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -1158,6 +1173,165 @@ class BandwidthProbeSchedulerTest {
         // Once recovered, no further timer probes run.
         advanceThrough(IDLE_MS)
         assertEquals(2, harness.server.downloads)
+    }
+
+    @Test
+    fun recoveryCutoffRejectsClampedStaleServerProbeWhenClientClockLagsServer() = runTest {
+        val harness = Harness(this)
+        harness.server.serve(probeTarget(targetKbps = 50_000, automatic = false))
+        // Client wall clock lags the server by 24 days.
+        val serverSkewMs = 24L * 24 * 60 * 60 * 1000L
+        val preClearServerMeasuredAt = 1_760_000_000_000L + serverSkewMs
+        harness.server.stored = StoredReadingLookup.Found(
+            probe = BandwidthEstimate(3_800, "wifi", preClearServerMeasuredAt, lowerBound = false),
+            sample = null,
+            learnedLimitPresent = true,
+            retestAfterEpochMs = preClearServerMeasuredAt + 15 * 60_000L,
+        )
+        harness.foreground()
+        assertEquals(3_800, harness.scheduler.freshEstimateKbps())
+        assertEquals(3_800, harness.scheduler.lastMeasurement.value?.kbps)
+
+        // Playback starts at t = 60 s and runs cleanly for 139 s (until t = 199 s).
+        advanceThrough(60_000L)
+        harness.media.value = true
+        runCurrent()
+        // A mid-playback connection check returning the same server probe must not rejuvenate its clamped timestamp.
+        advanceThrough(30_000L)
+        harness.scheduler.onBackground()
+        harness.foreground()
+        assertEquals(3_800, harness.scheduler.freshEstimateKbps())
+
+        advanceThrough(109_000L)
+        harness.scheduler.notePlaybackRecovery(headroomKbps = 25_000, cleanPlayedMs = 139_000L)
+        runCurrent()
+        assertNull(harness.scheduler.freshEstimateKbps())
+        assertNull(harness.scheduler.lastMeasurement.value)
+
+        // Playback exits at t = 200 s; GET /connection races plan_summary and returns the pre-clear probe.
+        // fromServer(now) clamps preClearServerMeasuredAt to t = 200 s (> cutoff t = 60 s), yet the
+        // unclamped server timestamp matches the invalidated probe and must still be rejected.
+        advanceThrough(1_000L)
+        val checksBeforeExit = harness.server.storedChecks
+        harness.media.value = false
+        runCurrent()
+        assertEquals(checksBeforeExit + 1, harness.server.storedChecks)
+        assertNull(harness.scheduler.freshEstimateKbps(), "clamped stale server probe must not defeat recovery cutoff")
+        assertNull(harness.scheduler.lastMeasurement.value)
+
+        // A strictly newer server probe (even while still ahead of the lagging client clock) clears the cutoff.
+        val newerServerMeasuredAt = preClearServerMeasuredAt + 10 * 60_000L
+        harness.server.stored = StoredReadingLookup.Found(
+            probe = BandwidthEstimate(35_000, "wifi", newerServerMeasuredAt, lowerBound = false),
+            sample = null,
+            learnedLimitPresent = false,
+            retestAfterEpochMs = null,
+        )
+        harness.scheduler.onBackground()
+        harness.foreground()
+        assertEquals(35_000, harness.scheduler.freshEstimateKbps())
+        assertEquals(35_000, harness.scheduler.lastMeasurement.value?.kbps)
+
+        // Invalidate again, then have the server confirm clearance with probe == null: cutoff must clear.
+        advanceThrough(180_000L)
+        harness.scheduler.notePlaybackRecovery(headroomKbps = 60_000, cleanPlayedMs = 180_000L)
+        runCurrent()
+        assertNull(harness.scheduler.freshEstimateKbps())
+
+        harness.server.stored = StoredReadingLookup.Found(probe = null, sample = null)
+        harness.scheduler.onBackground()
+        harness.foreground()
+        assertNull(harness.scheduler.freshEstimateKbps())
+        assertNull(harness.scheduler.lastMeasurement.value)
+
+        // Once the server confirmed clearance, a subsequent stored probe is no longer blocked by the old cutoff.
+        harness.server.stored = StoredReadingLookup.Found(
+            probe = BandwidthEstimate(20_000, "wifi", preClearServerMeasuredAt, lowerBound = false),
+            sample = null,
+        )
+        harness.scheduler.onBackground()
+        harness.foreground()
+        assertEquals(20_000, harness.scheduler.freshEstimateKbps())
+        assertEquals(20_000, harness.scheduler.lastMeasurement.value?.kbps)
+    }
+
+    @Test
+    fun recoveryCutoffDropsStaleRetestAfterWhenRacingProbeStrippedWithoutLearnedLimit() = runTest {
+        val harness = Harness(this)
+        harness.server.serve(probeTarget(targetKbps = 50_000, automatic = true))
+        val serverSkewMs = 24L * 24 * 60 * 60 * 1000L
+        val preClearServerMeasuredAt = 1_760_000_000_000L + serverSkewMs
+        harness.server.stored = StoredReadingLookup.Found(
+            probe = BandwidthEstimate(3_800, "wifi", preClearServerMeasuredAt, lowerBound = false),
+            sample = null,
+            learnedLimitPresent = false,
+            retestAfterEpochMs = preClearServerMeasuredAt + 15 * 60_000L,
+        )
+        harness.foreground()
+        assertEquals(3_800, harness.scheduler.freshEstimateKbps())
+
+        advanceThrough(60_000L)
+        harness.media.value = true
+        runCurrent()
+        advanceThrough(139_000L)
+        harness.scheduler.notePlaybackRecovery(headroomKbps = 25_000, cleanPlayedMs = 139_000L)
+        runCurrent()
+
+        // Playback exits past the quiet period; racing GET /connection returns pre-clear probe + retest_after
+        // with no learned limit. Stripping the stale probe also drops the pre-clear retest_after so an
+        // automatic probe can run after PROBE_START_DELAY_MS instead of deferring for the skewed deadline.
+        advanceThrough(1_000L)
+        harness.media.value = false
+        runCurrent()
+        assertNull(harness.scheduler.freshEstimateKbps())
+        advanceThrough(PROBE_START_DELAY_MS + 1_100)
+        assertEquals(1, harness.server.downloads)
+        assertEquals(50_000, harness.scheduler.freshEstimateKbps())
+    }
+
+    @Test
+    fun authoritativeServerCheckWithNullProbeClearsStoredReadingButPreservesUnsavedLocalProbe() = runTest {
+        // Part 1: server-stored probe is cleared when GET /connection returns probe == null.
+        val serverCleared = Harness(this)
+        serverCleared.server.serve(probeTarget(targetKbps = 50_000, automatic = true))
+        serverCleared.server.stored = serverCleared.storedReading(3_800, ageMs = 60_000, lowerBound = false)
+        serverCleared.foreground()
+        assertEquals(3_800, serverCleared.scheduler.freshEstimateKbps())
+        assertEquals(3_800, serverCleared.scheduler.lastMeasurement.value?.kbps)
+        advanceThrough(PROBE_START_DELAY_MS + QUICK_TEST_MS)
+        assertEquals(0, serverCleared.server.downloads, "settled server probe initially proves the link")
+
+        serverCleared.server.stored = StoredReadingLookup.Found(probe = null, sample = null)
+        serverCleared.scheduler.onBackground()
+        serverCleared.foreground()
+        assertNull(serverCleared.scheduler.freshEstimateKbps(), "cleared server probe must drop cached estimate")
+        assertNull(serverCleared.scheduler.lastMeasurement.value, "cleared server probe must clear Settings reading")
+
+        advanceThrough(PROBE_START_DELAY_MS + 1_100)
+        assertEquals(1, serverCleared.server.downloads, "provesTheLink must no longer block probing after server clears probe")
+        assertEquals(50_000, serverCleared.scheduler.freshEstimateKbps())
+
+        // Part 2: an unsaved local measurement (UNSENT) is preserved for starts while lastMeasurement clears.
+        val unsavedLocal = Harness(this)
+        unsavedLocal.server.serve(probeTarget(targetKbps = 50_000, automatic = true))
+        unsavedLocal.server.stored = unsavedLocal.storedReading(3_800, ageMs = 60_000, lowerBound = false)
+        unsavedLocal.foreground()
+        assertEquals(3_800, unsavedLocal.scheduler.freshEstimateKbps())
+        assertEquals(3_800, unsavedLocal.scheduler.lastMeasurement.value?.kbps)
+
+        unsavedLocal.server.report = { ProbeReport.UNSENT }
+        val measured = assertIs<ProbeOutcome.Measured>(unsavedLocal.scheduler.runNow())
+        assertEquals(false, measured.saved)
+        assertEquals(80_000, unsavedLocal.scheduler.freshEstimateKbps())
+        assertEquals(3_800, unsavedLocal.scheduler.lastMeasurement.value?.kbps, "Settings still shows server reading")
+
+        unsavedLocal.server.stored = StoredReadingLookup.Found(probe = null, sample = null)
+        unsavedLocal.scheduler.onBackground()
+        unsavedLocal.foreground()
+        assertEquals(80_000, unsavedLocal.scheduler.freshEstimateKbps(), "unsaved local probe stays available for starts")
+        assertNull(unsavedLocal.scheduler.lastMeasurement.value, "Settings clears when server holds no probe")
+        advanceThrough(PROBE_START_DELAY_MS + QUICK_TEST_MS)
+        assertEquals(1, unsavedLocal.server.downloads, "unsaved local settled probe still proves the link")
     }
 
     private companion object {
