@@ -1334,6 +1334,145 @@ class BandwidthProbeSchedulerTest {
         assertEquals(1, unsavedLocal.server.downloads, "unsaved local settled probe still proves the link")
     }
 
+    @Test
+    fun failedPostProbeRefreshRetriesLookupAndAdoptsNewRetestAfter() = runTest {
+        val harness = Harness(this)
+        harness.server.serve(probeTarget(targetKbps = 50_000))
+        // Slow link: 100 KB every 100 ms = 8,000 kbps (below 50,000 kbps target).
+        var bytesPerTick = 100_000
+        harness.server.answer = { read ->
+            read(BandwidthProbeResponseV2.Body { delay(100); bytesPerTick })
+        }
+        val firstDeadlineMs = 1_760_000_000_000L + 15 * 60_000L
+        harness.server.stored = StoredReadingLookup.Found(
+            probe = BandwidthEstimate(8_000, "wifi", 1_760_000_000_000L - 15 * 60_000L, lowerBound = false),
+            sample = null,
+            learnedLimitPresent = false,
+            retestAfterEpochMs = firstDeadlineMs,
+        )
+        var remainingLookupFailures = 0
+        harness.server.report = {
+            val latest = harness.server.reports.last()
+            val measuredAt = 1_760_000_000_000L + currentTime
+            val stillConstrained = latest.lowerBound != true && latest.kbps < 50_000
+            harness.server.stored = StoredReadingLookup.Found(
+                probe = BandwidthEstimate(latest.kbps, latest.transport, measuredAt, latest.lowerBound == true),
+                sample = null,
+                learnedLimitPresent = false,
+                retestAfterEpochMs = if (stillConstrained) measuredAt + 30 * 60_000L else null,
+            )
+            if (harness.server.reports.size == 1) {
+                // Fail the immediate post-probe refresh and the first retry to verify retry + backoff.
+                remainingLookupFailures = 2
+            }
+            ProbeReport.STORED
+        }
+        harness.server.readStored = {
+            if (remainingLookupFailures > 0) {
+                remainingLookupFailures -= 1
+                StoredReadingLookup.Failed(null)
+            } else {
+                harness.server.stored
+            }
+        }
+
+        harness.foreground()
+        assertEquals(1, harness.server.storedChecks)
+        assertEquals(0, harness.server.downloads)
+
+        // First retest runs at 15 min, stays slow at 8 Mbps, and its immediate post-probe refresh fails.
+        advanceThrough(15 * 60_000L + PROBE_START_DELAY_MS + QUICK_TEST_MS)
+        assertEquals(1, harness.server.downloads)
+        assertEquals(3, harness.server.storedChecks)
+        assertEquals(8_000, harness.scheduler.freshEstimateKbps())
+
+        // First retry waits POST_PROBE_REFRESH_RETRY_MS, fails again, and backs off to 2x.
+        advanceThrough(POST_PROBE_REFRESH_RETRY_MS - 1L)
+        assertEquals(3, harness.server.storedChecks)
+        advanceThrough(1L)
+        assertEquals(4, harness.server.storedChecks, "failed post-probe refresh must schedule a retry check")
+        assertEquals(1, harness.server.downloads)
+
+        // Second retry fires after 2x backoff, succeeds, and adopts the server's 30-min retest_after.
+        advanceThrough(2 * POST_PROBE_REFRESH_RETRY_MS - 1L)
+        assertEquals(4, harness.server.storedChecks)
+        advanceThrough(1L)
+        assertEquals(5, harness.server.storedChecks, "backed-off retry must re-check connection state")
+        assertEquals(1, harness.server.downloads)
+
+        // Wait until just before the adopted 30-min retest_after (3 min have elapsed since the probe).
+        val remainingUntilRetestMs = 30 * 60_000L - 3 * POST_PROBE_REFRESH_RETRY_MS
+        advanceThrough(remainingUntilRetestMs - 1L)
+        assertEquals(5, harness.server.storedChecks, "successful retry must stop refresh retry loop")
+        assertEquals(1, harness.server.downloads)
+
+        // Link recovers before the adopted deadline; wakeup fires at retest_after and probes.
+        bytesPerTick = 1_000_000
+        advanceThrough(1L + PROBE_START_DELAY_MS + QUICK_TEST_MS)
+        assertEquals(2, harness.server.downloads, "adopted retest_after wakeup must run recovery probe")
+        assertEquals(50_000, harness.scheduler.freshEstimateKbps())
+
+        // Once recovered, no further timer probes run.
+        advanceThrough(IDLE_MS)
+        assertEquals(2, harness.server.downloads)
+    }
+
+    @Test
+    fun recoveryCutoffAcceptsNewerServerProbeWhenServerClockLagsClient() = runTest {
+        val harness = Harness(this)
+        harness.server.serve(probeTarget(targetKbps = 50_000, automatic = false))
+        // Server wall clock lags the client by 1 hour.
+        val serverLagMs = 60 * 60_000L
+        val staleServerMeasuredAt = 1_760_000_000_000L - serverLagMs - 10 * 60_000L
+        harness.server.stored = StoredReadingLookup.Found(
+            probe = BandwidthEstimate(3_800, "wifi", staleServerMeasuredAt, lowerBound = false),
+            sample = null,
+            learnedLimitPresent = true,
+            retestAfterEpochMs = 1_760_000_000_000L + 20 * 60_000L,
+        )
+        harness.foreground()
+        assertEquals(3_800, harness.scheduler.freshEstimateKbps())
+        assertEquals(3_800, harness.scheduler.lastMeasurement.value?.kbps)
+
+        // Clean recovery at t = 180 s sets client cutoffEpochMs = 1_760_000_000_000L and
+        // invalidatedServerMeasuredAtEpochMs = staleServerMeasuredAt.
+        advanceThrough(180_000L)
+        harness.scheduler.notePlaybackRecovery(headroomKbps = 25_000, cleanPlayedMs = 180_000L)
+        runCurrent()
+        assertNull(harness.scheduler.freshEstimateKbps())
+        assertNull(harness.scheduler.lastMeasurement.value)
+
+        // Racing GET /connection with the invalidated server probe is still stripped.
+        harness.scheduler.onBackground()
+        harness.foreground()
+        assertNull(harness.scheduler.freshEstimateKbps(), "stale server probe must remain stripped")
+        assertNull(harness.scheduler.lastMeasurement.value)
+
+        // A genuinely newer server probe arrives at staleServerMeasuredAt + 5 min (still 65 min
+        // before client cutoffEpochMs): server-clock comparison accepts it and clears the cutoff.
+        val newerServerMeasuredAt = staleServerMeasuredAt + 5 * 60_000L
+        harness.server.stored = StoredReadingLookup.Found(
+            probe = BandwidthEstimate(35_000, "wifi", newerServerMeasuredAt, lowerBound = false),
+            sample = null,
+            learnedLimitPresent = false,
+            retestAfterEpochMs = null,
+        )
+        harness.scheduler.onBackground()
+        harness.foreground()
+        assertEquals(35_000, harness.scheduler.freshEstimateKbps(), "newer server probe must be accepted despite server clock lag")
+        assertEquals(35_000, harness.scheduler.lastMeasurement.value?.kbps)
+
+        // Accepting the newer server-stored probe cleared recoveredProbeCutoff.
+        harness.server.stored = StoredReadingLookup.Found(
+            probe = BandwidthEstimate(20_000, "wifi", staleServerMeasuredAt, lowerBound = false),
+            sample = null,
+        )
+        harness.scheduler.onBackground()
+        harness.foreground()
+        assertEquals(20_000, harness.scheduler.freshEstimateKbps(), "accepted newer probe must clear recoveredProbeCutoff")
+        assertEquals(20_000, harness.scheduler.lastMeasurement.value?.kbps)
+    }
+
     private companion object {
         /** Long enough for any timer the scheduler might wrongly keep. */
         const val IDLE_MS = 60 * 60 * 1000L
