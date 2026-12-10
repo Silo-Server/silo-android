@@ -6033,7 +6033,7 @@ class PlayerViewModel(
         val mediaFileId = _uiState.value.mediaFileId ?: return
         searchJob?.cancel()
         _subtitleTools.update {
-            it.copy(
+            it.searchOwnedBy(mediaFileId).copy(
                 searchFileId = mediaFileId,
                 searchLoading = true,
                 searchAttempted = true,
