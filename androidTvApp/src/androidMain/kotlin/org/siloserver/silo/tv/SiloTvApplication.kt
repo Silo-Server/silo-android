@@ -35,6 +35,13 @@ class SiloTvApplication : Application(), Configuration.Provider, SingletonImageL
     override fun onCreate() {
         super.onCreate()
         DiagnosticsStartup.installCrashCapture(this)
+        // Before any request: every HTTP client sends this as its User-Agent.
+        org.siloserver.silo.network.SiloUserAgent.install(
+            product = "Silo-Android-TV",
+            version = BuildConfig.VERSION_NAME,
+            build = org.siloserver.silo.common.network.normalizedClientBuildNumber(BuildConfig.BUILD_NUMBER),
+            channel = BuildConfig.RELEASE_CHANNEL,
+        )
         // Before any request: v2 problem details show in the app's language.
         org.siloserver.silo.common.i18n.ServerText.install(this)
         org.siloserver.silo.common.i18n.LocaleFormat.refresh(this)

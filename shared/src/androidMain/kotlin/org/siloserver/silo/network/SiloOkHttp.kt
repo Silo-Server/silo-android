@@ -58,6 +58,7 @@ object SiloOkHttp {
             .dispatcher(newDispatcher())
             .connectionPool(connectionPool)
             .localRoute()
+            .siloUserAgent()
             .build()
     }
 }
