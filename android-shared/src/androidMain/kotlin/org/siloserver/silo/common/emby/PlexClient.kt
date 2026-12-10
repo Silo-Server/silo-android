@@ -271,6 +271,23 @@ object PlexClient {
         get(context, a, "/:/${if (played) "scrobble" else "unscrobble"}?key=$id&identifier=com.plexapp.plugins.library")
     }
 
+    private val deletionAllowed = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    /** Whether the server's owner allows deleting media (Settings › Library › Allow media deletion). */
+    suspend fun allowsDeletion(context: Context, a: EmbyClient.Account): Boolean {
+        deletionAllowed[a.api]?.let { return it }
+        val root = runCatching { get(context, a, "/") }.getOrNull() ?: return false
+        val v = root.opt("allowMediaDeletion")
+        val allowed = v == true || v?.toString() == "1" || v?.toString().equals("true", ignoreCase = true)
+        deletionAllowed[a.api] = allowed
+        return allowed
+    }
+
+    /** Deletes a movie, show, season or episode and its files from the server. */
+    suspend fun delete(context: Context, a: EmbyClient.Account, id: String) = withContext(Dispatchers.IO) {
+        call(context, "DELETE", "${a.api}/library/metadata/$id?X-Plex-Token=${enc(a.token)}", a.token)
+    }
+
     fun image(a: EmbyClient.Account, path: String, w: Int, h: Int): String =
         "${a.api}/photo/:/transcode?width=$w&height=$h&minSize=1&upscale=1&url=${enc(path)}&X-Plex-Token=${enc(a.token)}"
 

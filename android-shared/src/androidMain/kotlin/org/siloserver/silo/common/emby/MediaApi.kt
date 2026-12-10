@@ -12,7 +12,7 @@ object MediaApi {
 
     enum class Img { POSTER, WIDE, BACKDROP, STILL }
 
-    private const val FIELDS = "&Fields=PrimaryImageAspectRatio,ProductionYear,UserData,SeriesName,MediaSources&EnableImageTypes=Primary,Thumb,Backdrop"
+    private const val FIELDS = "&Fields=PrimaryImageAspectRatio,ProductionYear,UserData,SeriesName,MediaSources,CanDelete&EnableImageTypes=Primary,Thumb,Backdrop"
 
     private fun plex(a: Account) = a.kind == EmbyClient.PLEX
 
@@ -51,7 +51,7 @@ object MediaApi {
         }
         val r = EmbyClient.get(c, a,
             "/Users/${a.userId}/Items?ParentId=$parentId$types&SortBy=$by&SortOrder=$order&StartIndex=$start&Limit=$limit" +
-                "&Fields=PrimaryImageAspectRatio,ProductionYear,UserData&EnableImageTypes=Primary,Thumb&ImageTypeLimit=1")
+                "&Fields=PrimaryImageAspectRatio,ProductionYear,UserData,CanDelete&EnableImageTypes=Primary,Thumb&ImageTypeLimit=1")
         val list = EmbyClient.items(r)
         return list to r.optInt("TotalRecordCount", start + list.size)
     }
@@ -72,11 +72,27 @@ object MediaApi {
 
     suspend fun episodes(c: Context, a: Account, seriesId: String, seasonId: String): List<JSONObject> =
         if (plex(a)) PlexClient.children(c, a, seasonId)
-        else EmbyClient.items(EmbyClient.get(c, a, "/Shows/$seriesId/Episodes?UserId=${a.userId}&SeasonId=$seasonId&Fields=Overview,UserData,MediaSources"))
+        else EmbyClient.items(EmbyClient.get(c, a, "/Shows/$seriesId/Episodes?UserId=${a.userId}&SeasonId=$seasonId&Fields=Overview,UserData,MediaSources,CanDelete"))
 
     suspend fun setPlayed(c: Context, a: Account, id: String, played: Boolean) {
         if (plex(a)) PlexClient.setPlayed(c, a, id, played)
         else EmbyClient.send(c, a, if (played) "POST" else "DELETE", "/Users/${a.userId}/PlayedItems/$id")
+    }
+
+    // ---------- deleting from the server ----------
+
+    /**
+     * Whether this user may delete [item] from the server. Emby and Jellyfin
+     * say so per item (CanDelete, for an administrator or a user allowed to
+     * delete in that library); Plex only when the server's owner has turned on
+     * Allow media deletion (Settings › Library), and only the owner's account.
+     */
+    suspend fun canDelete(c: Context, a: Account, item: JSONObject): Boolean =
+        if (plex(a)) PlexClient.allowsDeletion(c, a) else item.optBoolean("CanDelete")
+
+    /** Deletes [id] and its files from the server's disk, for everyone. */
+    suspend fun delete(c: Context, a: Account, id: String) {
+        if (plex(a)) PlexClient.delete(c, a, id) else EmbyClient.send(c, a, "DELETE", "/Items/$id")
     }
 
     // ---------- favourites, extras and people (Infuse-style title pages) ----------

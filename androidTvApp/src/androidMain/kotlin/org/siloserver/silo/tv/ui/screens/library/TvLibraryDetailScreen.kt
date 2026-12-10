@@ -544,6 +544,8 @@ private fun LibraryGrid(
     onShuffle: (() -> Unit)? = null,
 ) {
     var attachedRestoreItemId by remember { mutableStateOf<String?>(null) }
+    // Silo+: picking several titles; a new filter or sort starts afresh.
+    val selection = remember(state.browseFilter) { org.siloserver.silo.common.plus.CatalogSelection() }
     val nearEnd by remember(
         gridState,
         state.browseHasMore,
@@ -580,6 +582,7 @@ private fun LibraryGrid(
     CompositionLocalProvider(
         LocalBringIntoViewSpec provides rememberTvGridBringIntoViewSpec(browseTopInset),
     ) {
+        Box(modifier = Modifier.fillMaxSize()) {
         LazyVerticalGrid(
             state = gridState,
             columns = GridCells.Fixed(tvPresetGridColumns(LibraryBrowseGridColumns)),
@@ -684,8 +687,11 @@ private fun LibraryGrid(
                     state.browseItems,
                     key = { _, item -> item.contentId },
                     contentType = { _, item -> item.type },
-                ) { index, item ->
-                    val (actions, userState) = org.siloserver.silo.tv.ui.components.rememberTvBrowseItemCardActions(item)
+                ) { index, listed ->
+                    val item = selection.shown(listed)
+                    val (cardActions, userState) = org.siloserver.silo.tv.ui.components.rememberTvBrowseItemCardActions(item)
+                    val actions = rememberTvSelectionActions(selection, listed, cardActions) { state.browseItems }
+                    val picking = selection.active
                     if (index == restoredItemIndex) {
                         // Report which identity the restore requester is
                         // actually bound to, once composition has applied.
@@ -710,6 +716,7 @@ private fun LibraryGrid(
                             }
                         }
                     }
+                    Box {
                     TvMediaCard(
                         title = item.title,
                         posterUrl = item.posterUrl,
@@ -720,8 +727,12 @@ private fun LibraryGrid(
                         width = TvCardWidth,
                         fillWidth = true,
                         onClick = {
-                            DetailSeeds.offer(item)
-                            onItemClick(item.contentId)
+                            if (picking) {
+                                selection.toggle(listed)
+                            } else {
+                                DetailSeeds.offer(item)
+                                onItemClick(item.contentId)
+                            }
                         },
                         focusRequester = restoredItemFocusRequester.takeIf { index == restoredItemIndex },
                         modifier = Modifier
@@ -730,6 +741,8 @@ private fun LibraryGrid(
                         overlay = org.siloserver.silo.overlays.OverlayDataExtractor.fromBrowseItem(item),
                         actions = actions,
                     )
+                    if (picking) TvSelectionMark(selected = listed.contentId in selection.picked, modifier = Modifier.align(Alignment.TopStart))
+                    }
                 }
             }
 
@@ -738,6 +751,8 @@ private fun LibraryGrid(
                     InlineLoadingState(verticalPadding = 24.dp)
                 }
             }
+        }
+        TvSelectionBanner(selection, modifier = Modifier.align(Alignment.BottomCenter))
         }
     }
 }

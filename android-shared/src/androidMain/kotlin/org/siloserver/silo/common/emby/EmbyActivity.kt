@@ -89,6 +89,8 @@ class EmbyActivity : Activity() {
     private val stack = ArrayList<Page>()
     private var refreshOnResume = false
     private var searchJob: Job? = null
+    /** The page's multi-select while it is on; Back leaves it first. */
+    private var activeSelection: Selection? = null
     private var lastSearch = ""
 
     private val isTv by lazy { packageManager.hasSystemFeature("android.software.leanback") }
@@ -379,6 +381,10 @@ class EmbyActivity : Activity() {
     }
 
     private fun handleBack() {
+        activeSelection?.let {
+            it.end()
+            return
+        }
         if (stack.size > 1) {
             stack.removeAt(stack.size - 1)
             render(stack.last())
@@ -727,6 +733,7 @@ class EmbyActivity : Activity() {
     }
 
     private fun render(page: Page) {
+        activeSelection = null
         content.removeAllViews()
         content.addView(page.build(), FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
@@ -1009,18 +1016,20 @@ class EmbyActivity : Activity() {
         col.addView(more, wrap().apply { topMargin = dp(12) })
         var loaded = 0
         var filler: GridFiller? = null
+        val sel = Selection(a)
         fun load(reset: Boolean) {
             if (reset) {
                 loaded = 0
                 grid.removeAllViews()
                 filler = GridFiller(grid)
+                sel.reset()
             }
             more.visibility = View.GONE
             status.text = "Loading…"
             scope.launch {
                 try {
                     val (list, total) = MediaApi.browse(this@EmbyActivity, a, parentId, library, collectionType, sort, loaded, PAGE)
-                    list.forEach { filler?.add(card(a, it, wide = false)) }
+                    list.forEach { filler?.add(card(a, it, wide = false, sel = sel)) }
                     loaded += list.size
                     status.text = if (loaded == 0) "Nothing here yet" else "$loaded of $total"
                     more.visibility = if (loaded < total && list.isNotEmpty()) View.VISIBLE else View.GONE
@@ -1041,9 +1050,11 @@ class EmbyActivity : Activity() {
                 styleChip(this, key == sort)
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
         }
+        sortRow.addView(chip("☑ Select") { sel.start() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
+        sel.reload = { load(true) }
         more.setOnClickListener { load(false) }
         load(true)
-        return scroll(col)
+        return sel.around(scroll(col))
     }
 
     /** Lays cards out in rows as wide as the screen allows. */
@@ -1186,7 +1197,7 @@ class EmbyActivity : Activity() {
     ).apply { rightMargin = dp(12) }
 
     @SuppressLint("SetTextI18n")
-    private fun card(a: Account, item: JSONObject, wide: Boolean): View {
+    private fun card(a: Account, item: JSONObject, wide: Boolean, sel: Selection? = null): View {
         val type = item.optString("Type")
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1225,6 +1236,8 @@ class EmbyActivity : Activity() {
                 setPadding(dp(6), 0, dp(6), 0)
             }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(22), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(6), dp(6), 0) })
         }
+        val check = selectMark()
+        if (sel != null) art.addView(check, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.TOP or Gravity.START).apply { setMargins(dp(6), dp(6), 0, 0) })
         box.addView(art, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         val (line1, line2) = when (type) {
             "Episode" -> item.optString("SeriesName").ifBlank { item.optString("Name") } to episodeLabel(item)
@@ -1243,9 +1256,10 @@ class EmbyActivity : Activity() {
             setPadding(dp(2), 0, dp(2), 0)
         })
         focusStyle(box, 12, scale = true)
-        box.setOnClickListener { open(a, item) }
-        box.setOnLongClickListener { options(a, item); true }
-        menuKey(box) { options(a, item) }
+        box.setOnClickListener { if (sel?.active == true) sel.toggle(item) else open(a, item) }
+        box.setOnLongClickListener { if (sel?.active == true) sel.toggle(item) else options(a, item, sel); true }
+        menuKey(box) { if (sel?.active == true) sel.toggle(item) else options(a, item, sel) }
+        sel?.register(item) { active, on -> drawMark(check, art, active, on) }
         val url = MediaApi.image(a, item, if (wide) Img.WIDE else Img.POSTER)
             ?: if (!wide && type == "Episode") MediaApi.image(a, item, Img.STILL) else null
         if (url != null) loadImage(img, url, a)
@@ -1317,7 +1331,7 @@ class EmbyActivity : Activity() {
         }
     }
 
-    private fun options(a: Account, item: JSONObject) {
+    private fun options(a: Account, item: JSONObject, sel: Selection? = null) {
         val playable = !item.optBoolean("IsFolder") && item.optString("Type") != "Series"
         val ud = item.optJSONObject("UserData")
         val played = ud?.optBoolean("Played") == true
@@ -1329,6 +1343,7 @@ class EmbyActivity : Activity() {
         }
         labels += if (playable) "ℹ  Details and versions" else "ℹ  Details"
         labels += if (played) "○  Mark as unwatched" else "✓  Mark as watched"
+        if (sel != null) labels += "☑  Select several…"
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle(item.optString("Name"))
             .setItems(labels.toTypedArray()) { _, which ->
@@ -1337,6 +1352,7 @@ class EmbyActivity : Activity() {
                     l.startsWith("▶") -> play(a, item, resume = true)
                     l.startsWith("↺") -> play(a, item, resume = false)
                     l.startsWith("ℹ") -> if (playable) push(Page("item") { detailView(a, item.optString("Id")) }) else open(a, item)
+                    l.startsWith("☑") -> sel?.start(item)
                     else -> setPlayed(a, item.optString("Id"), !played)
                 }
             }
@@ -1355,6 +1371,229 @@ class EmbyActivity : Activity() {
                 Toast.makeText(this@EmbyActivity, "Couldn't update: ${t.message}", Toast.LENGTH_LONG).show()
             }
         }
+    }
+
+    // ---------- selecting several: watched, unwatched, delete (as in Plex and Emby) ----------
+
+    /** The round tick on a card or episode while picking several. */
+    private fun selectMark() = text(14f, bold = true).apply {
+        gravity = Gravity.CENTER
+        visibility = View.GONE
+        setTextColor(p.onPrimary.toArgb())
+    }
+
+    private fun drawMark(mark: TextView, art: View, active: Boolean, on: Boolean) {
+        mark.visibility = if (active) View.VISIBLE else View.GONE
+        mark.text = if (on) "✓" else ""
+        mark.background = if (on) rounded(p.primary.toArgb(), Color.WHITE, 13, 2) else rounded(0x66000000, Color.WHITE, 13, 2)
+        art.alpha = if (active && !on) 0.75f else 1f
+    }
+
+    /**
+     * Picking several cards or episodes on one page, then marking them all
+     * watched or unwatched, or deleting them from the server. Long-press (or
+     * the remote's Menu key) › Select several, or the page's Select chip,
+     * starts it; tapping then picks and unpicks, and Back or Cancel ends it.
+     * [around] puts the page under the bar of actions.
+     */
+    private inner class Selection(private val a: Account) {
+        var active = false
+            private set
+        /** Runs after a change so the page shows the server's new state. */
+        var reload: () -> Unit = {}
+        private val picked = LinkedHashMap<String, JSONObject>()
+        private val shown = LinkedHashMap<String, Pair<JSONObject, (Boolean, Boolean) -> Unit>>()
+        private var busy = false
+        private var plexDeletes: Boolean? = null
+
+        private val count = text(15f, bold = true)
+        private val all = chip("Select all") { selectAll() }
+        private val watched = chip("✓ Watched") { mark(true) }
+        private val unwatched = chip("○ Unwatched") { mark(false) }
+        private val deleteChip = chip("🗑 Delete") { confirmDelete() }
+        private val cancel = chip("Cancel") { end() }
+
+        val bar: View = HorizontalScrollView(this@EmbyActivity).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            val row = LinearLayout(this@EmbyActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                background = rounded(p.surfaceElevated.toArgb(), p.border.toArgb(), 16)
+            }
+            row.addView(count, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(12) })
+            listOf(all, watched, unwatched, deleteChip, cancel).forEach {
+                row.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
+            }
+            deleteChip.setTextColor(ERROR)
+            addView(row)
+        }
+
+        init {
+            if (a.kind == EmbyClient.PLEX) {
+                scope.launch { plexDeletes = runCatching { MediaApi.canDelete(this@EmbyActivity, a, JSONObject()) }.getOrDefault(false); update() }
+            }
+        }
+
+        /** The page with the bar above it, kept in view while the page scrolls. */
+        fun around(page: View): View = LinearLayout(this@EmbyActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+            addView(page, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+
+        /** A card or episode on the page, and how to draw it picked or not. */
+        fun register(item: JSONObject, draw: (active: Boolean, on: Boolean) -> Unit) {
+            val id = item.optString("Id").ifEmpty { return }
+            shown[id] = item to draw
+            draw(active, id in picked)
+        }
+
+        /** The page is about to show other items: forget the old ones and stop picking. */
+        fun reset() {
+            shown.clear()
+            picked.clear()
+            if (active) end()
+        }
+
+        fun start(first: JSONObject? = null) {
+            if (!active) {
+                active = true
+                activeSelection = this
+                shown.values.forEach { (item, draw) -> draw(true, item.optString("Id") in picked) }
+            }
+            first?.let { toggle(it) } ?: update()
+            if (isTv) all.requestFocus()
+        }
+
+        fun end() {
+            active = false
+            picked.clear()
+            if (activeSelection === this) activeSelection = null
+            shown.values.forEach { (_, draw) -> draw(false, false) }
+            update()
+        }
+
+        fun toggle(item: JSONObject) {
+            val id = item.optString("Id").ifEmpty { return }
+            if (picked.remove(id) == null) picked[id] = item
+            shown[id]?.second?.invoke(true, id in picked)
+            update()
+        }
+
+        private fun selectAll() {
+            val everything = picked.size == shown.size && shown.isNotEmpty()
+            picked.clear()
+            if (!everything) shown.forEach { (id, v) -> picked[id] = v.first }
+            shown.forEach { (id, v) -> v.second(true, id in picked) }
+            update()
+        }
+
+        private fun deletable(): List<JSONObject> = when {
+            a.kind == EmbyClient.PLEX -> if (plexDeletes == true) picked.values.toList() else emptyList()
+            else -> picked.values.filter { it.optBoolean("CanDelete") }
+        }
+
+        private fun update() {
+            bar.visibility = if (active) View.VISIBLE else View.GONE
+            count.text = when (picked.size) {
+                0 -> "Pick items"
+                1 -> "1 selected"
+                else -> "${picked.size} selected"
+            }
+            all.text = if (picked.size == shown.size && shown.isNotEmpty()) "Select none" else "Select all"
+            val any = picked.isNotEmpty() && !busy
+            watched.alpha = if (any) 1f else 0.5f
+            unwatched.alpha = if (any) 1f else 0.5f
+            // Only for an account the server lets delete (see MediaApi.canDelete).
+            val canDelete = if (a.kind == EmbyClient.PLEX) plexDeletes == true else shown.values.any { it.first.optBoolean("CanDelete") }
+            deleteChip.visibility = if (canDelete) View.VISIBLE else View.GONE
+            deleteChip.alpha = if (any && deletable().isNotEmpty()) 1f else 0.5f
+        }
+
+        private fun mark(played: Boolean) {
+            val items = picked.values.toList()
+            if (items.isEmpty() || busy) return
+            busy = true
+            update()
+            scope.launch {
+                var failed = 0
+                for (item in items) {
+                    try {
+                        MediaApi.setPlayed(this@EmbyActivity, a, item.optString("Id"), played)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        failed++
+                    }
+                }
+                busy = false
+                val done = items.size - failed
+                val what = if (played) "watched" else "unwatched"
+                Toast.makeText(
+                    this@EmbyActivity,
+                    if (failed == 0) "Marked ${plural(done)} as $what" else "Marked ${plural(done)} as $what; $failed couldn't be changed",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                end()
+                reload()
+            }
+        }
+
+        private fun confirmDelete() {
+            if (busy || picked.isEmpty()) return
+            val items = deletable()
+            if (items.isEmpty()) {
+                Toast.makeText(this@EmbyActivity, "Your ${EmbyClient.label(a.kind)} account isn't allowed to delete these", Toast.LENGTH_LONG).show()
+                return
+            }
+            val skipped = picked.size - items.size
+            val names = items.take(5).joinToString("\n") { "• " + (if (it.optString("Type") == "Episode") episodeLabel(it) else it.optString("Name")) } +
+                if (items.size > 5) "\n…and ${items.size - 5} more" else ""
+            val msg = "$names\n\nThis deletes the files from ${a.serverName}'s disk for everyone who uses it, not just from this device. It can't be undone." +
+                if (skipped > 0) "\n\n$skipped of the items you picked can't be deleted with your account and are left alone." else ""
+            AlertDialog.Builder(this@EmbyActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Delete ${plural(items.size)} from ${EmbyClient.label(a.kind)}?")
+                .setMessage(msg)
+                .setPositiveButton("Delete") { _, _ -> deleteAll(items) }
+                .setNegativeButton("Cancel", null)
+                .show()
+                // Cancel first, so a stray press of OK on a remote deletes nothing.
+                .getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
+        }
+
+        private fun deleteAll(items: List<JSONObject>) {
+            busy = true
+            update()
+            scope.launch {
+                var failed = 0
+                var refused = false
+                for (item in items) {
+                    try {
+                        MediaApi.delete(this@EmbyActivity, a, item.optString("Id"))
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        failed++
+                        if (t.message == "HTTP 401" || t.message == "HTTP 403") refused = true
+                    }
+                }
+                busy = false
+                val done = items.size - failed
+                val msg = when {
+                    failed == 0 -> "Deleted ${plural(done)}"
+                    refused && a.kind == EmbyClient.PLEX -> "Plex refused to delete $failed: only the server owner can, with Allow media deletion on in Plex's Settings › Library"
+                    refused -> "${EmbyClient.label(a.kind)} refused to delete $failed: your user needs permission to delete media on the server"
+                    else -> "Deleted ${plural(done)}; $failed couldn't be deleted"
+                }
+                Toast.makeText(this@EmbyActivity, msg, Toast.LENGTH_LONG).show()
+                end()
+                reload()
+            }
+        }
+
+        private fun plural(n: Int) = if (n == 1) "1 item" else "$n items"
     }
 
     // ---------- details ----------
@@ -1445,6 +1684,7 @@ class EmbyActivity : Activity() {
     @SuppressLint("SetTextI18n")
     private fun seriesView(a: Account, seriesId: String, seasonId: String?): View {
         val col = column()
+        val sel = Selection(a)
         val status = text(14f, muted = true).apply { text = "Loading…" }
         col.addView(status)
         scope.launch {
@@ -1501,6 +1741,8 @@ class EmbyActivity : Activity() {
             var job: Job? = null
             fun showSeason(season: JSONObject) {
                 for (i in 0 until seasonRow.childCount) styleChip(seasonRow.getChildAt(i) as TextView, seasonRow.getChildAt(i).tag == season.optString("Id"))
+                sel.reset()
+                sel.reload = { showSeason(season) }
                 episodes.removeAllViews()
                 episodes.addView(text(14f, muted = true).apply { text = "Loading episodes…" })
                 job?.cancel()
@@ -1516,23 +1758,26 @@ class EmbyActivity : Activity() {
                     }
                     episodes.removeAllViews()
                     if (list.isEmpty()) episodes.addView(text(14f, muted = true).apply { text = "No episodes in this season" })
-                    list.forEach { ep -> episodes.addView(episodeRow(a, ep), rowLp()) }
+                    list.forEach { ep -> episodes.addView(episodeRow(a, ep, sel), rowLp()) }
                 }
             }
             seasons.forEach { s ->
                 seasonRow.addView(chip(s.optString("Name")) { showSeason(s) }.apply { tag = s.optString("Id") },
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
             }
+            if (seasons.isNotEmpty()) {
+                seasonRow.addView(chip("☑ Select") { sel.start() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
+            }
             val start = seasons.firstOrNull { it.optString("Id") == seasonId }
                 ?: seasons.firstOrNull { it.optJSONObject("UserData")?.optBoolean("Played") != true && it.optInt("IndexNumber") > 0 }
                 ?: seasons.firstOrNull()
             if (start != null) showSeason(start) else col.addView(text(14f, muted = true).apply { text = "No seasons yet" })
         }
-        return scroll(col)
+        return sel.around(scroll(col))
     }
 
     @SuppressLint("SetTextI18n")
-    private fun episodeRow(a: Account, ep: JSONObject): View {
+    private fun episodeRow(a: Account, ep: JSONObject, sel: Selection? = null): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             isFocusable = true
@@ -1552,6 +1797,8 @@ class EmbyActivity : Activity() {
         if (pct > 0.5 && ud?.optBoolean("Played") != true) {
             art.addView(View(this).apply { setBackgroundColor(p.primary.toArgb()) }, FrameLayout.LayoutParams((w * pct / 100).toInt(), dp(4), Gravity.BOTTOM))
         }
+        val check = selectMark()
+        if (sel != null) art.addView(check, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.TOP or Gravity.START).apply { setMargins(dp(6), dp(6), 0, 0) })
         row.addView(art, LinearLayout.LayoutParams(w, w * 9 / 16))
         MediaApi.image(a, ep, Img.STILL)?.let { loadImage(img, it, a) }
         val texts = LinearLayout(this).apply {
@@ -1581,9 +1828,16 @@ class EmbyActivity : Activity() {
         row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         focusStyle(row, 12)
         // With more than one version, open the episode so one can be picked.
-        row.setOnClickListener { if (versions > 1) push(Page("item") { detailView(a, ep.optString("Id")) }) else play(a, ep, resume = true) }
-        row.setOnLongClickListener { options(a, ep); true }
-        menuKey(row) { options(a, ep) }
+        row.setOnClickListener {
+            when {
+                sel?.active == true -> sel.toggle(ep)
+                versions > 1 -> push(Page("item") { detailView(a, ep.optString("Id")) })
+                else -> play(a, ep, resume = true)
+            }
+        }
+        row.setOnLongClickListener { if (sel?.active == true) sel.toggle(ep) else options(a, ep, sel); true }
+        menuKey(row) { if (sel?.active == true) sel.toggle(ep) else options(a, ep, sel) }
+        sel?.register(ep) { active, on -> drawMark(check, art, active, on) }
         return row
     }
 

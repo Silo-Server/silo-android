@@ -82,14 +82,20 @@ data class TvMediaCardActions(
     val onRemoveFromHome: (() -> Unit)? = null,
     /** Null shows "Remove from Continue Watching". */
     val removeFromHomeLabel: String? = null,
+    /** Silo+: more rows after the others, such as picking several titles. */
+    val extras: List<TvMenuExtra> = emptyList(),
 ) {
     val isEmpty: Boolean
         get() = onPlay == null &&
             onSetWatched == null &&
             onToggleFavorite == null &&
             onToggleWatchlist == null &&
-            onRemoveFromHome == null
+            onRemoveFromHome == null &&
+            extras.isEmpty()
 }
+
+/** A Silo+ row in the card menu. */
+data class TvMenuExtra(val text: String, val icon: ImageVector, val onClick: () -> Unit)
 
 /**
  * Long-press context menu rendered as a focusable TV popup. The DPAD captures focus inside the popup, so users can
@@ -124,7 +130,8 @@ fun TvMediaCardContextMenu(
         actions.onSetWatched != null -> TvMenuAction.Watched
         actions.onToggleFavorite != null -> TvMenuAction.Favorite
         actions.onToggleWatchlist != null -> TvMenuAction.Watchlist
-        else -> TvMenuAction.RemoveFromHome
+        actions.onRemoveFromHome != null -> TvMenuAction.RemoveFromHome
+        else -> TvMenuAction.Extra
     }
 
     Box(
@@ -260,6 +267,21 @@ private fun TvMediaCardMenuRows(
             },
         )
     }
+    actions.extras.forEachIndexed { i, extra ->
+        TvMenuRow(
+            text = extra.text,
+            icon = extra.icon,
+            onClick = {
+                onDismiss()
+                extra.onClick()
+            },
+            modifier = if (firstAction == TvMenuAction.Extra && i == 0) {
+                Modifier.focusRequester(firstRowFocus)
+            } else {
+                Modifier
+            },
+        )
+    }
 }
 
 private val MenuSelectKeys = setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter)
@@ -292,6 +314,7 @@ private enum class TvMenuAction {
     Favorite,
     Watchlist,
     RemoveFromHome,
+    Extra,
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)

@@ -6,6 +6,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkRemove
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -29,12 +30,15 @@ data class MediaCardActions(
     val onRemoveFromHome: (() -> Unit)? = null,
     /** Null names Continue Watching. */
     val removeFromHomeLabel: String? = null,
+    /** Silo+: starts picking several titles in the grid, starting with this one. */
+    val onSelectSeveral: (() -> Unit)? = null,
 ) {
     val isEmpty: Boolean
         get() = onSetWatched == null &&
             onToggleFavorite == null &&
             onToggleWatchlist == null &&
-            onRemoveFromHome == null
+            onRemoveFromHome == null &&
+            onSelectSeveral == null
 }
 
 /**
@@ -93,6 +97,16 @@ fun MediaCardContextMenu(
                 icon = Icons.Default.Close,
                 onClick = {
                     remove()
+                    onDismiss()
+                },
+            )
+        }
+        actions.onSelectSeveral?.let { select ->
+            MenuRow(
+                text = "Select several",
+                icon = Icons.Default.Checklist,
+                onClick = {
+                    select()
                     onDismiss()
                 },
             )

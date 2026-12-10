@@ -40,6 +40,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import org.siloserver.silo.android.ui.components.MediaCard
+import org.siloserver.silo.android.ui.components.MediaCardActions
+import org.siloserver.silo.common.plus.CatalogSelection
 import org.siloserver.silo.android.ui.components.MediaCardPlaceholder
 import org.siloserver.silo.android.ui.components.MediaGridDefaults
 import org.siloserver.silo.android.ui.components.ReportTabHeaderScrim
@@ -102,6 +104,9 @@ fun CatalogGrid(
     ReportBottomNavPageTop(gridState)
     val bottomNavPageMovedItself = LocalBottomNavPageMovedItself.current
     val uniqueItems = remember(items) { items.distinctBy { it.contentId } }
+    // Silo+: picking several titles to mark watched or unwatched. Another
+    // list (a new filter or sort) starts with nothing picked.
+    val selection = remember(listKey) { CatalogSelection() }
     // Titles not read yet take the shape the loaded ones have: square in an
     // audiobook library, so rows keep their height as covers fill in.
     val placeholderAspectRatio = remember(uniqueItems) { sharedArtworkAspectRatio(uniqueItems.map { it.type }) }
@@ -219,7 +224,7 @@ fun CatalogGrid(
                 ) { position ->
                     val item = pager.item(position, pages)
                     if (item != null) {
-                        CatalogGridCard(item, cellWidth, cardSubtitle, onItemClick, reserveTextLines = true)
+                        CatalogGridCard(item, cellWidth, cardSubtitle, onItemClick, reserveTextLines = true, selection = selection)
                     } else {
                         MediaCardPlaceholder(width = cellWidth, artworkAspectRatio = placeholderAspectRatio)
                     }
@@ -230,7 +235,7 @@ fun CatalogGrid(
                     key = { it.contentId },
                     contentType = { item -> item.type },
                 ) { item ->
-                    CatalogGridCard(item, cellWidth, cardSubtitle, onItemClick)
+                    CatalogGridCard(item, cellWidth, cardSubtitle, onItemClick, selection = selection)
                 }
             }
 
@@ -249,6 +254,14 @@ fun CatalogGrid(
             }
         }
         }
+
+        CatalogSelectionBar(
+            selection = selection,
+            loaded = { if (pager != null) (0 until pager.total).mapNotNull { pager.item(it, pages) } else uniqueItems },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = bottomContentInset + 12.dp),
+        )
 
         if (letterJump != null) {
             CatalogLetterRail(
@@ -301,12 +314,24 @@ private fun CatalogGridCard(
     cardSubtitle: ((BrowseItem) -> String?)?,
     onItemClick: (String) -> Unit,
     reserveTextLines: Boolean = false,
+    selection: CatalogSelection? = null,
 ) {
     val heroHandoff = LocalHeroSourceHandoff.current
-    val (actions, userState, positionSeconds) = rememberBrowseItemCardActions(item)
+    val listed = item
+    @Suppress("NAME_SHADOWING")
+    val item = selection?.shown(listed) ?: listed
+    val (cardActions, userState, positionSeconds) = rememberBrowseItemCardActions(item)
+    val picking = selection?.active == true
+    val actions = when {
+        selection == null -> cardActions
+        // While picking, no menu: a long-press picks like a tap.
+        picking -> MediaCardActions()
+        else -> cardActions.copy(onSelectSeveral = { selection.start(listed) })
+    }
     val spoilerPrefs = LocalEpisodeSpoilerPrefs.current
     val hideArtwork = EpisodeSpoilers.hidesBrowseArtwork(item, spoilerPrefs, userState.played, positionSeconds = positionSeconds)
     val hideDetailArtwork = EpisodeSpoilers.hidesBrowseArtwork(item, spoilerPrefs, userState.played, selectBackdrop = true, positionSeconds = positionSeconds)
+    Box {
     MediaCard(
         hideArtwork = hideArtwork,
         hideDetailArtwork = hideDetailArtwork,
@@ -318,10 +343,14 @@ private fun CatalogGridCard(
         type = item.type,
         userState = userState,
         onClick = {
-            heroHandoff?.pendingArtworkUrl = (item.backdropUrl ?: item.posterUrl).takeUnless { hideDetailArtwork }
-            heroHandoff?.pendingArtworkThumbhash = if (hideDetailArtwork) null else item.backdropThumbhash ?: item.posterThumbhash
-            DetailSeeds.offer(item)
-            onItemClick(item.contentId)
+            if (picking) {
+                selection?.toggle(listed)
+            } else {
+                heroHandoff?.pendingArtworkUrl = (item.backdropUrl ?: item.posterUrl).takeUnless { hideDetailArtwork }
+                heroHandoff?.pendingArtworkThumbhash = if (hideDetailArtwork) null else item.backdropThumbhash ?: item.posterThumbhash
+                DetailSeeds.offer(item)
+                onItemClick(item.contentId)
+            }
         },
         width = cardWidth,
         // posterGridColumns gives every cell this width, give or take the
@@ -332,6 +361,8 @@ private fun CatalogGridCard(
         sharedContentId = item.contentId,
         reserveTextLines = reserveTextLines,
     )
+    if (picking) SelectionMark(selected = listed.contentId in selection!!.picked, modifier = Modifier.align(Alignment.TopStart))
+    }
 }
 
 /**
