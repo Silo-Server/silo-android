@@ -1901,12 +1901,13 @@ class TvItemDetailViewModel(
     fun onSeriesGapFocused(seasonNumber: Int) {
         val state = _uiState.value
         if (state.detail?.type?.lowercase() != "series") return
-        if (state.carouselJump != null) _uiState.update { it.copy(carouselJump = null) }
-        if (seasonNumber == state.selectedSeason) return
-        if (episodeWindow.get(seasonNumber) == null) return
+        // Focus on the rail outranks a season edge still loading, as for an episode.
         pendingCarouselEdge = null
         pendingReturnEpisodeId = null
         pendingCarouselSeasonJump = null
+        if (state.carouselJump != null) _uiState.update { it.copy(carouselJump = null) }
+        if (seasonNumber == state.selectedSeason) return
+        if (episodeWindow.get(seasonNumber) == null) return
         selectFocusedSeason(seasonNumber)
         publishCarousel()
         prefetchCarouselNeighbors()

@@ -266,6 +266,21 @@ class TvNextUpSelectionHandoffTest {
     }
 
     @Test
+    fun backingOntoTheSelectedSeasonsGapCancelsPendingEdgeFocus() = runDetailTest {
+        val scenario = Scenario(suffix = "-continuous-gap-cancel")
+        scenario.seasonTwoEpisodesGate = CompletableDeferred()
+        val fixture = createFixture(scenario)
+        awaitEpisode(fixture.viewModel, scenario.episodeOneId)
+        // Right at Season 1's edge while Season 2 loads, then back onto a Season 1 gap card.
+        fixture.viewModel.onCarouselEdgeRequested(scenario.episodeTwoId, 1)
+        fixture.viewModel.onSeriesGapFocused(1)
+        scenario.seasonTwoEpisodesGate?.complete(Unit)
+        awaitCondition { fixture.viewModel.uiState.value.carouselEpisodes.size == 3 }
+        assertEquals(null, fixture.viewModel.uiState.value.carouselJump)
+        assertEquals(1, fixture.viewModel.uiState.value.selectedSeason)
+    }
+
+    @Test
     fun cancelledPriorSeasonCannotEndReplacementLoad() = runDetailTest {
         val scenario = Scenario(suffix = "-cancelled-season-owner")
         val fixture = createFixture(scenario)
