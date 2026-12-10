@@ -247,6 +247,9 @@ class TvNextUpSelectionHandoffTest {
         awaitCondition { fixture.viewModel.uiState.value.carouselJump != null }
         assertEquals(scenario.seasonTwoEpisodeId, fixture.viewModel.uiState.value.carouselJump?.contentId)
         assertTrue(fixture.viewModel.uiState.value.carouselJump?.requestFocus == true)
+        // It can land on the season's leading gap card: focusing that clears it, as an episode does.
+        fixture.viewModel.onSeriesGapFocused(2)
+        assertEquals(null, fixture.viewModel.uiState.value.carouselJump)
     }
 
     @Test

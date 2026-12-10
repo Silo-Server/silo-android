@@ -1895,11 +1895,14 @@ class TvItemDetailViewModel(
      * A gap, stack or fold card of [seasonNumber] took focus on the continuous
      * rail: the season picker follows it as it follows episode focus. The Play
      * target stays put, since a gap has no file. Seasons outside the loaded
-     * window are left alone.
+     * window are left alone. A jump that landed on the card is done, as when
+     * an episode takes focus.
      */
     fun onSeriesGapFocused(seasonNumber: Int) {
         val state = _uiState.value
-        if (state.detail?.type?.lowercase() != "series" || seasonNumber == state.selectedSeason) return
+        if (state.detail?.type?.lowercase() != "series") return
+        if (state.carouselJump != null) _uiState.update { it.copy(carouselJump = null) }
+        if (seasonNumber == state.selectedSeason) return
         if (episodeWindow.get(seasonNumber) == null) return
         pendingCarouselEdge = null
         pendingReturnEpisodeId = null
