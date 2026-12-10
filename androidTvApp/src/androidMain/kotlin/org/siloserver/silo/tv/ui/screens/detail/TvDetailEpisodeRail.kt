@@ -225,16 +225,23 @@ internal fun TvDetailEpisodeRail(
     var observedFocusedContentId by remember { mutableStateOf<String?>(null) }
 
     // The jump can arrive before its season joins the continuous rail (the
-    // selected season publishes ahead of the carousel window). Key on whether
-    // the target is present so the jump still lands once that season arrives.
-    val jumpTargetPresent = carouselJump != null &&
-        episodes.any { it.contentId == carouselJump.contentId }
-    LaunchedEffect(carouselJump, jumpTargetPresent) {
+    // selected season publishes ahead of the carousel window), and that
+    // season's gap cards can arrive after its episodes. Key on the landing
+    // entry so the jump still lands once the season arrives, and moves onto a
+    // leading (or trailing) gap card that shows up after it landed.
+    // Crossing a season edge lands on that season's nearest entry, so its
+    // gap and stack cards aren't skipped.
+    val jumpLandingKey = carouselJump?.let { EpisodeGaps.edgeEntry(entries, it.contentId, it.direction)?.key }
+    val lastJumpLanding = remember { arrayOfNulls<Any>(2) }
+    LaunchedEffect(carouselJump, jumpLandingKey) {
         val jump = carouselJump ?: return@LaunchedEffect
-        // Crossing a season edge lands on that season's nearest entry, so its
-        // leading (or trailing) gap and stack cards aren't skipped.
-        val target = EpisodeGaps.edgeEntry(entries, jump.contentId, jump.direction) ?: return@LaunchedEffect
-        val index = entries.indexOf(target)
+        val targetKey = jumpLandingKey ?: return@LaunchedEffect
+        // Re-land the same jump only while the viewer is still where it put them.
+        if (lastJumpLanding[0] == jump && rememberedFocusedContentId != lastJumpLanding[1]) return@LaunchedEffect
+        lastJumpLanding[0] = jump
+        lastJumpLanding[1] = targetKey
+        val index = entries.indexOfFirst { it.key == targetKey }.takeIf { it >= 0 } ?: return@LaunchedEffect
+        val target = entries[index]
         rememberedFocusedContentId = target.key
         listState.scrollToItem(index + if (hasPreviousEpisodes) 1 else 0)
         if (jump.requestFocus) {
