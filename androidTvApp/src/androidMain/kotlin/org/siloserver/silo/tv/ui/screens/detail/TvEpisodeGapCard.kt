@@ -284,7 +284,7 @@ internal class TvGapHero(
      * or series poster; null draws no artwork rather than another episode's.
      */
     val still: GapImage?,
-    /** Null when the gap offers nothing: a missing episode whose season can't be requested. */
+    /** Null when the gap offers nothing: a missing episode whose season can't be requested, or a Fold card. */
     val button: TvGapHeroButton?,
 )
 
@@ -314,7 +314,8 @@ internal fun rememberTvGapHero(entry: EpisodeRailEntry, rail: EpisodeGapRail, ep
     val requestState = rail.requestState(season)
     val missingTag = stringResource(CommonR.string.detail_missing_tag)
     val kind = gap?.kind ?: EpisodeGapKind.Missing
-    val button = when (val shown = GapHeaderButton.of(kind, requestState)) {
+    // A Fold card only folds its run back: the stack carries the run's request or follow.
+    val button = when (val shown = GapHeaderButton.of(kind, requestState).takeUnless { entry is EpisodeRailEntry.Fold }) {
         null -> null
         else -> TvGapHeroButton(
             label = when (shown) {

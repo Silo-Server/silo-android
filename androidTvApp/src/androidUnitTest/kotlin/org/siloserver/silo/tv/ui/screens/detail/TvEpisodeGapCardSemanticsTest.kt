@@ -15,6 +15,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import org.junit.Rule
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -24,6 +25,7 @@ import org.siloserver.silo.model.catalog.EpisodeGap
 import org.siloserver.silo.model.catalog.EpisodeGapKind
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.EpisodeRailEntry
+import org.siloserver.silo.model.catalog.MissingRun
 import org.siloserver.silo.viewmodel.GapRequestState
 
 /** A gap card offers TalkBack only the actions a press really takes, and stays focusable for the hero. */
@@ -36,11 +38,20 @@ class TvEpisodeGapCardSemanticsTest {
     private val state = mutableStateOf(GapRequestState.None)
     private val followPending = mutableStateOf(false)
 
-    private fun show(kind: EpisodeGapKind, initial: GapRequestState) {
-        state.value = initial
-        val gap = EpisodeRailEntry.Gap(
+    private fun missing(episode: Int) =
+        EpisodeGap(EpisodeListItem(contentId = "e$episode", seasonNumber = 3, episodeNumber = episode, airDate = "2026-01-01"), EpisodeGapKind.Missing)
+
+    private val run = MissingRun(listOf(missing(7), missing(8), missing(9)))
+
+    private fun show(kind: EpisodeGapKind, initial: GapRequestState) = show(
+        EpisodeRailEntry.Gap(
             EpisodeGap(EpisodeListItem(contentId = "e9", seasonNumber = 3, episodeNumber = 9, airDate = "2026-01-01"), kind),
-        )
+        ),
+        initial,
+    )
+
+    private fun show(gap: EpisodeRailEntry, initial: GapRequestState) {
+        state.value = initial
         composeRule.setContent {
             val rail = EpisodeGapRail(
                 entries = listOf(gap),
@@ -111,6 +122,35 @@ class TvEpisodeGapCardSemanticsTest {
         composeRule.onNodeWithTag("card").requestFocus()
         followPending.value = true
         composeRule.onNodeWithTag("card").assertIsFocused().assert(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick))
+    }
+
+    @Test
+    fun aFoldCardsHeroOffersNoRequestOrFollow() {
+        val shown = mutableStateOf<Pair<EpisodeRailEntry, GapRequestState>>(EpisodeRailEntry.Stack(run) to GapRequestState.NotifyMe)
+        var hero: TvGapHero? = null
+        composeRule.setContent {
+            val (entry, requestState) = shown.value
+            val rail = EpisodeGapRail(
+                entries = listOf(entry),
+                seasonPosters = emptyMap(),
+                seriesPoster = null,
+                hideStills = true,
+                requestStates = { requestState },
+                onRequest = {},
+                toggleRun = {},
+            )
+            hero = rememberTvGapHero(entry, rail, episodeLabels = null)
+        }
+        // The stack carries the run's request or follow.
+        composeRule.waitForIdle()
+        assertNotNull(hero?.button?.onClick)
+        for (requestState in listOf(GapRequestState.Requestable, GapRequestState.NotifyMe, GapRequestState.Notifying)) {
+            for (atEnd in listOf(false, true)) {
+                shown.value = EpisodeRailEntry.Fold(run, atEnd) to requestState
+                composeRule.waitForIdle()
+                assertNull("$requestState, atEnd $atEnd", hero?.button)
+            }
+        }
     }
 
     @Test
