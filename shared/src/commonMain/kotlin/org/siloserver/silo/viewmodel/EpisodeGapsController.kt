@@ -321,8 +321,8 @@ class EpisodeGapsController(
     /**
      * Follows someone else's request for [seasonNumber] (Notify me), or stops
      * following it (Notifying). A follow covers the title's request, not one
-     * season, so every loaded season is read again once it succeeds. A
-     * failure keeps what the chips showed and says why.
+     * season, so every loaded season is read again whatever the outcome. A
+     * failure says why, unless the re-read finds the change was saved.
      */
     fun toggleFollow(seasonNumber: Int) {
         val current = _state.value
@@ -336,23 +336,27 @@ class EpisodeGapsController(
             val result: ApiResult<*> =
                 if (on) requests.follow(RequestMediaType.Series, follow.tmdbId) else requests.unfollow(RequestMediaType.Series, follow.tmdbId)
             requestGeneration++
-            if (result !is ApiResult.Success) {
-                _state.update {
-                    it.copy(followPending = false, requestError = RequestActionMessage.failure(result, SharedString.RequestFollowFailed))
+            val error = if (result is ApiResult.Success) {
+                // Every season the request covers shows the answer at once;
+                // the re-read replaces it where it answers.
+                _state.update { s ->
+                    s.copy(
+                        seasonRequests = s.seasonRequests.mapValues { (_, offer) ->
+                            if (offer.follow?.tmdbId == follow.tmdbId) offer.copy(follow = offer.follow.copy(following = on)) else offer
+                        },
+                    )
                 }
-                return@launch
+                null
+            } else {
+                RequestActionMessage.failure(result, SharedString.RequestFollowFailed)
             }
-            // Every season the request covers shows the answer at once; the
-            // re-read replaces it where it answers.
-            _state.update { s ->
-                s.copy(
-                    seasonRequests = s.seasonRequests.mapValues { (_, offer) ->
-                        if (offer.follow?.tmdbId == follow.tmdbId) offer.copy(follow = offer.follow.copy(following = on)) else offer
-                    },
-                )
+            // As after a request: whatever the outcome, the server's answer
+            // decides what each loaded season offers now, and a first read the
+            // follow overtook is asked again.
+            val offer = readRequestStates(seasonIds.values.toSet() + missingSeasons)[seasonIds[seasonNumber]]
+            _state.update {
+                it.copy(followPending = false, requestError = error.takeUnless { offer?.follow?.following == on })
             }
-            readRequestStates(seasonIds.values.toSet() + missingSeasons)
-            _state.update { it.copy(followPending = false) }
         }
     }
 

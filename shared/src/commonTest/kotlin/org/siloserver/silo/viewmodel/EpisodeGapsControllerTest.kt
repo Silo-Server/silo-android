@@ -66,6 +66,8 @@ class EpisodeGapsControllerTest {
         /** Replaces the follow fields of an [othersRequested] season's answer. */
         var othersFields: String? = null
         var followFails: HttpStatusCode? = null
+        /** Saves the follow change, then answers [followFails]. */
+        var followFailsAfterSaving = false
         val calls = mutableListOf<String>()
         val posted = mutableListOf<String>()
     }
@@ -94,9 +96,11 @@ class EpisodeGapsControllerTest {
                     path == "/api/v2/requests/status" -> HttpStatusCode.OK to
                         """{"requests_enabled":true,"allowed":true,"state":"available","missing_seasons_requestable":${server.missingSeasonsRequestable}}"""
                     path == "/api/v2/requests/follows/series/456" -> {
+                        val saves = server.followFails == null || server.followFailsAfterSaving
+                        if (saves) server.following = request.method.value == "PUT"
                         server.followFails?.let { it to PROBLEM } ?: when (request.method.value) {
-                            "PUT" -> { server.following = true; HttpStatusCode.OK to FOLLOWED }
-                            else -> { server.following = false; HttpStatusCode.NoContent to "" }
+                            "PUT" -> HttpStatusCode.OK to FOLLOWED
+                            else -> HttpStatusCode.NoContent to ""
                         }
                     }
                     path == "/api/v2/requests" -> {
@@ -538,7 +542,7 @@ class EpisodeGapsControllerTest {
     }
 
     @Test
-    fun aFailedFollowOrUnfollowKeepsTheChipAndSaysWhy() = runTest {
+    fun aFailedFollowOrUnfollowSaysWhyAndReadsTheTitleAgain() = runTest {
         for (following in listOf(false, true)) {
             val server = Server().apply { othersRequested += 38; this.following = following; followFails = HttpStatusCode.ServiceUnavailable }
             val gaps = loaded(server)
@@ -548,9 +552,33 @@ class EpisodeGapsControllerTest {
             assertEquals(before, gaps.state.value.requestState(38), "following: $following")
             assertIs<RequestActionMessage.Failed>(gaps.state.value.requestError, "following: $following")
             assertFalse(gaps.state.value.followPending)
-            // Nothing changed, so nothing is read again.
-            assertEquals(1, server.calls.count { it.endsWith("/request-state") })
+            assertEquals(2, server.calls.count { it.endsWith("/request-state") }, "following: $following")
         }
+    }
+
+    @Test
+    fun aFollowSavedBeforeItsAnswerFailedShowsWhatTheReReadFinds() = runTest {
+        val server = Server().apply {
+            othersRequested += 38; followFails = HttpStatusCode.ServiceUnavailable; followFailsAfterSaving = true
+        }
+        val gaps = loaded(server)
+        gaps.toggleFollow(38)
+        advanceUntilIdle()
+        assertEquals(GapRequestState.Notifying, gaps.state.value.requestState(38))
+        assertNull(gaps.state.value.requestError)
+    }
+
+    @Test
+    fun aFailedFollowKeepsAnotherSeasonsFirstRead() = runTest {
+        val server = Server().apply { othersRequested += setOf(37, 38); followFails = HttpStatusCode.ServiceUnavailable }
+        val gaps = loaded(server)
+        server.slowSeasons += 37
+        gaps.load("season-37")
+        runCurrent()
+        assertTrue(server.calls.any { it == "GET /api/v2/catalog/items/season-37/request-state" })
+        gaps.toggleFollow(38)
+        advanceUntilIdle()
+        assertEquals(GapRequestState.NotifyMe, gaps.state.value.requestState(37))
     }
 
     private companion object {
