@@ -118,6 +118,37 @@ class EpisodeGapsControllerTest {
     }
 
     @Test
+    fun aPageOpenedBeforeTheRequestsProbeAnsweredStillOffersRequest() = runTest {
+        // A cold launch into a title: Home's probe was reset and cancelled, so
+        // the requests feature is unresolved and nothing else will ask again.
+        val server = Server()
+        val (gaps, feature) = controller(server)
+        gaps.load("season-38")
+        advanceUntilIdle()
+
+        assertTrue(feature.isResolved.value)
+        assertTrue("GET /api/v2/catalog/items/season-38/request-state" in server.calls)
+        assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(38))
+    }
+
+    @Test
+    fun aRequestsProbeResetAfterThePageOpenedIsAskedAgain() = runTest {
+        // Home composes under a cold link and resets the feature after the
+        // page opened; its own probe is then cancelled when Home goes away.
+        val server = Server()
+        val (gaps, feature) = controller(server)
+        feature.refresh()
+        gaps.load("season-38")
+        advanceUntilIdle()
+        assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(38))
+        feature.reset()
+        advanceUntilIdle()
+
+        assertTrue(feature.isResolved.value)
+        assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(38))
+    }
+
+    @Test
     fun aFailedRequestSaysWhyAndCanBeTriedAgain() = runTest {
         val server = Server().apply { create = HttpStatusCode.InternalServerError to PROBLEM }
         val gaps = loaded(server)

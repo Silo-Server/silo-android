@@ -129,6 +129,21 @@ class EpisodeGapsController(
     private val reads = Semaphore(MaxConcurrentReads)
 
     init {
+        // A cold launch into a title can reset the requests feature, before or
+        // after this page opens, and cancel Home's probe before it answers;
+        // nothing else asks again until Home or the foreground does. Ask
+        // whenever it is unresolved, so the page's chips still appear. Only an
+        // answer a later reset discarded leaves it unresolved, so ask again
+        // then; a failed probe resolves the store, so this ends.
+        scope.launch {
+            requestsFeature.isResolved.collect { resolved ->
+                if (!resolved) {
+                    scope.launch {
+                        while (!requestsFeature.isResolved.value) requestsFeature.refresh()
+                    }
+                }
+            }
+        }
         // An admin turning requests or missing-season requests off (or on)
         // updates the chips without a reload.
         scope.launch {
