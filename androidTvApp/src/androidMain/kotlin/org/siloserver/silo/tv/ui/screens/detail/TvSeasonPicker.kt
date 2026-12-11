@@ -8,6 +8,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.tv.material3.Icon
+import org.siloserver.silo.common.episodegaps.GapAmber
+import org.siloserver.silo.common.episodegaps.GapAmberOnLight
 import org.siloserver.silo.common.episodegaps.SeasonPickerModel
 import org.siloserver.silo.common.episodegaps.accent
 import org.siloserver.silo.common.episodegaps.foldRun
@@ -290,7 +292,7 @@ fun TvSeriesModePicker(
                             Modifier
                         },
                     ),
-            ) { labelColor ->
+            ) { labelColor, focused ->
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -300,7 +302,12 @@ fun TvSeriesModePicker(
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
-                            tint = if (labelColor == Color.Black) Color.Black else entry.accent,
+                            // Matches the outline: darker amber on the focused white fill.
+                            tint = when {
+                                focused && entry.accent == GapAmber -> GapAmberOnLight
+                                focused -> Color.Black
+                                else -> entry.accent
+                            },
                             modifier = Modifier.size(14.dp),
                         )
                     }
@@ -341,7 +348,7 @@ internal fun TvModeTab(
     selectsOnFocus: Boolean = true,
     /** The picker entry this tab stands for; a season the library has none of, or a run of them, gets its amber or dashed outline. */
     entry: SeasonPickerEntry? = null,
-    content: @Composable (labelColor: Color) -> Unit,
+    content: @Composable (labelColor: Color, isFocused: Boolean) -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
@@ -411,7 +418,7 @@ internal fun TvModeTab(
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
-        content(labelColor)
+        content(labelColor, isFocused)
     }
 }
 
