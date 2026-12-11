@@ -150,6 +150,9 @@ class EpisodeGapsController(
     private var capabilityRead: Deferred<UnavailableEpisodesSupport?>? = null
     /** The series whose seasons were read, or are being read. */
     private var seasonsSeries: String? = null
+    /** The series whose seasons the library has none of were read and shown. */
+    private var seasonsShown: String? = null
+    private var refreshingSeasons = false
     /**
      * Bumped when a request or follow is sent and when it settles: a
      * request-state read that began before then answers for a title that has
@@ -232,11 +235,13 @@ class EpisodeGapsController(
      * Reads [seriesContentId]'s seasons the library has none of once, for its
      * season picker. Nothing is added when the server has no such list or
      * the read fails. The page calls this once per controller, so only a new
-     * page (navigation, rotation or a library switch) tries a failed read again.
+     * page (navigation, rotation or a library switch) tries a failed read again;
+     * [refreshSeasons] re-reads one that answered.
      */
     fun loadSeasons(seriesContentId: String) {
         if (seriesContentId.isBlank() || seasonsSeries == seriesContentId) return
         seasonsSeries = seriesContentId
+        if (seasonsShown != seriesContentId) seasonsShown = null
         scope.launch {
             val seasons = if (support()?.seasons == true) {
                 (catalog.getUnavailableSeasons(seriesContentId, today(), libraryId) as? ApiResult.Success)?.data
@@ -246,7 +251,30 @@ class EpisodeGapsController(
                 seasonsSeries = null
                 return@launch
             }
+            seasonsShown = seriesContentId
             _state.update { it.copy(unavailableSeasons = seasons) }
+        }
+    }
+
+    /**
+     * Reads [seriesContentId]'s seasons the library has none of again when
+     * the page refreshes (returning to it), so a season another library
+     * gained since leaves the picker. Only after a read answered: a failed
+     * first read stays failed, as [loadSeasons] says. A failed refresh keeps
+     * the seasons shown.
+     */
+    fun refreshSeasons(seriesContentId: String) {
+        if (seasonsShown != seriesContentId || refreshingSeasons) return
+        refreshingSeasons = true
+        scope.launch {
+            try {
+                val read = catalog.getUnavailableSeasons(seriesContentId, today(), libraryId) as? ApiResult.Success
+                if (read != null && seasonsShown == seriesContentId) {
+                    _state.update { it.copy(unavailableSeasons = read.data) }
+                }
+            } finally {
+                refreshingSeasons = false
+            }
         }
     }
 

@@ -141,6 +141,12 @@ fun SeriesDetailContent(
     // selecting one shows its episodes as gap cards.
     val gapsController = rememberEpisodeGapsController(detail.contentId, libraryId)
     LaunchedEffect(gapsController, detail.contentId) { gapsController.loadSeasons(detail.contentId) }
+    // Read again when the page refreshes on return, so a season another
+    // library gained meanwhile leaves the picker.
+    androidx.lifecycle.compose.LifecycleResumeEffect(gapsController, detail.contentId) {
+        gapsController.refreshSeasons(detail.contentId)
+        onPauseOrDispose {}
+    }
     val gapsState = gapsController.state.collectAsState().value
     val seasonPicker = rememberSeasonPicker(seasons, gapsState.unavailableSeasons, resetKey = detail.contentId)
     val selectedUnavailableSeason = seasonPicker.season(selectedSeasonNumber)
