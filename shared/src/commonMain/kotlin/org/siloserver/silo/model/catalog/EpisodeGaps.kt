@@ -128,7 +128,9 @@ object EpisodeGaps {
      * or all failed, leaves the plain card.
      */
     fun markerArtwork(first: UnavailableSeason, seriesPoster: GapImage?): List<GapImage> =
-        listOfNotNull(GapImage(first.posterUrl, first.posterThumbhash), seriesPoster).filter { !it.url.isNullOrBlank() }
+        listOfNotNull(GapImage(first.posterUrl, first.posterThumbhash), seriesPoster)
+            .filter { !it.url.isNullOrBlank() }
+            .distinctBy { it.url }
 
     /**
      * Groups missing episodes into cards: a run of more than three missing

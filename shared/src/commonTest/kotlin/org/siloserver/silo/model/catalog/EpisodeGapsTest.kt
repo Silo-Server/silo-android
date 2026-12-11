@@ -98,6 +98,8 @@ class EpisodeGapsTest {
         // Each one is tried in turn when the one before fails to load.
         assertEquals(listOf(GapImage("/s3.webp", "t"), series), EpisodeGaps.markerArtwork(season, series))
         assertEquals(listOf(series), EpisodeGaps.markerArtwork(season.copy(posterUrl = " "), series))
+        // A season that reuses the series poster is tried once, or the fallback never advances.
+        assertEquals(listOf(GapImage("/series.webp", "t")), EpisodeGaps.markerArtwork(season.copy(posterUrl = "/series.webp"), series))
         assertEquals(emptyList<GapImage>(), EpisodeGaps.markerArtwork(season.copy(posterUrl = null), GapImage(null, null)))
         assertEquals(emptyList<GapImage>(), EpisodeGaps.markerArtwork(season.copy(posterUrl = null), null))
     }

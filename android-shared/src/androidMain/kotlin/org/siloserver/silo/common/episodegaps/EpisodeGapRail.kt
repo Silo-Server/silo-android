@@ -54,7 +54,7 @@ class EpisodeGapRail(
     fun requestState(seasonNumber: Int): GapRequestState = requestStates(seasonNumber)
 
     /** A skipped-seasons marker's art, tried in turn: its first season's poster, then the series poster. */
-    fun art(marker: EpisodeRailEntry.SeasonGap): List<GapImage> =
+    fun markerArt(marker: EpisodeRailEntry.SeasonGap): List<GapImage> =
         EpisodeGaps.markerArtwork(marker.seasons.first(), seriesPoster)
 
     /** Requests [seasonNumber] when its missing cards offer it. */
