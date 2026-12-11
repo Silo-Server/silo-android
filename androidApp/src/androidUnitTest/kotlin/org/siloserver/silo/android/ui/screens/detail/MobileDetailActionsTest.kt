@@ -284,6 +284,38 @@ class MobileDetailActionsTest {
     }
 
     @Test
+    fun aSelectedSeasonThePickerNoLongerListsFallsBackToTheOpeningSeason() = runItemDetailTest {
+        // Back from a cast page: the page's new season list may no longer list
+        // the season selected before (its read failed, or another library gained it).
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf()),
+            recordingCatalogRepository(mutableListOf()),
+            contentId = "series-1",
+        )
+        viewModel.seedSeriesDetail()
+        viewModel.selectSeason(5, unavailable = true)
+
+        // Still listed: kept.
+        viewModel.reconcileUnavailableSelection(setOf(5))
+        advanceUntilIdle()
+        assertEquals(5, viewModel.uiState.value.selectedSeasonNumber)
+
+        viewModel.reconcileUnavailableSelection(emptySet())
+        advanceUntilIdle()
+        viewModel.uiState.value.let { state ->
+            assertEquals(1, state.selectedSeasonNumber)
+            assertEquals(listOf("season-1-episode-1"), state.episodes.map { it.contentId })
+        }
+
+        // A library season is never moved.
+        viewModel.selectSeason(2)
+        advanceUntilIdle()
+        viewModel.reconcileUnavailableSelection(emptySet())
+        advanceUntilIdle()
+        assertEquals(2, viewModel.uiState.value.selectedSeasonNumber)
+    }
+
+    @Test
     fun aFailedSwitchBackToTheLibraryKeepsASeasonTheLibraryHasNoneOfUnread() = runItemDetailTest {
         // Every catalog read fails here, so the switch to season 1 fails.
         val catalogRequests = mutableListOf<String>()

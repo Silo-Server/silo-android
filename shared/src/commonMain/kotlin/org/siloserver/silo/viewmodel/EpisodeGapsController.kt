@@ -71,6 +71,12 @@ data class EpisodeGapsState(
     val unavailable: Map<String, List<EpisodeListItem>> = emptyMap(),
     /** The series' seasons the library has none of, for its season picker; empty until read or when the server has no list. */
     val unavailableSeasons: List<UnavailableSeason> = emptyList(),
+    /**
+     * This page's read of [unavailableSeasons] has answered, with the list or a
+     * failure (none then). Until it has, a selected season missing from the
+     * list may still be on it.
+     */
+    val unavailableSeasonsSettled: Boolean = false,
     /** Season number → what it offers for requesting it, read only for seasons with a missing card. */
     val seasonRequests: Map<Int, SeasonRequestOffer> = emptyMap(),
     /** Requests are on and allowed with missing seasons requestable, as the requests feature last said. */
@@ -245,9 +251,10 @@ class EpisodeGapsController(
             if (seasonsSeries != seriesContentId) return@launch
             if (seasons == null) {
                 seasonsSeries = null
+                _state.update { it.copy(unavailableSeasonsSettled = true) }
                 return@launch
             }
-            _state.update { it.copy(unavailableSeasons = seasons) }
+            _state.update { it.copy(unavailableSeasons = seasons, unavailableSeasonsSettled = true) }
         }
     }
 

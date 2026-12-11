@@ -204,6 +204,30 @@ class TvNextUpSelectionHandoffTest {
     }
 
     @Test
+    fun aSelectedSeasonThePickerNoLongerListsFallsBackToTheOpeningSeason() = runDetailTest {
+        // Back from a cast page: the page's new season list may no longer list
+        // the season selected before (its read failed, or another library gained it).
+        val scenario = Scenario(suffix = "-unavailable-season-stranded")
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitEpisode(viewModel, scenario.episodeOneId)
+        viewModel.onSeasonSelected(5, unavailable = true)
+
+        // Still listed: kept.
+        viewModel.reconcileUnavailableSelection(setOf(5))
+        assertEquals(5, viewModel.uiState.value.selectedSeason)
+
+        viewModel.reconcileUnavailableSelection(emptySet())
+        assertEquals(1, viewModel.uiState.value.selectedSeason)
+        awaitEpisode(viewModel, scenario.episodeOneId)
+
+        // A library season is never moved.
+        viewModel.reconcileUnavailableSelection(emptySet())
+        assertEquals(1, viewModel.uiState.value.selectedSeason)
+        assertEquals(0, scenario.seasonFiveReads.get())
+    }
+
+    @Test
     fun aFailedSwitchBackToTheLibraryKeepsASeasonTheLibraryHasNoneOfUnread() = runDetailTest {
         val scenario = Scenario(suffix = "-unavailable-season-failed-switch")
         // Season 1 never loads, so nothing caches it and the switch back to it fails.

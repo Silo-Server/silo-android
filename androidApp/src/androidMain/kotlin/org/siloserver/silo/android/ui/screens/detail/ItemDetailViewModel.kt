@@ -1004,6 +1004,21 @@ class ItemDetailViewModel(
     }
 
     /**
+     * Returns a selected season the library has none of to the season the page
+     * opens on once the picker's settled list of such seasons
+     * ([unavailableSeasonNumbers]) no longer has it: back from another page,
+     * its new read failed or another library gained the season. Left selected,
+     * it would show no rail, no picker entry and Play again.
+     */
+    fun reconcileUnavailableSelection(unavailableSeasonNumbers: Set<Int>) {
+        val state = _uiState.value
+        if (!state.selectsUnavailableSeason() || state.selectedSeasonNumber in unavailableSeasonNumbers) return
+        val preferred = initialSeasonNumber ?: state.detail?.seasonNumber
+        val fallback = state.seasons.initialSeasonDisplayPlan(preferred).selectedSeasonNumber ?: return
+        selectSeason(fallback)
+    }
+
+    /**
      * Selects a season and loads its episodes. Works from both the series
      * page and an episode page (where the loaded detail is the episode and
      * the series id comes from its parent reference).

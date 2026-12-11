@@ -799,6 +799,13 @@ private fun TvDetailContent(
         gapsController?.loadSeasons(detail.contentId)
     }
     val gapsState = gapsController?.state?.collectAsState()?.value
+    // Back from another page, this read may no longer list the season still
+    // selected: once it answers, such a selection returns to the opening season.
+    LaunchedEffect(gapsState?.unavailableSeasonsSettled, gapsState?.unavailableSeasons, state.seasons, state.selectedSeason) {
+        if (gapsState?.unavailableSeasonsSettled == true && state.seasons.isNotEmpty()) {
+            viewModel.reconcileUnavailableSelection(gapsState.unavailableSeasons.mapTo(HashSet()) { it.seasonNumber })
+        }
+    }
     val seasonPicker = rememberSeasonPicker(state.seasons, gapsState?.unavailableSeasons.orEmpty(), resetKey = detail.contentId)
     // The one rule for "a season the library has none of is selected": the
     // hero and the rail both follow it.

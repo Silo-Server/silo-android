@@ -753,6 +753,31 @@ class EpisodeGapsControllerTest {
     }
 
     @Test
+    fun theSeasonListSettlesOnceItAnswersOrFails() = runTest {
+        // The page reconciles its selection only once this read has answered.
+        for (seasons in listOf(HttpStatusCode.OK to null, HttpStatusCode.InternalServerError to PROBLEM)) {
+            val server = Server().apply {
+                capability = HttpStatusCode.OK to SEASONS_CAPABILITY
+                seasons.second?.let { this.seasons = seasons.first to it }
+                slowSeasonLists += "series-1"
+            }
+            val (gaps, _) = controller(server)
+            assertFalse(gaps.state.value.unavailableSeasonsSettled)
+            gaps.loadSeasons("series-1")
+            // Still reading: not settled.
+            advanceTimeBy(30_000)
+            assertFalse(gaps.state.value.unavailableSeasonsSettled, seasons.first.toString())
+            advanceUntilIdle()
+            assertTrue(gaps.state.value.unavailableSeasonsSettled, seasons.first.toString())
+        }
+        // A server without the list settles with none.
+        val (none, _) = controller(Server().apply { capability = HttpStatusCode.NotFound to PROBLEM })
+        none.loadSeasons("series-1")
+        advanceUntilIdle()
+        assertTrue(none.state.value.unavailableSeasonsSettled)
+    }
+
+    @Test
     fun selectingAMissingSeasonReadsItsGapsAndRequestState() = runTest {
         val server = Server().apply { capability = HttpStatusCode.OK to SEASONS_CAPABILITY }
         val (gaps, feature) = controller(server)

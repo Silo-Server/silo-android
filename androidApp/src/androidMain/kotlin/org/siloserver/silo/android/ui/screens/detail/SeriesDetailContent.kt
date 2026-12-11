@@ -100,6 +100,8 @@ fun SeriesDetailContent(
     onSeasonSelected: (Int) -> Unit,
     /** A season the library has none of was picked; it has no episodes to read. */
     onUnavailableSeasonSelected: (Int) -> Unit = onSeasonSelected,
+    /** The page's list of such seasons has answered: their numbers, to drop a selection it no longer lists. */
+    onUnavailableSeasonsSettled: (Set<Int>) -> Unit = {},
     onSeasonWatchedChange: ((Season, Boolean) -> Unit)? = null,
     // Shuffle the whole series, or the season on screen; null where the
     // server doesn't offer that scope.
@@ -142,6 +144,13 @@ fun SeriesDetailContent(
     val gapsController = rememberEpisodeGapsController(detail.contentId, libraryId)
     LaunchedEffect(gapsController, detail.contentId) { gapsController.loadSeasons(detail.contentId) }
     val gapsState = gapsController.state.collectAsState().value
+    // Back from another page, this read may no longer list the season still
+    // selected: once it answers, such a selection returns to the opening season.
+    LaunchedEffect(gapsState.unavailableSeasonsSettled, gapsState.unavailableSeasons, seasons, selectedSeasonNumber) {
+        if (gapsState.unavailableSeasonsSettled && seasons.isNotEmpty()) {
+            onUnavailableSeasonsSettled(gapsState.unavailableSeasons.mapTo(HashSet()) { it.seasonNumber })
+        }
+    }
     val seasonPicker = rememberSeasonPicker(seasons, gapsState.unavailableSeasons, resetKey = detail.contentId)
     val selectedUnavailableSeason = seasonPicker.season(selectedSeasonNumber)
     // Such a season's rail is its gap cards alone: it loads until they answer.

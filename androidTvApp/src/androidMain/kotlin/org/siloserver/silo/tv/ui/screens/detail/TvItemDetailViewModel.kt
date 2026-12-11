@@ -1852,6 +1852,20 @@ class TvItemDetailViewModel(
     }
 
     /**
+     * Returns a selected season the library has none of to the season the page
+     * opens on once the picker's settled list of such seasons
+     * ([unavailableSeasonNumbers]) no longer has it: back from another page,
+     * its new read failed or another library gained the season. Left selected,
+     * it would show no rail, no picker entry and Play again.
+     */
+    fun reconcileUnavailableSelection(unavailableSeasonNumbers: Set<Int>) {
+        val state = _uiState.value
+        if (!state.selectsUnavailableSeason() || state.selectedSeason in unavailableSeasonNumbers) return
+        val fallback = state.seasons.initialSeasonDisplayPlan(state.detail?.seasonNumber).selectedSeasonNumber ?: return
+        onSeasonSelected(fallback)
+    }
+
+    /**
      * An [unavailable] season (one the library has none of, from the season
      * picker) has no episodes to read: it is selected at once with an empty
      * rail, which its gap cards fill, and nothing to play. No read can then
