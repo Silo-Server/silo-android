@@ -505,7 +505,12 @@ class CatalogRepository(
     /** Whether the server lists seasons' fileless episodes ([getUnavailableEpisodes]) and series' fileless seasons ([getUnavailableSeasons]). */
     suspend fun unavailableEpisodesSupport(): ApiResult<UnavailableEpisodesSupport> = catalogApi.unavailableEpisodesSupport()
 
-    /** A series' seasons the library has no file for, as of the viewer's date [today]; uncached. */
+    /**
+     * A series' seasons with no file in any library, as of the viewer's date
+     * [today]; uncached. A season with a file in another library is left out
+     * too: [libraryId] only picks the series' presentation (its titles and
+     * artwork), not which library's files count.
+     */
     suspend fun getUnavailableSeasons(seriesContentId: String, today: String, libraryId: Int? = null): ApiResult<List<UnavailableSeason>> =
         catalogApi.getItemUnavailableSeasons(seriesContentId, today, libraryId, artwork.request(ArtworkSurface.EPISODES))
 
