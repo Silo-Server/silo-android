@@ -21,7 +21,11 @@ import kotlin.math.roundToInt
  * play drops Play and the version card), everything below it moves; holding
  * the row the user just tapped moves the content above it instead.
  *
- * The hold lasts until the list next scrolls, by the user or by code.
+ * The hold lasts until the list next scrolls, by the user or by code, and
+ * absorbs every height change above the row until then, not only the one the
+ * tap caused. Code that scrolls the list itself should [release] the hold
+ * first: a programmatic scroll that ends within one frame may never be seen
+ * as a scroll in progress.
  */
 @Stable
 class HeldListPosition internal constructor(private val listState: LazyListState) {
@@ -42,7 +46,8 @@ class HeldListPosition internal constructor(private val listState: LazyListState
         held = Held(key, item.index, item.offset, anchorTop())
     }
 
-    internal fun release() {
+    /** Lets the held row move with the content again. */
+    fun release() {
         held = null
     }
 
