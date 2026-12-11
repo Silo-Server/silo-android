@@ -64,6 +64,15 @@ class SeasonPickerTest {
     }
 
     @Test
+    fun leavesOutASeasonInAStateItDoesNotKnow() {
+        // A later server may add a state; only missing seasons fold into runs.
+        val partial = UnavailableSeason(contentId = "partial-3", seasonNumber = 3, state = "partial")
+        val blank = UnavailableSeason(contentId = "blank-5", seasonNumber = 5)
+        val entries = SeasonPicker.entries(listOf(have(1)), listOf(missing(2), partial, missing(4), blank, missing(6)), emptySet())
+        assertEquals(listOf("have-1", "run:2,4,6"), describe(entries))
+    }
+
+    @Test
     fun anUnfoldedRunShowsItsSeasonsBetweenTwoFoldEntries() {
         val folded = SeasonPicker.entries(listOf(have(1)), listOf(missing(2), missing(3), upcoming(4)), emptySet())
         val run = (folded[1] as SeasonPickerEntry.Run).run

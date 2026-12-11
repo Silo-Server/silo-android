@@ -22,6 +22,7 @@ data class UnavailableSeason(
     @SerialName("upcoming_episode_count") val upcomingEpisodeCount: Int = 0,
 ) {
     val isUpcoming: Boolean get() = state == "upcoming"
+    val isMissing: Boolean get() = state == "missing"
 
     /**
      * The season as the page's season reads take it: its content id works
@@ -95,7 +96,8 @@ object SeasonPicker {
      * become one run entry, unless its key is in [unfolded], where a Fold
      * entry sits at each end of its seasons instead. Gaps in numbering alone
      * do not break a run; upcoming seasons never fold. An unavailable season
-     * the library now has, and specials, are left out.
+     * the library now has, specials, and a season in a state other than
+     * missing or upcoming are left out, as on the web.
      */
     fun entries(library: List<Season>, unavailable: List<UnavailableSeason>, unfolded: Set<String>): List<SeasonPickerEntry> {
         val have = library.mapTo(HashSet()) { it.seasonNumber }
@@ -103,7 +105,7 @@ object SeasonPicker {
             library.map { it.seasonNumber to SeasonPickerEntry.Library(it) } +
                 unavailable
                     .distinctBy { it.seasonNumber }
-                    .filter { it.seasonNumber > 0 && it.seasonNumber !in have }
+                    .filter { it.seasonNumber > 0 && it.seasonNumber !in have && (it.isMissing || it.isUpcoming) }
                     .map { it.seasonNumber to SeasonPickerEntry.Unavailable(it) }
             ).sortedBy { it.first }.map { it.second }
 
@@ -126,7 +128,7 @@ object SeasonPicker {
             run.clear()
         }
         for (entry in merged) {
-            if (entry is SeasonPickerEntry.Unavailable && !entry.season.isUpcoming) {
+            if (entry is SeasonPickerEntry.Unavailable && entry.season.isMissing) {
                 run += entry.season
                 continue
             }
