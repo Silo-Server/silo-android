@@ -40,6 +40,7 @@ import org.siloserver.silo.common.episodegaps.rememberEpisodeGapsController
 import org.siloserver.silo.common.episodegaps.rememberSeasonPicker
 import org.siloserver.silo.common.episodegaps.SeasonPickerModel
 import org.siloserver.silo.model.catalog.EpisodeRailEntry
+import org.siloserver.silo.model.catalog.SeasonPickerEntry
 import org.siloserver.silo.model.catalog.SeasonPicker
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -834,6 +835,10 @@ private fun TvDetailContent(
         unfoldResetKey = (state.seasons.map { it.contentId } + listOfNotNull(selectedUnavailableSeason?.contentId)) to seasonPicks,
         prefetch = if (selectedSeasonIndex < 0) emptyList() else
             listOfNotNull(state.seasons.getOrNull(selectedSeasonIndex - 1), state.seasons.getOrNull(selectedSeasonIndex + 1)),
+        // Where the rail crosses missing seasons, a marker stands for them.
+        missingSeasons = gapsState?.unavailableSeasons.orEmpty().filter { skipped ->
+            state.seasons.none { it.seasonNumber == skipped.seasonNumber }
+        },
     )
     // A gap belongs to its season: picking another season starts on the
     // series or episode hero, not a gap it no longer shows. Focus moving onto
@@ -1504,6 +1509,9 @@ private fun TvDetailContent(
                                     gapRail?.revisit(entry)
                                     if (isSeriesDetail) viewModel.onSeriesGapFocused(entry.seasonNumber)
                                 },
+                                // Focus on the rail outranks a season edge still loading;
+                                // the selected season and the hero stay as they were.
+                                onSeasonGapFocused = { state.selectedSeason?.let(viewModel::onSeriesGapFocused) },
                                 onEpisodeFocused = { episode ->
                                     focusedGapKey = null
                                     if (isSeriesDetail) {
@@ -2682,6 +2690,7 @@ private fun EpisodesSection(
     onEpisodeFocused: (EpisodeListItem) -> Unit = {},
     gapRail: EpisodeGapRail? = null,
     onGapFocused: (EpisodeRailEntry) -> Unit = {},
+    onSeasonGapFocused: () -> Unit = {},
     onCarouselEdgeRequested: (String, Int) -> Unit,
     onCarouselFocusLost: () -> Unit,
     onSetEpisodeWatched: (contentId: String, watched: Boolean) -> Unit,
@@ -2693,6 +2702,23 @@ private fun EpisodesSection(
         isSeries && selectedUnavailableSeason != null -> emptyList()
         isSeries -> state.carouselEpisodes.ifEmpty { state.episodes }
         else -> state.episodes
+    }
+    // Selecting a skipped-seasons marker on the rail does what its season
+    // picker entry does, and focus moves to that entry as if it were pressed.
+    var pickerFocus by remember { mutableStateOf<TvSeasonPickerFocus?>(null) }
+    val onSeasonGapSelected: (EpisodeRailEntry.SeasonGap) -> Unit = { marker ->
+        val run = marker.run
+        if (run != null) {
+            // An unfolded run stays open; focus goes to its first Fold entry, which keeps the run's key.
+            if (seasonPicker?.entries.orEmpty().any { it is SeasonPickerEntry.Run && it.run.key == run.key }) {
+                seasonPicker?.toggleRun(run)
+            }
+            pickerFocus = TvSeasonPickerFocus(run.key, (pickerFocus?.revision ?: 0) + 1)
+        } else {
+            val season = marker.seasons.single()
+            onSeasonSelected(season.toSeason())
+            pickerFocus = TvSeasonPickerFocus(season.contentId, (pickerFocus?.revision ?: 0) + 1)
+        }
     }
     Column(verticalArrangement = Arrangement.spacedBy(if (isSeries) 7.dp else 20.dp)) {
         if (!isSeries) {
@@ -2728,6 +2754,7 @@ private fun EpisodesSection(
                     selectedSeason = state.selectedSeason,
                     onSeasonSelected = onSeasonSelected,
                     picker = seasonPicker,
+                    focusRequest = pickerFocus,
                     // Return to the hero action the viewer left, else Play.
                     onDirectionUp = onReturnToHeroAction ?: onReturnToHero,
                     horizontalContentPadding = TvDetailHorizontalInset,
@@ -2797,6 +2824,8 @@ private fun EpisodesSection(
                             onEpisodeFocused = onEpisodeFocused.takeIf { isSeries },
                             gapRail = gapRail.takeIf { isSeries },
                             onGapFocused = onGapFocused.takeIf { isSeries },
+                            onSeasonGapFocused = onSeasonGapFocused,
+                            onSeasonGapSelected = onSeasonGapSelected,
                             onSetWatched = onSetEpisodeWatched,
                             onSetFavorite = onSetEpisodeFavorite,
                             // Up returns to the hero only when the season chips aren't above

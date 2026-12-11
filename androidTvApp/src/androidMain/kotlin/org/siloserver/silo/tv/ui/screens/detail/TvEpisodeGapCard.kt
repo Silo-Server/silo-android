@@ -66,7 +66,12 @@ import org.siloserver.silo.common.episodegaps.stackAiredText
 import org.siloserver.silo.common.episodegaps.stackCountText
 import org.siloserver.silo.common.i18n.localizedResources
 import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.common.episodegaps.seasonPickerAccessibilityLabel
+import org.siloserver.silo.common.episodegaps.seasonRunText
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
+import org.siloserver.silo.model.catalog.EpisodeGap
+import org.siloserver.silo.model.catalog.EpisodeListItem
+import org.siloserver.silo.model.catalog.SeasonPickerEntry
 import org.siloserver.silo.model.catalog.EpisodeGapKind
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.EpisodeRailEntry
@@ -253,6 +258,66 @@ internal fun TvEpisodeGapCard(
                 GapCaption("", italic = false) {}
             }
             is EpisodeRailEntry.Episode, is EpisodeRailEntry.SeasonGap -> Unit
+        }
+    }
+}
+
+/**
+ * The continuous rail's marker for the missing seasons it skips between two
+ * library seasons: the missing stack's look, named as their season picker
+ * entry is ("Seasons 2–37", or "Season 2" alone). Select does what that
+ * entry does ([onClick]).
+ */
+@Composable
+internal fun TvSeasonGapCard(
+    entry: EpisodeRailEntry.SeasonGap,
+    rail: EpisodeGapRail,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cardWidth = tvEpisodeCardWidth()
+    val stillHeight = cardWidth * (9f / 16f)
+    val shape = RoundedCornerShape(8.dp)
+    val drawScale = cardWidth / 250.dp
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val focusedScale = cardFocusedScale()
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) focusedScale else 1f,
+        animationSpec = tween(durationMillis = 180),
+        label = "seasonGapCardScale",
+    )
+    val first = entry.seasons.first()
+    // The picker entry it stands for names it and labels it for TalkBack.
+    val pickerEntry = entry.run?.let { SeasonPickerEntry.Run(it) } ?: SeasonPickerEntry.Unavailable(first)
+    val title = seasonRunText(pickerEntry) ?: tvSeasonPickerLabel(localizedResources(), first.toSeason())
+    val label = seasonPickerAccessibilityLabel(pickerEntry, title) ?: title
+    // Drawn as a missing card of the first season, so it keeps the gap cards' art, pill and outline.
+    val gap = remember(first) {
+        EpisodeGap(EpisodeListItem(contentId = first.contentId, seasonNumber = first.seasonNumber, episodeNumber = 0), EpisodeGapKind.Missing)
+    }
+    Column(
+        modifier = modifier
+            .width(cardWidth)
+            .combinedClickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .semantics(mergeDescendants = true) { contentDescription = label },
+    ) {
+        val focusLook = Modifier
+            .shadow(if (isFocused) CardOutline.shadowElevation else 0.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
+            .then(if (isFocused) Modifier.border(CardOutline.width, CardOutline.color, shape) else Modifier)
+        Column(Modifier.width(cardWidth).scale(scale)) {
+            EpisodeGapStill(
+                gap = gap,
+                art = rail.art(entry),
+                scale = drawScale,
+                pillText = title,
+                outlined = !isFocused,
+                modifier = Modifier.width(cardWidth).height(stillHeight).then(focusLook),
+            )
+            EpisodeGapStackEdges(edgeHeight = SeriesStillToCaption / 2, scale = drawScale, modifier = Modifier.width(cardWidth))
+        }
+        GapCaption(title, italic = false) {
+            EpisodeGapTag(EpisodeGapKind.Missing, drawScale)
         }
     }
 }

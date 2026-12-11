@@ -196,6 +196,10 @@ internal fun TvDetailEpisodeRail(
     gapRail: EpisodeGapRail? = null,
     /** A gap card took focus; the hero shows it in place of an episode. */
     onGapFocused: ((EpisodeRailEntry) -> Unit)? = null,
+    /** A skipped-seasons marker took focus: the hero keeps what it showed. */
+    onSeasonGapFocused: () -> Unit = {},
+    /** Select on a skipped-seasons marker: what its season picker entry does. */
+    onSeasonGapSelected: (EpisodeRailEntry.SeasonGap) -> Unit = {},
 ) {
     if (episodes.isEmpty() && gapRail?.entries.isNullOrEmpty()) return
     val entries = gapRail?.entries ?: remember(episodes) { episodes.map { EpisodeRailEntry.Episode(it) } }
@@ -409,6 +413,29 @@ internal fun TvDetailEpisodeRail(
                     // At the real series ends, horizontal input stays in this rail.
                     true
                 } else false
+            }
+            if (entry is EpisodeRailEntry.SeasonGap) {
+                if (gapRail == null) return@itemsIndexed
+                TvSeasonGapCard(
+                    entry = entry,
+                    rail = gapRail,
+                    onClick = { onSeasonGapSelected(entry) },
+                    modifier = Modifier
+                        .tvRailPinOnFocus(listState, index + if (hasPreviousEpisodes) 1 else 0, TvDetailHorizontalInset)
+                        .then(edgeKeys)
+                        .onFocusChanged { focusState ->
+                            if (focusState.isFocused) {
+                                observedFocusedContentId = entry.key
+                                rememberedFocusedContentId = entry.key
+                                jumpLanding.focused(entry.key)
+                                onSeasonGapFocused()
+                            } else if (observedFocusedContentId == entry.key) {
+                                observedFocusedContentId = null
+                            }
+                        }
+                        .then(if (isEntryTarget) Modifier.focusRequester(defaultFocusRequester) else Modifier),
+                )
+                return@itemsIndexed
             }
             if (entry !is EpisodeRailEntry.Episode) {
                 if (gapRail == null) return@itemsIndexed

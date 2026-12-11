@@ -27,6 +27,7 @@ import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.EpisodeRailEntry
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.Season
+import org.siloserver.silo.model.catalog.UnavailableSeason
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.api.CatalogApi
@@ -35,6 +36,7 @@ import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.RequestsRepository
 import org.siloserver.silo.viewmodel.EpisodeGapsController
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
@@ -153,5 +155,26 @@ class EpisodeGapRailUnfoldTest {
         composeRule.runOnIdle { selected = season2 }
         awaitStack { rail }
         assertTrue(!rail.unfolded())
+    }
+
+    @Test
+    fun aContinuousRailMarksSkippedSeasonsWhenNoEpisodeIsMissing() {
+        val gaps = controller()
+        val season5 = Season(contentId = "season-5", seasonNumber = 5)
+        val skipped = (2..4).map { UnavailableSeason(contentId = "season-$it", seasonNumber = it, state = "missing") }
+        var rail: EpisodeGapRail? = null
+        composeRule.setContent {
+            rail = rememberEpisodeGapRail(
+                series = series,
+                season = season1,
+                episodes = listOf(episode("s1e1", 1, 1), episode("s5e1", 5, 1)),
+                episodesLoading = false,
+                controller = gaps,
+                railSeasons = listOf(season1, season5),
+                missingSeasons = skipped,
+            )
+        }
+        composeRule.waitForIdle()
+        assertEquals(listOf("s1e1", "season-gap:season-2", "s5e1"), rail?.entries?.map { it.key })
     }
 }

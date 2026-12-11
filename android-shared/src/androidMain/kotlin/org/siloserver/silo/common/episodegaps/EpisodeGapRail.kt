@@ -19,6 +19,7 @@ import org.siloserver.silo.model.catalog.GapImage
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.MissingRun
 import org.siloserver.silo.model.catalog.Season
+import org.siloserver.silo.model.catalog.UnavailableSeason
 import org.siloserver.silo.viewmodel.EpisodeGapsController
 import org.siloserver.silo.viewmodel.GapRequestState
 
@@ -51,6 +52,12 @@ class EpisodeGapRail(
     fun art(gap: EpisodeGap): GapImage? =
         EpisodeGaps.artwork(gap.episode, seasonPosters[gap.episode.seasonNumber], seriesPoster, hideStills)
     fun requestState(seasonNumber: Int): GapRequestState = requestStates(seasonNumber)
+
+    /** A skipped-seasons marker's art: its first season's poster, else the series poster. */
+    fun art(marker: EpisodeRailEntry.SeasonGap): GapImage? {
+        val first = marker.seasons.first()
+        return listOfNotNull(GapImage(first.posterUrl, first.posterThumbhash), seriesPoster).firstOrNull { !it.url.isNullOrBlank() }
+    }
 
     /** Requests [seasonNumber] when its missing cards offer it. */
     fun request(seasonNumber: Int) = onRequest(seasonNumber)
@@ -98,6 +105,11 @@ fun rememberEpisodeGapRail(
      * continuous one, where the selected season follows focus.
      */
     unfoldResetKey: Any? = season?.contentId,
+    /**
+     * The series' seasons no library has a file for (TV's continuous rail):
+     * where the rail skips missing ones, a marker stands for them.
+     */
+    missingSeasons: List<UnavailableSeason> = emptyList(),
 ): EpisodeGapRail? {
     val state by controller.state.collectAsState()
     var unfolded by remember(unfoldResetKey) { mutableStateOf(emptySet<String>()) }
@@ -119,9 +131,9 @@ fun rememberEpisodeGapRail(
     val unavailable = railSeasons
         .mapNotNull { shown -> state.unavailable[shown.contentId]?.takeIf { it.isNotEmpty() }?.let { shown.seasonNumber to it } }
         .toMap()
-    if (unavailable.isEmpty()) return null
-    val entries = remember(episodes, unavailable, unfolded, today) {
-        EpisodeGaps.seasonsRail(episodes, unavailable, today, unfolded)
+    if (unavailable.isEmpty() && missingSeasons.isEmpty()) return null
+    val entries = remember(episodes, unavailable, unfolded, today, missingSeasons) {
+        EpisodeGaps.seasonsRail(episodes, unavailable, today, unfolded, missingSeasons)
     }
     if (entries.none { it !is EpisodeRailEntry.Episode }) return null
     return EpisodeGapRail(

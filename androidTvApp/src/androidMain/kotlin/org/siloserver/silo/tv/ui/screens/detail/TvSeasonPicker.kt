@@ -183,6 +183,8 @@ fun TvSeriesModePicker(
     horizontalContentPadding: Dp = 0.dp,
     onDirectionUp: (() -> Boolean)? = null,
     picker: SeasonPickerModel? = null,
+    /** Moves focus to an entry from outside the row: a rail marker standing for it was selected. */
+    focusRequest: TvSeasonPickerFocus? = null,
 ) {
     val entries = picker?.entries ?: remember(seasons) { seasons.map { SeasonPickerEntry.Library(it) } }
     val listState = rememberLazyListState()
@@ -208,6 +210,9 @@ fun TvSeriesModePicker(
             }
         }
         pendingFocusKey = null
+    }
+    LaunchedEffect(focusRequest) {
+        focusRequest?.let { pendingFocusKey = it.key }
     }
 
     // Keyed on the selected season and the seasons listed, not the entries,
@@ -327,6 +332,9 @@ fun TvSeriesModePicker(
         }
     }
 }
+
+/** A request to focus the season picker entry keyed [key]; a new [revision] repeats it. */
+data class TvSeasonPickerFocus(val key: String, val revision: Int)
 
 /**
  * The Series mode tab's pill: white when focused, a soft fill when selected.
