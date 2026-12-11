@@ -94,6 +94,9 @@ class SeasonPickerTest {
         assertEquals(null, SeasonPicker.unavailableSeason(library, unavailable, 4))
         assertEquals(null, SeasonPicker.unavailableSeason(library, unavailable, 9))
         assertEquals(null, SeasonPicker.unavailableSeason(library, unavailable, null))
+        // Until the library's seasons are read, or when that read fails, no selection is one:
+        // the phone's default season 1 is not a missing season 1.
+        assertEquals(null, SeasonPicker.unavailableSeason(emptyList(), unavailable, 1))
     }
 
     @Test
