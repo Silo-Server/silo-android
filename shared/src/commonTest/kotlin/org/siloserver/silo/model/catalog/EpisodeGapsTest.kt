@@ -275,5 +275,17 @@ class EpisodeGapsTest {
         // Crossing the gap either way meets the marker before the next season.
         assertEquals("season-gap:season-2", EpisodeGaps.edgeEntry(entries, "s38e1", direction = 1)?.key)
         assertEquals("season-gap:season-2", EpisodeGaps.edgeEntry(entries, "s1e2", direction = -1)?.key)
+
+        // Two markers side by side (missing 2–3, upcoming 4, missing 5–6):
+        // the jump meets the one nearer the season focus left, either way.
+        val split = EpisodeGaps.seasonsRail(
+            listOf(episode("s1e1", 1), episode("s7e1", 1, season = 7)),
+            emptyMap(),
+            "2026-12-08",
+            emptySet(),
+            missingSeasons = listOf(2, 3, 5, 6).map { unavailableSeason(it) } + unavailableSeason(4, "upcoming"),
+        )
+        assertEquals("season-gap:season-2", EpisodeGaps.edgeEntry(split, "s7e1", direction = 1)?.key)
+        assertEquals("season-gap:season-5", EpisodeGaps.edgeEntry(split, "s1e1", direction = -1)?.key)
     }
 }

@@ -266,8 +266,9 @@ object EpisodeGaps {
      * entry of [targetKey]'s season run nearest the side focus came from. Moving
      * forward ([direction] > 0) that is the run's first entry, so leading gap
      * and stack cards come before its first playable episode; moving backward
-     * it is the run's last entry, after any trailing gaps. A marker of
-     * seasons skipped on that side comes first. Null when
+     * it is the run's last entry, after any trailing gaps. Markers of seasons
+     * skipped on that side come first, so it lands on the one nearest the
+     * season focus left. Null when
      * [targetKey] isn't on the rail.
      */
     fun edgeEntry(entries: List<EpisodeRailEntry>, targetKey: String, direction: Int): EpisodeRailEntry? {
@@ -276,8 +277,8 @@ object EpisodeGaps {
         val season = entries[index].seasonNumber
         val step = if (direction > 0) -1 else if (direction < 0) 1 else return entries[index]
         while (entries.getOrNull(index + step)?.seasonNumber == season) index += step
-        // Crossing skipped seasons meets their marker first.
-        if (entries.getOrNull(index + step) is EpisodeRailEntry.SeasonGap) index += step
+        // Crossing skipped seasons meets their markers first.
+        while (entries.getOrNull(index + step) is EpisodeRailEntry.SeasonGap) index += step
         return entries[index]
     }
 }
