@@ -1,6 +1,11 @@
 package org.siloserver.silo.tv.ui.screens.detail
 
 import android.app.Application
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -10,6 +15,7 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -191,6 +197,40 @@ class TvEpisodeGapCardSemanticsTest {
         }
         composeRule.waitForIdle()
         assertNotNull(hero?.button?.onClick)
+    }
+
+
+    @Test
+    fun aFocusedHeroButtonStaysInertWhenItsSeasonIsRefused() {
+        // A refused request leaves the season no button; the focused one
+        // stays, showing what it last showed, until focus leaves it.
+        val button = mutableStateOf<TvGapHeroButton?>(TvGapHeroButton("Request Season 3", Icons.Filled.Add, onClick = {}))
+        composeRule.setContent {
+            Column {
+                TvGapHeroActionButton(button.value, holdKey = "e9", modifier = Modifier.testTag("hero"))
+                Box(Modifier.testTag("rail").focusable())
+            }
+        }
+        composeRule.onNodeWithTag("hero").requestFocus()
+        button.value = null
+        composeRule.onNodeWithTag("hero")
+            .assertIsFocused()
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnClick))
+        composeRule.onNodeWithText("Request Season 3").assertExists()
+
+        composeRule.onNodeWithTag("rail").requestFocus()
+        composeRule.onNodeWithTag("hero").assertDoesNotExist()
+    }
+
+    @Test
+    fun anUnfocusedHeroButtonGoesWhenItsSeasonIsRefused() {
+        val button = mutableStateOf<TvGapHeroButton?>(TvGapHeroButton("Request Season 3", Icons.Filled.Add, onClick = {}))
+        composeRule.setContent {
+            TvGapHeroActionButton(button.value, holdKey = "e9", modifier = Modifier.testTag("hero"))
+        }
+        composeRule.onNodeWithTag("hero").assertIsNotFocused()
+        button.value = null
+        composeRule.onNodeWithTag("hero").assertDoesNotExist()
     }
 
     @Test

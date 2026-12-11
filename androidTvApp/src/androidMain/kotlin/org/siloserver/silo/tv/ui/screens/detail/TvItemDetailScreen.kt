@@ -34,7 +34,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.ui.draw.alpha
 import org.siloserver.silo.common.episodegaps.EpisodeGapRail
 import org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail
 import org.siloserver.silo.model.catalog.EpisodeRailEntry
@@ -177,9 +176,6 @@ import androidx.annotation.StringRes
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.toggleableState
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.currentNumberLocale
@@ -813,10 +809,6 @@ private fun TvDetailContent(
     var focusedGapKey by remember(detail.contentId) { mutableStateOf<String?>(null) }
     val focusedGap = gapRail?.entries?.firstOrNull { it.key == focusedGapKey && it !is EpisodeRailEntry.Episode }
     val gapHero = if (focusedGap != null && gapRail != null) rememberTvGapHero(focusedGap, gapRail, detail.episodeLabels) else null
-    // The gap hero's button while it holds focus: one that stops acting
-    // under focus (Request → Requesting…) stays focusable but inert, as the
-    // request page's primary action does, so focus stays in the hero.
-    var gapButtonFocused by remember(focusedGapKey) { mutableStateOf(false) }
     val activeSeriesEpisode = state.nextUpEpisode.takeIf {
         isSeriesDetail && !isShowingSeriesOverview
     }
@@ -1187,33 +1179,12 @@ private fun TvDetailContent(
                                     // Only the gap's own button, or none: Play,
                                     // the selectors and More would act on the
                                     // last real episode.
-                                    gapHero.button?.let { button ->
-                                        TvPrimaryPillButton(
-                                            stableHero = true,
-                                            icon = button.icon,
-                                            title = button.label,
-                                            // A state, not an action: no click to offer.
-                                            onClick = button.onClick,
-                                            // Airs, Requesting and Requested only show a
-                                            // state: dimmed, and focus skips them on the
-                                            // way in, but one already focused keeps it.
-                                            // A follow in flight dims the toggle too.
-                                            enabled = button.onClick != null || gapButtonFocused,
-                                            modifier = Modifier
-                                                .onFocusChanged { gapButtonFocused = it.isFocused }
-                                                .widthIn(min = 170.dp)
-                                                .alpha(if (button.onClick != null && !button.pending) 1f else 0.5f)
-                                                .then(
-                                                    button.toggle?.let { toggle -> Modifier.semantics { toggleableState = toggle } }
-                                                        ?: Modifier,
-                                                )
-                                                // It keeps its press for focus, but TalkBack
-                                                // isn't offered one the controller ignores.
-                                                .then(if (button.pending) Modifier.semantics { disabled() } else Modifier)
-                                                .rememberHeroAction(heroActionFocus, heroActionFocus.play),
-                                            focusRequester = heroActionFocus.play,
-                                        )
-                                    }
+                                    TvGapHeroActionButton(
+                                        button = gapHero.button,
+                                        holdKey = focusedGapKey,
+                                        modifier = Modifier.rememberHeroAction(heroActionFocus, heroActionFocus.play),
+                                        focusRequester = heroActionFocus.play,
+                                    )
                                 } else {
                                 // Series keeps the full action row whether the
                                 // hero shows the series or an episode. Because

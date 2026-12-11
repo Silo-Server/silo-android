@@ -15,13 +15,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -64,6 +70,7 @@ import org.siloserver.silo.model.catalog.EpisodeRailEntry
 import org.siloserver.silo.model.catalog.GapImage
 import org.siloserver.silo.model.catalog.MissingRun
 import org.siloserver.silo.tv.ui.components.TvHeroFactToken
+import org.siloserver.silo.tv.ui.components.TvPrimaryPillButton
 import org.siloserver.silo.tv.ui.components.tvEpisodeCardWidth
 import org.siloserver.silo.tv.ui.theme.CardOutline
 import org.siloserver.silo.tv.ui.theme.SiloOnSurface
@@ -303,7 +310,54 @@ internal class TvGapHeroButton(
     val toggle: ToggleableState? = null,
     /** A follow is in flight: the button waits, dimmed, and keeps its focus. */
     val pending: Boolean = false,
-)
+) {
+    /** The same button, showing what it shows but no longer acting. */
+    fun inert(): TvGapHeroButton = TvGapHeroButton(label, icon, onClick = null, toggle = toggle)
+}
+
+/**
+ * The gap hero's one button. One that stops acting under focus (Request →
+ * Requesting…) stays focusable but inert, as the request page's primary
+ * action does, so focus stays in the hero. When the season's button goes
+ * away under focus (the server refused its request), the last one stays,
+ * inert, until focus leaves it. [holdKey] names the focused gap.
+ */
+@Composable
+internal fun TvGapHeroActionButton(
+    button: TvGapHeroButton?,
+    holdKey: Any?,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+) {
+    var focused by remember(holdKey) { mutableStateOf(false) }
+    // Read only on a later composition, once the season has no button.
+    val last = remember(holdKey) { arrayOfNulls<TvGapHeroButton>(1) }
+    if (button != null) last[0] = button
+    val shown = button ?: last[0]?.takeIf { focused }?.inert() ?: return
+    TvPrimaryPillButton(
+        stableHero = true,
+        icon = shown.icon,
+        title = shown.label,
+        // A state, not an action: no click to offer.
+        onClick = shown.onClick,
+        // Airs, Requesting and Requested only show a state: dimmed, and
+        // focus skips them on the way in, but one already focused keeps it.
+        // A follow in flight dims the toggle too.
+        enabled = shown.onClick != null || focused,
+        modifier = modifier
+            .onFocusChanged { focused = it.isFocused }
+            .widthIn(min = 170.dp)
+            .alpha(if (shown.onClick != null && !shown.pending) 1f else 0.5f)
+            .then(
+                shown.toggle?.let { toggle -> Modifier.semantics { toggleableState = toggle } }
+                    ?: Modifier,
+            )
+            // It keeps its press for focus, but TalkBack isn't offered one
+            // the controller ignores.
+            .then(if (shown.pending) Modifier.semantics { disabled() } else Modifier),
+        focusRequester = focusRequester,
+    )
+}
 
 /**
  * The hero for a focused gap card: the upcoming or missing episode's code,
