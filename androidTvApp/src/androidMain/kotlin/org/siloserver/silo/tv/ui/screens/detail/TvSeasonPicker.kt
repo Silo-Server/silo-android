@@ -362,7 +362,6 @@ internal fun TvModeTab(
     )
     val ownOutline = entry != null && entry !is SeasonPickerEntry.Library
     val borderWidth = when {
-        ownOutline -> 0.dp
         isFocused -> 0.75.dp
         isSelected -> 1.dp
         else -> 0.75.dp
@@ -392,7 +391,9 @@ internal fun TvModeTab(
             // controls, without changing this row's stable measurements.
             .seriesModeFocusRing(visible = isFocused)
             .background(fill, CircleShape)
-            .border(borderWidth, borderColor, CircleShape)
+            // A season the library has none of draws only its own outline:
+            // a 0.dp border would still paint a hairline under the dashes.
+            .then(if (ownOutline) Modifier else Modifier.border(borderWidth, borderColor, CircleShape))
             .then(if (entry != null) Modifier.seasonPickerOutline(entry, cornerRadius = { it.height / 2 }, onLight = isFocused) else Modifier)
             // tvOS treats each season as a focus-driven mode: moving
             // laterally updates the page immediately, without an extra Select.
