@@ -10,6 +10,10 @@ The local build script is intended to build FFmpeg in LGPL-only mode. Do not ena
 
 Rebuild and source instructions are in [scripts/README-ffmpeg-aar.md](scripts/README-ffmpeg-aar.md).
 
+## FFmpeg IEC 61937 Muxer (Kotlin port)
+
+The IEC 61937 packers in `android-shared/src/androidMain/kotlin/org/siloserver/silo/common/player/audio/iec61937/` are Kotlin ports of FFmpeg's IEC 61937 muxer, `libavformat/spdifenc.c` and `libavformat/spdif.h`, with the DTS sample-rate table and sync words from `libavcodec/dca_sample_rate_tab.h` and `libavcodec/dca_syncwords.h`, taken from FFmpeg trunk at commit `dba2c91b68b4`. Those files are licensed under the GNU Lesser General Public License version 2.1 or later and are Copyright (c) 2009 Bartlomiej Wolowiec, Copyright (c) 2010, 2020 Anssi Hannula, and Copyright (c) 2010 Carl Eugen Hoyos. Each ported file keeps that notice in its header.
+
 ## libass Subtitles
 
 Silo uses [`ass-media` 0.5.1](https://github.com/peerless2012/libass-android) under the MIT license to integrate authored ASS/SSA subtitle rendering with AndroidX Media3. Its native package includes [`libass`](https://github.com/libass/libass), distributed under the ISC license, plus libass's font and text-shaping dependencies under their respective upstream licenses.

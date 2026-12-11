@@ -21,6 +21,9 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.AudioCapabilities
 import androidx.media3.exoplayer.audio.AudioCapabilitiesReceiver
+import org.siloserver.silo.common.player.audio.APP_PACKED_PASSTHROUGH_LOG_TAG
+import org.siloserver.silo.common.player.audio.AppPackedPassthroughCapabilities
+import org.siloserver.silo.common.player.audio.AppPackedPassthroughSwitch
 import org.siloserver.silo.common.player.audio.HdmiSinkDtsSupport
 import org.siloserver.silo.model.playback.AudioPassthroughCapabilities
 import org.siloserver.silo.model.playback.AudioPassthroughEntry
@@ -98,6 +101,11 @@ class AudioCapabilityManager(
      * never churns when a flap returns to the same planning route.
      */
     private val routeSettleDelayMs: Long = DEFAULT_ROUTE_SETTLE_DELAY_MS,
+    /**
+     * The opt-in app-packed IEC 61937 path (#823). While it is off, the
+     * capabilities published here are exactly what the route probe reports.
+     */
+    private val appPackedPassthrough: AppPackedPassthroughSwitch = AppPackedPassthroughSwitch(),
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -355,6 +363,19 @@ class AudioCapabilityManager(
             scheduleRouteRefresh(audio = true, reReadPreQ = true)
     }
 
+    // Android 10-12L: the app-packed route verdict reads every connected output
+    // (appPackedRouteIsHdmi), but Media3 notifies only when its merged
+    // capabilities change, so a competing output coming or going must refresh
+    // it. Only while packing is on, so nothing changes with the setting off.
+    private val appPackedDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) = refreshAppPackedRoute()
+        override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) = refreshAppPackedRoute()
+    }
+
+    private fun refreshAppPackedRoute() {
+        if (appPackedPassthrough.enabled) scheduleRouteRefresh(audio = true)
+    }
+
     private val preQSurroundSettingsObserver = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) =
             scheduleRouteRefresh(audio = true, reReadPreQ = true)
@@ -400,6 +421,15 @@ class AudioCapabilityManager(
                 mainHandler,
             )
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            audioManager.registerAudioDeviceCallback(appPackedDeviceCallback, mainHandler)
+        }
+        // Republish through the settled route path: a changed claim set is a
+        // planning route change, so the open session replans against it.
+        // Registered before the first publish, which reads the switch: the
+        // TV app sets it from another thread at launch, and a change landing
+        // between that read and a later registration would never republish.
+        appPackedPassthrough.addListener { scheduleRouteRefresh(audio = true, reReadPreQ = true) }
         synchronized(stateLock) {
             latestReceivedCapabilities = initialCapabilities
             publishAudioCapabilitiesLocked(mapCapabilitiesLocked(initialCapabilities))
@@ -451,13 +481,54 @@ class AudioCapabilityManager(
                 ?: caps.maxChannelCount.coerceAtLeast(2)
         }
 
-        return AudioPassthroughCapabilities(
+        val probed = AudioPassthroughCapabilities(
             passthroughCodecs = codecs,
             spatializerEnabled = spatializerEnabled,
             maxChannels = maxChannels,
             entries = entries,
         )
+        // The TV app toggles the switch from another thread; a verdict is kept
+        // only if no toggle landed while this mapping read the route.
+        val switchGeneration = appPackedPassthrough.generationIfEnabled() ?: return probed
+        val hdmi = appPackedRouteIsHdmi(preQ, rawSinkReport)
+        appPackedPassthrough.publishRoute(switchGeneration, hdmi = hdmi, decodesDts = hdmi && sinkDecodesDts)
+        if (!hdmi) {
+            Log.i(APP_PACKED_PASSTHROUGH_LOG_TAG, "App-packed passthrough on, but HDMI does not own the media route")
+            return probed
+        }
+        return AppPackedPassthroughCapabilities.overlay(probed, includeDts = sinkDecodesDts).also {
+            Log.i(
+                APP_PACKED_PASSTHROUGH_LOG_TAG,
+                "App-packed passthrough claims codecs=${AppPackedPassthroughCapabilities.codecs(sinkDecodesDts)} " +
+                    "probedCodecs=${probed.passthroughCodecs} probedEntries=${probed.entries.size}",
+            )
+        }
     }
+
+    /**
+     * App-packed bursts only mean something to an HDMI receiver. Pre-Q needs a
+     * plugged HDMI report and no competing output, as for trusted evidence,
+     * but deliberately not automatic surround policy: under a forced policy is
+     * exactly where the platform converts TrueHD and DTS-HD and app packing is
+     * needed.
+     */
+    private fun appPackedRouteIsHdmi(preQ: Boolean, rawSinkReport: HdmiAudioSinkReport?): Boolean =
+        if (preQ) {
+            // Legacy ARC cannot carry the eight-channel high-bit-rate carrier
+            // here either; sinkCategory counts it as "hdmi", so check it apart.
+            rawSinkReport != null && noOutputCompetesWithHdmi() && runCatching {
+                audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none { it.type == AudioDeviceInfo.TYPE_HDMI_ARC }
+            }.getOrDefault(false)
+        } else {
+            // Legacy ARC cannot carry the eight-channel high-bit-rate carrier.
+            val devices = runCatching(::currentOutputDevices).getOrDefault(emptyList())
+            sinkType(devices) in HDMI_SINK_TYPES &&
+                devices.none { it.type == AudioDeviceInfo.TYPE_HDMI_ARC } &&
+                // Below Android 13 the list is every connected output, not the
+                // media route, so HDMI owns the route only with nothing
+                // competing, as on pre-Q.
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU || noOutputCompetesWithHdmi())
+        }
 
     /**
      * Returns a privacy-safe category for the active media sink. Device names,
@@ -578,12 +649,7 @@ class AudioCapabilityManager(
      * the aggregate ceiling used for decoded audio.
      */
     private fun preQHdmiEvidenceIsTrusted(): Boolean = runCatching {
-        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        if (outputs.any {
-                sinkCategory(it) in setOf("usb", "bluetooth", "wired") ||
-                    it.type == AudioDeviceInfo.TYPE_DOCK || it.type == AudioDeviceInfo.TYPE_HEARING_AID
-            }
-        ) return@runCatching false
+        if (!noOutputCompetesWithHdmi()) return@runCatching false
         val resolver = appContext.contentResolver
         val surroundPolicy = Settings.Global.getString(resolver, "encoded_surround_output")
         if (surroundPolicy != null && surroundPolicy.toIntOrNull() != 0) return@runCatching false
@@ -593,6 +659,16 @@ class AudioCapabilityManager(
         // Media3 adds when it is 1 cannot earn entries, because entries only
         // cover encodings in the raw HDMI report.
         Settings.Global.getInt(resolver, "use_external_surround_sound_flag", 0) != 1
+    }.getOrDefault(false)
+
+    /** No USB, Bluetooth, wired, line, dock or hearing-aid output competes with HDMI. */
+    private fun noOutputCompetesWithHdmi(): Boolean = runCatching {
+        audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none {
+            sinkCategory(it) in setOf("usb", "bluetooth", "wired") ||
+                it.type == AudioDeviceInfo.TYPE_DOCK ||
+                // Hearing-aid outputs only exist from Android 9 (API 28).
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && it.type == AudioDeviceInfo.TYPE_HEARING_AID)
+        }
     }.getOrDefault(false)
 
     /**
@@ -671,6 +747,7 @@ class AudioCapabilityManager(
         private const val TAG = "AudioCapabilityMgr"
         private const val ROUTE_HASH_BYTES = 16
         private val DTS_CODECS = setOf("dts", "dts_hd")
+        private val HDMI_SINK_TYPES = setOf("hdmi", "hdmi_earc")
         private val PRE_Q_SURROUND_SETTINGS = listOf(
             "encoded_surround_output", "use_external_surround_sound_flag", "external_surround_sound_enabled",
         )
