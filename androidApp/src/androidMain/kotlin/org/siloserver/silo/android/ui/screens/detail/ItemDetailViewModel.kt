@@ -1037,19 +1037,7 @@ class ItemDetailViewModel(
      */
     fun selectSeason(seasonNumber: Int, unavailable: Boolean = false) {
         if (unavailable && _uiState.value.seasons.none { it.seasonNumber == seasonNumber }) {
-            episodeLoadJob?.cancel()
-            // A failed switch to another season comes back here, with no episodes.
-            loadedSeasonNumber = seasonNumber
-            _uiState.update {
-                it.copy(
-                    selectedSeasonNumber = seasonNumber,
-                    episodes = emptyList(),
-                    isLoadingEpisodes = false,
-                    selectedEpisodeContentId = null,
-                    selectedEpisodeDetail = null,
-                    isLoadingSelectedEpisodeDetail = false,
-                )
-            }
+            showUnavailableSeason(seasonNumber)
             return
         }
         // Optimistic write; a failed load reverts to [loadedSeasonNumber] so
@@ -1069,6 +1057,23 @@ class ItemDetailViewModel(
         val detail = _uiState.value.detail ?: return
         val seriesId = if (detail.type == "series") detail.contentId else detail.seriesId ?: return
         loadEpisodes(seriesId, seasonNumber)
+    }
+
+    /** Shows [seasonNumber], which the library has none of, with no episodes and none selected. */
+    private fun showUnavailableSeason(seasonNumber: Int) {
+        episodeLoadJob?.cancel()
+        // A failed switch to another season comes back here, with no episodes.
+        loadedSeasonNumber = seasonNumber
+        _uiState.update {
+            it.copy(
+                selectedSeasonNumber = seasonNumber,
+                episodes = emptyList(),
+                isLoadingEpisodes = false,
+                selectedEpisodeContentId = null,
+                selectedEpisodeDetail = null,
+                isLoadingSelectedEpisodeDetail = false,
+            )
+        }
     }
 
     /** Selects an episode in place instead of pushing a separate episode route. */
@@ -2036,7 +2041,8 @@ class ItemDetailViewModel(
      * selection. Only the latest request publishes, and a season watched
      * change bumps the generation so an older read cannot undo it. A selected
      * season the library had none of that the new list holds now has episodes
-     * to show, so they load.
+     * to show, so they load; a selected season the new list no longer holds
+     * drops its episodes.
      */
     private fun refreshSeasonsQuietly(seriesId: String, fresh: Boolean = false) {
         val generation = ++seasonsRefreshGeneration
@@ -2045,8 +2051,10 @@ class ItemDetailViewModel(
                 is ApiResult.Success -> {
                     val seasons = result.data.seasons.sortedForDisplay()
                     var gainedSeason: Int? = null
+                    var lostSeason: Int? = null
                     _uiState.update { state ->
                         gainedSeason = null
+                        lostSeason = null
                         if (generation != seasonsRefreshGeneration || state.detail?.contentId != seriesId ||
                             seasons.isEmpty()
                         ) {
@@ -2055,11 +2063,17 @@ class ItemDetailViewModel(
                             val next = state.copy(seasons = seasons)
                             if (state.selectsUnavailableSeason() && !next.selectsUnavailableSeason()) {
                                 gainedSeason = state.selectedSeasonNumber
+                            } else if (!state.selectsUnavailableSeason() && next.selectsUnavailableSeason()) {
+                                lostSeason = state.selectedSeasonNumber
                             }
                             next
                         }
                     }
                     gainedSeason?.let { loadEpisodes(seriesId, it, forceRefresh = true, fresh = fresh) }
+                    // Its files are gone: its old episodes, the selected one
+                    // included, must not stay on screen or come back from a
+                    // read still under way.
+                    lostSeason?.let(::showUnavailableSeason)
                 }
                 // Quiet refresh: on failure keep the season state on screen.
                 is ApiResult.Error,

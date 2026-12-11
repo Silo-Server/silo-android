@@ -386,6 +386,77 @@ class MobileDetailActionsTest {
     }
 
     @Test
+    fun aSelectedSeasonThatLeftTheLibraryWhileAwayKeepsNoneOfItsEpisodeState() = runItemDetailTest {
+        // Season 2 is shown with its first episode selected; while the viewer
+        // is on another page its files are removed. On return the season list
+        // holds seasons 1 and 3, and season 2's episode read fails first.
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val seasonsGate = CompletableDeferred<Unit>()
+        var returned = false
+        val client = HttpClient(
+            MockEngine(
+                MockEngineConfig().apply {
+                    this.dispatcher = dispatcher
+                    addHandler { request ->
+                        val json = headersOf(HttpHeaders.ContentType, "application/json")
+                        when (request.url.encodedPath) {
+                            "/api/v2/catalog/items/season-2-episode-1" -> respond(
+                                """{"content_id":"season-2-episode-1","type":"episode","title":"Episode",""" +
+                                    """"season_number":2,"episode_number":1,"cast":[],"crew":[],"versions":[],"subtitles":[]}""",
+                                HttpStatusCode.OK,
+                                json,
+                            )
+                            "/api/v2/catalog/series/series-1/seasons" -> {
+                                if (returned) seasonsGate.await()
+                                respond(
+                                    """{"items":[{"content_id":"season-1","season_number":1},""" +
+                                        """{"content_id":"season-3","season_number":3}]}""",
+                                    HttpStatusCode.OK,
+                                    json,
+                                )
+                            }
+                            "/api/v2/catalog/series/series-1/seasons/2/episodes" -> respond(
+                                """{"type":"about:blank","title":"not_found","status":404,"detail":"Season not found"}""",
+                                HttpStatusCode.NotFound,
+                                headersOf(HttpHeaders.ContentType, "application/problem+json"),
+                            )
+                            else -> respond("{}")
+                        }
+                    }
+                },
+            ),
+        ) { install(ContentNegotiation) { json(SiloJson) } }
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf()),
+            CatalogRepository(CatalogApi(client), requestDispatcher = dispatcher),
+            contentId = "series-1",
+        )
+        advanceUntilIdle()
+        viewModel.seedSeriesDetail()
+        viewModel.selectSeason(2)
+        viewModel.ensureSelectedEpisodeDetailLoaded()
+        advanceUntilIdle()
+        viewModel.uiState.value.let { state ->
+            assertEquals("season-2-episode-1", state.selectedEpisodeContentId)
+            assertEquals("season-2-episode-1", state.selectedEpisodeDetail?.contentId)
+        }
+
+        returned = true
+        viewModel.refreshOnReturn()
+        advanceUntilIdle()
+        seasonsGate.complete(Unit)
+        advanceUntilIdle()
+
+        viewModel.uiState.value.let { state ->
+            assertEquals(2, state.selectedSeasonNumber)
+            assertEquals(emptyList(), state.episodes.map { it.contentId })
+            assertFalse(state.isLoadingEpisodes)
+            assertEquals(null, state.selectedEpisodeContentId)
+            assertEquals(null, state.selectedEpisodeDetail)
+        }
+    }
+
+    @Test
     fun aSelectedSeasonTheLibraryHadNoneOfLoadsItsEpisodesOnceItGainsAFile() = runItemDetailTest {
         // The server now lists season 5 with its first episode.
         val dispatcher = StandardTestDispatcher(testScheduler)
