@@ -577,7 +577,7 @@ class VpnActivity : Activity() {
     }
 
     private fun importPicked(data: Intent) {
-        val uris = buildList {
+        val uris = buildList<Uri> {
             data.clipData?.let { clip -> for (i in 0 until clip.itemCount) add(clip.getItemAt(i).uri) }
             if (isEmpty()) data.data?.let { add(it) }
         }
@@ -697,7 +697,7 @@ class VpnActivity : Activity() {
             try {
                 startActivity(i)
                 return
-            } catch (_: ActivityNotFoundException) {
+            } catch (e: ActivityNotFoundException) {
             }
         }
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
