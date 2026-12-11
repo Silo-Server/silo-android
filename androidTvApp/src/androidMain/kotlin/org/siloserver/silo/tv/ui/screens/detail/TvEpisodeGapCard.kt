@@ -30,8 +30,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
@@ -310,6 +312,8 @@ internal class TvGapHeroButton(
     val toggle: ToggleableState? = null,
     /** A follow is in flight: the button waits, dimmed, and keeps its focus. */
     val pending: Boolean = false,
+    /** Requesting…: the season's request is in flight. */
+    val requesting: Boolean = false,
 ) {
     /** The same button, showing what it shows but no longer acting. */
     fun inert(): TvGapHeroButton = TvGapHeroButton(label, icon, onClick = null, toggle = toggle)
@@ -334,10 +338,13 @@ internal fun TvGapHeroActionButton(
     val last = remember(holdKey) { arrayOfNulls<TvGapHeroButton>(1) }
     if (button != null) last[0] = button
     val shown = button ?: last[0]?.takeIf { focused }?.inert() ?: return
+    // Spins like the rail's follow chip while its follow or request is in flight.
+    val busy = shown.pending || shown.requesting
     TvPrimaryPillButton(
         stableHero = true,
         icon = shown.icon,
         title = shown.label,
+        busy = busy,
         // A state, not an action: no click to offer.
         onClick = shown.onClick,
         // Airs, Requesting and Requested only show a state: dimmed, and
@@ -354,7 +361,8 @@ internal fun TvGapHeroActionButton(
             )
             // It keeps its press for focus, but TalkBack isn't offered one
             // the controller ignores.
-            .then(if (shown.pending) Modifier.semantics { disabled() } else Modifier),
+            .then(if (shown.pending) Modifier.semantics { disabled() } else Modifier)
+            .then(if (busy) Modifier.semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate } else Modifier),
         focusRequester = focusRequester,
     )
 }
@@ -406,6 +414,7 @@ internal fun rememberTvGapHero(entry: EpisodeRailEntry, rail: EpisodeGapRail, ep
             },
             toggle = requestState.followToggleState().takeIf { shown.follows },
             pending = shown.follows && rail.followPending,
+            requesting = shown == GapHeaderButton.Requesting,
         )
     }
     if (run != null) {

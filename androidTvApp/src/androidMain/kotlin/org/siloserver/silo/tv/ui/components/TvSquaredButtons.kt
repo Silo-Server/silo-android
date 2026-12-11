@@ -57,6 +57,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import org.siloserver.silo.common.episodegaps.GapSpinner
 import org.siloserver.silo.tv.ui.theme.SiloOnSurface
 import org.siloserver.silo.tv.ui.theme.TvControlCorner
 
@@ -131,6 +132,8 @@ fun TvPrimaryPillButton(
     stableHero: Boolean = false,
     /** False shows a state, not an action: the pill can't take focus or be clicked. */
     enabled: Boolean = true,
+    /** Its action is in flight: a spinner takes the icon's place. */
+    busy: Boolean = false,
 ) {
     SquaredPill(
         kind = PillKind.Primary,
@@ -141,6 +144,7 @@ fun TvPrimaryPillButton(
         focusRequester = focusRequester,
         stableHero = stableHero,
         enabled = enabled,
+        busy = busy,
     )
 }
 
@@ -180,6 +184,7 @@ private fun SquaredPill(
     focusRequester: FocusRequester?,
     stableHero: Boolean = false,
     enabled: Boolean = true,
+    busy: Boolean = false,
 ) {
     val primary = kind == PillKind.Primary
     SquaredPillSurface(
@@ -210,12 +215,17 @@ private fun SquaredPill(
                     .height(if (primary) 16.dp else 14.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = foreground,
-                    modifier = Modifier.requiredSize(if (stableHero) 18.dp else if (primary) 30.dp else 20.dp),
-                )
+                val glyph = if (stableHero) 18.dp else if (primary) 30.dp else 20.dp
+                if (busy) {
+                    GapSpinner(foreground, glyph, Modifier.requiredSize(glyph))
+                } else {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = foreground,
+                        modifier = Modifier.requiredSize(glyph),
+                    )
+                }
             }
             Spacer(Modifier.width(if (primary) 9.dp else 8.dp))
             Text(

@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.state.ToggleableState
@@ -233,6 +234,44 @@ class TvEpisodeGapCardSemanticsTest {
         composeRule.onNodeWithTag("hero").assertDoesNotExist()
     }
 
+    @Test
+    fun theHeroButtonSpinsWhileItsFollowOrRequestIsInFlight() {
+        val entry = EpisodeRailEntry.Gap(
+            EpisodeGap(EpisodeListItem(contentId = "e9", seasonNumber = 3, episodeNumber = 9, airDate = "2026-01-01"), EpisodeGapKind.Missing),
+        )
+        state.value = GapRequestState.NotifyMe
+        composeRule.setContent {
+            val rail = EpisodeGapRail(
+                entries = listOf(entry),
+                seasonPosters = emptyMap(),
+                seriesPoster = null,
+                hideStills = true,
+                requestStates = { state.value },
+                onRequest = {},
+                followPending = followPending.value,
+                toggleRun = {},
+            )
+            TvGapHeroActionButton(rememberTvGapHero(entry, rail, episodeLabels = null).button, holdKey = "e9", modifier = Modifier.testTag("hero"))
+        }
+        val spinning = SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo.Indeterminate)
+        val idle = SemanticsMatcher.keyNotDefined(SemanticsProperties.ProgressBarRangeInfo)
+        val hero = composeRule.onNodeWithTag("hero")
+        hero.requestFocus()
+        hero.assert(idle)
+
+        followPending.value = true
+        hero.assertIsFocused().assert(spinning)
+
+        followPending.value = false
+        state.value = GapRequestState.Requestable
+        hero.assertIsFocused().assert(idle)
+
+        state.value = GapRequestState.Pending
+        hero.assertIsFocused().assert(spinning)
+
+        state.value = GapRequestState.Requested
+        hero.assertIsFocused().assert(idle)
+    }
     @Test
     fun aGapHeroKeepsTheEpisodeTitleWithoutASynopsis() {
         // The Series hero's title block shows the show; the episode's name
