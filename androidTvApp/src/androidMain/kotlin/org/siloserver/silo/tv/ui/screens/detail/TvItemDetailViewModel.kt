@@ -1874,6 +1874,19 @@ class TvItemDetailViewModel(
         // Ruled out: a failed fallback read keeps the fallback selected rather
         // than returning here, which would reconcile and read again.
         loadedSeason = null
+        // The withdrawn season's cards must not stay as placeholders: a failed
+        // fallback read would leave them in the rail, and OK on one plays it.
+        episodeListGeneration += 1
+        _uiState.update {
+            it.copy(
+                episodes = emptyList(),
+                carouselEpisodes = emptyList(),
+                carouselPreviousSeason = null,
+                carouselNextSeason = null,
+                carouselJump = null,
+            )
+        }
+        updateNextUp(null)
         onSeasonSelected(fallback)
     }
 

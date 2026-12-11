@@ -264,6 +264,42 @@ class TvNextUpSelectionHandoffTest {
     }
 
     @Test
+    fun aWithdrawnSeasonsCardsLeaveTheRailWhenItsFallbackReadFails() = runDetailTest {
+        // Season 5's last file is removed while it is selected. Season 1 never
+        // loads, so nothing caches it and the fallback read fails.
+        val scenario = Scenario(suffix = "-withdrawn-season-failed-fallback")
+        scenario.seasonFiveInLibrary = true
+        scenario.seasonOneEpisodeFailures.set(Int.MAX_VALUE)
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitCondition {
+            viewModel.uiState.value.let { it.selectedSeason == 1 && it.seasons.isNotEmpty() && !it.episodesLoading }
+        }
+        viewModel.onSeasonSelected(5)
+        awaitCondition {
+            viewModel.uiState.value.let { state ->
+                !state.episodesLoading && state.episodes.any { it.contentId == scenario.seasonFiveEpisodeId }
+            }
+        }
+
+        scenario.seasonFiveInLibrary = false
+        viewModel.refreshOnReturn()
+        awaitCondition { viewModel.uiState.value.seasons.none { it.seasonNumber == 5 } }
+        awaitCondition { !viewModel.uiState.value.episodesLoading }
+
+        viewModel.reconcileUnavailableSelection(emptySet())
+        awaitCondition { !viewModel.uiState.value.episodesLoading }
+        delay(50)
+
+        viewModel.uiState.value.let { state ->
+            assertEquals(1, state.selectedSeason)
+            assertTrue(state.episodes.none { it.seasonNumber == 5 })
+            assertTrue(state.carouselEpisodes.none { it.seasonNumber == 5 })
+            assertNull(state.nextUpEpisode)
+        }
+    }
+
+    @Test
     fun aFailedSwitchBackToTheLibraryKeepsASeasonTheLibraryHasNoneOfUnread() = runDetailTest {
         val scenario = Scenario(suffix = "-unavailable-season-failed-switch")
         // Season 1 never loads, so nothing caches it and the switch back to it fails.
