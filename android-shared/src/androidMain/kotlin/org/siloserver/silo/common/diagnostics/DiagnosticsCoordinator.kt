@@ -124,6 +124,7 @@ class DefaultDiagnosticsCoordinator(
     private val hostedDeletionDrainRequested = AtomicBoolean(false)
 
     private var currentContext: DiagnosticsCaptureContext? = null
+    private var offlineAdultGeneration: Long? = null
     private var activeCapture: ActiveDiagnosticsCapture? = null
 
     override val state: StateFlow<DiagnosticsUiState> = mutableState.asStateFlow()
@@ -272,6 +273,7 @@ class DefaultDiagnosticsCoordinator(
     }
 
     private suspend fun refreshOwnedState() {
+        offlineAdultGeneration = null
         try {
             storedEvidenceReconciler.reconcile()
         } catch (cancelled: CancellationException) {
@@ -331,6 +333,7 @@ class DefaultDiagnosticsCoordinator(
             runCatching { capture.setDebugLogging(null, false) }
             runCatching { capture.setPersistentBreadcrumbs(null, false) }
             runtimePublisher.closeGate()
+            val generation = identityTransitions.generation.value
             val cached = trustedCachedContext()
             try {
                 settings.retryPendingErasures(cached?.binding)
@@ -348,7 +351,10 @@ class DefaultDiagnosticsCoordinator(
                 )
                 return
             }
-            if (cached != null) currentPurgeScope.set(cached.toPurgeScope())
+            if (cached != null) {
+                currentPurgeScope.set(cached.toPurgeScope())
+                if (cached.profileEligible) offlineAdultGeneration = generation
+            }
             val cachedReports = cached?.let { context ->
                 runCatching { reports.list(context.binding) }.getOrDefault(emptyList())
             }.orEmpty()
@@ -619,22 +625,28 @@ class DefaultDiagnosticsCoordinator(
     }
 
     private suspend fun setDestinationOwned(destinationKind: DiagnosticsDestinationKind) {
-        val context = currentEligibleContext() ?: return
-        if (context.isChild || settings.destinationKind() == destinationKind) return
-        val committed = identityTransitions.withCurrentGeneration(context.ownershipGeneration) {
+        val context = currentEligibleContext()
+        if (context?.isChild == true) return
+        val generation = context?.ownershipGeneration ?: offlineAdultGeneration ?: return
+        if (settings.destinationKind() == destinationKind) return
+        val committed = identityTransitions.withCurrentGeneration(generation) {
+            if (context == null && trustedCachedContext()?.profileEligible != true) {
+                return@withCurrentGeneration false
+            }
             privacyBarrier.withRevocation {
                 capture.closeGate()
                 runtimePublisher.closeGate()
                 val active = activeCapture
                 activeCapture = null
-                if (active != null) runCatching { capture.cancel(active) }
-                runCatching { settings.clearCachedContext() }
+                if (active != null) bestEffort { capture.cancel(active) }
+                bestEffort { settings.clearCachedContext() }
                 settings.setDestinationKind(destinationKind)
                 currentContext = null
                 mutableState.value = mutableState.value.copy(timedCapture = TimedCaptureState())
             }
+            true
         }
-        if (committed == null) return
+        if (committed != true) return
         refreshOwnedState()
     }
 
@@ -722,6 +734,7 @@ class DefaultDiagnosticsCoordinator(
 
     private suspend fun identityWillChangeOwned(command: Command.IdentityWillChange) {
         if (!command.affectsCurrentIdentity) return
+        offlineAdultGeneration = null
         capture.closeGate()
         runtimePublisher.closeGate()
         invalidateActiveCapture()
@@ -909,10 +922,17 @@ class DefaultDiagnosticsCoordinator(
         return live
     }
 
-    private suspend fun trustedCachedContext(): CachedDiagnosticsContext? =
-        runCatching { settings.cachedContext() }.getOrNull()?.takeUnless { it.isChild }?.takeIf { cached ->
-            runCatching { identity.matchesCachedIdentity(cached) }.getOrDefault(false)
-        }
+    private suspend fun trustedCachedContext(): CachedDiagnosticsContext? = bestEffort {
+        settings.cachedContext()?.takeUnless { it.isChild }?.takeIf { identity.matchesCachedIdentity(it) }
+    }
+
+    private inline fun <T> bestEffort(block: () -> T): T? = try {
+        block()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
 
     private suspend fun request(command: (CompletableDeferred<Unit>) -> Command) {
         requestResult(command)

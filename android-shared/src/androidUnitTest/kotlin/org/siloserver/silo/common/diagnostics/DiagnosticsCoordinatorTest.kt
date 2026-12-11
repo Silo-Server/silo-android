@@ -224,6 +224,33 @@ class DiagnosticsCoordinatorTest {
     }
 
     @Test
+    fun offlineDestinationChangeRechecksTheCachedAdultIdentity() = runTest {
+        val identity = MutableIdentityResolver(ADULT_A)
+        val fixture = fixture(
+            identity,
+            DefaultIdentityTransitionBarrier(),
+            RecordingCaptureController(),
+            backgroundScope,
+            UnconfinedTestDispatcher(testScheduler),
+        )
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        val coordinator = fixture.coordinator
+        coordinator.start()
+        coordinator.refresh()
+        identity.current = null
+        coordinator.refresh()
+        assertTrue(coordinator.state.value.profileEligible)
+
+        identity.trustCachedIdentity = false
+        coordinator.setDestination(DiagnosticsDestinationKind.HOSTED)
+        assertEquals(DiagnosticsDestinationKind.SELF_HOSTED, fixture.settings.destinationKind())
+
+        identity.trustCachedIdentity = true
+        coordinator.setDestination(DiagnosticsDestinationKind.HOSTED)
+        assertEquals(DiagnosticsDestinationKind.HOSTED, fixture.settings.destinationKind())
+    }
+
+    @Test
     fun offlineCacheIsHiddenWhenLocalIdentityCannotBeAttested() = runTest {
         val identity = MutableIdentityResolver(ADULT_A)
         val fixture = fixture(
