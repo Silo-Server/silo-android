@@ -362,6 +362,30 @@ class MobileDetailActionsTest {
     }
 
     @Test
+    fun aFailedSwitchBackToASeasonThatLeftTheLibraryRestoresNoneOfItsOldEpisodes() = runItemDetailTest {
+        // Season 2 was read (its episodes cached), then its files were removed:
+        // the refreshed list holds seasons 1 and 3. Every catalog read fails.
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf()),
+            recordingCatalogRepository(mutableListOf()),
+            contentId = "series-1",
+        )
+        viewModel.seedSeriesDetail()
+        viewModel.replaceSeasons(
+            listOf(Season(contentId = "season-1", seasonNumber = 1), Season(contentId = "season-3", seasonNumber = 3)),
+        )
+
+        viewModel.selectSeason(2, unavailable = true)
+        viewModel.selectSeason(3)
+        advanceUntilIdle()
+
+        viewModel.uiState.value.let { state ->
+            assertEquals(2, state.selectedSeasonNumber)
+            assertEquals(emptyList(), state.episodes.map { it.contentId })
+        }
+    }
+
+    @Test
     fun aSelectedSeasonTheLibraryHadNoneOfLoadsItsEpisodesOnceItGainsAFile() = runItemDetailTest {
         // The server now lists season 5 with its first episode.
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -1062,6 +1086,14 @@ class MobileDetailActionsTest {
                 emptyMap()
             },
         )
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun ItemDetailViewModel.replaceSeasons(seasons: List<Season>) {
+        val field = ItemDetailViewModel::class.java.getDeclaredField("_uiState")
+        field.isAccessible = true
+        val flow = field.get(this) as MutableStateFlow<ItemDetailUiState>
+        flow.value = flow.value.copy(seasons = seasons)
     }
 
     @Suppress("UNCHECKED_CAST")

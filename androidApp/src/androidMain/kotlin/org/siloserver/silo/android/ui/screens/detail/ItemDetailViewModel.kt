@@ -1304,10 +1304,17 @@ class ItemDetailViewModel(
                 is ApiResult.Error, is ApiResult.NetworkError -> {
                     _uiState.update {
                         val fallbackSeasonNumber = loadedSeasonNumber ?: it.selectedSeasonNumber
+                        // A season that has left the library keeps its cached
+                        // rows, but their files are gone: it shows only gap cards.
+                        val fallbackEpisodes = if (SeasonPicker.selectsUnavailableSeason(it.seasons, fallbackSeasonNumber)) {
+                            emptyList()
+                        } else {
+                            it.episodesBySeason[fallbackSeasonNumber].orEmpty()
+                        }
                         it.copy(
                             isLoadingEpisodes = false,
                             selectedSeasonNumber = fallbackSeasonNumber,
-                            episodes = it.episodesBySeason[fallbackSeasonNumber].orEmpty(),
+                            episodes = fallbackEpisodes,
                         )
                     }
                     seasonsForDownloadRollup?.let { loadAllEpisodeFileIds(seriesId, it) }
