@@ -2404,6 +2404,7 @@ fun AppNavigation(
                 onAlwaysSend = { diagnosticsViewModel.alwaysSendPrompt(prompt) },
                 onDontSend = { diagnosticsViewModel.declinePrompt(prompt) },
                 allowAlwaysSend = diagnosticsState.allowsAutomaticUpload,
+                canManageConsent = !diagnosticsState.isChild,
             )
         }
         // Menu-less routes (detail screens etc.) get the cast bar as a bottom

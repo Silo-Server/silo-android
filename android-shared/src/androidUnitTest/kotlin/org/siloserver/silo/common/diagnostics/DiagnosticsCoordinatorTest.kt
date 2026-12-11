@@ -797,6 +797,61 @@ class DiagnosticsCoordinatorTest {
     }
 
     @Test
+    fun childCanReviewOnlyOwnReportsAndCannotChangeAccountChoices() = runTest {
+        val child = ADULT_A.copy(profileId = "kid", isChild = true)
+        val identity = MutableIdentityResolver(child)
+        val runtime = RecordingRuntimePublisher()
+        var uploads = 0
+        val fixture = fixture(
+            identity, DefaultIdentityTransitionBarrier(), RecordingCaptureController(),
+            backgroundScope, UnconfinedTestDispatcher(testScheduler),
+            runtimePublisher = runtime,
+            uploaderFactory = {
+                DiagnosticsUploader {
+                    uploads++
+                    DiagnosticsUploadDecision.Uploaded("ABC123")
+                }
+            },
+        )
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        val adultReport = fixture.reports.save(reportCapture(ADULT_A, "adult"))
+        val report = fixture.reports.save(reportCapture(child, "child"))
+        val coordinator = fixture.coordinator
+        coordinator.start()
+        coordinator.refresh()
+        assertTrue(runtime.live)
+        assertTrue(coordinator.state.value.isChild)
+        assertEquals(report.id, coordinator.state.value.prompt?.reportId)
+        assertEquals(listOf(report.id), coordinator.state.value.pending.map { it.id })
+        coordinator.setDestination(DiagnosticsDestinationKind.HOSTED)
+        coordinator.setConsent(DiagnosticsConsentMode.ALWAYS)
+        coordinator.setDebugLogging(true)
+        assertEquals(DiagnosticsDestinationKind.SELF_HOSTED, fixture.settings.destinationKind())
+        assertEquals(DiagnosticsConsentMode.ASK, coordinator.state.value.consent)
+        assertFalse(fixture.settings.debugLogging())
+        assertEquals(DiagnosticsUploadDecision.KeptIdentityChanged, coordinator.upload(adultReport.id))
+        coordinator.upload(report.id)
+        assertEquals(1, uploads)
+
+        identity.current = ADULT_A.copy(destinationKind = DiagnosticsDestinationKind.HOSTED)
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.HOSTED)
+        coordinator.refresh()
+        assertNull(coordinator.state.value.prompt)
+        assertEquals(DiagnosticsUploadDecision.KeptIdentityChanged, coordinator.upload(report.id))
+        assertEquals(DiagnosticsUploadDecision.KeptIdentityChanged, coordinator.uploadAutomatically(report.id))
+        assertEquals(1, uploads)
+
+        identity.current = child
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        fixture.settings.setConsent(child.binding, DiagnosticsConsentMode.NEVER, child.noticeVersion)
+        coordinator.refresh()
+        assertFalse(runtime.live)
+        assertFalse(coordinator.state.value.profileEligible)
+        assertNull(coordinator.state.value.prompt)
+        assertNull(coordinator.captureNow())
+    }
+
+    @Test
     fun destinationChangeThatWinsBeforeAutomaticUploadPreventsTransport() = runTest {
         var uploadCalls = 0
         val selfHosted = ADULT_A.copy(destinationKind = DiagnosticsDestinationKind.SELF_HOSTED)

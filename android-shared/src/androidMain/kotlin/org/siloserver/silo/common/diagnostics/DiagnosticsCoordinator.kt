@@ -303,7 +303,8 @@ class DefaultDiagnosticsCoordinator(
             liveEvidenceCleanupPending.set(purgeFailure != null)
             mutableState.value = mutableState.value.copy(
                 availability = DiagnosticsAvailabilityUi.STORAGE_UNAVAILABLE,
-                profileEligible = resolved?.profileEligible == true,
+                profileEligible = resolved?.profileEligible == true && !resolved.isChild,
+                isChild = resolved?.isChild == true,
                 consent = DiagnosticsConsentMode.ASK,
                 debugLogging = false,
                 pending = emptyList(),
@@ -330,7 +331,7 @@ class DefaultDiagnosticsCoordinator(
             runCatching { capture.setDebugLogging(null, false) }
             runCatching { capture.setPersistentBreadcrumbs(null, false) }
             runtimePublisher.closeGate()
-            val cached = trustedCachedContext()
+            val cached = trustedCachedContext()?.takeUnless { it.isChild }
             try {
                 settings.retryPendingErasures(cached?.binding)
             } catch (cancelled: CancellationException) {
@@ -358,6 +359,7 @@ class DefaultDiagnosticsCoordinator(
             mutableState.value = mutableState.value.copy(
                 availability = DiagnosticsAvailabilityUi.OFFLINE,
                 profileEligible = cached?.profileEligible == true,
+                isChild = false,
                 consent = cachedConsent,
                 debugLogging = runCatching { settings.debugLogging() }.getOrDefault(false),
                 pending = cachedReports.map { report -> report.summary() },
@@ -382,8 +384,10 @@ class DefaultDiagnosticsCoordinator(
             failClosedEligibleRefresh(resolved, selectedDestination)
             return
         }
-        if (!resolved.profileEligible) {
-            currentContext = resolved
+        val childCanReport = selectedDestination == DiagnosticsDestinationKind.SELF_HOSTED &&
+            resolved.status == DiagnosticsAvailabilityStatus.AVAILABLE
+        if (!resolved.profileEligible || (resolved.isChild && !childCanReport)) {
+            currentContext = null
             runCatching { capture.setDebugLogging(null, false) }
             runCatching { capture.setPersistentBreadcrumbs(null, false) }
             runtimePublisher.closeGate()
@@ -460,7 +464,7 @@ class DefaultDiagnosticsCoordinator(
                 // A store cleanup/enumeration failure is a privacy boundary,
                 // not an empty report list. Let the outer fail-closed path keep
                 // every evidence gate shut until strict cleanup can succeed.
-                val pendingReports = reports.list(resolved.binding)
+                val pendingReports = reports.list(resolved.binding).filter { it.binding.matches(resolved) }
                 reports.hostedReadyReports()
                     .filter { receipt -> receipt.binding == resolved.binding }
                     .forEach { receipt ->
@@ -471,8 +475,12 @@ class DefaultDiagnosticsCoordinator(
                             state = HostedDiagnosticsReportState.READY.wireValue,
                         )
                     }
-                val history = runCatching { settings.sentHistory(resolved.binding) }.getOrDefault(emptyList())
-                currentContext = resolved
+                val history = if (resolved.isChild) {
+                    emptyList()
+                } else {
+                    runCatching { settings.sentHistory(resolved.binding) }.getOrDefault(emptyList())
+                }
+                currentContext = resolved.takeUnless { it.isChild && consent.mode == DiagnosticsConsentMode.NEVER }
                 EligibleRefresh(
                     consent = consent,
                     debugLogging = debugLogging,
@@ -500,7 +508,8 @@ class DefaultDiagnosticsCoordinator(
         }
         mutableState.value = mutableState.value.copy(
             availability = resolved.status.toUiAvailability(),
-            profileEligible = resolved.profileEligible,
+            profileEligible = !resolved.isChild || consent.mode != DiagnosticsConsentMode.NEVER,
+            isChild = resolved.isChild,
             consent = consent.mode,
             debugLogging = debugLogging,
             pending = summaries,
@@ -543,7 +552,8 @@ class DefaultDiagnosticsCoordinator(
         liveEvidenceCleanupPending.set(purgeFailure != null)
         mutableState.value = mutableState.value.copy(
             availability = DiagnosticsAvailabilityUi.STORAGE_UNAVAILABLE,
-            profileEligible = true,
+            profileEligible = !resolved.isChild,
+            isChild = resolved.isChild,
             consent = DiagnosticsConsentMode.ASK,
             debugLogging = false,
             pending = emptyList(),
@@ -588,6 +598,7 @@ class DefaultDiagnosticsCoordinator(
     ) {
         if (expectedNoticeVersion != null) refreshOwnedState()
         val context = currentEligibleContext() ?: return
+        if (context.isChild) return
         if (mode == DiagnosticsConsentMode.ALWAYS && !context.destinationKind.allowsAutomaticUpload) return
         if (expectedNoticeVersion != null && context.noticeVersion != expectedNoticeVersion) return
         val committed = identityTransitions.withCurrentGeneration(context.ownershipGeneration) {
@@ -608,6 +619,7 @@ class DefaultDiagnosticsCoordinator(
     }
 
     private suspend fun setDestinationOwned(destinationKind: DiagnosticsDestinationKind) {
+        if (!mutableState.value.profileEligible || mutableState.value.isChild) return
         if (settings.destinationKind() == destinationKind) return
         privacyBarrier.withRevocation {
             capture.closeGate()
@@ -625,6 +637,7 @@ class DefaultDiagnosticsCoordinator(
 
     private suspend fun setDebugLoggingOwned(enabled: Boolean) {
         val context = currentEligibleContext() ?: return
+        if (context.isChild) return
         val allowed = enabled && mutableState.value.consent != DiagnosticsConsentMode.NEVER
         identityTransitions.withCurrentGeneration(context.ownershipGeneration) {
             settings.setDebugLogging(allowed)
@@ -645,6 +658,7 @@ class DefaultDiagnosticsCoordinator(
     }
 
     private suspend fun startTimedCaptureOwned() {
+        if (currentContext?.isChild == true) return
         val context = liveCaptureContext() ?: return
         identityTransitions.withCurrentGeneration(context.ownershipGeneration) {
             activeCapture?.let { previous -> runCatching { capture.cancel(previous) } }
@@ -764,8 +778,7 @@ class DefaultDiagnosticsCoordinator(
         val selectedDestination = settings.destinationKind()
         if (
             selectedDestination != report.binding.destinationKind ||
-            !report.binding.matches(context) ||
-            report.binding.destinationKind != context.destinationKind
+            !report.binding.matches(context)
         ) {
             return DiagnosticsUploadDecision.KeptIdentityChanged
         }
@@ -788,9 +801,11 @@ class DefaultDiagnosticsCoordinator(
         val deleted = privacyBarrier.withRevocation {
             val report = reports.load(reportId)
             val deletionBinding = report?.binding?.binding ?: reports.hostedReadyBinding(reportId) ?: return@withRevocation true
-            val liveBinding = currentEligibleContext()?.binding
+            val context = currentEligibleContext()
+            if (context?.isChild == true && report?.binding?.matches(context) != true) return@withRevocation false
+            val liveBinding = context?.binding
             val cachedBinding = if (liveBinding == null) {
-                trustedCachedContext()?.binding
+                trustedCachedContext()?.takeUnless { it.isChild }?.binding
             } else {
                 null
             }
@@ -859,9 +874,11 @@ class DefaultDiagnosticsCoordinator(
 
     private suspend fun declineOwned(reportId: String) {
         val report = reports.load(reportId) ?: return
-        val liveBinding = currentEligibleContext()?.binding
+        val context = currentEligibleContext()
+        if (context != null && !report.binding.matches(context)) return
+        val liveBinding = context?.binding
         val cachedBinding = if (liveBinding == null) {
-            trustedCachedContext()?.binding
+            trustedCachedContext()?.takeUnless { it.isChild }?.binding
         } else {
             null
         }

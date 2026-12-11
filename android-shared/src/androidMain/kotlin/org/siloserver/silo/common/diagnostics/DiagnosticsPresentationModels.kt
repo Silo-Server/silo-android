@@ -52,6 +52,7 @@ data class TimedCaptureState(
 data class DiagnosticsUiState(
     val availability: DiagnosticsAvailabilityUi = DiagnosticsAvailabilityUi.OFFLINE,
     val profileEligible: Boolean = false,
+    val isChild: Boolean = false,
     val consent: DiagnosticsConsentMode = DiagnosticsConsentMode.ASK,
     val debugLogging: Boolean = false,
     val pending: List<DiagnosticsReportSummary> = emptyList(),

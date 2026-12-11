@@ -2306,6 +2306,7 @@ fun TvAppNavigation(
             onAlwaysSend = { diagnosticsViewModel.alwaysSendPrompt(prompt) },
             onDontSend = { diagnosticsViewModel.declinePrompt(prompt) },
             allowAlwaysSend = diagnosticsState.allowsAutomaticUpload,
+            canManageConsent = !diagnosticsState.isChild,
         )
     }
     }

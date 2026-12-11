@@ -38,6 +38,26 @@ class ExitInfoCollectorTest {
     }
 
     @Test
+    fun childCrashKeepsOwnServerDestinationAfterRelaunch() = runTest {
+        val fixture = fixture(
+            records = listOf(exit(reason = AndroidExitReason.NATIVE_CRASH, trace = byteArrayOf(1))),
+            isChild = true,
+        )
+        val report = fixture.collector.collect().single()
+        val adult = DiagnosticsCaptureContext(
+            binding = BINDING,
+            profileId = "adult",
+            profileEligible = true,
+            noticeVersion = 2,
+            status = DiagnosticsAvailabilityStatus.AVAILABLE,
+            ownershipGeneration = 8,
+        )
+        assertEquals("profile-1", report.manifest.report.profileId)
+        assertTrue(report.binding.matches(adult))
+        assertFalse(report.binding.matches(adult.copy(destinationKind = DiagnosticsDestinationKind.HOSTED)))
+    }
+
+    @Test
     fun unmatchedRunTokenIsNotUploadable() = runTest {
         var traceReads = 0
         val fixture = fixture(
@@ -364,6 +384,7 @@ class ExitInfoCollectorTest {
 
     private suspend fun fixture(
         records: List<AndroidExitInfoRecord>,
+        isChild: Boolean = false,
         markers: JvmCrashMarkerSource = FakeMarkerSource(emptyList()),
         breadcrumbs: DiagnosticsBreadcrumbSource = DiagnosticsBreadcrumbSource.None,
     ): Fixture {
@@ -378,6 +399,7 @@ class ExitInfoCollectorTest {
             context = DiagnosticsCaptureContext(
                 binding = BINDING,
                 profileId = "profile-1",
+                isChild = isChild,
                 profileEligible = true,
                 noticeVersion = 2,
                 status = DiagnosticsAvailabilityStatus.AVAILABLE,

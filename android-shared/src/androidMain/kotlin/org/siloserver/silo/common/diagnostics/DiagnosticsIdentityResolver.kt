@@ -86,7 +86,12 @@ data class DiagnosticsCaptureContext(
     /** Source profile is retained only in encrypted/local state for privacy gating. */
     val sourceProfileId: String? = profileId,
     val destinationKind: DiagnosticsDestinationKind = DiagnosticsDestinationKind.SELF_HOSTED,
+    val isChild: Boolean = false,
 ) {
+    init {
+        require(!isChild || (profileId != null && destinationKind == DiagnosticsDestinationKind.SELF_HOSTED))
+    }
+
     val identityKey: DiagnosticsIdentityKey = DiagnosticsIdentityKey(
         binding = binding,
         profileId = profileId,
@@ -159,15 +164,15 @@ class DefaultDiagnosticsIdentityResolver(
                 return null
             }
             val profileId = tokenManager.getProfileId()
-            val profileEligible = if (profileId == null) {
-                true
+            val isChild = if (profileId == null) {
+                false
             } else {
                 val child = profileProvider.isChild(profileId)
                 if (child == null) {
                     if (identityTransitions.generation.value != generation) continue
                     return null
                 }
-                !child
+                child
             }
 
             val credentialFingerprint = currentCredentialFingerprint()
@@ -175,7 +180,8 @@ class DefaultDiagnosticsIdentityResolver(
             val context = DiagnosticsCaptureContext(
                 binding = DiagnosticsBinding(status.serverInstanceId, accountUserId),
                 profileId = profileId,
-                profileEligible = profileEligible,
+                profileEligible = true,
+                isChild = isChild,
                 noticeVersion = status.consentNoticeVersion,
                 status = status.status,
                 ownershipGeneration = generation,

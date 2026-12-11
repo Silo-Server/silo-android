@@ -46,6 +46,7 @@ data class CachedDiagnosticsContext(
     val maxManifestBytes: Long,
     val retentionDays: Int,
     val sourceProfileId: String? = profileId,
+    val isChild: Boolean = false,
     val destinationKind: DiagnosticsDestinationKind = DiagnosticsDestinationKind.SELF_HOSTED,
 )
 
@@ -253,6 +254,7 @@ class DiagnosticsSettingsStore(
             credentialFingerprint = context.credentialFingerprint,
             profileId = context.profileId,
             profileEligible = context.profileEligible,
+            isChild = context.isChild,
             noticeVersion = context.noticeVersion,
             status = context.status,
             acceptedSchemaVersions = context.acceptedSchemaVersions,
