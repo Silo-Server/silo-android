@@ -74,4 +74,23 @@ class RequestsV2Test {
         assertEquals("processing", decoded.state)
         assertEquals("2026-09-06T00:00:00Z", decoded.approvedAt)
     }
+
+    @Test fun personMissingTitlesReadsThePersonPathWithTheMediaType() = runTest {
+        val seen = mutableListOf<Pair<String, String?>>()
+        val client = HttpClient(MockEngine { request ->
+            seen += request.url.encodedPath to request.url.parameters["media_type"]
+            respond("""{"tmdb_linked":true,"items":[]}""", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+        })
+        val api = DefaultRequestsApi(client, ApiV2Gate.Unrestricted)
+        assertIs<ApiResult.Success<*>>(api.personMissingTitles(personId = 155926338325398252L, mediaType = "series"))
+        assertIs<ApiResult.Success<*>>(api.personMissingTitles(personId = 7L, mediaType = null))
+        assertEquals<List<Pair<String, String?>>>(
+            listOf(
+                "/api/v2/catalog/people/155926338325398252/missing-titles" to "series",
+                "/api/v2/catalog/people/7/missing-titles" to "all",
+            ),
+            seen,
+        )
+        client.close()
+    }
 }

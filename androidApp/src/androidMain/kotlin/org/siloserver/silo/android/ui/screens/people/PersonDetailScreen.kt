@@ -72,6 +72,9 @@ import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.personInitials
 import org.siloserver.silo.model.catalog.personMetadataBadges
 import org.siloserver.silo.model.catalog.personWorksCountLabel
+import org.siloserver.silo.model.request.PersonMissingTitle
+import org.siloserver.silo.viewmodel.PersonFilmographyView
+import org.siloserver.silo.viewmodel.PersonMissingTitlesState
 import java.time.LocalDate
 import org.siloserver.silo.common.R as CommonR
 
@@ -91,8 +94,10 @@ fun PersonDetailScreen(
     onBackClick: () -> Unit,
     onItemClick: (String) -> Unit,
     viewModel: PersonDetailViewModel,
+    onRequestDetailClick: (mediaType: String, tmdbId: Int) -> Unit = { _, _ -> },
 ) {
     val state by viewModel.uiState.collectAsState()
+    val missing by viewModel.missingState.collectAsState()
 
     Box(
         modifier = Modifier
@@ -129,6 +134,11 @@ fun PersonDetailScreen(
                     onLoadMore = viewModel::loadMoreIfNeeded,
                     onRetryItems = viewModel::retryItems,
                     onItemClick = onItemClick,
+                    missing = missing,
+                    onViewSelected = viewModel::showView,
+                    onRetryMissing = viewModel::retryMissing,
+                    onRequestMissing = viewModel::requestMissing,
+                    onOpenMissing = { onRequestDetailClick(it.result.mediaType, it.result.tmdbId) },
                 )
                 }
             }
@@ -169,8 +179,15 @@ private fun PersonDetailContent(
     onLoadMore: () -> Unit,
     onRetryItems: () -> Unit,
     onItemClick: (String) -> Unit,
+    missing: PersonMissingTitlesState = PersonMissingTitlesState(),
+    onViewSelected: (PersonFilmographyView) -> Unit = {},
+    onRetryMissing: () -> Unit = {},
+    onRequestMissing: (PersonMissingTitle) -> Unit = {},
+    onOpenMissing: (PersonMissingTitle) -> Unit = {},
 ) {
     val gridState = rememberLazyGridState()
+    val showsToggle = missing.showsToggle(person)
+    val showsMissing = showsToggle && missing.view == PersonFilmographyView.Missing
     DeferImagePresentationWhileScrolling(gridState) {
     LazyVerticalGrid(
         // Filmography cards only — the person portrait keeps its fixed size.
@@ -199,16 +216,25 @@ private fun PersonDetailContent(
                 PersonHeader(person = person, isRefreshingMetadata = isRefreshingMetadata)
                 FilmographyHeader(
                     selected = selectedFilter,
-                    availableFilters = availableFilters,
-                    totalLoaded = items.size,
-                    totalItems = totalItems,
-                    hasMore = hasMore,
+                    availableFilters = if (showsMissing) availableFilters.filter { it in PersonMissingFilters } else availableFilters,
+                    totalLoaded = if (showsMissing) missing.items.size else items.size,
+                    totalItems = if (showsMissing) missing.items.size else totalItems,
+                    hasMore = if (showsMissing) false else hasMore,
                     onSelect = onFilterSelected,
+                    view = if (showsToggle) missing.view else null,
+                    onViewSelected = onViewSelected,
                 )
             }
         }
 
-        if (items.isEmpty() && isLoadingItems) {
+        if (showsMissing) {
+            personMissingTitles(
+                state = missing,
+                onRetry = onRetryMissing,
+                onRequest = onRequestMissing,
+                onOpen = onOpenMissing,
+            )
+        } else if (items.isEmpty() && isLoadingItems) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Box(
                     modifier = Modifier
@@ -393,6 +419,9 @@ private fun FilmographyHeader(
     totalItems: Int,
     hasMore: Boolean,
     onSelect: (PersonMediaFilter) -> Unit,
+    /** The In library / Not in library toggle's selection; null hides the toggle. */
+    view: PersonFilmographyView? = null,
+    onViewSelected: (PersonFilmographyView) -> Unit = {},
 ) {
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -414,6 +443,9 @@ private fun FilmographyHeader(
                     color = SiloSecondaryText,
                 )
             }
+        }
+        if (view != null) {
+            FilmographyViewToggle(selected = view, onSelect = onViewSelected)
         }
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),

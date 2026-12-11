@@ -86,4 +86,16 @@ class PersonPresentationTest {
         assertTrue(isReadingMediaType("manga"))
         assertFalse(isReadingMediaType("audiobook"))
     }
+
+    @Test
+    fun notInLibraryToggleNeedsTheCapabilityAndATmdbId() {
+        val linked = Person(id = 1, name = "Emilia Clarke", tmdbId = "1223786")
+        assertTrue(showsPersonMissingTitles(capabilityState = "available", person = linked))
+        // Older servers don't answer the capability at all.
+        assertFalse(showsPersonMissingTitles(capabilityState = null, person = linked))
+        assertFalse(showsPersonMissingTitles(capabilityState = "disabled", person = linked))
+        assertFalse(showsPersonMissingTitles(capabilityState = "available", person = linked.copy(tmdbId = null)))
+        assertFalse(showsPersonMissingTitles(capabilityState = "available", person = linked.copy(tmdbId = " ")))
+        assertFalse(showsPersonMissingTitles(capabilityState = "available", person = null))
+    }
 }

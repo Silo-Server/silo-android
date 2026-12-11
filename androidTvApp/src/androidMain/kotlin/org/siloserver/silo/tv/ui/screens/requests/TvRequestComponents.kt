@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PriorityHigh
@@ -81,6 +82,10 @@ fun TvRequestCard(
     onLongClick: (() -> Unit)? = null,
     focusRequester: FocusRequester? = null,
     width: Dp = tvRequestCardWidth(),
+    /** One more caption line under the year, such as a person's roles on the title. */
+    detail: String? = null,
+    /** What pressing the card does, shown on the poster while it has focus ("Request"). */
+    focusedAction: String? = null,
 ) {
     TvRequestPosterCard(
         title = result.title,
@@ -94,6 +99,8 @@ fun TvRequestCard(
         modifier = modifier,
         cardModifier = cardModifier,
         width = width,
+        detail = detail,
+        focusedAction = focusedAction,
     )
 }
 
@@ -135,12 +142,20 @@ private fun TvRequestPosterCard(
     modifier: Modifier,
     width: Dp,
     cardModifier: Modifier = Modifier,
+    detail: String? = null,
+    focusedAction: String? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val shape = RoundedCornerShape(8.dp)
     val focus = siloCardDefaults(shape = shape)
-    val label = listOfNotNull(title, year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }, progress?.shortText?.text()).joinToString(", ")
+    val label = listOfNotNull(
+        title,
+        year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) },
+        detail?.takeIf { it.isNotBlank() },
+        progress?.shortText?.text(),
+        focusedAction,
+    ).joinToString(", ")
     Column(modifier = modifier.width(width)) {
         Card(
             onClick = onClick,
@@ -176,6 +191,26 @@ private fun TvRequestPosterCard(
                             .padding(badgePadding),
                     )
                 }
+                if (isFocused && focusedAction != null) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 10.dp)
+                            .background(Color.White, CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(imageVector = Icons.Filled.Add, contentDescription = null, tint = Color.Black, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = focusedAction,
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp, lineHeight = 16.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.Black,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
         Spacer(modifier = Modifier.height(11.dp))
@@ -197,6 +232,15 @@ private fun TvRequestPosterCard(
                 text = LocaleFormat.integer(year, currentNumberLocale()),
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
                 color = Color.White.copy(alpha = 0.70f),
+            )
+        }
+        if (!detail.isNullOrBlank()) {
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
+                color = Color.White.copy(alpha = 0.70f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

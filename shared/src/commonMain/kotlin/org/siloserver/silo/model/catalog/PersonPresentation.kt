@@ -125,3 +125,11 @@ private fun parseIsoDateParts(value: String?): IsoDateParts? {
         IsoDateParts(parts[0].toInt(), parts[1].toInt(), parts[2].toInt())
     }.getOrNull()
 }
+
+/**
+ * Whether a person page offers the In library / Not in library toggle: the
+ * server advertises the read ([capabilityState] `available`; older servers
+ * don't answer at all) and the person has a TMDB ID to list credits from.
+ */
+fun showsPersonMissingTitles(capabilityState: String?, person: Person?): Boolean =
+    capabilityState == "available" && !person?.tmdbId.isNullOrBlank()

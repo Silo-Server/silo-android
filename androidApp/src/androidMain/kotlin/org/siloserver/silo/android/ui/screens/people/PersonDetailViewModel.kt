@@ -17,6 +17,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.repository.CatalogRepository
+import org.siloserver.silo.repository.RequestsRepository
+import org.siloserver.silo.model.request.PersonMissingTitle
+import org.siloserver.silo.viewmodel.PersonFilmographyView
+import org.siloserver.silo.viewmodel.PersonMissingTitlesController
+import org.siloserver.silo.viewmodel.PersonMissingTitlesState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,6 +53,10 @@ enum class PersonMediaFilter(
 private val MobilePersonMediaFilters: List<PersonMediaFilter> =
     personWorksFiltersForMobile().mapNotNull { PersonMediaFilter.fromKey(it.key) }
 
+/** The filters the Not in library list offers: it holds only movies and series. */
+val PersonMissingFilters: List<PersonMediaFilter> =
+    listOf(PersonMediaFilter.All, PersonMediaFilter.Movies, PersonMediaFilter.Series)
+
 data class PersonDetailUiState(
     val isLoading: Boolean = true,
     val person: Person? = null,
@@ -71,6 +80,7 @@ class PersonDetailViewModel(
     private val catalogRepository: CatalogRepository,
     savedStateHandle: SavedStateHandle,
     private val tokenManager: TokenManager? = null,
+    requestsRepository: RequestsRepository? = null,
 ) : ViewModel() {
 
     private val personId: Long =
@@ -83,6 +93,28 @@ class PersonDetailViewModel(
 
     private val _uiState = MutableStateFlow(PersonDetailUiState())
     val uiState: StateFlow<PersonDetailUiState> = _uiState.asStateFlow()
+
+    /** The Not in library list; absent without a requests repository (tests). */
+    private val missing: PersonMissingTitlesController? = requestsRepository
+        ?.takeIf { personId > 0L }
+        ?.let { PersonMissingTitlesController(viewModelScope, it, personId) }
+    val missingState: StateFlow<PersonMissingTitlesState> = missing?.state ?: MutableStateFlow(PersonMissingTitlesState())
+
+    /**
+     * Switches between the library filmography and the titles the library
+     * lacks. The missing list knows only movies and series, so another
+     * filter falls back to All.
+     */
+    fun showView(view: PersonFilmographyView) {
+        if (view == PersonFilmographyView.Missing && _uiState.value.selectedFilter !in PersonMissingFilters) {
+            applyFilter(PersonMediaFilter.All)
+        }
+        missing?.show(view, PersonMissingTitlesController.mediaTypeFor(_uiState.value.selectedFilter.key))
+    }
+
+    fun retryMissing() { missing?.retry() }
+
+    fun requestMissing(item: PersonMissingTitle) { missing?.request(item) }
 
     private var metadataRefreshJob: kotlinx.coroutines.Job? = null
     private var detailJob: kotlinx.coroutines.Job? = null
@@ -146,6 +178,7 @@ class PersonDetailViewModel(
         if (filter == _uiState.value.selectedFilter) return
         _uiState.update { it.copy(selectedFilter = filter, items = emptyList()) }
         loadItems(filter, reset = true)
+        missing?.setMediaType(PersonMissingTitlesController.mediaTypeFor(filter.key))
     }
 
     private var itemsGeneration = 0

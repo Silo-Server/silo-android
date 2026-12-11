@@ -89,6 +89,8 @@ class ApiV2ContractTest {
                     "getWatchTrickplay" -> ApiV2Fixtures.decode<WatchTrickplayV2>(body)
                     "getCatalogSearchCapabilities" -> ApiV2Fixtures.decode<CatalogSearchCapabilitiesV2>(body)
                     "listCatalogItemCollections" -> decodeItemCollectionsV2(body)
+                    "getPersonMissingTitlesCapability" -> ApiV2Fixtures.decode<org.siloserver.silo.model.request.PersonMissingTitlesCapability>(body)
+                    "listPersonMissingTitles" -> ApiV2Fixtures.decode<org.siloserver.silo.model.request.PersonMissingTitles>(body)
                     else -> error("unhandled success fixture ${entry.name} (${entry.operationId})")
                 }
             }
@@ -657,5 +659,36 @@ class ApiV2ContractTest {
         assertEquals("Crime classics", one.cards.single().title)
         assertEquals(listOf("movie:harbor-lights-2019"), one.preview.map { it.contentId })
         assertEquals(2019, one.preview.single().year)
+    }
+
+    // --- listPersonMissingTitles ---
+
+    @Test
+    fun personMissingTitlesFixtureCarriesTheRequestCardAndRoles() {
+        val capability = ApiV2Fixtures.decode<org.siloserver.silo.model.request.PersonMissingTitlesCapability>(
+            ApiV2Fixtures.bodyObject("get_person_missing_titles_capability_ok"),
+        )
+        assertEquals("available", capability.state)
+
+        val list = ApiV2Fixtures.decode<org.siloserver.silo.model.request.PersonMissingTitles>(
+            ApiV2Fixtures.bodyObject("list_person_missing_titles_ok"),
+        )
+        assertTrue(list.tmdbLinked)
+        val heat = list.items.single()
+        assertEquals("movie", heat.result.mediaType)
+        assertEquals(949, heat.result.tmdbId)
+        assertEquals("Heat", heat.result.title)
+        assertEquals(1995, heat.result.year)
+        assertEquals("missing", heat.result.availability)
+        assertTrue(heat.result.request.requestable)
+        assertNull(heat.result.posterPath)
+        assertEquals(listOf("Vincent Hanna", "Producer"), heat.roles)
+        assertEquals("Vincent Hanna, Producer", heat.rolesLine)
+
+        val unlinked = ApiV2Fixtures.decode<org.siloserver.silo.model.request.PersonMissingTitles>(
+            ApiV2Fixtures.json.parseToJsonElement("""{"tmdb_linked":false,"items":[]}""").jsonObject,
+        )
+        assertFalse(unlinked.tmdbLinked)
+        assertTrue(unlinked.items.isEmpty())
     }
 }

@@ -8,7 +8,7 @@
 # operations, the probe's system-info body, the device sign-in and server
 # identity bodies, the external sign-in bodies, the image capability body, the
 # item detail, theme music and seek-preview bodies, the search capabilities and
-# title collections bodies, and the generic problem bodies) plus fixtures.schema.json and an index.json
+# title collections bodies, the person missing-titles bodies, and the generic problem bodies) plus fixtures.schema.json and an index.json
 # filtered to the vendored entries. The full OpenAPI document is never
 # vendored. SOURCE records the exact server commit in the repository's
 # key=value convention.
@@ -68,6 +68,9 @@ SELECTED=(
   get_catalog_search_capabilities_ok
   list_catalog_item_collections_ok
   list_catalog_item_collections_single_preview
+  get_person_missing_titles_capability_ok
+  list_person_missing_titles_ok
+  list_person_missing_titles_not_found
 )
 
 [ -d "$SRC" ] || { echo "no fixtures at $SRC" >&2; exit 1; }
