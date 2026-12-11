@@ -101,6 +101,14 @@ fun seasonPremiereDate(season: UnavailableSeason): String {
         .getOrDefault(raw)
 }
 
+/** The premiere date an upcoming season's entry shows beside its name; null for any other entry. */
+@Composable
+fun seasonPickerDate(entry: SeasonPickerEntry): String? {
+    val season = (entry as? SeasonPickerEntry.Unavailable)?.season?.takeIf { it.isUpcoming } ?: return null
+    if (season.firstAirDate.isNullOrBlank()) return null
+    return seasonPremiereDate(season)
+}
+
 /**
  * What a screen reader says for an entry of a season the library has none
  * of; null for a library season, which keeps its own label. [name] is the

@@ -6,6 +6,7 @@ import org.siloserver.silo.common.episodegaps.accent
 import org.siloserver.silo.common.episodegaps.holds
 import org.siloserver.silo.common.episodegaps.icon
 import org.siloserver.silo.common.episodegaps.seasonPickerAccessibilityLabel
+import org.siloserver.silo.common.episodegaps.seasonPickerDate
 import org.siloserver.silo.common.episodegaps.seasonPickerOutline
 import org.siloserver.silo.common.episodegaps.seasonRunText
 import org.siloserver.silo.model.catalog.SeasonPickerEntry
@@ -1944,6 +1945,15 @@ fun SeasonChips(
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                             color = if (isSelected) Color.Black else Color.White,
                         )
+                        // An upcoming season names its premiere date.
+                        seasonPickerDate(entry)?.let { date ->
+                            Text(
+                                text = date,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = (if (isSelected) Color.Black else Color.White).copy(alpha = 0.65f),
+                            )
+                        }
                     }
                 }
                 if (markable && season != null) {

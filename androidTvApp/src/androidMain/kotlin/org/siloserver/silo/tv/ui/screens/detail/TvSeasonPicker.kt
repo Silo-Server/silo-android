@@ -13,6 +13,7 @@ import org.siloserver.silo.common.episodegaps.accent
 import org.siloserver.silo.common.episodegaps.holds
 import org.siloserver.silo.common.episodegaps.icon
 import org.siloserver.silo.common.episodegaps.seasonPickerAccessibilityLabel
+import org.siloserver.silo.common.episodegaps.seasonPickerDate
 import org.siloserver.silo.common.episodegaps.seasonPickerOutline
 import org.siloserver.silo.common.episodegaps.seasonRunText
 import org.siloserver.silo.model.catalog.SeasonPickerEntry
@@ -305,6 +306,15 @@ fun TvSeriesModePicker(
                         color = labelColor,
                         maxLines = 1,
                     )
+                    // An upcoming season names its premiere date.
+                    seasonPickerDate(entry)?.let { date ->
+                        Text(
+                            text = date,
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                            color = labelColor.copy(alpha = 0.65f),
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
