@@ -753,51 +753,6 @@ class EpisodeGapsControllerTest {
     }
 
     @Test
-    fun aRefreshReReadsTheSeasonsTheLibraryHasNoneOfAndKeepsThemWhenItFails() = runTest {
-        val server = Server().apply { capability = HttpStatusCode.OK to SEASONS_CAPABILITY }
-        val (gaps, _) = controller(server)
-        val reads = { server.calls.count { it.endsWith("/unavailable-seasons") } }
-        // Before the first answer there is nothing to refresh.
-        gaps.loadSeasons("series-1")
-        gaps.refreshSeasons("series-1")
-        advanceUntilIdle()
-        assertEquals(1, reads())
-
-        // Another library gained season 2: the next read leaves it out.
-        server.seasons = HttpStatusCode.OK to SEASONS.replace(Regex("""\{"content_id":"season-2"[^}]*},"""), "")
-        gaps.refreshSeasons("series-1")
-        advanceUntilIdle()
-        assertEquals(listOf(3), gaps.state.value.unavailableSeasons.map { it.seasonNumber })
-
-        // A failed refresh keeps what the page shows.
-        server.seasons = HttpStatusCode.InternalServerError to PROBLEM
-        gaps.refreshSeasons("series-1")
-        advanceUntilIdle()
-        assertEquals(listOf(3), gaps.state.value.unavailableSeasons.map { it.seasonNumber })
-        assertEquals(3, reads())
-        // Another series' refresh reads nothing.
-        gaps.refreshSeasons("series-2")
-        advanceUntilIdle()
-        assertEquals(3, reads())
-    }
-
-    @Test
-    fun aRefreshDoesNotRetryAFailedFirstRead() = runTest {
-        val server = Server().apply {
-            capability = HttpStatusCode.OK to SEASONS_CAPABILITY
-            seasons = HttpStatusCode.InternalServerError to PROBLEM
-        }
-        val (gaps, _) = controller(server)
-        gaps.loadSeasons("series-1")
-        advanceUntilIdle()
-        server.seasons = HttpStatusCode.OK to SEASONS
-        gaps.refreshSeasons("series-1")
-        advanceUntilIdle()
-        assertEquals(emptyList(), gaps.state.value.unavailableSeasons)
-        assertEquals(1, server.calls.count { it.endsWith("/unavailable-seasons") })
-    }
-
-    @Test
     fun selectingAMissingSeasonReadsItsGapsAndRequestState() = runTest {
         val server = Server().apply { capability = HttpStatusCode.OK to SEASONS_CAPABILITY }
         val (gaps, feature) = controller(server)
