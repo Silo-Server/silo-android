@@ -35,6 +35,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 /** A series page's gaps and season requests against the real transport over a mock server. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -393,6 +394,50 @@ class EpisodeGapsControllerTest {
         assertEquals(GapRequestState.Pending, gaps.state.value.requestState(37))
         advanceUntilIdle()
         assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(37))
+    }
+
+    @Test
+    fun anEarlierRequestsReReadCannotPutItsErrorOverARetry() = runTest {
+        val server = Server().apply { createDrops = true }
+        val gaps = loaded(server, "season-37", "season-38")
+        server.slowSeasons += 37
+
+        gaps.request(38)
+        runCurrent()
+        // 38's fresh answer releases the title while 37 still reads; the viewer tries again.
+        assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(38))
+        advanceTimeBy(30.seconds)
+        server.createDrops = false
+        gaps.request(38)
+        runCurrent()
+        assertEquals(GapRequestState.Requested, gaps.state.value.requestState(38))
+
+        // The first request's re-read of 37 answers while the retry's still reads.
+        advanceTimeBy(31.seconds)
+        runCurrent()
+        assertNull(gaps.state.value.requestError)
+        advanceUntilIdle()
+        assertNull(gaps.state.value.requestError)
+    }
+
+    @Test
+    fun aFollowsReReadCannotPutItsErrorOverARequestStartedMeanwhile() = runTest {
+        val server = Server().apply { othersRequested += 38; requestableSeasons += 37; followFails = HttpStatusCode.ServiceUnavailable }
+        val gaps = loaded(server, "season-37", "season-38")
+        server.slowSeasons += 37
+
+        gaps.toggleFollow(38)
+        runCurrent()
+        advanceTimeBy(30.seconds)
+        gaps.request(37)
+        runCurrent()
+        assertEquals(GapRequestState.Requested, gaps.state.value.requestState(37))
+
+        // The follow's re-read of 37 answers while the request's still reads.
+        advanceTimeBy(31.seconds)
+        runCurrent()
+        assertFalse(gaps.state.value.followPending)
+        assertNull(gaps.state.value.requestError)
     }
 
     @Test

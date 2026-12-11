@@ -296,7 +296,7 @@ class EpisodeGapsController(
         requestGeneration++
         scope.launch {
             val created = requests.create(body)
-            requestGeneration++
+            val generation = ++requestGeneration
             // As on the request page: say why, and leave the season
             // requestable so it can be tried again.
             val uncertain = RequestMutationFailure.isUncertain(created)
@@ -321,6 +321,8 @@ class EpisodeGapsController(
                 it.copy(requestingSeason = null, awaitingReRead = true, staleSeasons = it.staleSeasons + seasonIds.keys)
             }
             val offer = readRequestStates(seasonIds.values.toSet() + missingSeasons)[seasonId]
+            // A request or follow started since owns the error now.
+            if (generation != requestGeneration) return@launch
             _state.update {
                 it.copy(requestError = error.takeUnless { offer?.state == SeasonRequestOffer.State.Requested })
             }
@@ -344,7 +346,7 @@ class EpisodeGapsController(
         scope.launch {
             val result: ApiResult<*> =
                 if (on) requests.follow(RequestMediaType.Series, follow.tmdbId) else requests.unfollow(RequestMediaType.Series, follow.tmdbId)
-            requestGeneration++
+            val generation = ++requestGeneration
             val error = if (result is ApiResult.Success) {
                 // Every season the request covers shows the answer at once;
                 // the re-read replaces it where it answers.
@@ -363,8 +365,13 @@ class EpisodeGapsController(
             // decides what each loaded season offers now, and a first read the
             // follow overtook is asked again.
             val offer = readRequestStates(seasonIds.values.toSet() + missingSeasons, holdOnFailure = false)[seasonIds[seasonNumber]]
+            // A request started since owns the error now.
+            val stale = generation != requestGeneration
             _state.update {
-                it.copy(followPending = false, requestError = error.takeUnless { offer?.follow?.following == on })
+                it.copy(
+                    followPending = false,
+                    requestError = if (stale) it.requestError else error.takeUnless { offer?.follow?.following == on },
+                )
             }
         }
     }
