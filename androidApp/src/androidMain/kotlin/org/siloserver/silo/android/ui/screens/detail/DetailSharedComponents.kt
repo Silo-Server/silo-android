@@ -1848,10 +1848,10 @@ fun SeasonChips(
     // Bring the selected chip into view when it doesn't fit: on opening (a
     // later season on a narrow screen) and after pager swipes. Leave the row
     // alone while the chip is fully visible so nearby swipes don't move it.
-    // Keyed on the selected entry and the seasons listed, not the entry
-    // count, so unfolding or folding a run leaves the row where it is.
-    val selectedEntryKey = entries.getOrNull(selectedSeasonIndex)?.key
-    LaunchedEffect(selectedEntryKey, seasons.size, picker?.unavailableCount) {
+    // Keyed on the selected season and the seasons listed, not the entries,
+    // so unfolding or folding a run leaves the row where it is, even when the
+    // run holds the selection.
+    LaunchedEffect(selectedSeasonNumber, seasons.size, picker?.unavailableCount) {
         if (selectedSeasonIndex < 0) return@LaunchedEffect
         // Wait for the first layout; an empty one reads as "not visible".
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.isNotEmpty() }.first { it }
