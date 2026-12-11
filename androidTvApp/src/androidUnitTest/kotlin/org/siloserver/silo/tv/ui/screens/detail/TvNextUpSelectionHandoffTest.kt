@@ -245,6 +245,26 @@ class TvNextUpSelectionHandoffTest {
     }
 
     @Test
+    fun aWatchedWriteThatEndsOnASeasonTheLibraryHasNoneOfReadsNoEpisodes() = runDetailTest {
+        val scenario = Scenario(suffix = "-unavailable-season-watched-write")
+        val writeGate = CompletableDeferred<Unit>()
+        scenario.episodeOneWatchGate = writeGate
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitEpisode(viewModel, scenario.episodeOneId)
+
+        viewModel.onSetEpisodeWatched(scenario.episodeOneId, true)
+        viewModel.onSeasonSelected(5, unavailable = true)
+        val seasonsBefore = scenario.seasonsRequests.get()
+        writeGate.complete(Unit)
+        // The write's season list refresh is its last step.
+        awaitCondition { scenario.seasonsRequests.get() > seasonsBefore }
+        delay(50)
+        assertEquals(5, viewModel.uiState.value.selectedSeason)
+        assertEquals(0, scenario.seasonFiveReads.get())
+    }
+
+    @Test
     fun mixedCaseSeriesPublishesAndPrefetchesTheCarousel() = runDetailTest {
         val scenario = Scenario(suffix = "-mixed-case", seriesType = "Series")
         val fixture = createFixture(scenario)

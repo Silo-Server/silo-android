@@ -2480,7 +2480,8 @@ class TvItemDetailViewModel(
                     else -> null
                 }
                 val season = _uiState.value.selectedSeason
-                if (!seriesId.isNullOrBlank() && season != null) {
+                // A season the library has none of, selected while the write ran, has no episodes to read.
+                if (!seriesId.isNullOrBlank() && season != null && !showsUnavailableSeason()) {
                     loadEpisodes(seriesId, season, quiet = true)
                 }
                 // The season's watched state may have flipped with this episode.
