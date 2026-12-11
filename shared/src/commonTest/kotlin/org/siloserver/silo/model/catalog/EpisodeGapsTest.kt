@@ -204,4 +204,48 @@ class EpisodeGapsTest {
         assertEquals("s1e1", EpisodeGaps.edgeEntry(entries, "s1e1", direction = 1)?.key)
         assertEquals(null, EpisodeGaps.edgeEntry(entries, "absent", direction = 1))
     }
+
+    private fun unavailableSeason(number: Int, state: String = "missing") =
+        UnavailableSeason(contentId = "season-$number", seasonNumber = number, state = state)
+
+    @Test
+    fun aContinuousRailMarksTheMissingSeasonsItSkipsOnce() {
+        // The library has seasons 1, 5 and 7; 2–4 and 6 are missing, 9 is
+        // missing after the last library season, 8 upcoming.
+        val real = listOf(episode("s1e1", 1), episode("s5e1", 1, season = 5), episode("s7e1", 1, season = 7))
+        val seasons = listOf(2, 3, 4, 6, 9).map { unavailableSeason(it) } + unavailableSeason(8, "upcoming")
+        val entries = EpisodeGaps.seasonsRail(real, emptyMap(), "2026-12-08", emptySet(), missingSeasons = seasons)
+        assertEquals(listOf("s1e1", "season-gap:season-2", "s5e1", "season-gap:season-6", "s7e1"), keys(entries))
+        val run = entries[1] as EpisodeRailEntry.SeasonGap
+        assertEquals(listOf(2, 3, 4), run.seasons.map { it.seasonNumber })
+        assertEquals("season-run:season-2", run.run?.key)
+        assertEquals(listOf(6), (entries[3] as EpisodeRailEntry.SeasonGap).seasons.map { it.seasonNumber })
+        assertEquals(null, (entries[3] as EpisodeRailEntry.SeasonGap).run)
+
+        // The marker follows a season's trailing gaps and comes before the next one's leading gaps.
+        val withGaps = EpisodeGaps.seasonsRail(
+            real.take(2),
+            mapOf(1 to listOf(episode("s1m2", 2, "2020-01-01")), 5 to listOf(episode("s5m0", 0, "2020-01-01", season = 5))),
+            "2026-12-08",
+            emptySet(),
+            missingSeasons = seasons,
+        )
+        assertEquals(listOf("s1e1", "s1m2", "season-gap:season-2", "s5m0", "s5e1"), keys(withGaps))
+
+        // Adjacent seasons, or no list of missing seasons: no marker.
+        assertEquals(listOf("s1e1", "s5e1"), keys(EpisodeGaps.seasonsRail(real.take(2), emptyMap(), "2026-12-08", emptySet())))
+        assertEquals(
+            listOf("s5e1", "s7e1"),
+            keys(EpisodeGaps.seasonsRail(real.drop(1), emptyMap(), "2026-12-08", emptySet(), missingSeasons = listOf(unavailableSeason(6, "upcoming")))),
+        )
+    }
+
+    @Test
+    fun anEdgeJumpAcrossSkippedSeasonsLandsOnTheirMarker() {
+        val real = listOf(episode("s1e1", 1), episode("s1e2", 2), episode("s38e1", 1, season = 38))
+        val entries = EpisodeGaps.seasonsRail(real, emptyMap(), "2026-12-08", emptySet(), missingSeasons = (2..37).map { unavailableSeason(it) })
+        // Crossing the gap either way meets the marker before the next season.
+        assertEquals("season-gap:season-2", EpisodeGaps.edgeEntry(entries, "s38e1", direction = 1)?.key)
+        assertEquals("season-gap:season-2", EpisodeGaps.edgeEntry(entries, "s1e2", direction = -1)?.key)
+    }
 }

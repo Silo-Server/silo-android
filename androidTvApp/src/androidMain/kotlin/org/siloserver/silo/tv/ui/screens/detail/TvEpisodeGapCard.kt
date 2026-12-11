@@ -129,7 +129,8 @@ internal fun TvEpisodeGapCard(
             rail.toggleRun(entry.run)
             if (entry.atEnd) onFoldedFromEnd(entry.run)
         })
-        is EpisodeRailEntry.Episode -> null
+        // The rail draws a season marker as its own card.
+        is EpisodeRailEntry.Episode, is EpisodeRailEntry.SeasonGap -> null
     }
     // A follow in flight: the controller ignores another press, so TalkBack
     // isn't offered one. A single card keeps its press for focus but reads
@@ -251,7 +252,7 @@ internal fun TvEpisodeGapCard(
                 }
                 GapCaption("", italic = false) {}
             }
-            is EpisodeRailEntry.Episode -> Unit
+            is EpisodeRailEntry.Episode, is EpisodeRailEntry.SeasonGap -> Unit
         }
     }
 }

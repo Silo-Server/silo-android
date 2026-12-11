@@ -120,7 +120,8 @@ internal fun EpisodeGapRailCard(
                     modifier = stillModifier.clickable(role = Role.Button) { rail.toggleRun(entry.run) },
                 )
             }
-            is EpisodeRailEntry.Episode -> Unit
+            // Only TV's continuous rail marks skipped seasons.
+            is EpisodeRailEntry.Episode, is EpisodeRailEntry.SeasonGap -> Unit
         }
     }
 }
