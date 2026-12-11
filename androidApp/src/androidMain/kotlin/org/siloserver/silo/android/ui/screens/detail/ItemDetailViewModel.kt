@@ -253,6 +253,15 @@ class ItemDetailViewModel(
     // not merely the previously-selected one, which may itself have failed —
     // so the chips and the episode list stay in agreement (TV parity: T15).
     private var loadedSeasonNumber: Int? = null
+    /** The selected season when it is one the library has none of; see [selectSeason]. */
+    private var unavailableSeasonNumber: Int? = null
+
+    /** The selected season is one the library has none of: it has no episodes to read. */
+    private fun showsUnavailableSeason(): Boolean {
+        val state = _uiState.value
+        return state.selectedSeasonNumber == unavailableSeasonNumber &&
+            state.seasons.none { it.seasonNumber == state.selectedSeasonNumber }
+    }
 
     /** Live mirror of the shared records flow; the screen reads this to
      *  derive per-version download state (isDownloaded / progress). */
@@ -740,12 +749,14 @@ class ItemDetailViewModel(
         loadCollections(current)
         if (current.type == "series") {
             refreshSeasonsQuietly(current.contentId, fresh = afterWatchedChange)
-            loadEpisodes(
-                current.contentId,
-                _uiState.value.selectedSeasonNumber,
-                forceRefresh = true,
-                fresh = afterWatchedChange,
-            )
+            if (!showsUnavailableSeason()) {
+                loadEpisodes(
+                    current.contentId,
+                    _uiState.value.selectedSeasonNumber,
+                    forceRefresh = true,
+                    fresh = afterWatchedChange,
+                )
+            }
         } else if (current.type == "episode") {
             current.seriesId?.let {
                 loadEpisodes(
@@ -994,8 +1005,30 @@ class ItemDetailViewModel(
      * Selects a season and loads its episodes. Works from both the series
      * page and an episode page (where the loaded detail is the episode and
      * the series id comes from its parent reference).
+     *
+     * An [unavailable] season (one the library has none of, from the season
+     * picker) has no episodes to read: it is selected with none, and its gap
+     * cards make up its rail. No read can then fail and undo the selection.
      */
-    fun selectSeason(seasonNumber: Int) {
+    fun selectSeason(seasonNumber: Int, unavailable: Boolean = false) {
+        if (unavailable && _uiState.value.seasons.none { it.seasonNumber == seasonNumber }) {
+            episodeLoadJob?.cancel()
+            unavailableSeasonNumber = seasonNumber
+            // A failed switch to another season comes back here, with no episodes.
+            loadedSeasonNumber = seasonNumber
+            _uiState.update {
+                it.copy(
+                    selectedSeasonNumber = seasonNumber,
+                    episodes = emptyList(),
+                    isLoadingEpisodes = false,
+                    selectedEpisodeContentId = null,
+                    selectedEpisodeDetail = null,
+                    isLoadingSelectedEpisodeDetail = false,
+                )
+            }
+            return
+        }
+        unavailableSeasonNumber = null
         // Optimistic write; a failed load reverts to [loadedSeasonNumber] so
         // the new season header can't sit above the old season's still-loaded
         // episodes (see loadEpisodes' error branches).

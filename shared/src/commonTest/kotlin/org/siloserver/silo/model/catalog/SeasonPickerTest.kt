@@ -84,6 +84,19 @@ class SeasonPickerTest {
     }
 
     @Test
+    fun aSelectionIsAnUnavailableSeasonOnlyWhenTheLibraryHasNoneOfItAndItsStateIsKnown() {
+        val unavailable = listOf(missing(1), missing(2), upcoming(3), UnavailableSeason(contentId = "partial-4", seasonNumber = 4, state = "partial"))
+        val library = listOf(have(1))
+        assertEquals("missing-2", SeasonPicker.unavailableSeason(library, unavailable, 2)?.contentId)
+        assertEquals("upcoming-3", SeasonPicker.unavailableSeason(library, unavailable, 3)?.contentId)
+        // The library has season 1 now; season 4's state is unknown; season 9 is not listed.
+        assertEquals(null, SeasonPicker.unavailableSeason(library, unavailable, 1))
+        assertEquals(null, SeasonPicker.unavailableSeason(library, unavailable, 4))
+        assertEquals(null, SeasonPicker.unavailableSeason(library, unavailable, 9))
+        assertEquals(null, SeasonPicker.unavailableSeason(library, unavailable, null))
+    }
+
+    @Test
     fun theSeasonCountIsTheLibrarysNumberedSeasonsOnly() {
         // The Pitt: the server's metadata lists three seasons, the library has one plus specials.
         assertEquals(1, SeasonPicker.seasonCount(listOf(have(0), have(1)), serverCount = 3))

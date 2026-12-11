@@ -96,7 +96,13 @@ data class EpisodeGapsState(
     val followPending: Boolean = false,
     /** Why the last season request (or follow) failed, until it is dismissed or tried again. */
     val requestError: RequestActionMessage? = null,
+    /** Season content ids whose gaps could not be read: the read failed, or the server has no list. */
+    val gapReadFailures: Set<String> = emptySet(),
 ) {
+    /** Whether [seasonContentId]'s gap read has answered, with its gaps or a failure. */
+    fun gapsAnswered(seasonContentId: String): Boolean =
+        seasonContentId in unavailable || seasonContentId in gapReadFailures
+
     /**
      * The server's answer for the season ([seasonRequests]; nothing when it
      * could not be read), while the requests feature offers missing seasons.
@@ -254,10 +260,16 @@ class EpisodeGapsController(
     }
 
     private suspend fun readGaps(seasonContentId: String): List<EpisodeListItem>? {
-        if (support()?.episodes != true) return null
-        val episodes = (catalog.getUnavailableEpisodes(seasonContentId, libraryId) as? ApiResult.Success)
-            ?.data?.episodes ?: return null
-        _state.update { it.copy(unavailable = it.unavailable + (seasonContentId to episodes)) }
+        val episodes = if (support()?.episodes == true) {
+            (catalog.getUnavailableEpisodes(seasonContentId, libraryId) as? ApiResult.Success)?.data?.episodes
+        } else null
+        if (episodes == null) {
+            _state.update { it.copy(gapReadFailures = it.gapReadFailures + seasonContentId) }
+            return null
+        }
+        _state.update {
+            it.copy(unavailable = it.unavailable + (seasonContentId to episodes), gapReadFailures = it.gapReadFailures - seasonContentId)
+        }
         return episodes
     }
 

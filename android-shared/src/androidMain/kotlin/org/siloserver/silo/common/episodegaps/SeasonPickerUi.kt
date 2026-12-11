@@ -44,6 +44,7 @@ import org.siloserver.silo.model.catalog.UnavailableSeason
  */
 class SeasonPickerModel(
     val entries: List<SeasonPickerEntry>,
+    private val library: List<Season>,
     private val unavailable: List<UnavailableSeason>,
     /** Unfolds a folded run, or folds an unfolded one. */
     val toggleRun: (MissingSeasonRun) -> Unit,
@@ -51,8 +52,11 @@ class SeasonPickerModel(
     /** How many seasons the library has none of are listed; unfolding a run leaves it unchanged. */
     val unavailableCount: Int get() = unavailable.size
 
-    /** The unavailable season numbered [seasonNumber], as the page's season reads take it. */
-    fun season(seasonNumber: Int): Season? = unavailable.firstOrNull { it.seasonNumber == seasonNumber }?.toSeason()
+    /**
+     * The season numbered [seasonNumber] as the page's season reads take it,
+     * when it is one the library has none of; null for a library season.
+     */
+    fun season(seasonNumber: Int?): Season? = SeasonPicker.unavailableSeason(library, unavailable, seasonNumber)?.toSeason()
 }
 
 /**
@@ -65,8 +69,8 @@ fun rememberSeasonPicker(seasons: List<Season>, unavailable: List<UnavailableSea
     val entries = remember(seasons, unavailable, unfolded) { SeasonPicker.entries(seasons, unavailable, unfolded) }
     // The same model while nothing changed, so the pickers can skip recomposing.
     // Keyed on resetKey too, so toggleRun never writes a discarded unfold state.
-    return remember(entries, unavailable, resetKey) {
-        SeasonPickerModel(entries, unavailable) { run ->
+    return remember(entries, seasons, unavailable, resetKey) {
+        SeasonPickerModel(entries, seasons, unavailable) { run ->
             unfolded = if (run.key in unfolded) unfolded - run.key else unfolded + run.key
         }
     }

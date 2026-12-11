@@ -787,6 +787,26 @@ class EpisodeGapsControllerTest {
         assertEquals(emptyList(), gaps.state.value.unavailableSeasons)
     }
 
+    @Test
+    fun aSeasonsGapsCountAsAnsweredOnceReadOrFailed() = runTest {
+        val server = Server().apply { list = HttpStatusCode.InternalServerError to PROBLEM }
+        val (gaps, _) = controller(server)
+        assertFalse(gaps.state.value.gapsAnswered("season-2"))
+
+        gaps.load("season-2")
+        advanceUntilIdle()
+        // A failed read stops the page waiting for it.
+        assertTrue(gaps.state.value.gapsAnswered("season-2"))
+        assertNull(gaps.state.value.unavailable["season-2"])
+
+        server.list = HttpStatusCode.OK to """{"items":[]}"""
+        gaps.load("season-2")
+        advanceUntilIdle()
+        assertTrue(gaps.state.value.gapsAnswered("season-2"))
+        assertFalse("season-2" in gaps.state.value.gapReadFailures)
+        assertEquals(emptyList(), gaps.state.value.unavailable["season-2"])
+    }
+
     private companion object {
         const val SEASONS_CAPABILITY = """{"state":"available","unavailable_seasons":true}"""
         const val SEASONS = """{"items":[""" +

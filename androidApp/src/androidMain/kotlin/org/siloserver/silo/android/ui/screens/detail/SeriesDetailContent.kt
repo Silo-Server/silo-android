@@ -98,6 +98,8 @@ fun SeriesDetailContent(
     onEpisodeDetailClick: (String) -> Unit,
     onEpisodeWatchedChange: (String, Boolean) -> Unit,
     onSeasonSelected: (Int) -> Unit,
+    /** A season the library has none of was picked; it has no episodes to read. */
+    onUnavailableSeasonSelected: (Int) -> Unit = onSeasonSelected,
     onSeasonWatchedChange: ((Season, Boolean) -> Unit)? = null,
     // Shuffle the whole series, or the season on screen; null where the
     // server doesn't offer that scope.
@@ -139,10 +141,12 @@ fun SeriesDetailContent(
     // selecting one shows its episodes as gap cards.
     val gapsController = rememberEpisodeGapsController(detail.contentId, libraryId)
     LaunchedEffect(gapsController, detail.contentId) { gapsController.loadSeasons(detail.contentId) }
-    val unavailableSeasons = gapsController.state.collectAsState().value.unavailableSeasons
-    val seasonPicker = rememberSeasonPicker(seasons, unavailableSeasons, resetKey = detail.contentId)
-    val selectedSeason = seasons.firstOrNull { it.seasonNumber == selectedSeasonNumber }
-        ?: seasonPicker.season(selectedSeasonNumber)
+    val gapsState = gapsController.state.collectAsState().value
+    val seasonPicker = rememberSeasonPicker(seasons, gapsState.unavailableSeasons, resetKey = detail.contentId)
+    val selectedUnavailableSeason = seasonPicker.season(selectedSeasonNumber)
+    // Such a season's rail is its gap cards alone: it loads until they answer.
+    val awaitsUnavailableSeasonGaps = selectedUnavailableSeason?.let { !gapsState.gapsAnswered(it.contentId) } == true
+    val selectedSeason = selectedUnavailableSeason ?: seasons.firstOrNull { it.seasonNumber == selectedSeasonNumber }
     val gapRail = rememberEpisodeGapRail(
         series = detail,
         season = selectedSeason,
@@ -316,7 +320,9 @@ fun SeriesDetailContent(
                 SeasonChips(
                     seasons = seasons,
                     selectedSeasonNumber = selectedSeasonNumber,
-                    onSeasonSelected = onSeasonSelected,
+                    onSeasonSelected = { number ->
+                        if (seasonPicker.season(number) != null) onUnavailableSeasonSelected(number) else onSeasonSelected(number)
+                    },
                     onSeasonWatchedChange = onSeasonWatchedChange,
                     picker = seasonPicker,
                 )
@@ -345,7 +351,7 @@ fun SeriesDetailContent(
                 selectedSeasonNumber = selectedSeasonNumber,
                 episodes = episodes,
                 episodesBySeason = episodesBySeason,
-                isLoadingEpisodes = isLoadingEpisodes,
+                isLoadingEpisodes = isLoadingEpisodes || awaitsUnavailableSeasonGaps,
                 onSeasonSelected = onSeasonSelected,
                 onEpisodePlayClick = onEpisodePlayClick,
                 onEpisodeDetailClick = onEpisodeDetailClick,

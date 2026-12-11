@@ -252,6 +252,38 @@ class MobileDetailActionsTest {
     }
 
     @Test
+    fun selectingASeasonTheLibraryHasNoneOfShowsNoEpisodesWithoutReadingThem() = runItemDetailTest {
+        // Every catalog read fails here, so a read of season 5 would undo the selection.
+        val catalogRequests = mutableListOf<String>()
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf()),
+            recordingCatalogRepository(catalogRequests),
+            contentId = "series-1",
+        )
+        viewModel.seedSeriesDetail()
+
+        viewModel.selectSeason(5, unavailable = true)
+        advanceUntilIdle()
+        viewModel.uiState.value.let { state ->
+            assertEquals(5, state.selectedSeasonNumber)
+            assertEquals(emptyList(), state.episodes)
+            assertFalse(state.isLoadingEpisodes)
+            assertEquals(null, state.selectedEpisodeContentId)
+        }
+
+        // A return refresh keeps it and reads no episodes for it either.
+        viewModel.refreshOnReturn()
+        advanceUntilIdle()
+        assertEquals(5, viewModel.uiState.value.selectedSeasonNumber)
+        assertTrue(catalogRequests.none { "/seasons/5/" in it }, catalogRequests.toString())
+
+        viewModel.selectSeason(1)
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.selectedSeasonNumber)
+        assertEquals(listOf("season-1-episode-1"), viewModel.uiState.value.episodes.map { it.contentId })
+    }
+
+    @Test
     fun markingEpisodeWatchedUpdatesTheEpisodeAndSeasonCache() = runItemDetailTest {
 
         val repository = RecordingPersonalDataRepository(

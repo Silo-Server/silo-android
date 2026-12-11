@@ -91,6 +91,16 @@ object SeasonPicker {
     }
 
     /**
+     * The season numbered [seasonNumber] when it is one the library has none
+     * of: missing or upcoming, and not in [library]. Null for a library
+     * season, one in a state this app does not know, or one not listed.
+     */
+    fun unavailableSeason(library: List<Season>, unavailable: List<UnavailableSeason>, seasonNumber: Int?): UnavailableSeason? {
+        if (seasonNumber == null || seasonNumber <= 0 || library.any { it.seasonNumber == seasonNumber }) return null
+        return unavailable.firstOrNull { it.seasonNumber == seasonNumber && (it.isMissing || it.isUpcoming) }
+    }
+
+    /**
      * [library] and [unavailable] merged in season order. Consecutive missing
      * seasons (no library or upcoming season between them) of more than one
      * become one run entry, unless its key is in [unfolded], where a Fold
