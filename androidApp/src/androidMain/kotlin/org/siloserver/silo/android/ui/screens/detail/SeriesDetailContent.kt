@@ -330,6 +330,10 @@ fun SeriesDetailContent(
         }
     }
 
+    val feedState = rememberLazyListState()
+    // A picked season can change the hero's height (one with nothing to play
+    // has no Play or version card): the season row stays where it was tapped.
+    val heldFeedPosition = rememberHeldListPosition(feedState)
     val episodeSection: @Composable (Boolean) -> Unit = { showsEpisodeDetails ->
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             if (seasons.isNotEmpty()) {
@@ -337,6 +341,7 @@ fun SeriesDetailContent(
                     seasons = seasons,
                     selectedSeasonNumber = selectedSeasonNumber,
                     onSeasonSelected = { number ->
+                        heldFeedPosition.hold(EpisodesFeedItemKey)
                         if (seasonPicker.season(number) != null) onUnavailableSeasonSelected(number) else onSeasonSelected(number)
                     },
                     onSeasonWatchedChange = onSeasonWatchedChange,
@@ -384,9 +389,6 @@ fun SeriesDetailContent(
         }
     }
 
-    // iOS below-fold section spacing is 36 (hero→first section 32). Use 36
-    // uniformly — the closest single-value match to the iOS column rhythm.
-    val feedState = rememberLazyListState()
     // Feed the pinned header. Only the first item (the hero) matters: it is
     // taller than the fade range, so once it has scrolled away the header is
     // already fully settled.
@@ -411,6 +413,8 @@ fun SeriesDetailContent(
         tint = dominantColor,
     ) {
     DeferImagePresentationWhileScrolling(feedState) {
+    // iOS below-fold section spacing is 36 (hero→first section 32). Use 36
+    // uniformly — the closest single-value match to the iOS column rhythm.
     LazyColumn(
         state = feedState,
         modifier = Modifier
@@ -615,7 +619,7 @@ fun SeriesDetailContent(
         }
 
         if (!isExpandedDetailLayout) {
-            item(contentType = "detail-episodes") {
+            item(key = EpisodesFeedItemKey, contentType = "detail-episodes") {
                 episodeSection(false)
             }
         }
@@ -712,3 +716,5 @@ internal fun seasonDownloadContentDescription(
         resources.getString(CommonR.string.detail_downloadSeason, label.displayLowercaseFirst())
     }
 }
+
+private const val EpisodesFeedItemKey = "detail-episodes"
