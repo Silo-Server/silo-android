@@ -7,7 +7,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * Keeps one item of a lazy list where it is on screen while the items above
@@ -20,25 +25,37 @@ import kotlinx.coroutines.launch
  */
 @Stable
 class HeldListPosition internal constructor(private val listState: LazyListState) {
-    private class Held(val key: Any, val index: Int, val offset: Int)
+    private class Held(val key: Any, val index: Int, val offset: Int, val anchorTop: Float?)
 
     private var held: Held? = null
 
-    /** Holds the visible item with [key] at its current place; does nothing if it is off screen. */
+    /** Where the [holdAnchor] row is laid out; read when needed, so always current. */
+    internal var anchor: LayoutCoordinates? = null
+
+    /**
+     * Holds the visible item with [key] at its current place, or the
+     * [holdAnchor] row inside it when there is one; does nothing if the item
+     * is off screen.
+     */
     fun hold(key: Any) {
         val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key } ?: return
-        held = Held(key, item.index, item.offset)
+        held = Held(key, item.index, item.offset, anchorTop())
     }
 
     internal fun release() {
         held = null
     }
 
-    /** How far the held item has moved since [hold]; null when that can't be told. */
+    private fun anchorTop(): Float? = anchor?.takeIf { it.isAttached }?.positionInRoot()?.y
+
+    /** How far the held row has moved since [hold]; null when that can't be told. */
     internal fun drift(info: LazyListLayoutInfo): Int? {
         val held = held ?: return null
         val visible = info.visibleItemsInfo
-        visible.firstOrNull { it.key == held.key }?.let { return it.offset - held.offset }
+        visible.firstOrNull { it.key == held.key }?.let { item ->
+            val anchorDrift = held.anchorTop?.let { heldTop -> anchorTop()?.minus(heldTop)?.roundToInt() }
+            return anchorDrift ?: (item.offset - held.offset)
+        }
         // Pushed below the screen by the item above it growing: it starts
         // where that item ends.
         val above = visible.lastOrNull()?.takeIf { it.index == held.index - 1 } ?: return null
@@ -61,3 +78,10 @@ fun rememberHeldListPosition(listState: LazyListState): HeldListPosition {
     }
     return held
 }
+
+/**
+ * Marks the row a [HeldListPosition] holds when it sits inside a list item
+ * rather than being one, such as the season row inside a wide screen's hero:
+ * the hold then keeps this row in place, not its item's top.
+ */
+fun Modifier.holdAnchor(position: HeldListPosition): Modifier = onGloballyPositioned { position.anchor = it }

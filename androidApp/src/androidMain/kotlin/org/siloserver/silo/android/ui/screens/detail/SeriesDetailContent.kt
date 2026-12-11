@@ -332,7 +332,8 @@ fun SeriesDetailContent(
 
     val feedState = rememberLazyListState()
     // A picked season can change the hero's height (one with nothing to play
-    // has no Play or version card): the season row stays where it was tapped.
+    // has no Play or version card): the season row stays where it was tapped,
+    // whether it is its own feed item or, on a wide screen, inside the hero.
     val heldFeedPosition = rememberHeldListPosition(feedState)
     val episodeSection: @Composable (Boolean) -> Unit = { showsEpisodeDetails ->
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -340,8 +341,9 @@ fun SeriesDetailContent(
                 SeasonChips(
                     seasons = seasons,
                     selectedSeasonNumber = selectedSeasonNumber,
+                    modifier = Modifier.holdAnchor(heldFeedPosition),
                     onSeasonSelected = { number ->
-                        heldFeedPosition.hold(EpisodesFeedItemKey)
+                        heldFeedPosition.hold(if (showsEpisodeDetails) HeroFeedItemKey else EpisodesFeedItemKey)
                         if (seasonPicker.season(number) != null) onUnavailableSeasonSelected(number) else onSeasonSelected(number)
                     },
                     onSeasonWatchedChange = onSeasonWatchedChange,
@@ -421,7 +423,7 @@ fun SeriesDetailContent(
             .fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(36.dp),
     ) {
-        item(contentType = "detail-hero") {
+        item(key = HeroFeedItemKey, contentType = "detail-hero") {
             AdaptiveDetailHero(
                 detail = detail,
                 eyebrow = null,
@@ -717,4 +719,5 @@ internal fun seasonDownloadContentDescription(
     }
 }
 
+private const val HeroFeedItemKey = "detail-hero"
 private const val EpisodesFeedItemKey = "detail-episodes"

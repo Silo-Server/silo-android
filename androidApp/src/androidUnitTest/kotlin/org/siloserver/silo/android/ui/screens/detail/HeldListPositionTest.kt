@@ -2,6 +2,7 @@ package org.siloserver.silo.android.ui.screens.detail
 
 import android.app.Application
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
@@ -76,6 +77,39 @@ class HeldListPositionTest {
         assertNear(tapped, rowTop())
 
         heroHeight = 1700.dp
+        composeRule.waitForIdle()
+        assertNear(tapped, rowTop())
+    }
+
+    /**
+     * On a wide screen the season row sits inside the hero itself, below the
+     * part that changes height: the row, not the hero's top, stays put.
+     */
+    @Test
+    fun aHeldRowInsideTheItemThatChangesHeightKeepsItsPlace() {
+        heroHeight = 1300.dp
+        composeRule.setContent {
+            listState = rememberLazyListState(initialFirstVisibleItemIndex = 0, initialFirstVisibleItemScrollOffset = 1000)
+            held = rememberHeldListPosition(listState)
+            LazyColumn(state = listState, modifier = Modifier.height(400.dp).testTag("feed")) {
+                item(key = "hero") {
+                    Column {
+                        Box(Modifier.fillMaxWidth().height(heroHeight))
+                        Box(Modifier.fillMaxWidth().height(50.dp).holdAnchor(held).testTag("row"))
+                    }
+                }
+                item(key = "rest") { Box(Modifier.fillMaxWidth().height(2000.dp)) }
+            }
+        }
+        composeRule.waitForIdle()
+        val tapped = rowTop()
+        composeRule.runOnUiThread { held.hold("hero") }
+
+        heroHeight = 1100.dp
+        composeRule.waitForIdle()
+        assertNear(tapped, rowTop())
+
+        heroHeight = 1500.dp
         composeRule.waitForIdle()
         assertNear(tapped, rowTop())
     }
