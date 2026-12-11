@@ -261,6 +261,7 @@ class ItemDetailViewModel(
      */
     private fun showsUnavailableSeason(): Boolean = _uiState.value.selectsUnavailableSeason()
 
+    // Also true for a selected season that has left the library (its files removed).
     private fun ItemDetailUiState.selectsUnavailableSeason(): Boolean =
         seasons.isNotEmpty() && seasons.none { it.seasonNumber == selectedSeasonNumber }
 

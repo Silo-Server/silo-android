@@ -2206,6 +2206,7 @@ class TvItemDetailViewModel(
      */
     private fun showsUnavailableSeason(): Boolean = _uiState.value.selectsUnavailableSeason()
 
+    // Also true for a selected season that has left the library (its files removed).
     private fun TvItemDetailUiState.selectsUnavailableSeason(): Boolean =
         selectedSeason != null && seasons.isNotEmpty() && seasons.none { it.seasonNumber == selectedSeason }
 
