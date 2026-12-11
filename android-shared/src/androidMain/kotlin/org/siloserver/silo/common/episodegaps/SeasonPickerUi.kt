@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R
+import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.isRightToLeftText
 import org.siloserver.silo.common.i18n.isolated
 import org.siloserver.silo.common.i18n.stringResourceWithNames
@@ -127,7 +128,7 @@ fun SeasonPickerEntry.iconTint(onLight: Boolean): Color = when {
 /** "Seasons 2–16" for a folded run, "Fold" at either end of an unfolded one; null for a season's own entry. */
 @Composable
 fun seasonRunText(entry: SeasonPickerEntry): String? = when (entry) {
-    is SeasonPickerEntry.Run -> stringResource(R.string.detail_seasons_missingRun, entry.run.first.seasonNumber, entry.run.last.seasonNumber)
+    is SeasonPickerEntry.Run -> stringResource(R.string.detail_seasons_missingRun, LocaleFormat.integer(entry.run.first.seasonNumber), LocaleFormat.integer(entry.run.last.seasonNumber))
     is SeasonPickerEntry.Fold -> stringResource(R.string.detail_missing_fold)
     else -> null
 }
@@ -162,9 +163,9 @@ fun seasonPickerAccessibilityLabel(entry: SeasonPickerEntry, name: String): Stri
     }
     is SeasonPickerEntry.Run -> {
         val count = entry.run.seasons.size
-        pluralStringResource(R.plurals.detail_seasons_missingRunLabel, count, entry.run.first.seasonNumber, entry.run.last.seasonNumber, count)
+        pluralStringResource(R.plurals.detail_seasons_missingRunLabel, count, LocaleFormat.integer(entry.run.first.seasonNumber), LocaleFormat.integer(entry.run.last.seasonNumber), count)
     }
-    is SeasonPickerEntry.Fold -> stringResource(R.string.detail_seasons_foldRunLabel, entry.run.first.seasonNumber, entry.run.last.seasonNumber)
+    is SeasonPickerEntry.Fold -> stringResource(R.string.detail_seasons_foldRunLabel, LocaleFormat.integer(entry.run.first.seasonNumber), LocaleFormat.integer(entry.run.last.seasonNumber))
 }
 
 /**
