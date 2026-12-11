@@ -125,6 +125,28 @@ class DiagnosticsCoordinatorTest {
     }
 
     @Test
+    fun timedCaptureRequiresAnAdultAtCaptureTime() = runTest {
+        val identity = MutableIdentityResolver(ADULT_A)
+        val fixture = fixture(
+            identity,
+            DefaultIdentityTransitionBarrier(),
+            RecordingCaptureController(),
+            backgroundScope,
+            UnconfinedTestDispatcher(testScheduler),
+        )
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        val coordinator = fixture.coordinator
+        coordinator.start()
+        coordinator.refresh()
+
+        identity.current = ADULT_A.copy(isChild = true)
+        coordinator.startTimedCapture()
+
+        assertEquals(TimedCaptureStatus.IDLE, coordinator.state.value.timedCapture.status)
+        assertTrue(coordinator.state.value.isChild)
+    }
+
+    @Test
     fun promptAggregatesAccountReportsAcrossProfilesAndTheyRemainVisibleOffline() = runTest {
         val identity = MutableIdentityResolver(ADULT_A)
         val fixture = fixture(

@@ -898,7 +898,11 @@ class DefaultDiagnosticsCoordinator(
         val live = runCatching { identity.resolveForCapture(requirePersistentCapture = true) }.getOrNull()
             ?.takeIf { it.profileEligible && it.status == DiagnosticsAvailabilityStatus.AVAILABLE }
             ?: return null
-        if (live.identityKey != current.identityKey || live.destinationKind != current.destinationKind) {
+        if (
+            live.identityKey != current.identityKey ||
+            live.destinationKind != current.destinationKind ||
+            live.isChild != current.isChild
+        ) {
             refreshOwnedState()
             return null
         }
