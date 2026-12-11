@@ -8,8 +8,8 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.api.DiagnosticsApi
+import org.siloserver.silo.network.api.ProfileApi
 import org.siloserver.silo.repository.AuthRepository
-import org.siloserver.silo.repository.ProfileRepository
 
 data class SavedDiagnosticsServer(
     val id: String,
@@ -54,14 +54,11 @@ class RepositoryDiagnosticsAccountProvider(
         (repository.getCurrentUser() as? ApiResult.Success)?.data?.id?.toString()
 }
 
-class RepositoryDiagnosticsProfileProvider(
-    private val repository: ProfileRepository,
+class ApiDiagnosticsProfileProvider(
+    private val api: ProfileApi,
 ) : DiagnosticsProfileProvider {
     override suspend fun isChild(profileId: String): Boolean? =
-        (repository.listProfiles() as? ApiResult.Success)
-            ?.data
-            ?.firstOrNull { it.id == profileId }
-            ?.isChild
+        (api.profileChildStatus(profileId) as? ApiResult.Success)?.data
 }
 
 data class DiagnosticsIdentityKey(

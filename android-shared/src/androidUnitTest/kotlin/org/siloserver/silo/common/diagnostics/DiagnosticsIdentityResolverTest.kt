@@ -34,6 +34,7 @@ class DiagnosticsIdentityResolverTest {
         val unresolved = fixture(profileId = "missing", child = null).resolver.resolve(true)
 
         assertTrue(child?.profileEligible == true)
+        assertTrue(child?.isChild == true)
         assertEquals("child", child?.profileId)
         assertNull(unresolved)
     }

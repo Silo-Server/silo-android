@@ -328,7 +328,8 @@ class DefaultDiagnosticsCoordinator(
         ) {
             invalidateActiveCapture()
         }
-        if (previous != null && resolved?.identityKey != previous.identityKey) capture.closeGate()
+        // Discard in-memory lines from the time before a profile became eligible too.
+        if (resolved?.identityKey != previous?.identityKey) capture.closeGate()
 
         if (resolved == null) {
             currentContext = null
@@ -385,6 +386,14 @@ class DefaultDiagnosticsCoordinator(
         }
         try {
             identityTransitions.withCurrentGeneration(resolved.ownershipGeneration) {
+                // The server can change the role without changing the profile ID.
+                // End the old run and clear its logs before publishing a new snapshot.
+                if (previous != null && (previous.isChild != resolved.isChild || !resolved.profileEligible)) {
+                    capture.closeGate()
+                    runtimePublisher.closeGate()
+                    capture.purgeCurrentEvidence()
+                    liveEvidenceCleanupPending.set(false)
+                }
                 settings.retryPendingErasures(resolved.binding)
                 Unit
             } ?: return
@@ -394,9 +403,11 @@ class DefaultDiagnosticsCoordinator(
             failClosedEligibleRefresh(resolved, selectedDestination)
             return
         }
-        val childCanReport = selectedDestination == DiagnosticsDestinationKind.SELF_HOSTED &&
-            resolved.status == DiagnosticsAvailabilityStatus.AVAILABLE
-        if (!resolved.profileEligible || (resolved.isChild && !childCanReport)) {
+        val childBlocked = resolved.isChild && (
+            resolved.status != DiagnosticsAvailabilityStatus.AVAILABLE ||
+                bestEffort { settings.explicitDestinationKind() } != DiagnosticsDestinationKind.SELF_HOSTED
+            )
+        if (!resolved.profileEligible || childBlocked) {
             currentContext = null
             runCatching { capture.setDebugLogging(null, false) }
             runCatching { capture.setPersistentBreadcrumbs(null, false) }
@@ -643,7 +654,7 @@ class DefaultDiagnosticsCoordinator(
 
     private suspend fun setDestinationOwned(destinationKind: DiagnosticsDestinationKind) {
         val adult = destinationAdult ?: return
-        if (settings.destinationKind() == destinationKind) return
+        if (settings.explicitDestinationKind() == destinationKind) return
         val live = bestEffort { identity.resolve(requirePersistentCapture = true) }
         val committed = identityTransitions.withCurrentGeneration(adult.ownershipGeneration) {
             val authorized = if (live != null) {
@@ -655,6 +666,12 @@ class DefaultDiagnosticsCoordinator(
                     } == true
             }
             if (!authorized) return@withCurrentGeneration false
+            if (settings.destinationKind() == destinationKind) {
+                // An adult selecting the inherited destination confirms it for
+                // this account without interrupting the current capture.
+                settings.setDestinationKind(destinationKind)
+                return@withCurrentGeneration true
+            }
             privacyBarrier.withRevocation {
                 capture.closeGate()
                 runtimePublisher.closeGate()
@@ -734,20 +751,24 @@ class DefaultDiagnosticsCoordinator(
         val active = activeCapture
         activeCapture = null
         if (active != null) runCatching { capture.cancel(active) }
-        if (!invalidated) {
-            val context = currentEligibleContext()
-            if (context != null && mutableState.value.debugLogging && stillAdult(context)) {
-                identityTransitions.withCurrentGeneration(context.ownershipGeneration) {
-                    bestEffort { capture.setDebugLogging(context, true) }
-                    Unit
-                }
-            }
-        }
+        // A timed capture replaces the debug logger. Keep the saved preference,
+        // but only show it as active if the logger actually restarted.
+        val debugLogging = !invalidated && mutableState.value.debugLogging &&
+            (active == null || restoreDebugLogging())
         mutableState.value = mutableState.value.copy(
+            debugLogging = debugLogging,
             timedCapture = TimedCaptureState(
                 status = if (invalidated && active != null) TimedCaptureStatus.INVALIDATED else TimedCaptureStatus.IDLE,
             ),
         )
+    }
+
+    private suspend fun restoreDebugLogging(): Boolean {
+        val context = currentEligibleContext() ?: return false
+        if (!stillAdult(context)) return false
+        return identityTransitions.withCurrentGeneration(context.ownershipGeneration) {
+            bestEffort { capture.setDebugLogging(context, true) } != null
+        } == true
     }
 
     private suspend fun invalidateActiveCapture() {
