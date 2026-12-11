@@ -37,6 +37,11 @@ class EpisodeGapRail(
     private val onRequest: (Int) -> Unit,
     /** A follow of the title's request is in flight: Notify me / Notifying wait. */
     val followPending: Boolean = false,
+    /**
+     * The season whose request is being sent. A season can read Pending with
+     * nothing in flight (a failed re-read holds it), so only this spins.
+     */
+    val requestingSeason: Int? = null,
     private val onToggleFollow: (Int) -> Unit = {},
     /** Unfolds a folded run, or folds an unfolded one. */
     val toggleRun: (MissingRun) -> Unit,
@@ -127,6 +132,7 @@ fun rememberEpisodeGapRail(
         requestStates = state::requestState,
         onRequest = controller::request,
         followPending = state.followPending,
+        requestingSeason = state.requestingSeason,
         onToggleFollow = controller::toggleFollow,
         toggleRun = { run ->
             unfolded = if (run.key in unfolded) unfolded - run.key else unfolded + run.key

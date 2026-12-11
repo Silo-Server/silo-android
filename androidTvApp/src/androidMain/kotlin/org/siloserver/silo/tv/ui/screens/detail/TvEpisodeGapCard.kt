@@ -313,7 +313,7 @@ internal class TvGapHeroButton(
     val toggle: ToggleableState? = null,
     /** A follow is in flight: the button waits, dimmed, and keeps its focus. */
     val pending: Boolean = false,
-    /** Requesting…: the season's request is in flight. */
+    /** The season's request is being sent; a held Requesting… without one doesn't spin. */
     val requesting: Boolean = false,
 ) {
     /** It offers a press the controller takes now. */
@@ -423,7 +423,9 @@ internal fun rememberTvGapHero(entry: EpisodeRailEntry, rail: EpisodeGapRail, ep
             },
             toggle = requestState.followToggleState().takeIf { shown.follows },
             pending = shown.follows && rail.followPending,
-            requesting = shown == GapHeaderButton.Requesting,
+            // Requesting… also holds a season whose re-read failed after its
+            // request ended; only a request still being sent spins.
+            requesting = shown == GapHeaderButton.Requesting && rail.requestingSeason == season,
         )
     }
     if (run != null) {

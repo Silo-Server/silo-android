@@ -45,6 +45,7 @@ class TvEpisodeGapCardSemanticsTest {
 
     private val state = mutableStateOf(GapRequestState.None)
     private val followPending = mutableStateOf(false)
+    private val requestingSeason = mutableStateOf<Int?>(null)
 
     private fun missing(episode: Int) =
         EpisodeGap(EpisodeListItem(contentId = "e$episode", seasonNumber = 3, episodeNumber = episode, airDate = "2026-01-01"), EpisodeGapKind.Missing)
@@ -287,6 +288,7 @@ class TvEpisodeGapCardSemanticsTest {
                 requestStates = { state.value },
                 onRequest = {},
                 followPending = followPending.value,
+                requestingSeason = requestingSeason.value,
                 toggleRun = {},
             )
             TvGapHeroActionButton(rememberTvGapHero(entry, rail, episodeLabels = null).button, holdKey = "e9", modifier = Modifier.testTag("hero"))
@@ -305,7 +307,14 @@ class TvEpisodeGapCardSemanticsTest {
         hero.assertIsFocused().assert(idle)
 
         state.value = GapRequestState.Pending
+        requestingSeason.value = 3
         hero.assertIsFocused().assert(spinning)
+
+        // The request ended but every re-read failed: the season stays held,
+        // with nothing in flight, so nothing spins.
+        requestingSeason.value = null
+        hero.assertIsFocused().assert(idle)
+        composeRule.onNodeWithText("Requesting…").assertExists()
 
         state.value = GapRequestState.Requested
         hero.assertIsFocused().assert(idle)
