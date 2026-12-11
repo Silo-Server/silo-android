@@ -1855,7 +1855,6 @@ class TvItemDetailViewModel(
             pendingCarouselSeasonJump = null
             episodeLoadRequestGeneration += 1
             episodeLoadJob?.cancel()
-            unavailableSeason = seasonNumber
             // A failed switch to another season comes back here, with no episodes.
             loadedSeason = seasonNumber
             episodeListGeneration += 1
@@ -1873,7 +1872,6 @@ class TvItemDetailViewModel(
             updateNextUp(null)
             return
         }
-        unavailableSeason = null
         pendingCarouselSeasonJump = seasonNumber
         _uiState.update {
             it.copy(
@@ -2123,7 +2121,7 @@ class TvItemDetailViewModel(
                     val plan = r.data.seasons.initialSeasonDisplayPlan(preferredSeasonNumber)
                     val currentSelection = _uiState.value.selectedSeason
                     // A season the library has none of stays selected: it has no episodes to load.
-                    val keepsUnavailableSeason = currentSelection != null && currentSelection == unavailableSeason &&
+                    val keepsUnavailableSeason = showsUnavailableSeason() &&
                         plan.seasons.none { it.seasonNumber == currentSelection }
                     val preservesNewerSelection = keepsUnavailableSeason ||
                         seasonSelectionGeneration != selectionGenerationAtRequest &&
@@ -2184,14 +2182,16 @@ class TvItemDetailViewModel(
     // Lets a failed load revert the optimistic season selection so the chips and
     // the rail stay consistent (T15).
     private var loadedSeason: Int? = null
-    /** The selected season when it is one the library has none of; see [onSeasonSelected]. */
-    private var unavailableSeason: Int? = null
 
-    /** The selected season is one the library has none of: it has no episodes to read. */
-    private fun showsUnavailableSeason(): Boolean {
-        val state = _uiState.value
-        return state.selectedSeason == unavailableSeason && state.seasons.none { it.seasonNumber == state.selectedSeason }
-    }
+    /**
+     * The selected season is one the library has none of (see [onSeasonSelected]):
+     * it has no episodes to read. Decided from the loaded library seasons alone,
+     * so every way back to such a season, a failed switch included, counts.
+     */
+    private fun showsUnavailableSeason(): Boolean = _uiState.value.selectsUnavailableSeason()
+
+    private fun TvItemDetailUiState.selectsUnavailableSeason(): Boolean =
+        selectedSeason != null && seasons.isNotEmpty() && seasons.none { it.seasonNumber == selectedSeason }
     private var episodeListGeneration: Long = 0
     private val episodeDescriptionRevisions = mutableMapOf<Int, Long>()
     private var nextEpisodeWatchMutationGeneration: Long = 0

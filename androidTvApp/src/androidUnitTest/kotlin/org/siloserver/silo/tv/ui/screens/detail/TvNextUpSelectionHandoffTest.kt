@@ -204,6 +204,30 @@ class TvNextUpSelectionHandoffTest {
     }
 
     @Test
+    fun aFailedSwitchBackToTheLibraryKeepsASeasonTheLibraryHasNoneOfUnread() = runDetailTest {
+        val scenario = Scenario(suffix = "-unavailable-season-failed-switch")
+        // Season 1 never loads, so nothing caches it and the switch back to it fails.
+        scenario.seasonOneEpisodeFailures.set(Int.MAX_VALUE)
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitCondition {
+            viewModel.uiState.value.let { it.selectedSeason == 1 && it.seasons.isNotEmpty() && !it.episodesLoading }
+        }
+
+        viewModel.onSeasonSelected(5, unavailable = true)
+        viewModel.onSeasonSelected(1)
+        awaitCondition { viewModel.uiState.value.let { it.selectedSeason == 5 && !it.episodesLoading } }
+
+        val seasonsBefore = scenario.seasonsRequests.get()
+        viewModel.refreshOnReturn()
+        viewModel.loadAll()
+        awaitCondition { scenario.seasonsRequests.get() > seasonsBefore && !viewModel.uiState.value.seasonsLoading }
+        delay(50)
+        assertEquals(5, viewModel.uiState.value.selectedSeason)
+        assertEquals(0, scenario.seasonFiveReads.get())
+    }
+
+    @Test
     fun mixedCaseSeriesPublishesAndPrefetchesTheCarousel() = runDetailTest {
         val scenario = Scenario(suffix = "-mixed-case", seriesType = "Series")
         val fixture = createFixture(scenario)

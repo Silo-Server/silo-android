@@ -253,15 +253,16 @@ class ItemDetailViewModel(
     // not merely the previously-selected one, which may itself have failed —
     // so the chips and the episode list stay in agreement (TV parity: T15).
     private var loadedSeasonNumber: Int? = null
-    /** The selected season when it is one the library has none of; see [selectSeason]. */
-    private var unavailableSeasonNumber: Int? = null
 
-    /** The selected season is one the library has none of: it has no episodes to read. */
-    private fun showsUnavailableSeason(): Boolean {
-        val state = _uiState.value
-        return state.selectedSeasonNumber == unavailableSeasonNumber &&
-            state.seasons.none { it.seasonNumber == state.selectedSeasonNumber }
-    }
+    /**
+     * The selected season is one the library has none of (see [selectSeason]):
+     * it has no episodes to read. Decided from the loaded library seasons alone,
+     * so every way back to such a season, a failed switch included, counts.
+     */
+    private fun showsUnavailableSeason(): Boolean = _uiState.value.selectsUnavailableSeason()
+
+    private fun ItemDetailUiState.selectsUnavailableSeason(): Boolean =
+        seasons.isNotEmpty() && seasons.none { it.seasonNumber == selectedSeasonNumber }
 
     /** Live mirror of the shared records flow; the screen reads this to
      *  derive per-version download state (isDownloaded / progress). */
@@ -1013,7 +1014,6 @@ class ItemDetailViewModel(
     fun selectSeason(seasonNumber: Int, unavailable: Boolean = false) {
         if (unavailable && _uiState.value.seasons.none { it.seasonNumber == seasonNumber }) {
             episodeLoadJob?.cancel()
-            unavailableSeasonNumber = seasonNumber
             // A failed switch to another season comes back here, with no episodes.
             loadedSeasonNumber = seasonNumber
             _uiState.update {
@@ -1028,7 +1028,6 @@ class ItemDetailViewModel(
             }
             return
         }
-        unavailableSeasonNumber = null
         // Optimistic write; a failed load reverts to [loadedSeasonNumber] so
         // the new season header can't sit above the old season's still-loaded
         // episodes (see loadEpisodes' error branches).

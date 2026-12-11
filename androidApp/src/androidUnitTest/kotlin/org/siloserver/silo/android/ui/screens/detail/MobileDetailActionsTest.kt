@@ -284,6 +284,28 @@ class MobileDetailActionsTest {
     }
 
     @Test
+    fun aFailedSwitchBackToTheLibraryKeepsASeasonTheLibraryHasNoneOfUnread() = runItemDetailTest {
+        // Every catalog read fails here, so the switch to season 1 fails.
+        val catalogRequests = mutableListOf<String>()
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf()),
+            recordingCatalogRepository(catalogRequests),
+            contentId = "series-1",
+        )
+        viewModel.seedSeriesDetail(cachesEpisodes = false)
+
+        viewModel.selectSeason(5, unavailable = true)
+        viewModel.selectSeason(1)
+        advanceUntilIdle()
+        assertEquals(5, viewModel.uiState.value.selectedSeasonNumber)
+
+        viewModel.refreshOnReturn()
+        advanceUntilIdle()
+        assertEquals(5, viewModel.uiState.value.selectedSeasonNumber)
+        assertTrue(catalogRequests.none { "/seasons/5/" in it }, catalogRequests.toString())
+    }
+
+    @Test
     fun markingEpisodeWatchedUpdatesTheEpisodeAndSeasonCache() = runItemDetailTest {
 
         val repository = RecordingPersonalDataRepository(
@@ -910,6 +932,7 @@ class MobileDetailActionsTest {
                 episodeNumber = 1,
             ),
         ),
+        cachesEpisodes: Boolean = true,
     ) {
         val field = ItemDetailViewModel::class.java.getDeclaredField("_uiState")
         field.isAccessible = true
@@ -934,10 +957,14 @@ class MobileDetailActionsTest {
             ),
             selectedSeasonNumber = 1,
             episodes = seasonOneEpisodes,
-            episodesBySeason = mapOf(
-                1 to seasonOneEpisodes,
-                2 to seasonTwoEpisodes,
-            ),
+            episodesBySeason = if (cachesEpisodes) {
+                mapOf(
+                    1 to seasonOneEpisodes,
+                    2 to seasonTwoEpisodes,
+                )
+            } else {
+                emptyMap()
+            },
         )
     }
 
