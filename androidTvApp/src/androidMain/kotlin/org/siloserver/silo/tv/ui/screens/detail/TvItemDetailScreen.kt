@@ -800,9 +800,9 @@ private fun TvDetailContent(
     }
     val gapsState = gapsController?.state?.collectAsState()?.value
     val seasonPicker = rememberSeasonPicker(state.seasons, gapsState?.unavailableSeasons.orEmpty(), resetKey = detail.contentId)
-    val selectedUnavailableSeason = state.selectedSeason
-        ?.takeIf { selectedSeasonIndex < 0 && gapsController != null }
-        ?.let(seasonPicker::season)
+    // The one rule for "a season the library has none of is selected": the
+    // hero and the rail both follow it.
+    val selectedUnavailableSeason = if (gapsController == null) null else seasonPicker.season(state.selectedSeason)
     // Such a season's rail is its gap cards alone: it loads until they answer.
     val awaitsUnavailableSeasonGaps = selectedUnavailableSeason?.let { gapsState?.gapsAnswered(it.contentId) == false } == true
     val gapRail = if (gapsController == null) null else rememberEpisodeGapRail(
@@ -1419,6 +1419,7 @@ private fun TvDetailContent(
                                     ?.takeUnless { state.entryEpisodeSelectionApplied },
                                 showsSeasonChips = showsSeasonChips,
                                 seasonPicker = seasonPicker.takeIf { isSeriesDetail },
+                                selectedUnavailableSeason = selectedUnavailableSeason,
                                 awaitsUnavailableSeasonGaps = awaitsUnavailableSeasonGaps,
                                 onReturnToHero = returnToHero,
                                 onReturnToHeroAction = if (isSeriesDetail) {
@@ -2643,7 +2644,9 @@ private fun EpisodesSection(
     onReturnToHeroAction: (() -> Boolean)? = null,
     /** A series' seasons with the ones the library has none of. */
     seasonPicker: SeasonPickerModel? = null,
-    /** The selected season, one the library has none of, has gap cards still to read. */
+    /** The selected season when the library has none of it: its rail is its gap cards alone. */
+    selectedUnavailableSeason: org.siloserver.silo.model.catalog.Season? = null,
+    /** [selectedUnavailableSeason]'s gap cards have not been read yet. */
     awaitsUnavailableSeasonGaps: Boolean = false,
     onSeasonSelected: (org.siloserver.silo.model.catalog.Season) -> Unit,
     onEpisodeSelected: (EpisodeListItem) -> Unit,
@@ -2656,13 +2659,9 @@ private fun EpisodesSection(
     onSetEpisodeFavorite: (contentId: String, favorite: Boolean) -> Unit,
 ) {
     val isSeries = detail.type == "series"
-    // A selected season the library has none of has no episodes, only gaps;
-    // until it loads, the previous rail stays mounted.
-    val showsUnavailableSeason = isSeries && !state.episodesLoading &&
-        state.seasons.none { it.seasonNumber == state.selectedSeason } &&
-        state.selectedSeason?.let { seasonPicker?.season(it) } != null
+    // A selected season the library has none of has no episodes, only gaps.
     val railEpisodes = when {
-        showsUnavailableSeason -> emptyList()
+        isSeries && selectedUnavailableSeason != null -> emptyList()
         isSeries -> state.carouselEpisodes.ifEmpty { state.episodes }
         else -> state.episodes
     }
