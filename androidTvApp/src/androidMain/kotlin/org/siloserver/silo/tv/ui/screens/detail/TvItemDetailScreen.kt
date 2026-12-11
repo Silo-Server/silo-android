@@ -791,9 +791,11 @@ private fun TvDetailContent(
     val selectedSeasonIndex = state.seasons.indexOfFirst { it.seasonNumber == state.selectedSeason }
     // Counts the viewer's explicit picks in the season picker.
     var seasonPicks by remember(detail.contentId) { mutableIntStateOf(0) }
-    val gapRail = rememberEpisodeGapRail(
+    // Only a Series page can show gaps, so only it starts the gap controller
+    // (with its requests probe and date timer).
+    val gapRail = if (!isSeriesDetail) null else rememberEpisodeGapRail(
         series = detail,
-        season = state.seasons.getOrNull(selectedSeasonIndex)?.takeIf { isSeriesDetail },
+        season = state.seasons.getOrNull(selectedSeasonIndex),
         episodes = state.carouselEpisodes.ifEmpty { state.episodes },
         episodesLoading = state.episodesLoading,
         libraryId = libraryId,
@@ -809,7 +811,7 @@ private fun TvDetailContent(
     // series or episode hero, not a gap it no longer shows. Focus moving onto
     // another season's gap selects that season too, and keeps its gap hero.
     var focusedGapKey by remember(detail.contentId) { mutableStateOf<String?>(null) }
-    val focusedGap = gapRail?.takeIf { isSeriesDetail }?.entries?.firstOrNull { it.key == focusedGapKey && it !is EpisodeRailEntry.Episode }
+    val focusedGap = gapRail?.entries?.firstOrNull { it.key == focusedGapKey && it !is EpisodeRailEntry.Episode }
     val gapHero = if (focusedGap != null && gapRail != null) rememberTvGapHero(focusedGap, gapRail, detail.episodeLabels) else null
     // The gap hero's button while it holds focus: one that stops acting
     // under focus (Request → Requesting…) stays focusable but inert, as the
