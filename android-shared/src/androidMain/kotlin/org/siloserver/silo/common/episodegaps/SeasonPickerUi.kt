@@ -113,6 +113,17 @@ val SeasonPickerEntry.icon: ImageVector?
 val SeasonPickerEntry.accent: Color
     get() = if (this is SeasonPickerEntry.Unavailable && season.isUpcoming) Color.White.copy(alpha = 0.8f) else GapAmber
 
+/**
+ * The icon's tint, matching [seasonPickerOutline]: [accent] on the dark
+ * picker, and on a selected or focused entry's white fill ([onLight]) darker
+ * amber for missing seasons, runs and Fold, black for upcoming ones.
+ */
+fun SeasonPickerEntry.iconTint(onLight: Boolean): Color = when {
+    !onLight -> accent
+    this is SeasonPickerEntry.Unavailable && season.isUpcoming -> Color.Black
+    else -> GapAmberOnLight
+}
+
 /** "Seasons 2–16" for a folded run, "Fold" at either end of an unfolded one; null for a season's own entry. */
 @Composable
 fun seasonRunText(entry: SeasonPickerEntry): String? = when (entry) {

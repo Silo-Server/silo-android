@@ -8,10 +8,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.tv.material3.Icon
-import org.siloserver.silo.common.episodegaps.GapAmber
-import org.siloserver.silo.common.episodegaps.GapAmberOnLight
 import org.siloserver.silo.common.episodegaps.SeasonPickerModel
-import org.siloserver.silo.common.episodegaps.accent
+import org.siloserver.silo.common.episodegaps.iconTint
 import org.siloserver.silo.common.episodegaps.foldRun
 import org.siloserver.silo.common.episodegaps.selectableSeason
 import org.siloserver.silo.common.episodegaps.holds
@@ -302,12 +300,7 @@ fun TvSeriesModePicker(
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
-                            // Matches the outline: darker amber on the focused white fill.
-                            tint = when {
-                                focused && entry.accent == GapAmber -> GapAmberOnLight
-                                focused -> Color.Black
-                                else -> entry.accent
-                            },
+                            tint = entry.iconTint(onLight = focused),
                             modifier = Modifier.size(14.dp),
                         )
                     }

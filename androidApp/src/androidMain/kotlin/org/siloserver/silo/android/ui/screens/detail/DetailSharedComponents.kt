@@ -1,9 +1,7 @@
 package org.siloserver.silo.android.ui.screens.detail
 
-import org.siloserver.silo.common.episodegaps.GapAmber
-import org.siloserver.silo.common.episodegaps.GapAmberOnLight
 import org.siloserver.silo.common.episodegaps.SeasonPickerModel
-import org.siloserver.silo.common.episodegaps.accent
+import org.siloserver.silo.common.episodegaps.iconTint
 import org.siloserver.silo.common.episodegaps.foldRun
 import org.siloserver.silo.common.episodegaps.selectableSeason
 import org.siloserver.silo.common.episodegaps.holds
@@ -1940,7 +1938,7 @@ fun SeasonChips(
                             Icon(
                                 imageVector = icon,
                                 contentDescription = null,
-                                tint = if (isSelected && entry.accent == GapAmber) GapAmberOnLight else if (isSelected) Color.Black else entry.accent,
+                                tint = entry.iconTint(onLight = isSelected),
                                 modifier = Modifier.size(16.dp),
                             )
                         }
