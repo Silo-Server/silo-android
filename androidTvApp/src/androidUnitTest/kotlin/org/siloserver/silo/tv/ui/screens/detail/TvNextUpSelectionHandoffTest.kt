@@ -228,6 +228,28 @@ class TvNextUpSelectionHandoffTest {
     }
 
     @Test
+    fun aFailedFallbackReadKeepsTheFallbackSelectedAndReadsOnce() = runDetailTest {
+        // The screen re-runs reconciliation whenever the selection changes, so
+        // a rollback to season 5 would read season 1 again for as long as the
+        // outage lasts.
+        val scenario = Scenario(suffix = "-unavailable-season-failed-fallback")
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitEpisode(viewModel, scenario.episodeOneId)
+        viewModel.onSeasonSelected(5, unavailable = true)
+        scenario.seasonOneEpisodeFailures.set(Int.MAX_VALUE)
+
+        repeat(3) {
+            viewModel.reconcileUnavailableSelection(emptySet())
+            awaitCondition { !viewModel.uiState.value.episodesLoading }
+            delay(50)
+        }
+
+        assertEquals(1, viewModel.uiState.value.selectedSeason)
+        assertEquals(1, Int.MAX_VALUE - scenario.seasonOneEpisodeFailures.get())
+    }
+
+    @Test
     fun aFailedSwitchBackToTheLibraryKeepsASeasonTheLibraryHasNoneOfUnread() = runDetailTest {
         val scenario = Scenario(suffix = "-unavailable-season-failed-switch")
         // Season 1 never loads, so nothing caches it and the switch back to it fails.

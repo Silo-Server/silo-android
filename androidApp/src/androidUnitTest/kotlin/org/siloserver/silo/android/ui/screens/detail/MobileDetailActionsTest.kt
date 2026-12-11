@@ -316,6 +316,30 @@ class MobileDetailActionsTest {
     }
 
     @Test
+    fun aFailedFallbackReadKeepsTheFallbackSelectedAndReadsOnce() = runItemDetailTest {
+        // Every catalog read fails here. The screen re-runs reconciliation
+        // whenever the selection changes, so a rollback to season 5 would
+        // make it read season 1 again for as long as the outage lasts.
+        val catalogRequests = mutableListOf<String>()
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf()),
+            recordingCatalogRepository(catalogRequests),
+            contentId = "series-1",
+        )
+        viewModel.seedSeriesDetail(cachesEpisodes = false)
+        viewModel.selectSeason(5, unavailable = true)
+
+        repeat(3) {
+            viewModel.reconcileUnavailableSelection(emptySet())
+            advanceUntilIdle()
+        }
+
+        assertEquals(1, viewModel.uiState.value.selectedSeasonNumber)
+        assertFalse(viewModel.uiState.value.isLoadingEpisodes)
+        assertEquals(1, catalogRequests.count { it.endsWith("/seasons/1/episodes") }, catalogRequests.toString())
+    }
+
+    @Test
     fun aFailedSwitchBackToTheLibraryKeepsASeasonTheLibraryHasNoneOfUnread() = runItemDetailTest {
         // Every catalog read fails here, so the switch to season 1 fails.
         val catalogRequests = mutableListOf<String>()

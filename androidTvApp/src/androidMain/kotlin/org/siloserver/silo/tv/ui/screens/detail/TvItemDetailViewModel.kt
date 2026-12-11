@@ -1862,6 +1862,9 @@ class TvItemDetailViewModel(
         val state = _uiState.value
         if (!state.selectsUnavailableSeason() || state.selectedSeason in unavailableSeasonNumbers) return
         val fallback = state.seasons.initialSeasonDisplayPlan(state.detail?.seasonNumber).selectedSeasonNumber ?: return
+        // Ruled out: a failed fallback read keeps the fallback selected rather
+        // than returning here, which would reconcile and read again.
+        loadedSeason = null
         onSeasonSelected(fallback)
     }
 
