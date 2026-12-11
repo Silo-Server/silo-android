@@ -22,6 +22,7 @@ import org.siloserver.silo.model.profile.CHOOSE_A_LIBRARY_TEXT
 
 data class CreateProfileUiState(
     val name: String = "",
+    val farmAvatarsSupported: Boolean = false,
     val selectedAvatar: String? = null,
     val access: ProfileAccessLimits = ProfileAccessLimits(),
     val libraries: AssignableLibraries = AssignableLibraries.Loading,
@@ -57,8 +58,9 @@ class CreateProfileViewModel(
 
     init {
         viewModelScope.launch {
-            (profileRepository.listProfiles() as? ApiResult.Success)?.let {
-                existingProfiles = it.data
+            (profileRepository.householdProfiles() as? ApiResult.Success)?.let {
+                existingProfiles = it.data.profiles
+                _uiState.update { state -> state.copy(farmAvatarsSupported = it.data.farmAvatarsSupported) }
             }
         }
         loadLibraries()

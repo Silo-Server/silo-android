@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,8 +30,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -66,10 +66,11 @@ import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.displayUppercase
-import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.model.profile.AssignableLibraries
 import org.siloserver.silo.model.profile.ProfileAccessLimits
 import org.siloserver.silo.common.ui.components.ThumbhashImage
+import org.siloserver.silo.common.ui.components.FarmAvatar
+import org.siloserver.silo.common.ui.components.FarmAvatars
 import org.siloserver.silo.common.ui.components.ProfileAvatarRef
 import org.siloserver.silo.common.ui.components.isEmojiAvatar
 import org.siloserver.silo.common.ui.components.profileAvatarDisplayText
@@ -86,7 +87,6 @@ private val ProfileEditorContentPadding = 80.dp
 private val ProfileEditorPreviewWidth = 180.dp
 private val ProfileEditorColumnGap = 40.dp
 private val ProfileEditorColumnWidth = 584.dp
-private val ProfileEditorGridHeight = 154.dp
 private val ProfileEditorGridGap = 6.dp
 private val ProfileStyleChipGap = 4.dp
 private val ProfileEditorSectionGap = 8.dp
@@ -111,15 +111,13 @@ data class TvProfileFormState(
     val subtitle: String,
     val name: String,
     val selectedAvatar: String?,
+    val farmAvatarsSupported: Boolean,
     /**
      * Server-supplied URL for [selectedAvatar] as it was LOADED, so an uploaded
      * avatar shows in the preview tile. Null for create, and ignored once the
      * picker moves the selection off the stored ref.
      */
     val selectedAvatarUrl: String? = null,
-    val avatarStyleId: String,
-    val selectedAvatarSeed: String?,
-    val avatarBatch: Int,
     val access: ProfileAccessLimits,
     val libraries: AssignableLibraries,
     val pinEnabled: Boolean,
@@ -135,9 +133,6 @@ data class TvProfileFormState(
 data class TvProfileFormCallbacks(
     val onNameChanged: (String) -> Unit,
     val onAvatarSelected: (String) -> Unit,
-    val onAvatarStyleSelected: (String) -> Unit,
-    val onAvatarPresetSelected: (TvProfileAvatarPresets.Preset) -> Unit,
-    val onAvatarShuffle: () -> Unit,
     val onChildToggled: (Boolean) -> Unit,
     val onContentRatingSelected: (String?) -> Unit,
     val onLibraryRestrictionsToggled: (Boolean) -> Unit,
@@ -157,14 +152,7 @@ fun TvProfileForm(
     state: TvProfileFormState,
     callbacks: TvProfileFormCallbacks,
 ) {
-    val previewAvatar = state.previewAvatarRef()
-    val presets = remember(state.avatarStyleId, state.avatarBatch) {
-        TvProfileAvatarPresets.batch(state.avatarStyleId, state.avatarBatch)
-    }
-    val activePresetSeed = state.selectedAvatarSeed
-        ?: TvProfileAvatarPresets.parseRef(state.selectedAvatar)?.seed
-        ?: presets.firstOrNull()?.seed
-    val isInitialsStyle = state.avatarStyleId == "initials"
+    val previewAvatar = ProfileAvatarRef(state.selectedAvatar, state.selectedAvatarUrl)
     val nameFocusRequester = remember { FocusRequester() }
     val pinFocusRequester = remember { FocusRequester() }
     val childFocusRequester = remember { FocusRequester() }
@@ -263,52 +251,40 @@ fun TvProfileForm(
                         .padding(bottom = ProfileEditorBottomPadding),
                     verticalArrangement = Arrangement.spacedBy(ProfileEditorSectionGap),
                 ) {
-                    TvProfileFormSection(title = stringResource(CommonR.string.profiles_form_style)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(ProfileStyleChipGap)) {
-                            TvProfileAvatarPresets.styles.forEach { style ->
-                                TvChoiceChip(
-                                    label = stringResource(style.label),
-                                    isSelected = style.id == state.avatarStyleId,
-                                    onSelect = { callbacks.onAvatarStyleSelected(style.id) },
-                                )
-                            }
-                        }
-                    }
-
-                    if (isInitialsStyle) {
+                    if (state.farmAvatarsSupported) {
+                        var category by remember { mutableStateOf(FarmAvatars.categoryFor(state.selectedAvatar)) }
+                        val presets = category.presets
+                        val rows = (presets.size + 5) / 6
                         TvProfileFormSection(title = stringResource(CommonR.string.profiles_form_avatar)) {
-                            TvInitialsHint()
-                        }
-                    } else {
-                        TvProfileFormSection(
-                            title = stringResource(CommonR.string.profiles_form_avatar),
-                            trailing = {
-                                TvHeroActionPill(
-                                    label = stringResource(CommonR.string.profiles_form_shuffle),
-                                    icon = Icons.Filled.Refresh,
-                                    variant = TvPillVariant.Hollow,
-                                    heightOverride = 24.dp,
-                                    horizontalPaddingOverride = 10.dp,
-                                    labelStyle = MaterialTheme.typography.labelSmall,
-                                    onClick = callbacks.onAvatarShuffle,
-                                )
-                            },
-                        ) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(ProfileStyleChipGap),
+                            ) {
+                                FarmAvatars.categories.forEach { option ->
+                                    TvChoiceChip(
+                                        label = stringResource(option.label),
+                                        isSelected = option == category,
+                                        onSelect = { category = option },
+                                    )
+                                }
+                            }
                             LazyVerticalGrid(
                                 columns = GridCells.Fixed(6),
                                 modifier = Modifier
                                     .width(ProfileEditorColumnWidth)
-                                    .height(ProfileEditorGridHeight),
+                                    .height(ProfileAvatarCellHeight * rows + ProfileEditorGridGap * (rows - 1)),
                                 horizontalArrangement = Arrangement.spacedBy(ProfileEditorGridGap),
                                 verticalArrangement = Arrangement.spacedBy(ProfileEditorGridGap),
                                 userScrollEnabled = false,
                             ) {
                                 itemsIndexed(presets, key = { _, preset -> preset.id }) { index, preset ->
-                                    val isBottomRow = index >= 12
+                                    val isBottomRow = index + 6 >= presets.size
                                     TvPresetAvatarCell(
                                         preset = preset,
-                                        isSelected = preset.seed == activePresetSeed,
-                                        onSelect = { callbacks.onAvatarPresetSelected(preset) },
+                                        isSelected = preset.ref == state.selectedAvatar,
+                                        onSelect = {
+                                            callbacks.onAvatarSelected(if (state.selectedAvatar == preset.ref) "" else preset.ref)
+                                        },
                                         modifier = if (isBottomRow) {
                                             Modifier
                                                 .focusProperties { down = nameFocusRequester }
@@ -734,7 +710,7 @@ internal fun TvChoiceChip(
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun TvPresetAvatarCell(
-    preset: TvProfileAvatarPresets.Preset,
+    preset: FarmAvatar,
     isSelected: Boolean,
     onSelect: () -> Unit,
     modifier: Modifier = Modifier,
@@ -781,47 +757,13 @@ private fun TvPresetAvatarCell(
             contentAlignment = Alignment.Center,
         ) {
             AsyncImage(
-                model = preset.previewUrl,
-                contentDescription = stringResourceWithNames(CommonR.string.profiles_avatar_preset, preset.seed),
+                model = rememberProfileAvatarImage(ProfileAvatarRef(preset.ref))?.url,
+                contentDescription = stringResource(preset.label),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(ProfileAvatarImageSize)
-                    .padding(2.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun TvInitialsHint() {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color.White.copy(alpha = 0.04f), RoundedCornerShape(12.dp))
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
-            .padding(14.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Icon(
-            imageVector = Icons.Filled.TextFields,
-            contentDescription = null,
-            tint = Color.White.copy(alpha = 0.50f),
-            modifier = Modifier.size(22.dp),
-        )
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = stringResource(CommonR.string.profiles_form_initialsTitle),
-                fontSize = 16.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Medium,
-                color = Color.White.copy(alpha = 0.85f),
-            )
-            Text(
-                text = stringResource(CommonR.string.profiles_form_initialsDetail),
-                fontSize = 14.sp,
-                lineHeight = 18.sp,
-                color = Color.White.copy(alpha = 0.50f),
+                    .padding(2.dp)
+                    .clip(CircleShape),
             )
         }
     }
@@ -929,20 +871,6 @@ private fun TvProfileBadge(icon: androidx.compose.ui.graphics.vector.ImageVector
             modifier = Modifier.size(18.dp),
         )
     }
-}
-
-private fun TvProfileFormState.previewAvatarRef(): ProfileAvatarRef {
-    val ref = TvProfileAvatarPresets.effectiveAvatarRef(
-        styleId = avatarStyleId,
-        selectedSeed = selectedAvatarSeed,
-        batch = avatarBatch,
-        name = name,
-        fallbackAvatar = selectedAvatar,
-    )
-    // The stored URL describes the stored ref only. Once the picker has moved
-    // the preview onto a preset, pairing it with the old URL would show the
-    // upload while the form is about to save something else.
-    return ProfileAvatarRef(ref, selectedAvatarUrl?.takeIf { ref == selectedAvatar })
 }
 
 private fun profilePreviewTint(key: String): Color {

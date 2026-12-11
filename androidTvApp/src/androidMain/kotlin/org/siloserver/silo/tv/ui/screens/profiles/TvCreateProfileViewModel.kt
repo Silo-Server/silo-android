@@ -26,10 +26,8 @@ import org.siloserver.silo.model.profile.CHOOSE_A_LIBRARY_TEXT
  */
 data class TvCreateProfileUiState(
     val name: String = "",
+    val farmAvatarsSupported: Boolean = false,
     val selectedAvatar: String? = null,
-    val avatarStyleId: String = TvProfileAvatarPresets.DefaultStyleId,
-    val selectedAvatarSeed: String? = null,
-    val avatarBatch: Int = 0,
     val access: ProfileAccessLimits = ProfileAccessLimits(),
     val libraries: AssignableLibraries = AssignableLibraries.Loading,
     val pinEnabled: Boolean = false,
@@ -53,8 +51,9 @@ class TvCreateProfileViewModel(
 
     init {
         viewModelScope.launch {
-            (profileRepository.listProfiles() as? ApiResult.Success)?.let {
-                existingProfiles = it.data
+            (profileRepository.householdProfiles() as? ApiResult.Success)?.let {
+                existingProfiles = it.data.profiles
+                _uiState.update { state -> state.copy(farmAvatarsSupported = it.data.farmAvatarsSupported) }
             }
         }
         loadLibraries()
@@ -64,39 +63,8 @@ class TvCreateProfileViewModel(
         _uiState.update { it.copy(name = value, error = null) }
     }
 
-    fun onAvatarSelected(emoji: String) {
-        _uiState.update { it.copy(selectedAvatar = emoji) }
-    }
-
-    fun onAvatarStyleSelected(styleId: String) {
-        _uiState.update {
-            it.copy(
-                avatarStyleId = styleId,
-                selectedAvatar = null,
-                selectedAvatarSeed = null,
-                avatarBatch = 0,
-            )
-        }
-    }
-
-    fun onAvatarPresetSelected(preset: TvProfileAvatarPresets.Preset) {
-        _uiState.update {
-            it.copy(
-                avatarStyleId = preset.styleId,
-                selectedAvatar = preset.ref,
-                selectedAvatarSeed = preset.seed,
-            )
-        }
-    }
-
-    fun onAvatarShuffle() {
-        _uiState.update {
-            it.copy(
-                avatarBatch = it.avatarBatch + 1,
-                selectedAvatar = null,
-                selectedAvatarSeed = null,
-            )
-        }
+    fun onAvatarSelected(avatarRef: String) {
+        _uiState.update { it.copy(selectedAvatar = avatarRef) }
     }
 
     fun loadLibraries() {
@@ -166,7 +134,7 @@ class TvCreateProfileViewModel(
 
             val request = CreateProfileRequest(
                 name = current.name,
-                avatar = current.effectiveAvatarRef(),
+                avatar = current.selectedAvatar,
                 pin = if (current.pinEnabled) current.pin else null,
                 subtitleMode = current.subtitleMode,
             ).withAccessLimits(current.access)
@@ -200,12 +168,3 @@ class TvCreateProfileViewModel(
         _uiState.update { it.copy(createSuccess = false) }
     }
 }
-
-private fun TvCreateProfileUiState.effectiveAvatarRef(): String? =
-    TvProfileAvatarPresets.effectiveAvatarRef(
-        styleId = avatarStyleId,
-        selectedSeed = selectedAvatarSeed,
-        batch = avatarBatch,
-        name = name,
-        fallbackAvatar = selectedAvatar,
-    )

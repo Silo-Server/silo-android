@@ -2,10 +2,7 @@ package org.siloserver.silo.android.ui.screens.profiles
 
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -61,7 +58,7 @@ import org.siloserver.silo.common.ui.components.ProfileAvatarRef
  * @param onNavigateBack Called when the user presses the back arrow.
  * @param onProfileCreated Called after the profile is successfully created.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateProfileScreen(
     onNavigateBack: () -> Unit,
@@ -129,18 +126,8 @@ fun CreateProfileScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (avatarRef in AvatarOptions.presets) {
-                    AvatarPickerItem(
-                        avatarRef = avatarRef,
-                        isSelected = state.selectedAvatar == avatarRef,
-                        onClick = { viewModel.onAvatarSelected(avatarRef) },
-                    )
-                }
+            if (state.farmAvatarsSupported) {
+                FarmAvatarPicker(state.selectedAvatar, viewModel::onAvatarSelected)
             }
 
             Spacer(modifier = Modifier.height(24.dp))
