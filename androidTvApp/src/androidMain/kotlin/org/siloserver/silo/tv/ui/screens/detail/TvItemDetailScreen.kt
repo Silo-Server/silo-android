@@ -1171,6 +1171,7 @@ private fun TvDetailContent(
                                 }
                             },
                             compactSeries = isSeriesDetail,
+                            namesEpisodeWithoutSynopsis = gapHero != null,
                             playbackSummary = {
                                 if (gapHero == null) {
                                     TvDetailPlaybackSelectionSummary(

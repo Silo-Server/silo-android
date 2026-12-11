@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import org.junit.Rule
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -190,5 +191,33 @@ class TvEpisodeGapCardSemanticsTest {
         }
         composeRule.waitForIdle()
         assertNotNull(hero?.button?.onClick)
+    }
+
+    @Test
+    fun aGapHeroKeepsTheEpisodeTitleWithoutASynopsis() {
+        // The Series hero's title block shows the show; the episode's name
+        // otherwise only leads its synopsis, which spoiler settings can hide.
+        val overview = mutableStateOf<String?>(null)
+        composeRule.setContent {
+            TvDetailHero(
+                title = "The Long Night",
+                seriesTitle = "Show",
+                logoUrl = null,
+                backdropUrl = null,
+                backdropThumbhash = null,
+                sourceTokens = emptyList(),
+                ratingChip = null,
+                overview = overview.value,
+                tagline = null,
+                factsLine = emptyList(),
+                directorText = null,
+                actions = {},
+                compactSeries = true,
+                namesEpisodeWithoutSynopsis = true,
+            )
+        }
+        composeRule.onNodeWithText("The Long Night").assertExists()
+        overview.value = " "
+        composeRule.onNodeWithText("The Long Night").assertExists()
     }
 }
