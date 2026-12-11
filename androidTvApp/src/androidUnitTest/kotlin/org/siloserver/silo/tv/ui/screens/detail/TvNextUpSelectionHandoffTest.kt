@@ -171,6 +171,39 @@ class TvNextUpSelectionHandoffTest {
     }
 
     @Test
+    fun selectingASeasonTheLibraryHasNoneOfShowsAnEmptyRailWithoutReadingIt() = runDetailTest {
+        val scenario = Scenario(suffix = "-unavailable-season")
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitEpisode(viewModel, scenario.episodeOneId)
+        awaitCondition { viewModel.uiState.value.carouselEpisodes.size == 3 }
+
+        viewModel.onSeasonSelected(5, unavailable = true)
+        viewModel.uiState.value.let { state ->
+            assertEquals(5, state.selectedSeason)
+            assertFalse(state.episodesLoading)
+            assertEquals(emptyList(), state.episodes)
+            // The old season's cards leave the rail at once, so focus can't land on them.
+            assertEquals(emptyList(), state.carouselEpisodes)
+            assertEquals(null, state.nextUpEpisode)
+            assertFalse(state.nextUpTargetReady)
+        }
+
+        // Neither a return refresh nor a reload reads its episodes or moves the selection.
+        val seasonsBefore = scenario.seasonsRequests.get()
+        viewModel.refreshOnReturn()
+        viewModel.loadAll()
+        awaitCondition { scenario.seasonsRequests.get() > seasonsBefore && !viewModel.uiState.value.seasonsLoading }
+        delay(50)
+        assertEquals(5, viewModel.uiState.value.selectedSeason)
+        assertEquals(0, scenario.seasonFiveReads.get())
+
+        viewModel.onSeasonSelected(1)
+        awaitEpisode(viewModel, scenario.episodeOneId)
+        assertEquals(1, viewModel.uiState.value.selectedSeason)
+    }
+
+    @Test
     fun mixedCaseSeriesPublishesAndPrefetchesTheCarousel() = runDetailTest {
         val scenario = Scenario(suffix = "-mixed-case", seriesType = "Series")
         val fixture = createFixture(scenario)
@@ -1220,6 +1253,8 @@ class TvNextUpSelectionHandoffTest {
         /** Season 1 episode reads answer 500 while this stays above zero. */
         val seasonOneEpisodeFailures = AtomicInteger()
         val seasonsRequests = AtomicInteger()
+        /** Episode reads of season 5, which the library has none of. */
+        val seasonFiveReads = AtomicInteger()
         val episodeTwoRequests = AtomicInteger()
         val pendingEpisodeOneResponses = AtomicInteger()
         var episodeOneDefaultVersions = oldVersions
@@ -1269,6 +1304,14 @@ class TvNextUpSelectionHandoffTest {
                         if (queued == null) seasonOneEpisodesGate?.await()
                         completedSeasonOneReads.incrementAndGet()
                         json(queued?.json ?: seasonOnePageOverride ?: episodesJson())
+                    }
+                    "/api/v2/catalog/series/$seriesId/seasons/5/episodes" -> {
+                        seasonFiveReads.incrementAndGet()
+                        respond(
+                            content = """{"error":"not_found","message":"not found"}""",
+                            status = HttpStatusCode.NotFound,
+                            headers = JSON_HEADERS,
+                        )
                     }
                     "/api/v2/catalog/series/$seriesId/seasons/2/episodes" -> {
                         seasonTwoEpisodesGate?.await()

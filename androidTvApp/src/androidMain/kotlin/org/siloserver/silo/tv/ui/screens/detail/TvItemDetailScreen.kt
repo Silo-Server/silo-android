@@ -798,12 +798,13 @@ private fun TvDetailContent(
     LaunchedEffect(gapsController, detail.contentId) {
         gapsController?.loadSeasons(detail.contentId)
     }
-    val unavailableSeasons = if (gapsController == null) emptyList() else
-        gapsController.state.collectAsState().value.unavailableSeasons
-    val seasonPicker = rememberSeasonPicker(state.seasons, unavailableSeasons, resetKey = detail.contentId)
+    val gapsState = gapsController?.state?.collectAsState()?.value
+    val seasonPicker = rememberSeasonPicker(state.seasons, gapsState?.unavailableSeasons.orEmpty(), resetKey = detail.contentId)
     val selectedUnavailableSeason = state.selectedSeason
         ?.takeIf { selectedSeasonIndex < 0 && gapsController != null }
         ?.let(seasonPicker::season)
+    // Such a season's rail is its gap cards alone: it loads until they answer.
+    val awaitsUnavailableSeasonGaps = selectedUnavailableSeason?.let { gapsState?.gapsAnswered(it.contentId) == false } == true
     val gapRail = if (gapsController == null) null else rememberEpisodeGapRail(
         series = detail,
         season = selectedUnavailableSeason ?: state.seasons.getOrNull(selectedSeasonIndex),
@@ -1418,6 +1419,7 @@ private fun TvDetailContent(
                                     ?.takeUnless { state.entryEpisodeSelectionApplied },
                                 showsSeasonChips = showsSeasonChips,
                                 seasonPicker = seasonPicker.takeIf { isSeriesDetail },
+                                awaitsUnavailableSeasonGaps = awaitsUnavailableSeasonGaps,
                                 onReturnToHero = returnToHero,
                                 onReturnToHeroAction = if (isSeriesDetail) {
                                     {
@@ -1431,7 +1433,10 @@ private fun TvDetailContent(
                                         isShowingSeriesOverview = false
                                         focusedGapKey = null
                                         seasonPicks++
-                                        viewModel.onSeasonSelected(season.seasonNumber)
+                                        viewModel.onSeasonSelected(
+                                            season.seasonNumber,
+                                            unavailable = seasonPicker.season(season.seasonNumber) != null,
+                                        )
                                     } else if (season.contentId != detail.contentId) {
                                         // Season/episode pages own their hero and
                                         // metadata. Replace that detail entry so
@@ -2638,6 +2643,8 @@ private fun EpisodesSection(
     onReturnToHeroAction: (() -> Boolean)? = null,
     /** A series' seasons with the ones the library has none of. */
     seasonPicker: SeasonPickerModel? = null,
+    /** The selected season, one the library has none of, has gap cards still to read. */
+    awaitsUnavailableSeasonGaps: Boolean = false,
     onSeasonSelected: (org.siloserver.silo.model.catalog.Season) -> Unit,
     onEpisodeSelected: (EpisodeListItem) -> Unit,
     onEpisodeFocused: (EpisodeListItem) -> Unit = {},
@@ -2720,7 +2727,7 @@ private fun EpisodesSection(
         ) {
             when {
                 isSeries && railEpisodes.isEmpty() &&
-                    (state.isLoading || state.seasonsLoading || state.episodesLoading) -> {
+                    (state.isLoading || state.seasonsLoading || state.episodesLoading || awaitsUnavailableSeasonGaps) -> {
                     TvSeriesEpisodeRailSkeleton()
                 }
                 // Keep the loaded rail mounted during season jumps. Legacy routes use a spinner.
