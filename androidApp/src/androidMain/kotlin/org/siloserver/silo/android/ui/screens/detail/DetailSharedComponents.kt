@@ -3,6 +3,8 @@ package org.siloserver.silo.android.ui.screens.detail
 import org.siloserver.silo.common.episodegaps.GapAmber
 import org.siloserver.silo.common.episodegaps.SeasonPickerModel
 import org.siloserver.silo.common.episodegaps.accent
+import org.siloserver.silo.common.episodegaps.foldRun
+import org.siloserver.silo.common.episodegaps.selectableSeason
 import org.siloserver.silo.common.episodegaps.holds
 import org.siloserver.silo.common.episodegaps.icon
 import org.siloserver.silo.common.episodegaps.seasonPickerAccessibilityLabel
@@ -1877,8 +1879,7 @@ fun SeasonChips(
             contentType = { "season-chip" },
         ) { entry ->
             val resources = localizedResources()
-            val season = (entry as? SeasonPickerEntry.Library)?.season
-                ?: (entry as? SeasonPickerEntry.Unavailable)?.season?.toSeason()
+            val season = entry.selectableSeason
             val isSelected = entry.holds(selectedSeasonNumber)
             val label = season?.let { phoneSeasonLabel(resources, it) } ?: seasonRunText(entry).orEmpty()
             val accessibilityLabel = seasonPickerAccessibilityLabel(entry, label)
@@ -1910,11 +1911,8 @@ fun SeasonChips(
                         )
                         .combinedClickable(
                             onClick = {
-                                when (entry) {
-                                    is SeasonPickerEntry.Run -> picker?.toggleRun(entry.run)
-                                    is SeasonPickerEntry.Fold -> picker?.toggleRun(entry.run)
-                                    else -> season?.let { onSeasonSelected(it.seasonNumber) }
-                                }
+                                val run = entry.foldRun
+                                if (run != null) picker?.toggleRun(run) else season?.let { onSeasonSelected(it.seasonNumber) }
                             },
                             onLongClick = if (markable) {
                                 { menuExpanded = true }

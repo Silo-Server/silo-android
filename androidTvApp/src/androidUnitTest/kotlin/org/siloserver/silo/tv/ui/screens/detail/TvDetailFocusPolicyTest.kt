@@ -169,15 +169,15 @@ class TvDetailFocusPolicyTest {
         ).readText()
         val seriesPicker = source
             .substringAfter("fun TvSeriesModePicker(")
-            .substringBefore("private fun TvSeriesModeTab(")
+            .substringBefore("internal fun TvModeTab(")
         val modeTab = source
-            .substringAfter("private fun TvSeriesModeTab(")
+            .substringAfter("internal fun TvModeTab(")
             .substringBefore("private fun Modifier.seriesModeFocusRing")
 
         assertTrue(seriesPicker.contains("LaunchedEffect(selectedIndex, entries.size)"))
         assertTrue(seriesPicker.contains("val idx = selectedIndex ?: return@LaunchedEffect"))
         assertTrue(seriesPicker.contains("listState.scrollToItem(idx)"))
-        // No tab holds the requester while seasons load or none is selected.
+        // Focus enters on the selected season's tab; none while seasons load or none is selected.
         assertTrue(seriesPicker.contains("focusRequesters[entries[index].key]?.let { requester -> enter = { requester } }"))
         assertTrue(seriesPicker.contains("val viewportCenter"))
         assertTrue(seriesPicker.contains("val itemCenter"))

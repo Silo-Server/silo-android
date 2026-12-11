@@ -149,8 +149,12 @@ fun daysUntilAirs(gap: EpisodeGap, today: LocalDate = LocalDate.now()): Long? =
 
 /** "Oct 18, 2026" in the viewer's locale; recomposes after an in-place language change. */
 @Composable
-fun gapAirDate(gap: EpisodeGap, locale: Locale = currentFormatLocale()): String {
-    val raw = gap.episode.airDate?.take(10).orEmpty()
+fun gapAirDate(gap: EpisodeGap, locale: Locale = currentFormatLocale()): String = gapDateText(gap.episode.airDate, locale)
+
+/** An episode gap's or unavailable season's date in the viewer's locale ("Jan 7, 2027"); the raw text when it isn't one. */
+@Composable
+fun gapDateText(date: String?, locale: Locale = currentFormatLocale()): String {
+    val raw = date?.take(10).orEmpty()
     return runCatching { LocalDate.parse(raw).format(LocaleFormat.dateFormatter("yMMMd", "MMM d, yyyy", locale)) }
         .getOrDefault(raw)
 }

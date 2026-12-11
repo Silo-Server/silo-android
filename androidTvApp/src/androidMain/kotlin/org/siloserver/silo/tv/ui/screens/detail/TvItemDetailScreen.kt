@@ -2738,7 +2738,7 @@ private fun EpisodesSection(
                 // and left nothing to show): keep the section and chips mounted and
                 // say so, rather than unmounting everything and stranding the user
                 // (T15a).
-                // A season the library has none of shows its gap cards alone.
+                // A season with gap cards and no episodes shows the cards alone.
                 railEpisodes.isEmpty() && gapRail == null -> {
                     Text(
                         text = stringResource(CommonR.string.detail_episodes_empty),

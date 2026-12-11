@@ -20,10 +20,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import java.time.LocalDate
 import org.siloserver.silo.common.R
-import org.siloserver.silo.common.i18n.LocaleFormat
-import org.siloserver.silo.common.i18n.currentFormatLocale
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import androidx.compose.ui.res.pluralStringResource
 import org.siloserver.silo.model.catalog.MissingSeasonRun
@@ -40,9 +37,8 @@ import org.siloserver.silo.model.catalog.UnavailableSeason
  */
 
 /**
- * A series page's season picker: the library's [seasons] with the
- * [unavailable] ones, and which runs of missing seasons are unfolded. The
- * runs fold back when [resetKey] (the title) changes.
+ * A series page's season picker entries, and the toggle that unfolds or
+ * folds a run of missing seasons.
  */
 class SeasonPickerModel(
     val entries: List<SeasonPickerEntry>,
@@ -54,12 +50,19 @@ class SeasonPickerModel(
     fun season(seasonNumber: Int): Season? = unavailable.firstOrNull { it.seasonNumber == seasonNumber }?.toSeason()
 }
 
+/**
+ * The picker of the library's [seasons] with the [unavailable] ones. Runs
+ * fold back when [resetKey] (the title) changes.
+ */
 @Composable
 fun rememberSeasonPicker(seasons: List<Season>, unavailable: List<UnavailableSeason>, resetKey: Any?): SeasonPickerModel {
     var unfolded by remember(resetKey) { mutableStateOf(emptySet<String>()) }
     val entries = remember(seasons, unavailable, unfolded) { SeasonPicker.entries(seasons, unavailable, unfolded) }
-    return SeasonPickerModel(entries, unavailable) { run ->
-        unfolded = if (run.key in unfolded) unfolded - run.key else unfolded + run.key
+    // The same model while nothing changed, so the pickers can skip recomposing.
+    return remember(entries, unavailable) {
+        SeasonPickerModel(entries, unavailable) { run ->
+            unfolded = if (run.key in unfolded) unfolded - run.key else unfolded + run.key
+        }
     }
 }
 
@@ -70,6 +73,22 @@ fun SeasonPickerEntry.holds(seasonNumber: Int?): Boolean = when (this) {
     is SeasonPickerEntry.Run -> run.seasons.any { it.seasonNumber == seasonNumber }
     is SeasonPickerEntry.Fold -> false
 }
+
+/** The season an entry selects: a library season, or one the library has none of; null for a run or Fold. */
+val SeasonPickerEntry.selectableSeason: Season?
+    get() = when (this) {
+        is SeasonPickerEntry.Library -> season
+        is SeasonPickerEntry.Unavailable -> season.toSeason()
+        else -> null
+    }
+
+/** The run a folded run or Fold entry unfolds or folds back; null for a season. */
+val SeasonPickerEntry.foldRun: MissingSeasonRun?
+    get() = when (this) {
+        is SeasonPickerEntry.Run -> run
+        is SeasonPickerEntry.Fold -> run
+        else -> null
+    }
 
 /** The icon an entry for a season the library has none of leads with; null for a library season. */
 val SeasonPickerEntry.icon: ImageVector?
@@ -94,12 +113,7 @@ fun seasonRunText(entry: SeasonPickerEntry): String? = when (entry) {
 
 /** The premiere date of an upcoming season in the viewer's locale ("Jan 7, 2027"). */
 @Composable
-fun seasonPremiereDate(season: UnavailableSeason): String {
-    val raw = season.firstAirDate?.take(10).orEmpty()
-    val locale = currentFormatLocale()
-    return runCatching { LocalDate.parse(raw).format(LocaleFormat.dateFormatter("yMMMd", "MMM d, yyyy", locale)) }
-        .getOrDefault(raw)
-}
+private fun seasonPremiereDate(season: UnavailableSeason): String = gapDateText(season.firstAirDate)
 
 /** The premiere date an upcoming season's entry shows beside its name; null for any other entry. */
 @Composable

@@ -246,7 +246,7 @@ class EpisodeGapsController(
         support?.let { return it }
         val read = capabilityRead ?: scope.async { capability() }.also { capabilityRead = it }
         val answer = read.await()
-        // A failed read is forgotten, so a later season asks again.
+        // A failed read is forgotten, so a later caller asks again.
         if (capabilityRead === read) capabilityRead = null
         if (answer != null) support = answer
         return answer
@@ -262,7 +262,7 @@ class EpisodeGapsController(
 
     /**
      * What the server offers once it has answered; null after a failed read,
-     * so the next season asks again rather than hiding gaps for the page's life.
+     * so the next caller asks again rather than hiding gaps for the page's life.
      */
     private suspend fun capability(): UnavailableEpisodesSupport? = when (val read = catalog.unavailableEpisodesSupport()) {
         is ApiResult.Success -> read.data

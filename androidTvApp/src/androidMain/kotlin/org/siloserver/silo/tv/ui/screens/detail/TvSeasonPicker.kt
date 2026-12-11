@@ -10,6 +10,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.tv.material3.Icon
 import org.siloserver.silo.common.episodegaps.SeasonPickerModel
 import org.siloserver.silo.common.episodegaps.accent
+import org.siloserver.silo.common.episodegaps.foldRun
+import org.siloserver.silo.common.episodegaps.selectableSeason
 import org.siloserver.silo.common.episodegaps.holds
 import org.siloserver.silo.common.episodegaps.icon
 import org.siloserver.silo.common.episodegaps.seasonPickerAccessibilityLabel
@@ -216,8 +218,8 @@ fun TvSeriesModePicker(
 
     LazyRow(
         modifier = modifier
-            // Only a tab for the selected season holds the requester; while
-            // seasons load or none is selected, keep the default entry.
+            // Focus enters on the selected season's tab; while seasons load
+            // or none is selected, keep the default entry.
             .focusProperties {
                 selectedIndex?.let { index ->
                     focusRequesters[entries[index].key]?.let { requester -> enter = { requester } }
@@ -247,8 +249,7 @@ fun TvSeriesModePicker(
             contentType = { "series-mode" },
         ) { entry ->
             val selected = entry.holds(selectedSeason)
-            val season = (entry as? SeasonPickerEntry.Library)?.season
-                ?: (entry as? SeasonPickerEntry.Unavailable)?.season?.toSeason()
+            val season = entry.selectableSeason
             val title = season?.let { tvSeasonPickerLabel(localizedResources(), it) } ?: seasonRunText(entry).orEmpty()
             val accessibilityLabel = seasonPickerAccessibilityLabel(entry, title)
             val requester = remember(entry.key) { FocusRequester() }
@@ -259,16 +260,13 @@ fun TvSeriesModePicker(
             TvModeTab(
                 isSelected = selected,
                 onActivated = {
-                    when (entry) {
-                        is SeasonPickerEntry.Run -> {
-                            pendingFocusKey = entry.run.key
-                            picker?.toggleRun(entry.run)
-                        }
-                        is SeasonPickerEntry.Fold -> {
-                            pendingFocusKey = entry.run.key
-                            picker?.toggleRun(entry.run)
-                        }
-                        else -> season?.let(onSeasonSelected)
+                    val run = entry.foldRun
+                    if (run != null) {
+                        // Focus stays on the run's place in the row.
+                        pendingFocusKey = run.key
+                        picker?.toggleRun(run)
+                    } else {
+                        season?.let(onSeasonSelected)
                     }
                 },
                 // Moving across a run or a Fold entry must not unfold or fold it.
@@ -321,30 +319,6 @@ fun TvSeriesModePicker(
     }
 }
 
-@Composable
-private fun TvSeriesModeTab(
-    title: String,
-    isSelected: Boolean,
-    onActivated: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    TvModeTab(
-        isSelected = isSelected,
-        onActivated = onActivated,
-        modifier = modifier,
-    ) { labelColor ->
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium.copy(
-                fontSize = 14.sp,
-                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-            ),
-            color = labelColor,
-            maxLines = 1,
-        )
-    }
-}
-
 /**
  * The Series mode tab's pill: white when focused, a soft fill when selected.
  * With [selectsOnFocus] moving focus onto it activates it, as tvOS does for
@@ -356,7 +330,7 @@ internal fun TvModeTab(
     onActivated: () -> Unit,
     modifier: Modifier = Modifier,
     selectsOnFocus: Boolean = true,
-    /** A season the library has none of, or a run of them: drawn with its amber or dashed outline. */
+    /** The picker entry this tab stands for; a season the library has none of, or a run of them, gets its amber or dashed outline. */
     entry: SeasonPickerEntry? = null,
     content: @Composable (labelColor: Color) -> Unit,
 ) {
