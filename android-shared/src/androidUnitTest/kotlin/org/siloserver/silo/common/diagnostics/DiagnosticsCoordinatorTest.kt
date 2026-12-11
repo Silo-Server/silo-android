@@ -127,10 +127,11 @@ class DiagnosticsCoordinatorTest {
     @Test
     fun timedCaptureRequiresAnAdultAtCaptureTime() = runTest {
         val identity = MutableIdentityResolver(ADULT_A)
+        val capture = RecordingCaptureController()
         val fixture = fixture(
             identity,
             DefaultIdentityTransitionBarrier(),
-            RecordingCaptureController(),
+            capture,
             backgroundScope,
             UnconfinedTestDispatcher(testScheduler),
         )
@@ -144,6 +145,17 @@ class DiagnosticsCoordinatorTest {
 
         assertEquals(TimedCaptureStatus.IDLE, coordinator.state.value.timedCapture.status)
         assertTrue(coordinator.state.value.isChild)
+
+        identity.current = ADULT_A
+        coordinator.refresh()
+        coordinator.startTimedCapture()
+        assertEquals(TimedCaptureStatus.ACTIVE, coordinator.state.value.timedCapture.status)
+
+        identity.current = ADULT_A.copy(isChild = true)
+        coordinator.refresh()
+        assertEquals(TimedCaptureStatus.INVALIDATED, coordinator.state.value.timedCapture.status)
+        assertEquals(1, capture.cancelled.size)
+        assertNull(coordinator.stopTimedCapture())
     }
 
     @Test

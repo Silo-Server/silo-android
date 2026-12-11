@@ -322,7 +322,8 @@ class DefaultDiagnosticsCoordinator(
         val previous = currentContext
         if (
             activeCapture != null &&
-            (resolved == null || !resolved.profileEligible || activeCapture?.identityKey != resolved.identityKey)
+            (resolved == null || !resolved.profileEligible || resolved.isChild ||
+                activeCapture?.identityKey != resolved.identityKey)
         ) {
             invalidateActiveCapture()
         }
