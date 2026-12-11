@@ -21,6 +21,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R
+import org.siloserver.silo.common.i18n.isRightToLeftText
+import org.siloserver.silo.common.i18n.isolated
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import androidx.compose.ui.res.pluralStringResource
 import org.siloserver.silo.model.catalog.MissingSeasonRun
@@ -135,8 +137,10 @@ fun seasonPickerAccessibilityLabel(entry: SeasonPickerEntry, name: String): Stri
     is SeasonPickerEntry.Unavailable -> if (entry.season.isUpcoming) {
         stringResourceWithNames(R.string.detail_seasons_upcomingLabel, name, seasonPremiereDate(entry.season))
     } else {
+        // The season's name is isolated, as in stringResourceWithNames; the
+        // count-first plural helper doesn't fit this label's placeholders.
         val count = entry.season.airedEpisodeCount
-        pluralStringResource(R.plurals.detail_seasons_missingLabel, count, name, count)
+        pluralStringResource(R.plurals.detail_seasons_missingLabel, count, isolated(arrayOf(name), isRightToLeftText())[0], count)
     }
     is SeasonPickerEntry.Run -> {
         val count = entry.run.seasons.size
