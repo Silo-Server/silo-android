@@ -128,8 +128,9 @@ data class EpisodeGapsState(
 }
 
 /**
- * Loads a series page's upcoming and missing episodes ("gaps") per season and
- * sends the season request a missing card offers. Every failure is silent
+ * Loads a series page's upcoming and missing episodes ("gaps") per season,
+ * reads the series' seasons the library has none of for its season picker,
+ * and sends the season request a missing card offers. Every failure is silent
  * except a failed request: the season's normal episode list never depends on it.
  */
 class EpisodeGapsController(
@@ -230,7 +231,8 @@ class EpisodeGapsController(
     /**
      * Reads [seriesContentId]'s seasons the library has none of once, for its
      * season picker. Nothing is added when the server has no such list or
-     * the read fails; a failed read is tried again on the next call.
+     * the read fails. The page calls this once per controller, so only a new
+     * page (navigation, rotation or a library switch) tries a failed read again.
      */
     fun loadSeasons(seriesContentId: String) {
         if (seriesContentId.isBlank() || seasonsSeries == seriesContentId) return
