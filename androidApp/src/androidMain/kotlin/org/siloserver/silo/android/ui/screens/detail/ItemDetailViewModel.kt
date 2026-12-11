@@ -1010,6 +1010,10 @@ class ItemDetailViewModel(
      * ([unavailableSeasonNumbers]) no longer has it: back from another page,
      * its new read failed or another library gained the season. Left selected,
      * it would show no rail, no picker entry and Play again.
+     *
+     * It also moves a selected library season that leaves the library while
+     * the page is open (its files removed): the list, read once per page, does
+     * not hold it, so the selection jumps to the opening season.
      */
     fun reconcileUnavailableSelection(unavailableSeasonNumbers: Set<Int>) {
         val state = _uiState.value

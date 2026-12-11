@@ -1859,6 +1859,10 @@ class TvItemDetailViewModel(
      * its new read failed or another library gained the season. Left selected,
      * it would show no rail, no picker entry and Play again.
      *
+     * It also moves a selected library season that leaves the library while
+     * the page is open (its files removed): the list, read once per page, does
+     * not hold it, so the selection jumps to the opening season.
+     *
      * The page opens on [openingSeasonNumber], the route's season (a series
      * detail has no season number of its own), else on its default season.
      */
