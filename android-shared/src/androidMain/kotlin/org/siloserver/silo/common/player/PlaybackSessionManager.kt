@@ -154,6 +154,13 @@ open class PlaybackSessionManager(
      */
     private val bandwidthEstimates: PlaybackBandwidthEstimates = PlaybackBandwidthEstimates.None,
     /**
+     * Where [emitPlanSummary] and [savePlanSummary] queue their writes, and
+     * what a video start waits for first. The process's one, shared with the
+     * connection reads, for the manager whose plans play in this process's
+     * player.
+     */
+    private val planSummaryWrites: PlanSummaryWrites = PlanSummaryWrites(),
+    /**
      * The video's receive rate since the last call, which [emitPlanSummary]
      * sends as `throughput_kbps`: [PlaybackThroughputMeter.takeKbps] for the
      * manager whose plans play in this process's player, else none.
@@ -440,24 +447,6 @@ open class PlaybackSessionManager(
             val identities = recentPlans[planId] ?: return
             identities.removeAll { it.planAttemptId == planAttemptId }
             if (identities.isEmpty()) recentPlans.remove(planId)
-        }
-    }
-
-    private val planSummaryWriteLock = Any()
-
-    /**
-     * The last plan summary write queued, sent or saved. Each waits for the
-     * one before, so the journal sees them in the order they were made: a
-     * summary saved as the app left the foreground never lands after the real
-     * one that replaces it. Guarded by [planSummaryWriteLock].
-     */
-    private var lastPlanSummaryWrite: Job? = null
-
-    private fun queuePlanSummaryWrite(write: suspend () -> Unit) = synchronized(planSummaryWriteLock) {
-        val previous = lastPlanSummaryWrite
-        lastPlanSummaryWrite = telemetryScope.launch {
-            previous?.join()
-            write()
         }
     }
 
@@ -954,6 +943,9 @@ open class PlaybackSessionManager(
             if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
                 return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
             val network = networkEvidenceProvider.snapshot()
+            // The ending plan's summary goes first: the server plans this start
+            // from the headroom it carries, as the probe's estimate does.
+            planSummaryWrites.awaitWrites()
             // Read before the probe hears of the start, which only stops a
             // running probe; the cached estimate stays. Only a reading for the
             // server and route this start's media takes goes with it.
@@ -3509,7 +3501,7 @@ open class PlaybackSessionManager(
             cleanPlayedMs = cleanPlayedMs,
         )
         val eventId = planSummaryEventId(summary, identity)
-        queuePlanSummaryWrite { playbackRepository.reportRouteEventV3(event, eventId) }
+        planSummaryWrites.queue(telemetryScope) { playbackRepository.reportRouteEventV3(event, eventId) }
     }
 
     /**
@@ -3529,7 +3521,7 @@ open class PlaybackSessionManager(
         }
         val event = planSummaryEvent(summary, identity, throughputKbps = null, headroomKbps = null, cleanPlayedMs = null)
         val eventId = planSummaryEventId(summary, identity)
-        queuePlanSummaryWrite { playbackRepository.saveRouteEventV3(event, eventId) }
+        planSummaryWrites.queue(telemetryScope) { playbackRepository.saveRouteEventV3(event, eventId) }
     }
 
     private fun planSummaryEvent(

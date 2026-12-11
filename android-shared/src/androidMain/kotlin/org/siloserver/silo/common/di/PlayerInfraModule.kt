@@ -82,13 +82,19 @@ val playerInfraModule = module {
         org.siloserver.silo.common.player.AndroidPlaybackJournalStore(androidContext())
     }
     single { org.siloserver.silo.network.apiv2.PlaybackV2Api(get(), get()) }
+    // The plan summaries in flight, which playback starts and connection reads wait for.
+    single { org.siloserver.silo.common.player.PlanSummaryWrites() }
     // The buffering-quality connection state and learned-limit reset Settings shows.
-    single { org.siloserver.silo.repository.PlaybackConnectionRepository(get(), get()) }
+    single {
+        val summaries = get<org.siloserver.silo.common.player.PlanSummaryWrites>()
+        org.siloserver.silo.repository.PlaybackConnectionRepository(get(), get()) { summaries.awaitWrites() }
+    }
     // The bandwidth probe: one schedule per process, which each app's
     // Application starts on the process lifecycle. Playback starts read its
     // estimate through PlaybackBandwidthEstimates.
     single {
         val registry = get<ServerRegistry>()
+        val summaries = get<org.siloserver.silo.common.player.PlanSummaryWrites>()
         // One coroutine at a time: the scheduler's state is confined to it.
         val probeScope = CoroutineScope(
             SupervisorJob() + Dispatchers.Default.limitedParallelism(1) +
@@ -98,7 +104,7 @@ val playerInfraModule = module {
                 },
         )
         BandwidthProbeScheduler(
-            server = PlaybackV2BandwidthProbeServer(get(), get()),
+            server = PlaybackV2BandwidthProbeServer(get(), get()) { summaries.awaitWrites() },
             network = get(),
             mediaActive = PlayerMediaActivity(
                 holder = get(),
@@ -144,6 +150,7 @@ val playerInfraModule = module {
         org.siloserver.silo.common.player.PlaybackSessionManager(
             get(), get(), get(),
             bandwidthEstimates = get(),
+            planSummaryWrites = get(),
             throughputKbps = meter::takeKbps,
             takePlanMeasurements = meter::takePlanMeasurements,
             playingPlanThroughputKbps = meter::peekKbps,

@@ -663,27 +663,31 @@ class SequencedPlayback(
      * Journals [request] and sends it. [eventId] names an event that may
      * already be journaled, a plan summary [saveRouteEvent] wrote: this one
      * replaces it. Without [eventId] the event gets a new id.
+     *
+     * The mutex is held to journal the event and to drop it once sent, never
+     * across the request, so a playback start never waits on telemetry.
      */
-    suspend fun routeEvent(request: PlaybackRouteEventV3, eventId: String? = null): ApiResult<Unit> = mutex.withLock {
-        val (saved, body, captured) = when (val journaled = journalRouteEvent(request, eventId)) {
-            is ApiResult.Success -> journaled.data
-            is ApiResult.Error -> return@withLock journaled
-            is ApiResult.NetworkError -> return@withLock journaled
-        }
-        if (scope(saved) == null) return@withLock authorityChanged()
-        val sent = setOfNotNull(body.eventId)
-        when (val result = api.routeEvent(captured, body)) {
-            is ApiResult.Success -> {
-                save(saved.withoutRouteEvents(sent))
-                result
+    suspend fun routeEvent(request: PlaybackRouteEventV3, eventId: String? = null): ApiResult<Unit> {
+        val (saved, body, captured) = mutex.withLock {
+            val journaled = when (val result = journalRouteEvent(request, eventId)) {
+                is ApiResult.Success -> result.data
+                is ApiResult.Error -> return result
+                is ApiResult.NetworkError -> return result
             }
-            is ApiResult.Error -> {
-                if (result.code == 429) save(saved.withoutRouteEvents(sent)) // Contract says drop.
-                result
-            }
-            // Retained: [replayRouteEvents] sends it at the next launch, under the same login only.
-            is ApiResult.NetworkError -> result
+            if (scope(journaled.first) == null) return authorityChanged()
+            journaled
         }
+        val result = api.routeEvent(captured, body)
+        // A 429 is dropped as the contract says. A network failure keeps the
+        // event: [replayRouteEvents] sends it at the next launch, under the same login only.
+        if (result is ApiResult.Success || (result is ApiResult.Error && result.code == 429)) {
+            mutex.withLock {
+                // Only this body: one journaled under its id since replaces it.
+                val entry = load().find { it.attemptId == saved.attemptId }
+                if (entry != null && body in entry.routeEvents) save(entry.keepingRouteEvents { it != body })
+            }
+        }
+        return result
     }
 
     /**
