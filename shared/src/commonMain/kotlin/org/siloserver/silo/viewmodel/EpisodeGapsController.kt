@@ -233,8 +233,9 @@ class EpisodeGapsController(
             val seasons = if (support()?.seasons == true) {
                 (catalog.getUnavailableSeasons(seriesContentId, today(), libraryId) as? ApiResult.Success)?.data
             } else null
+            if (seasonsSeries != seriesContentId) return@launch
             if (seasons == null) {
-                if (seasonsSeries == seriesContentId) seasonsSeries = null
+                seasonsSeries = null
                 return@launch
             }
             _state.update { it.copy(unavailableSeasons = seasons) }

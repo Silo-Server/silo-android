@@ -46,6 +46,10 @@ class EpisodeGapsControllerTest {
         var seasons: Pair<HttpStatusCode, String> = HttpStatusCode.OK to SEASONS
         /** The `today` each unavailable-seasons read sent. */
         val seasonsToday = mutableListOf<String?>()
+        /** Series whose unavailable-seasons list answers a minute after it was read. */
+        val slowSeasonLists = mutableSetOf<String>()
+        /** Series whose unavailable-seasons list answers with no seasons. */
+        val emptySeasonLists = mutableSetOf<String>()
         /** Aired fileless episodes per season, so each season has a missing card. */
         var list: Pair<HttpStatusCode, String> = HttpStatusCode.OK to
             """{"items":[{"content_id":"e9","season_number":38,"episode_number":9,"air_date":"2026-01-01"}]}"""
@@ -95,7 +99,9 @@ class EpisodeGapsControllerTest {
                     path == "/api/v2/capabilities/unavailable-episodes" -> server.capability
                     path.endsWith("/unavailable-seasons") -> {
                         server.seasonsToday += request.url.parameters["today"]
-                        server.seasons
+                        val series = path.substringAfter("/items/").substringBefore('/')
+                        slow = series in server.slowSeasonLists
+                        if (series in server.emptySeasonLists) HttpStatusCode.OK to """{"items":[]}""" else server.seasons
                     }
                     path.endsWith("/request-state") -> {
                         val season = path.substringAfter("season-").substringBefore('/').toInt()
@@ -762,6 +768,23 @@ class EpisodeGapsControllerTest {
         assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(2))
         // The capability was read once for the page.
         assertEquals(1, server.calls.count { it.endsWith("/capabilities/unavailable-episodes") })
+    }
+
+    @Test
+    fun aLateSeasonListForAnEarlierSeriesDoesNotReplaceTheCurrentOnes() = runTest {
+        val server = Server().apply {
+            capability = HttpStatusCode.OK to SEASONS_CAPABILITY
+            slowSeasonLists += "series-1"
+            emptySeasonLists += "series-2"
+        }
+        val (gaps, _) = controller(server)
+        gaps.loadSeasons("series-1")
+        runCurrent()
+        gaps.loadSeasons("series-2")
+        advanceUntilIdle()
+
+        assertEquals(2, server.calls.count { it.endsWith("/unavailable-seasons") })
+        assertEquals(emptyList(), gaps.state.value.unavailableSeasons)
     }
 
     private companion object {
