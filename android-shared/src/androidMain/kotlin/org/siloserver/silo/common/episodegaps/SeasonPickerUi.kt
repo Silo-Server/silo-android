@@ -48,6 +48,9 @@ class SeasonPickerModel(
     /** Unfolds a folded run, or folds an unfolded one. */
     val toggleRun: (MissingSeasonRun) -> Unit,
 ) {
+    /** How many seasons the library has none of are listed; unfolding a run leaves it unchanged. */
+    val unavailableCount: Int get() = unavailable.size
+
     /** The unavailable season numbered [seasonNumber], as the page's season reads take it. */
     fun season(seasonNumber: Int): Season? = unavailable.firstOrNull { it.seasonNumber == seasonNumber }?.toSeason()
 }

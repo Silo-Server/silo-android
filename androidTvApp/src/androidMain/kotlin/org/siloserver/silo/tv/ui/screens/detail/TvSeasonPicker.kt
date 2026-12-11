@@ -205,7 +205,10 @@ fun TvSeriesModePicker(
         pendingFocusKey = null
     }
 
-    LaunchedEffect(selectedIndex, entries.size) {
+    // Keyed on the selected entry and the seasons listed, not the entry
+    // count, so unfolding or folding a run doesn't re-centre the row.
+    val selectedEntryKey = selectedIndex?.let { entries[it].key }
+    LaunchedEffect(selectedEntryKey, seasons.size, picker?.unavailableCount) {
         val idx = selectedIndex ?: return@LaunchedEffect
         listState.scrollToItem(idx)
         val info = listState.layoutInfo

@@ -174,7 +174,7 @@ class TvDetailFocusPolicyTest {
             .substringAfter("internal fun TvModeTab(")
             .substringBefore("private fun Modifier.seriesModeFocusRing")
 
-        assertTrue(seriesPicker.contains("LaunchedEffect(selectedIndex, entries.size)"))
+        assertTrue(seriesPicker.contains("LaunchedEffect(selectedEntryKey, seasons.size, picker?.unavailableCount)"))
         assertTrue(seriesPicker.contains("val idx = selectedIndex ?: return@LaunchedEffect"))
         assertTrue(seriesPicker.contains("listState.scrollToItem(idx)"))
         // Focus enters on the selected season's tab; none while seasons load or none is selected.
