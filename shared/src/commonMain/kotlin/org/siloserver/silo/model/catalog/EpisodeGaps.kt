@@ -221,8 +221,11 @@ object EpisodeGaps {
      * Where the rail crosses from one season to a later one over seasons
      * [missingSeasons] lists as missing, a [EpisodeRailEntry.SeasonGap] sits
      * between them, after the first season's trailing gaps: one per run of
-     * missing seasons, split where the picker splits its runs, at any other
-     * listed season (an upcoming one). Upcoming seasons get none, and nothing
+     * missing seasons, split where the picker splits its runs: at any other
+     * listed season (an upcoming one) and at any of [librarySeasons], the
+     * library's seasons as the picker has them, whose episodes may not have
+     * reached the rail yet. A season in [librarySeasons] is never marked
+     * missing. Upcoming seasons get none, and nothing
      * marks the seasons before the first or after the last one shown.
      */
     fun seasonsRail(
@@ -231,6 +234,7 @@ object EpisodeGaps {
         today: String,
         unfolded: Set<String>,
         missingSeasons: List<UnavailableSeason> = emptyList(),
+        librarySeasons: Set<Int> = emptySet(),
     ): List<EpisodeRailEntry> {
         if (episodes.isEmpty()) return unavailable.values.singleOrNull()?.let { rail(emptyList(), it, today, unfolded) }.orEmpty()
         val runs = mutableListOf<MutableList<EpisodeListItem>>()
@@ -238,25 +242,29 @@ object EpisodeGaps {
             if (runs.lastOrNull()?.last()?.seasonNumber == episode.seasonNumber) runs.last() += episode
             else runs += mutableListOf(episode)
         }
-        val listed = missingSeasons.filter { it.seasonNumber > 0 }
-            .distinctBy { it.seasonNumber }.sortedBy { it.seasonNumber }
+        val listed = missingSeasons.filter { it.seasonNumber > 0 && it.seasonNumber !in librarySeasons }
+            .distinctBy { it.seasonNumber }.associateBy { it.seasonNumber }
         return runs.flatMapIndexed { index, run ->
             val season = run.first().seasonNumber
             val previous = runs.getOrNull(index - 1)?.first()?.seasonNumber
-            val between = if (previous == null || previous >= season) emptyList()
-            else listed.filter { it.seasonNumber in (previous + 1) until season }
-            // A season that isn't missing (an upcoming one) breaks the
-            // picker's run, so it splits the marker too.
+            val between = if (previous == null || previous >= season) IntRange.EMPTY else (previous + 1) until season
+            // Any other season the picker lists (a library season whose
+            // episodes aren't on the rail yet, an upcoming one) breaks its
+            // run, so it splits the marker too.
             val markers = mutableListOf<EpisodeRailEntry>()
             var skipped = mutableListOf<UnavailableSeason>()
-            for (listedSeason in between + null) {
-                if (listedSeason?.isMissing == true) {
-                    skipped += listedSeason
-                } else if (skipped.isNotEmpty()) {
-                    markers += EpisodeRailEntry.SeasonGap(skipped)
-                    skipped = mutableListOf()
+            fun flush() {
+                if (skipped.isNotEmpty()) markers += EpisodeRailEntry.SeasonGap(skipped)
+                skipped = mutableListOf()
+            }
+            for (number in between) {
+                val listedSeason = listed[number]
+                when {
+                    listedSeason?.isMissing == true -> skipped += listedSeason
+                    listedSeason != null || number in librarySeasons -> flush()
                 }
             }
+            flush()
             markers + rail(run, unavailable[season].orEmpty(), today, unfolded)
         }
     }

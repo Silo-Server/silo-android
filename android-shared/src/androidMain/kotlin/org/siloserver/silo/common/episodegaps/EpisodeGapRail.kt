@@ -107,7 +107,9 @@ fun rememberEpisodeGapRail(
     unfoldResetKey: Any? = season?.contentId,
     /**
      * The series' seasons no library has a file for (TV's continuous rail):
-     * where the rail skips missing ones, a marker stands for them.
+     * where the rail skips missing ones, a marker stands for them. One of
+     * [railSeasons] is a library season, never missing, and splits markers
+     * where the picker splits its runs.
      */
     missingSeasons: List<UnavailableSeason> = emptyList(),
 ): EpisodeGapRail? {
@@ -132,8 +134,11 @@ fun rememberEpisodeGapRail(
         .mapNotNull { shown -> state.unavailable[shown.contentId]?.takeIf { it.isNotEmpty() }?.let { shown.seasonNumber to it } }
         .toMap()
     if (unavailable.isEmpty() && missingSeasons.isEmpty()) return null
-    val entries = remember(episodes, unavailable, unfolded, today, missingSeasons) {
-        EpisodeGaps.seasonsRail(episodes, unavailable, today, unfolded, missingSeasons)
+    // The library's seasons as the picker has them split markers, even
+    // before their episodes reach the rail.
+    val librarySeasons = railSeasons.mapTo(HashSet()) { it.seasonNumber }
+    val entries = remember(episodes, unavailable, unfolded, today, missingSeasons, librarySeasons) {
+        EpisodeGaps.seasonsRail(episodes, unavailable, today, unfolded, missingSeasons, librarySeasons)
     }
     if (entries.none { it !is EpisodeRailEntry.Episode }) return null
     return EpisodeGapRail(

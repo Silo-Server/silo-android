@@ -269,6 +269,29 @@ class EpisodeGapsTest {
     }
 
     @Test
+    fun aLibrarySeasonWhoseEpisodesAreNotOnTheRailYetSplitsTheMarker() {
+        // Seasons 2–4 were missing; season 3 has since reached the library,
+        // which the picker knows before season 3's episodes join the rail.
+        // The stale list still calls season 3 missing.
+        val real = listOf(episode("s1e1", 1), episode("s5e1", 1, season = 5))
+        val seasons = listOf(2, 3, 4).map { unavailableSeason(it) }
+        val library = listOf(1, 3, 5)
+        val entries = EpisodeGaps.seasonsRail(
+            real,
+            emptyMap(),
+            "2026-12-08",
+            emptySet(),
+            missingSeasons = seasons,
+            librarySeasons = library.toSet(),
+        )
+        assertEquals(listOf("s1e1", "season-gap:season-2", "season-gap:season-4", "s5e1"), keys(entries))
+        // Each marker is one of the picker's entries.
+        val picker = SeasonPicker.entries(library.map { Season(contentId = "lib-$it", seasonNumber = it) }, seasons, emptySet())
+        val pickerSingles = picker.filterIsInstance<SeasonPickerEntry.Unavailable>().map { it.season.contentId }
+        assertEquals(pickerSingles, entries.filterIsInstance<EpisodeRailEntry.SeasonGap>().map { it.seasons.single().contentId })
+    }
+
+    @Test
     fun anEdgeJumpAcrossSkippedSeasonsLandsOnTheirMarker() {
         val real = listOf(episode("s1e1", 1), episode("s1e2", 2), episode("s38e1", 1, season = 38))
         val entries = EpisodeGaps.seasonsRail(real, emptyMap(), "2026-12-08", emptySet(), missingSeasons = (2..37).map { unavailableSeason(it) })

@@ -836,9 +836,7 @@ private fun TvDetailContent(
         prefetch = if (selectedSeasonIndex < 0) emptyList() else
             listOfNotNull(state.seasons.getOrNull(selectedSeasonIndex - 1), state.seasons.getOrNull(selectedSeasonIndex + 1)),
         // Where the rail crosses missing seasons, a marker stands for them.
-        missingSeasons = gapsState?.unavailableSeasons.orEmpty().filter { skipped ->
-            state.seasons.none { it.seasonNumber == skipped.seasonNumber }
-        },
+        missingSeasons = gapsState?.unavailableSeasons.orEmpty(),
     )
     // A gap belongs to its season: picking another season starts on the
     // series or episode hero, not a gap it no longer shows. Focus moving onto
