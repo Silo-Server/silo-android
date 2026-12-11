@@ -208,7 +208,9 @@ class DefaultDiagnosticsCoordinator(
         scope.launch {
             identityTransitions.transitions.collect { transition ->
                 if (transition.phase == IdentityTransitionPhase.DID_CHANGE) {
-                    commands.send(Command.IdentityDidChange)
+                    // The inline gate and IdentityWillChange already closed the old run.
+                    // Another refresh can open the new one before this notification arrives.
+                    commands.send(Command.Refresh())
                 }
             }
         }
@@ -247,10 +249,6 @@ class DefaultDiagnosticsCoordinator(
     private suspend fun handle(command: Command) {
         when (command) {
             is Command.IdentityWillChange -> identityWillChangeOwned(command)
-            Command.IdentityDidChange -> {
-                currentContext = null
-                refreshOwnedState()
-            }
             is Command.Refresh -> completeOptional(command.completion) { refreshOwnedState() }
             is Command.SetConsent -> complete(command.completion) {
                 setConsentOwned(command.mode, command.expectedNoticeVersion)
@@ -1004,7 +1002,6 @@ class DefaultDiagnosticsCoordinator(
             val affectsCurrentIdentity: Boolean,
             val purgesPersistentIdentity: Boolean,
         ) : Command
-        data object IdentityDidChange : Command
         data class Refresh(val completion: CompletableDeferred<Unit>? = null) : Command
         data class SetConsent(
             val mode: DiagnosticsConsentMode,
