@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -315,6 +316,9 @@ internal class TvGapHeroButton(
     /** Requesting…: the season's request is in flight. */
     val requesting: Boolean = false,
 ) {
+    /** It offers a press the controller takes now. */
+    val acting: Boolean get() = onClick != null && !pending && !requesting
+
     /** The same button, showing what it shows but no longer acting. */
     fun inert(): TvGapHeroButton = TvGapHeroButton(label, icon, onClick = null, toggle = toggle)
 }
@@ -323,8 +327,8 @@ internal class TvGapHeroButton(
  * The gap hero's one button. One that stops acting under focus (Request →
  * Requesting…) stays focusable but inert, as the request page's primary
  * action does, so focus stays in the hero. When the season's button goes
- * away under focus (the server refused its request), the last one stays,
- * inert, until focus leaves it. [holdKey] names the focused gap.
+ * away under focus (the server refused its request), the last one that
+ * acted stays, inert, until focus leaves it. [holdKey] names the focused gap.
  */
 @Composable
 internal fun TvGapHeroActionButton(
@@ -334,9 +338,11 @@ internal fun TvGapHeroActionButton(
     focusRequester: FocusRequester? = null,
 ) {
     var focused by remember(holdKey) { mutableStateOf(false) }
-    // Read only on a later composition, once the season has no button.
+    // The last button that acted, read only on a later composition once the
+    // season has no button: a refusal after Requesting… shows the Request it
+    // answered, not a frozen Requesting…. Only an applied composition sets it.
     val last = remember(holdKey) { arrayOfNulls<TvGapHeroButton>(1) }
-    if (button != null) last[0] = button
+    SideEffect { if (button?.acting == true) last[0] = button }
     val shown = button ?: last[0]?.takeIf { focused }?.inert() ?: return
     // Spins like the rail's follow chip while its follow or request is in flight.
     val busy = shown.pending || shown.requesting

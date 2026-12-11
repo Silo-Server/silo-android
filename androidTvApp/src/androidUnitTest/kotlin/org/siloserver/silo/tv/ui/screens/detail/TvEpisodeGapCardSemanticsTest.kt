@@ -224,6 +224,26 @@ class TvEpisodeGapCardSemanticsTest {
     }
 
     @Test
+    fun aHeroButtonRefusedWhileRequestingHoldsTheRequestItLastOffered() {
+        // Request → Requesting… → refused: the held button shows the
+        // request it offered, dimmed, not a frozen Requesting….
+        val button = mutableStateOf<TvGapHeroButton?>(TvGapHeroButton("Request Season 3", Icons.Filled.Add, onClick = {}))
+        composeRule.setContent {
+            TvGapHeroActionButton(button.value, holdKey = "e9", modifier = Modifier.testTag("hero"))
+        }
+        composeRule.onNodeWithTag("hero").requestFocus()
+        button.value = TvGapHeroButton("Requesting…", Icons.Filled.Add, onClick = null, requesting = true)
+        composeRule.onNodeWithText("Requesting…").assertExists()
+        button.value = null
+        composeRule.onNodeWithTag("hero")
+            .assertIsFocused()
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnClick))
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ProgressBarRangeInfo))
+        composeRule.onNodeWithText("Request Season 3").assertExists()
+        composeRule.onNodeWithText("Requesting…").assertDoesNotExist()
+    }
+
+    @Test
     fun anUnfocusedHeroButtonGoesWhenItsSeasonIsRefused() {
         val button = mutableStateOf<TvGapHeroButton?>(TvGapHeroButton("Request Season 3", Icons.Filled.Add, onClick = {}))
         composeRule.setContent {
