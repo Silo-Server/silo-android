@@ -228,6 +228,23 @@ class TvNextUpSelectionHandoffTest {
     }
 
     @Test
+    fun aSelectedSeasonTheLibraryHadNoneOfLoadsItsEpisodesOnceItGainsAFile() = runDetailTest {
+        val scenario = Scenario(suffix = "-unavailable-season-gains-file")
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitEpisode(viewModel, scenario.episodeOneId)
+        viewModel.onSeasonSelected(5, unavailable = true)
+
+        scenario.seasonFiveInLibrary = true
+        viewModel.refreshOnReturn()
+        awaitCondition { viewModel.uiState.value.episodes.isNotEmpty() }
+        viewModel.uiState.value.let { state ->
+            assertEquals(5, state.selectedSeason)
+            assertEquals(listOf(scenario.seasonFiveEpisodeId), state.episodes.map { it.contentId })
+        }
+    }
+
+    @Test
     fun mixedCaseSeriesPublishesAndPrefetchesTheCarousel() = runDetailTest {
         val scenario = Scenario(suffix = "-mixed-case", seriesType = "Series")
         val fixture = createFixture(scenario)
@@ -1277,8 +1294,12 @@ class TvNextUpSelectionHandoffTest {
         /** Season 1 episode reads answer 500 while this stays above zero. */
         val seasonOneEpisodeFailures = AtomicInteger()
         val seasonsRequests = AtomicInteger()
-        /** Episode reads of season 5, which the library has none of. */
+        /** Episode reads of season 5, which the library has none of until [seasonFiveInLibrary]. */
         val seasonFiveReads = AtomicInteger()
+        @Volatile var seasonFiveInLibrary = false
+        val seasonFiveEpisodeId = "season-5-episode-1$suffix"
+        private val seasonFiveListing: String
+            get() = if (seasonFiveInLibrary) """,{"content_id":"season-5$suffix","season_number":5,"title":"Season 5"}""" else ""
         val episodeTwoRequests = AtomicInteger()
         val pendingEpisodeOneResponses = AtomicInteger()
         var episodeOneDefaultVersions = oldVersions
@@ -1311,7 +1332,7 @@ class TvNextUpSelectionHandoffTest {
                         json(
                             """{"items":[
                                 {"content_id":"season-1$suffix","season_number":1,"title":"Season 1","user_data":{"played":${episodeOneWatched && episodeTwoWatched}}},
-                                {"content_id":"season-2$suffix","season_number":2,"title":"Season 2"}
+                                {"content_id":"season-2$suffix","season_number":2,"title":"Season 2"}$seasonFiveListing
                             ]}""".trimIndent(),
                         )
                     }
@@ -1329,7 +1350,11 @@ class TvNextUpSelectionHandoffTest {
                         completedSeasonOneReads.incrementAndGet()
                         json(queued?.json ?: seasonOnePageOverride ?: episodesJson())
                     }
-                    "/api/v2/catalog/series/$seriesId/seasons/5/episodes" -> {
+                    "/api/v2/catalog/series/$seriesId/seasons/5/episodes" -> if (seasonFiveInLibrary) {
+                        json(
+                            """{"items":[{"content_id":"$seasonFiveEpisodeId","season_number":5,"episode_number":1,"title":"Five"}]}""",
+                        )
+                    } else {
                         seasonFiveReads.incrementAndGet()
                         respond(
                             content = """{"error":"not_found","message":"not found"}""",

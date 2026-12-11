@@ -2003,7 +2003,9 @@ class ItemDetailViewModel(
     /**
      * Replaces the season list (and its watched state) without touching the
      * selection. Only the latest request publishes, and a season watched
-     * change bumps the generation so an older read cannot undo it.
+     * change bumps the generation so an older read cannot undo it. A selected
+     * season the library had none of that the new list holds now has episodes
+     * to show, so they load.
      */
     private fun refreshSeasonsQuietly(seriesId: String, fresh: Boolean = false) {
         val generation = ++seasonsRefreshGeneration
@@ -2011,11 +2013,22 @@ class ItemDetailViewModel(
             when (val result = catalogRepository.getSeasons(seriesId, libraryId = libraryId, fresh = fresh)) {
                 is ApiResult.Success -> {
                     val seasons = result.data.seasons.sortedForDisplay()
+                    var gainedSeason: Int? = null
                     _uiState.update { state ->
+                        gainedSeason = null
                         if (generation != seasonsRefreshGeneration || state.detail?.contentId != seriesId ||
                             seasons.isEmpty()
-                        ) state else state.copy(seasons = seasons)
+                        ) {
+                            state
+                        } else {
+                            val next = state.copy(seasons = seasons)
+                            if (state.selectsUnavailableSeason() && !next.selectsUnavailableSeason()) {
+                                gainedSeason = state.selectedSeasonNumber
+                            }
+                            next
+                        }
                     }
+                    gainedSeason?.let { loadEpisodes(seriesId, it, forceRefresh = true, fresh = fresh) }
                 }
                 // Quiet refresh: on failure keep the season state on screen.
                 is ApiResult.Error,

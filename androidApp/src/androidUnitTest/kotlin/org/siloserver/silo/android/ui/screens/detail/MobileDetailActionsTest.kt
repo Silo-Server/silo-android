@@ -306,6 +306,46 @@ class MobileDetailActionsTest {
     }
 
     @Test
+    fun aSelectedSeasonTheLibraryHadNoneOfLoadsItsEpisodesOnceItGainsAFile() = runItemDetailTest {
+        // The server now lists season 5 with its first episode.
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val client = HttpClient(
+            MockEngine(
+                MockEngineConfig().apply {
+                    this.dispatcher = dispatcher
+                    addHandler { request ->
+                        val body = when (request.url.encodedPath) {
+                            "/api/v2/catalog/series/series-1/seasons" ->
+                                """{"items":[{"content_id":"season-1","season_number":1},""" +
+                                    """{"content_id":"season-2","season_number":2},{"content_id":"season-5","season_number":5}]}"""
+                            "/api/v2/catalog/series/series-1/seasons/5/episodes" ->
+                                """{"items":[{"content_id":"season-5-episode-1","season_number":5,"episode_number":1}]}"""
+                            else -> "{}"
+                        }
+                        respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                    }
+                },
+            ),
+        ) { install(ContentNegotiation) { json(SiloJson) } }
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf()),
+            CatalogRepository(CatalogApi(client), requestDispatcher = dispatcher),
+            contentId = "series-1",
+        )
+        // The page's own first load (its detail read fails) settles before the seed.
+        advanceUntilIdle()
+        viewModel.seedSeriesDetail()
+        viewModel.selectSeason(5, unavailable = true)
+
+        viewModel.refreshOnReturn()
+        advanceUntilIdle()
+        viewModel.uiState.value.let { state ->
+            assertEquals(5, state.selectedSeasonNumber)
+            assertEquals(listOf("season-5-episode-1"), state.episodes.map { it.contentId })
+        }
+    }
+
+    @Test
     fun markingEpisodeWatchedUpdatesTheEpisodeAndSeasonCache() = runItemDetailTest {
 
         val repository = RecordingPersonalDataRepository(

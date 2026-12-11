@@ -1531,7 +1531,11 @@ class TvItemDetailViewModel(
             else -> emptyList()
         }
 
-    /** Replaces the season list (and its watched state) without touching the selection. */
+    /**
+     * Replaces the season list (and its watched state) without touching the
+     * selection. A selected season the library had none of that the new list
+     * holds now has episodes to show, so they load.
+     */
     private fun refreshSeasonsQuietly(seriesContentId: String, fresh: Boolean = false) {
         // Only the latest read publishes; a season watched change bumps the
         // generation so an older read cannot undo its optimistic state.
@@ -1540,11 +1544,22 @@ class TvItemDetailViewModel(
             val result = catalogRepository.getSeasons(seriesContentId, libraryId = libraryId, fresh = fresh)
             if (result !is ApiResult.Success) return@launch
             val seasons = result.data.seasons.sortedForDisplay()
+            var gainedSeason: Int? = null
             _uiState.update { state ->
+                gainedSeason = null
                 if (generation != seasonsRefreshGeneration || state.detail?.contentId != seriesContentId ||
                     seasons.isEmpty()
-                ) state else state.copy(seasons = seasons)
+                ) {
+                    state
+                } else {
+                    val next = state.copy(seasons = seasons)
+                    if (state.selectsUnavailableSeason() && !next.selectsUnavailableSeason()) {
+                        gainedSeason = state.selectedSeason
+                    }
+                    next
+                }
             }
+            gainedSeason?.let { loadEpisodes(seriesContentId, it, freshRead = fresh) }
         }
     }
 
@@ -1844,7 +1859,7 @@ class TvItemDetailViewModel(
      * so focus can't land on them.
      */
     fun onSeasonSelected(seasonNumber: Int, unavailable: Boolean = false) {
-        if (_uiState.value.selectedSeason == seasonNumber) return
+        if (_uiState.value.selectedSeason == seasonNumber && !_uiState.value.awaitsGainedSeasonEpisodes()) return
         seasonSelectionGeneration += 1
         pendingCarouselEdge = null
         pendingReturnEpisodeId = null
@@ -2120,9 +2135,9 @@ class TvItemDetailViewModel(
                 is ApiResult.Success -> {
                     val plan = r.data.seasons.initialSeasonDisplayPlan(preferredSeasonNumber)
                     val currentSelection = _uiState.value.selectedSeason
-                    // A season the library has none of stays selected: it has no episodes to load.
-                    val keepsUnavailableSeason = showsUnavailableSeason() &&
-                        plan.seasons.none { it.seasonNumber == currentSelection }
+                    // A season the library has none of stays selected: it has no
+                    // episodes to load until the new list holds it, and then they load.
+                    val keepsUnavailableSeason = showsUnavailableSeason()
                     val preservesNewerSelection = keepsUnavailableSeason ||
                         seasonSelectionGeneration != selectionGenerationAtRequest &&
                         currentSelection != null &&
@@ -2140,7 +2155,8 @@ class TvItemDetailViewModel(
                             episodesLoading = it.episodesLoading || (!preservesNewerSelection && selectedSeasonNumber != null),
                         )
                     }
-                    if (!preservesNewerSelection) {
+                    val gainsSeason = keepsUnavailableSeason && plan.seasons.any { it.seasonNumber == currentSelection }
+                    if (!preservesNewerSelection || gainsSeason) {
                         selectedSeasonNumber?.let { seasonNumber ->
                             loadEpisodes(seriesContentId, seasonNumber)
                         }
@@ -2192,6 +2208,14 @@ class TvItemDetailViewModel(
 
     private fun TvItemDetailUiState.selectsUnavailableSeason(): Boolean =
         selectedSeason != null && seasons.isNotEmpty() && seasons.none { it.seasonNumber == selectedSeason }
+
+    /**
+     * The selected library season shows no episodes and none are loading, as
+     * when a season the library had none of gained its first file but the read
+     * when it joined the list failed: selecting it again reads them.
+     */
+    private fun TvItemDetailUiState.awaitsGainedSeasonEpisodes(): Boolean =
+        !episodesLoading && episodes.isEmpty() && seasons.any { it.seasonNumber == selectedSeason }
     private var episodeListGeneration: Long = 0
     private val episodeDescriptionRevisions = mutableMapOf<Int, Long>()
     private var nextEpisodeWatchMutationGeneration: Long = 0
