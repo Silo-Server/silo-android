@@ -138,10 +138,17 @@ class EpisodeGapsController(
     /** The capability read in flight, shared by every season asking meanwhile. */
     private var capabilityRead: Deferred<Boolean?>? = null
     /**
-     * Bumped when a request is sent and when it settles: a request-state
-     * read that began before then answers for a title that has since changed.
+     * Bumped when a request or follow is sent and when it settles: a
+     * request-state read that began before then answers for a title that has
+     * since changed.
      */
     private var requestGeneration = 0
+    /** Bumped only when a request or follow starts: numbers each action in order. */
+    private var actionsStarted = 0
+    /** The latest request's number. A request holds the whole title. */
+    private var latestRequest = 0
+    /** Season number → the latest action started on it. */
+    private val latestActionOn = mutableMapOf<Int, Int>()
     /** Season content id → its request-state read in flight, with the generation it began in. */
     private val stateReads = mutableMapOf<String, Pair<Int, Deferred<SeasonRequestOffer?>>>()
     private val loading = mutableSetOf<String>()
@@ -294,9 +301,10 @@ class EpisodeGapsController(
         val seasonId = seasonIds[seasonNumber] ?: return
         _state.update { it.copy(requestingSeason = seasonNumber, requestError = null) }
         requestGeneration++
+        val action = startAction(seasonNumber, request = true)
         scope.launch {
             val created = requests.create(body)
-            val generation = ++requestGeneration
+            requestGeneration++
             // As on the request page: say why, and leave the season
             // requestable so it can be tried again.
             val uncertain = RequestMutationFailure.isUncertain(created)
@@ -321,11 +329,7 @@ class EpisodeGapsController(
                 it.copy(requestingSeason = null, awaitingReRead = true, staleSeasons = it.staleSeasons + seasonIds.keys)
             }
             val offer = readRequestStates(seasonIds.values.toSet() + missingSeasons)[seasonId]
-            // A request or follow started since owns the error now.
-            if (generation != requestGeneration) return@launch
-            _state.update {
-                it.copy(requestError = error.takeUnless { offer?.state == SeasonRequestOffer.State.Requested })
-            }
+            showError(error.takeUnless { offer?.state == SeasonRequestOffer.State.Requested }, action, seasonNumber)
         }
     }
 
@@ -343,10 +347,11 @@ class EpisodeGapsController(
         val on = !follow.following
         _state.update { it.copy(followPending = true, requestError = null) }
         requestGeneration++
+        val action = startAction(seasonNumber, request = false)
         scope.launch {
             val result: ApiResult<*> =
                 if (on) requests.follow(RequestMediaType.Series, follow.tmdbId) else requests.unfollow(RequestMediaType.Series, follow.tmdbId)
-            val generation = ++requestGeneration
+            requestGeneration++
             val error = if (result is ApiResult.Success) {
                 // Every season the request covers shows the answer at once;
                 // the re-read replaces it where it answers.
@@ -365,15 +370,27 @@ class EpisodeGapsController(
             // decides what each loaded season offers now, and a first read the
             // follow overtook is asked again.
             val offer = readRequestStates(seasonIds.values.toSet() + missingSeasons, holdOnFailure = false)[seasonIds[seasonNumber]]
-            // A request started since owns the error now.
-            val stale = generation != requestGeneration
-            _state.update {
-                it.copy(
-                    followPending = false,
-                    requestError = if (stale) it.requestError else error.takeUnless { offer?.follow?.following == on },
-                )
-            }
+            _state.update { it.copy(followPending = false) }
+            showError(error.takeUnless { offer?.follow?.following == on }, action, seasonNumber)
         }
+    }
+
+    private fun startAction(seasonNumber: Int, request: Boolean): Int {
+        val action = ++actionsStarted
+        if (request) latestRequest = action
+        latestActionOn[seasonNumber] = action
+        return action
+    }
+
+    /**
+     * Surfaces [action]'s failure, unless an action started since supersedes
+     * it: a newer request (it holds the whole title) or a newer action on
+     * [seasonNumber]. An action on another season leaves an older one's error
+     * standing, and an action that ends without one doesn't clear another's.
+     */
+    private fun showError(error: RequestActionMessage?, action: Int, seasonNumber: Int) {
+        if (error == null || latestRequest > action || (latestActionOn[seasonNumber] ?: 0) > action) return
+        _state.update { it.copy(requestError = error) }
     }
 
     /** Shows the season requested at once; the re-read replaces it when it answers. */

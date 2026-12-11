@@ -50,6 +50,8 @@ class EpisodeGapsControllerTest {
         var createDrops = false
         /** Saves the request, then drops the connection before answering. */
         var createDropsAfterSaving = false
+        /** The request's answer arrives a minute after it was sent. */
+        var createSlow = false
         /** Seasons whose request-state answer arrives a minute after it was read. */
         val slowSeasons = mutableSetOf<Int>()
         var requestStateFails: HttpStatusCode? = null
@@ -109,6 +111,7 @@ class EpisodeGapsControllerTest {
                     path == "/api/v2/requests" -> {
                         val sent = (request.body as io.ktor.http.content.TextContent).text
                         server.posted += sent
+                        slow = server.createSlow
                         if (server.createDrops) throw IllegalStateException("connection reset")
                         server.create.also {
                             if (it.first.value < 300) server.requested += Regex(""""seasons":\[(\d+)]""").find(sent)!!.groupValues[1].toInt()
@@ -438,6 +441,54 @@ class EpisodeGapsControllerTest {
         runCurrent()
         assertFalse(gaps.state.value.followPending)
         assertNull(gaps.state.value.requestError)
+    }
+
+    @Test
+    fun aRefusalStillSaysWhyWhenAnotherSeasonIsFollowedDuringItsReRead() = runTest {
+        val server = Server().apply { othersRequested += 38; requestableSeasons += 37; create = HttpStatusCode.Forbidden to REFUSED }
+        val gaps = loaded(server, "season-37", "season-38")
+        server.slowSeasons += 38
+
+        gaps.request(37)
+        runCurrent()
+        // The refusal hides 37's chip; the toast is the only word on why.
+        assertEquals(GapRequestState.None, gaps.state.value.requestState(37))
+        advanceTimeBy(30.seconds)
+        gaps.toggleFollow(38)
+        runCurrent()
+
+        // The request's re-read of 38 answers while the follow's still reads.
+        advanceTimeBy(31.seconds)
+        runCurrent()
+        assertIs<RequestActionMessage.Failed>(gaps.state.value.requestError)
+        // The follow succeeding says nothing about the refusal.
+        advanceUntilIdle()
+        assertEquals(GapRequestState.Notifying, gaps.state.value.requestState(38))
+        assertIs<RequestActionMessage.Failed>(gaps.state.value.requestError)
+    }
+
+    @Test
+    fun aFollowStillSaysWhyWhenAnEarlierRequestSettlesDuringItsReRead() = runTest {
+        val server = Server().apply {
+            othersRequested += 38; requestableSeasons += 37; createSlow = true; followFails = HttpStatusCode.ServiceUnavailable
+        }
+        val gaps = loaded(server, "season-37", "season-38")
+        server.slowSeasons += 38
+
+        gaps.request(37)
+        runCurrent()
+        advanceTimeBy(1.seconds)
+        gaps.toggleFollow(38)
+        runCurrent()
+
+        // The request's answer arrives while the follow's re-read of 38 is still out.
+        advanceTimeBy(61.seconds)
+        runCurrent()
+        assertFalse(gaps.state.value.followPending)
+        assertIs<RequestActionMessage.Failed>(gaps.state.value.requestError)
+        advanceUntilIdle()
+        assertEquals(GapRequestState.Requested, gaps.state.value.requestState(37))
+        assertIs<RequestActionMessage.Failed>(gaps.state.value.requestError)
     }
 
     @Test
