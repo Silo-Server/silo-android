@@ -23,7 +23,9 @@ import org.siloserver.silo.model.playback.PlaybackDelivery
 interface BufferingPlaybackEventSink {
     fun onPlaying()
     fun onWaiting(cause: BufferingWaitCause)
-    fun onPause()
+
+    /** Stopped: paused, or with [ended], played to the end. */
+    fun onPause(ended: Boolean = false)
     fun onSeek()
     fun onTransportErrorStart()
     fun onTransportErrorEnd()
@@ -35,7 +37,7 @@ fun BufferingQualityController.asPlaybackEventSink(): BufferingPlaybackEventSink
     return object : BufferingPlaybackEventSink {
         override fun onPlaying() = controller.onPlaying()
         override fun onWaiting(cause: BufferingWaitCause) = controller.onWaiting(cause)
-        override fun onPause() = controller.onPause()
+        override fun onPause(ended: Boolean) = controller.onPause(ended)
         override fun onSeek() = controller.onSeek()
         override fun onTransportErrorStart() = controller.onTransportErrorStart()
         override fun onTransportErrorEnd() = controller.onTransportErrorEnd()
@@ -78,7 +80,7 @@ fun BufferingQualityController.asPlaybackEventSink(): BufferingPlaybackEventSink
  *   and decoder failure handling owns it. The adapter checks every
  *   [WAIT_CHECK_MS] while a wait lasts, and at each [sampleBuffer].
  * - `playWhenReady` false, `STATE_ENDED` or `STATE_IDLE` →
- *   [BufferingPlaybackEventSink.onPause].
+ *   [BufferingPlaybackEventSink.onPause], with `ended` on `STATE_ENDED`.
  * - A seek discontinuity → [BufferingPlaybackEventSink.onSeek]. During a
  *   stall it also re-announces the wait as a seek wait, as [markReload] does
  *   for a reload.
@@ -136,6 +138,8 @@ class BufferingQualityPlayerAdapter(
     private val resumeAfterRebufferMs: Long = PlaybackBufferPolicy.REBUFFER_MS.toLong(),
     /** [BufferingQualityController.loadingReplacement]: the controller does not time this plan's waits. */
     private val loadingReplacement: () -> Boolean = { false },
+    /** Reports completed main media loads (`C.DATA_TYPE_MEDIA`, non-text) for post-stall headroom. */
+    private val onMediaLoadCompleted: (bytesLoaded: Long, loadDurationMs: Long, completedAtMs: Long) -> Unit = { _, _, _ -> },
 ) : Player.Listener, AnalyticsListener {
 
     private val sink: BufferingPlaybackEventSink = sink.logged {
@@ -435,6 +439,8 @@ class BufferingQualityPlayerAdapter(
             bytesLoaded = loadEventInfo.bytesLoaded,
             // A playlist refresh says nothing about the video arriving.
             carriesMedia = mediaLoadData.dataType == C.DATA_TYPE_MEDIA,
+            loadDurationMs = loadEventInfo.loadDurationMs,
+            completedAtMs = loadEventInfo.elapsedRealtimeMs.takeIf { it > 0L } ?: clock(),
         )
     }
 
@@ -479,10 +485,18 @@ class BufferingQualityPlayerAdapter(
      * A completed media load with bytes is the plan's data arriving, which
      * ends load trouble. A playlist refresh or an empty load ends nothing.
      */
-    internal fun onLoadFinished(bytesLoaded: Long, carriesMedia: Boolean = true) {
+    internal fun onLoadFinished(
+        bytesLoaded: Long,
+        carriesMedia: Boolean = true,
+        loadDurationMs: Long = 0L,
+        completedAtMs: Long = clock(),
+    ) {
         if (!carriesMedia || bytesLoaded <= 0) return
         lastDataAtMs = clock()
         setTrouble(load = false, offline = offline)
+        if (loadDurationMs > 0L) {
+            onMediaLoadCompleted(bytesLoaded, loadDurationMs, completedAtMs)
+        }
     }
 
     private fun updatePhase() {
@@ -519,7 +533,7 @@ class BufferingQualityPlayerAdapter(
                 checkSilence()
                 scheduleWaitCheck()
             }
-            Phase.STOPPED -> sink.onPause()
+            Phase.STOPPED -> sink.onPause(ended = playbackState == Player.STATE_ENDED)
         }
     }
 
@@ -633,9 +647,9 @@ private fun BufferingPlaybackEventSink.logged(detail: () -> String): BufferingPl
             sink.onWaiting(cause)
         }
 
-        override fun onPause() {
-            log("pause")
-            sink.onPause()
+        override fun onPause(ended: Boolean) {
+            log(if (ended) "pause ended=true" else "pause")
+            sink.onPause(ended)
         }
 
         override fun onSeek() {

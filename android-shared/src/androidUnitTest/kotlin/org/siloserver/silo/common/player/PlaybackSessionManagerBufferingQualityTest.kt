@@ -12,6 +12,7 @@ import io.ktor.serialization.kotlinx.json.json
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
@@ -103,6 +104,12 @@ class PlaybackSessionManagerBufferingQualityTest {
         val replanBodies: MutableList<JsonObject> = CopyOnWriteArrayList()
         val routeEvents: MutableList<JsonObject> = CopyOnWriteArrayList()
 
+        /** Starts and plan summaries, in the order they reached the server. */
+        val arrivals: MutableList<String> = CopyOnWriteArrayList()
+
+        /** While set, a plan summary reaches the server and gets its answer only once this completes. */
+        @Volatile var planSummaryAnswer: CompletableDeferred<Unit>? = null
+
         /** Every plan served, so a seek re-anchor can answer with the plan it names. */
         private val servedPlans = ConcurrentHashMap<String, PlaybackPlanV3>()
         private val startCount = AtomicInteger()
@@ -147,6 +154,7 @@ class PlaybackSessionManagerBufferingQualityTest {
                     path == "/api/v2/account/me" -> HttpStatusCode.OK to """{"id":"account-1","username":"test","email":"","role":"user"}"""
                     path == "/api/v2/playback/start" -> {
                         startBodies += body()
+                        arrivals += "start"
                         if (loseNextStart) {
                             loseNextStart = false
                             throw java.io.IOException("no response")
@@ -163,6 +171,10 @@ class PlaybackSessionManagerBufferingQualityTest {
                     }
                     path == "/api/v2/playback/route-events" -> {
                         val event = body().also { routeEvents += it }
+                        if (event.string("event") == "plan_summary") {
+                            arrivals += "plan_summary"
+                            planSummaryAnswer?.await()
+                        }
                         HttpStatusCode.Accepted to """{"event_id":${event["event_id"]},"outcome":"accepted"}"""
                     }
                     else -> error("Unexpected request $path")
@@ -403,6 +415,31 @@ class PlaybackSessionManagerBufferingQualityTest {
         assertEquals("52000", sent.diagnostics()["throughput_kbps"])
         harness.awaitJournaledRouteEvents(0)
         assertEquals(1, summariesSent().size)
+    }
+
+    @Test
+    fun aStartWaitsForTheEndingPlansSummaryForAtMostItsBound() = runTest {
+        val harness = Harness(BUFFERING_QUALITY_SERVER + PLAYBACK_PLAN_SUMMARY_V1_FEATURE)
+        harness.start()
+        harness.awaitRouteEvent("plan_selected")
+        // The summary reaches the server, which never answers it.
+        val answer = CompletableDeferred<Unit>()
+        harness.planSummaryAnswer = answer
+        try {
+            harness.manager.emitPlanSummary(summary(PLAN_1.planId, deliveredKbps = 63_000))
+            // On the wall clock, which the manager's IO writes run on.
+            val waitedMs = withContext(Dispatchers.IO) {
+                withTimeout(AWAIT_POLL_TIMEOUT_MS) {
+                    val began = System.nanoTime()
+                    harness.start()
+                    (System.nanoTime() - began) / 1_000_000
+                }
+            }
+            assertEquals(listOf("start", "plan_summary", "start"), harness.arrivals.toList())
+            assertTrue(waitedMs >= PLAN_SUMMARY_WAIT_MS, "the start waited ${waitedMs} ms for the summary")
+        } finally {
+            answer.complete(Unit)
+        }
     }
 
     @Test

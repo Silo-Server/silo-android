@@ -29,10 +29,15 @@ data class PlaybackConnectionSettings(
  * [BUFFERING_QUALITY_V1_FEATURE], so [settingsState] checks that first and
  * treats every other server as having no state to show. Each call reads the active
  * profile's scope once and uses it for every request it makes.
+ *
+ * @param awaitPlanSummaries waits, bounded, for the `plan_summary` writes in
+ *   flight before the connection read, so Settings shows what the server
+ *   made of the ending plan's headroom.
  */
 class PlaybackConnectionRepository(
     private val api: PlaybackV2Api,
     private val tokens: TokenManager,
+    private val awaitPlanSummaries: suspend () -> Unit = {},
 ) {
     /**
      * One read for Settings: the connection state (when the server advertises
@@ -43,8 +48,14 @@ class PlaybackConnectionRepository(
     suspend fun settingsState(): PlaybackConnectionSettings? {
         val scope = tokens.snapshotCurrentScope() ?: return null
         val capabilities = api.capabilities(scope).getOrNull() ?: return null
+        val connection = if (BUFFERING_QUALITY_V1_FEATURE in capabilities.features) {
+            awaitPlanSummaries()
+            api.connection(scope).getOrNull()
+        } else {
+            null
+        }
         return PlaybackConnectionSettings(
-            connection = if (BUFFERING_QUALITY_V1_FEATURE in capabilities.features) api.connection(scope).getOrNull() else null,
+            connection = connection,
             connectionSpeed = CONNECTION_SPEED_V1_FEATURE in capabilities.features &&
                 !capabilities.bandwidthProbeUrl.isNullOrBlank(),
         )

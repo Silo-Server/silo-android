@@ -153,4 +153,105 @@ class PlaybackThroughputMeterTest {
         end(segment, 10_999)
         assertNull(meter.takeKbps())
     }
+
+    @Test
+    fun `headroom requires two clean minutes and eight qualifying completed segments`() {
+        repeat(8) { i ->
+            val endAt = 1_000L + i * 200L
+            meter.recordCompletedMediaLoad(bytesLoaded = 375_000L, loadDurationMs = 30L, completedAtMs = endAt)
+        }
+        assertNull(meter.takePlanMeasurements(cleanPlayedMs = 119_999L).headroomKbps)
+
+        repeat(8) { i ->
+            val endAt = 10_000L + i * 200L
+            meter.recordCompletedMediaLoad(bytesLoaded = 375_000L, loadDurationMs = 30L, completedAtMs = endAt)
+        }
+        // 8 x 375,000 bytes over 240 ms union span = 100,000 kbps raw -> 40,000 kbps at 0.4x.
+        val measured = meter.takePlanMeasurements(cleanPlayedMs = 120_000L)
+        assertNull(measured.throughputKbps)
+        assertEquals(40_000, measured.headroomKbps)
+    }
+
+    @Test
+    fun `resetRecovery discards pre-stall bytes and segments while keeping full-plan throughput`() {
+        val stream = Source()
+        bytes(stream, 0, 1)
+        bytes(stream, 2_000, 20_000_000) // 80,000 kbps before stall
+        repeat(8) { i ->
+            meter.recordCompletedMediaLoad(bytesLoaded = 500_000L, loadDurationMs = 20L, completedAtMs = 2_500L + i * 100L)
+        }
+        now = 5_000L
+        meter.resetRecovery()
+        // A load that began before the stall reset does not count toward post-stall headroom.
+        meter.recordCompletedMediaLoad(bytesLoaded = 500_000L, loadDurationMs = 200L, completedAtMs = 5_100L)
+        // Same progressive source resumes slowly post-stall: first read re-anchors clean window,
+        // next 2 MB over 2,000 ms = 8,000 kbps clean sustained.
+        bytes(stream, 6_000, 64_000)
+        bytes(stream, 8_000, 2_000_000)
+        end(stream, 8_000)
+
+        val measured = meter.takePlanMeasurements(cleanPlayedMs = 120_000L)
+        assertEquals(8_000, measured.headroomKbps)
+        // Full-plan throughput covers [0, 8000] with 22,064,000 bytes -> 22,064 kbps.
+        assertEquals(22_064, measured.throughputKbps)
+    }
+
+    @Test
+    fun `takePlanMeasurements fences out loads that started under the previous plan`() {
+        now = 10_000L
+        assertNull(meter.takePlanMeasurements(cleanPlayedMs = 0L).headroomKbps)
+
+        // Started before the plan reset (9,900..10,100) and finished after: must not count for the new plan.
+        meter.recordCompletedMediaLoad(bytesLoaded = 500_000L, loadDurationMs = 200L, completedAtMs = 10_100L)
+        repeat(7) { i ->
+            val endAt = 10_500L + i * 200L
+            meter.recordCompletedMediaLoad(bytesLoaded = 375_000L, loadDurationMs = 30L, completedAtMs = endAt)
+        }
+        assertNull(meter.takePlanMeasurements(cleanPlayedMs = 120_000L).headroomKbps)
+
+        // With 8 qualifying post-reset loads, a fast load straddling the plan reset must not inflate headroom.
+        now = 20_000L
+        assertNull(meter.takePlanMeasurements(cleanPlayedMs = 0L).headroomKbps)
+        meter.recordCompletedMediaLoad(bytesLoaded = 5_000_000L, loadDurationMs = 50L, completedAtMs = 20_025L)
+        repeat(8) { i ->
+            val endAt = 21_000L + i * 200L
+            meter.recordCompletedMediaLoad(bytesLoaded = 375_000L, loadDurationMs = 30L, completedAtMs = endAt)
+        }
+        // 8 x 375,000 bytes over 240 ms union span = 100,000 kbps raw -> 40,000 kbps at 0.4x.
+        assertEquals(40_000, meter.takePlanMeasurements(cleanPlayedMs = 120_000L).headroomKbps)
+    }
+
+    @Test
+    fun `a segment that took under ten milliseconds does not count toward headroom`() {
+        // Seven that count and one of 9 ms: seven segments give no headroom.
+        repeat(7) { i -> meter.recordCompletedMediaLoad(375_000L, loadDurationMs = 30L, completedAtMs = 1_000L + i * 200L) }
+        meter.recordCompletedMediaLoad(375_000L, loadDurationMs = 9L, completedAtMs = 3_000L)
+        assertNull(meter.takePlanMeasurements(cleanPlayedMs = 120_000L).headroomKbps)
+
+        repeat(7) { i -> meter.recordCompletedMediaLoad(375_000L, loadDurationMs = 30L, completedAtMs = 10_000L + i * 200L) }
+        meter.recordCompletedMediaLoad(375_000L, loadDurationMs = 10L, completedAtMs = 12_000L)
+        // 3,000,000 bytes over 7 × 30 + 10 = 220 ms: floor(0.4 × 24,000,000 / 220) = 43,636.
+        assertEquals(43_636, meter.takePlanMeasurements(cleanPlayedMs = 120_000L).headroomKbps)
+    }
+
+    @Test
+    fun `headroom needs the segments to take a hundred milliseconds between them`() {
+        // Eight segments of 12 ms, overlapping in pairs: 4 × 12 = 48 ms between them.
+        repeat(8) { i -> meter.recordCompletedMediaLoad(375_000L, loadDurationMs = 12L, completedAtMs = 1_000L + (i / 2) * 100L) }
+        assertNull(meter.takePlanMeasurements(cleanPlayedMs = 120_000L).headroomKbps)
+
+        // Eight of 12.5 ms on average, 100 ms between them: exactly enough.
+        repeat(4) { i -> meter.recordCompletedMediaLoad(375_000L, loadDurationMs = 12L, completedAtMs = 10_000L + i * 100L) }
+        repeat(4) { i -> meter.recordCompletedMediaLoad(375_000L, loadDurationMs = 13L, completedAtMs = 20_000L + i * 100L) }
+        // floor(0.4 × 3,000,000 × 8 / 100) = 96,000.
+        assertEquals(96_000, meter.takePlanMeasurements(cleanPlayedMs = 120_000L).headroomKbps)
+    }
+
+    @Test
+    fun `headroom is the exact floor of four tenths of the segment rate`() {
+        // 8 × 262,154 bytes over 8 × 30 = 240 ms: 0.4 × 16,777,856 / 240 = 27,963.09..., where
+        // flooring the rate first (69,907) and then taking 0.4 gives 27,962.
+        repeat(8) { i -> meter.recordCompletedMediaLoad(262_154L, loadDurationMs = 30L, completedAtMs = 1_000L + i * 100L) }
+        assertEquals(27_963, meter.takePlanMeasurements(cleanPlayedMs = 120_000L).headroomKbps)
+    }
 }
