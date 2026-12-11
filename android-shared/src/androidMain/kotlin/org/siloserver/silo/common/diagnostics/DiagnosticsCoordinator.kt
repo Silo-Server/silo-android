@@ -605,6 +605,9 @@ class DefaultDiagnosticsCoordinator(
     private fun DiagnosticsCaptureContext.isAdultFor(key: DiagnosticsIdentityKey): Boolean =
         profileEligible && !isChild && identityKey == key
 
+    // Resolves over the network, so call it before withCurrentGeneration: holding the identity
+    // lock here would stall profile switches and sign-out. The lock's generation check then
+    // refuses the commit if the identity changed after this check.
     private suspend fun stillAdult(context: DiagnosticsCaptureContext): Boolean {
         val live = bestEffort { identity.resolve(requirePersistentCapture = true) } ?: return false
         return live.isAdultFor(context.identityKey) && live.destinationKind == context.destinationKind &&
@@ -620,8 +623,8 @@ class DefaultDiagnosticsCoordinator(
         if (context.isChild) return
         if (mode == DiagnosticsConsentMode.ALWAYS && !context.destinationKind.allowsAutomaticUpload) return
         if (expectedNoticeVersion != null && context.noticeVersion != expectedNoticeVersion) return
+        if (!stillAdult(context)) return
         val committed = identityTransitions.withCurrentGeneration(context.ownershipGeneration) {
-            if (!stillAdult(context)) return@withCurrentGeneration false
             privacyBarrier.withRevocation {
                 if (mode == DiagnosticsConsentMode.NEVER) {
                     capture.closeGate()
@@ -641,8 +644,8 @@ class DefaultDiagnosticsCoordinator(
     private suspend fun setDestinationOwned(destinationKind: DiagnosticsDestinationKind) {
         val adult = destinationAdult ?: return
         if (settings.destinationKind() == destinationKind) return
+        val live = bestEffort { identity.resolve(requirePersistentCapture = true) }
         val committed = identityTransitions.withCurrentGeneration(adult.ownershipGeneration) {
-            val live = bestEffort { identity.resolve(requirePersistentCapture = true) }
             val authorized = if (live != null) {
                 live.isAdultFor(adult)
             } else {
@@ -673,8 +676,8 @@ class DefaultDiagnosticsCoordinator(
         val context = currentEligibleContext() ?: return
         if (context.isChild) return
         val allowed = enabled && mutableState.value.consent != DiagnosticsConsentMode.NEVER
+        if (!stillAdult(context)) return
         identityTransitions.withCurrentGeneration(context.ownershipGeneration) {
-            if (!stillAdult(context)) return@withCurrentGeneration
             settings.setDebugLogging(allowed)
             if (activeCapture == null) capture.setDebugLogging(context, allowed)
             mutableState.value = mutableState.value.copy(debugLogging = allowed)
@@ -733,9 +736,9 @@ class DefaultDiagnosticsCoordinator(
         if (active != null) runCatching { capture.cancel(active) }
         if (!invalidated) {
             val context = currentEligibleContext()
-            if (context != null && mutableState.value.debugLogging) {
+            if (context != null && mutableState.value.debugLogging && stillAdult(context)) {
                 identityTransitions.withCurrentGeneration(context.ownershipGeneration) {
-                    if (stillAdult(context)) bestEffort { capture.setDebugLogging(context, true) }
+                    bestEffort { capture.setDebugLogging(context, true) }
                     Unit
                 }
             }
