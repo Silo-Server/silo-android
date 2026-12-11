@@ -91,6 +91,17 @@ class EpisodeGapsTest {
         assertEquals(series, EpisodeGaps.artwork(withStill, null, series, hideStill = true))
     }
 
+    @Test
+    fun skippedSeasonsMarkerTriesTheSeasonPosterThenTheSeriesPoster() {
+        val series = GapImage("/series.webp", "p")
+        val season = UnavailableSeason(contentId = "s3", seasonNumber = 3, posterUrl = "/s3.webp", posterThumbhash = "t")
+        // Each one is tried in turn when the one before fails to load.
+        assertEquals(listOf(GapImage("/s3.webp", "t"), series), EpisodeGaps.markerArtwork(season, series))
+        assertEquals(listOf(series), EpisodeGaps.markerArtwork(season.copy(posterUrl = " "), series))
+        assertEquals(emptyList<GapImage>(), EpisodeGaps.markerArtwork(season.copy(posterUrl = null), GapImage(null, null)))
+        assertEquals(emptyList<GapImage>(), EpisodeGaps.markerArtwork(season.copy(posterUrl = null), null))
+    }
+
     private fun shape(groups: List<MissingGroup<Int>>): List<String> = groups.map { group ->
         when (group) {
             is MissingGroup.Single -> "${group.item}"

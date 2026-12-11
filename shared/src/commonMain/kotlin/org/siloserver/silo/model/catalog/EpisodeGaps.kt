@@ -123,6 +123,14 @@ object EpisodeGaps {
     }
 
     /**
+     * The art a skipped-seasons marker tries in turn, each one when the one
+     * before fails to load: [first]'s poster, then the series poster. Empty,
+     * or all failed, leaves the plain card.
+     */
+    fun markerArtwork(first: UnavailableSeason, seriesPoster: GapImage?): List<GapImage> =
+        listOfNotNull(GapImage(first.posterUrl, first.posterThumbhash), seriesPoster).filter { !it.url.isNullOrBlank() }
+
+    /**
      * Groups missing episodes into cards: a run of more than three missing
      * episodes with no other shown card between them (an episode with a file,
      * an upcoming card) becomes one stack. [shownNumbers] are the episode

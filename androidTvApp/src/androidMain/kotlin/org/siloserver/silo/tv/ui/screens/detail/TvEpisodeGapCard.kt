@@ -292,6 +292,7 @@ internal fun TvSeasonGapCard(
     val pickerEntry = entry.run?.let { SeasonPickerEntry.Run(it) } ?: SeasonPickerEntry.Unavailable(first)
     val title = seasonRunText(pickerEntry) ?: tvSeasonPickerLabel(localizedResources(), first.toSeason())
     val label = seasonPickerAccessibilityLabel(pickerEntry, title) ?: title
+    val markerArt = remember(rail, entry) { rail.art(entry) }
     // Drawn as a missing card of the first season, so it keeps the gap cards' art, pill and outline.
     val gap = remember(first) {
         EpisodeGap(EpisodeListItem(contentId = first.contentId, seasonNumber = first.seasonNumber, episodeNumber = 0), EpisodeGapKind.Missing)
@@ -308,7 +309,8 @@ internal fun TvSeasonGapCard(
         Column(Modifier.width(cardWidth).scale(scale)) {
             EpisodeGapStill(
                 gap = gap,
-                art = rail.art(entry),
+                art = markerArt.firstOrNull(),
+                artFallbacks = markerArt.drop(1),
                 scale = drawScale,
                 pillText = title,
                 outlined = !isFocused,
