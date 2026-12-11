@@ -138,6 +138,7 @@ import org.siloserver.silo.common.player.ActivePlayerHolder
 import org.siloserver.silo.common.player.AudioCapabilityManager
 import org.siloserver.silo.common.player.DisplayHdrProbe
 import org.siloserver.silo.common.player.playbackDisplayId
+import org.siloserver.silo.common.player.DisplayModeSwitchGuard
 import org.siloserver.silo.common.player.HdrDisplayController
 import org.siloserver.silo.common.player.LetterboxInsets
 import org.siloserver.silo.common.player.PlaybackSpeedAudioPolicy
@@ -1280,6 +1281,23 @@ fun TvPlayerScreen(
             if (event.keyCode == KeyEvent.KEYCODE_MEDIA_STOP) {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                     if (watchParty != null) showPartyPanel = true else stopPlaybackAndExit()
+                }
+                return@handler true
+            }
+            // A media pause while HDMI settles after a display mode switch is
+            // dropped here, ahead of the loading and overlay checks below:
+            // passed on, it would reveal the controls on its way to the session.
+            if (DisplayModeSwitchGuard.shouldIgnorePauseKey(
+                    keyCode = event.keyCode,
+                    playWhenReady = mediaController?.playWhenReady == true,
+                )
+            ) {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    Log.i(
+                        DisplayModeSwitchGuard.LOG_TAG,
+                        "Ignored media pause during display mode switch " +
+                            "(window, key=${KeyEvent.keyCodeToString(event.keyCode)})",
+                    )
                 }
                 return@handler true
             }
