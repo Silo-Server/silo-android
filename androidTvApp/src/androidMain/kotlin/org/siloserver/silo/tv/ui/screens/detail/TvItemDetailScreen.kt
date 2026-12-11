@@ -40,6 +40,7 @@ import org.siloserver.silo.common.episodegaps.rememberEpisodeGapsController
 import org.siloserver.silo.common.episodegaps.rememberSeasonPicker
 import org.siloserver.silo.common.episodegaps.SeasonPickerModel
 import org.siloserver.silo.model.catalog.EpisodeRailEntry
+import org.siloserver.silo.model.catalog.SeasonPicker
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -807,9 +808,13 @@ private fun TvDetailContent(
         }
     }
     val seasonPicker = rememberSeasonPicker(state.seasons, gapsState?.unavailableSeasons.orEmpty(), resetKey = detail.contentId)
-    // The one rule for "a season the library has none of is selected": the
-    // hero and the rail both follow it.
+    // The selected season as the picker lists it when the library has none of
+    // it: the rail shows its gap cards.
     val selectedUnavailableSeason = if (gapsController == null) null else seasonPicker.season(state.selectedSeason)
+    // Nothing to play while such a season is selected. Decided from the library
+    // seasons, not the list above: back from another page that list is read
+    // again, and until it answers the selection would offer Play.
+    val offersPlay = gapsController == null || !SeasonPicker.selectsUnavailableSeason(state.seasons, state.selectedSeason)
     // Such a season's rail is its gap cards alone: it loads until they answer.
     val awaitsUnavailableSeasonGaps = selectedUnavailableSeason?.let { gapsState?.gapsAnswered(it.contentId) == false } == true
     val gapRail = if (gapsController == null) null else rememberEpisodeGapRail(
@@ -1192,7 +1197,7 @@ private fun TvDetailContent(
                             compactSeries = isSeriesDetail,
                             namesEpisodeWithoutSynopsis = gapHero != null,
                             playbackSummary = {
-                                if (gapHero == null && selectedUnavailableSeason == null) {
+                                if (gapHero == null && offersPlay) {
                                     TvDetailPlaybackSelectionSummary(
                                         detail = detail,
                                         state = state,
@@ -1223,7 +1228,7 @@ private fun TvDetailContent(
                                     state = state,
                                     viewModel = viewModel,
                                     focus = heroActionFocus,
-                                    seriesActionsOnly = selectedUnavailableSeason != null,
+                                    seriesActionsOnly = !offersPlay,
                                     onPlay = onPlay,
                                     onSeriesClick = onSeriesClick,
                                     onSeasonClick = onSeasonClick,

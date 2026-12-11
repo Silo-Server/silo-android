@@ -18,6 +18,17 @@ class SeasonPickerTest {
     }
 
     @Test
+    fun aSelectionOutsideTheLibrarySeasonsIsUnavailableBeforeTheUnavailableListAnswers() {
+        // Back from a cast page the unavailable list is read again; until it
+        // answers, the library seasons alone decide that Play has nothing to play.
+        assertEquals(true, SeasonPicker.selectsUnavailableSeason(listOf(have(1), have(2)), 5))
+        assertEquals(false, SeasonPicker.selectsUnavailableSeason(listOf(have(1), have(2)), 2))
+        // Not read yet (or failed): the page's default season never counts.
+        assertEquals(false, SeasonPicker.selectsUnavailableSeason(emptyList(), 5))
+        assertEquals(false, SeasonPicker.selectsUnavailableSeason(listOf(have(1)), null))
+    }
+
+    @Test
     fun collapsesConsecutiveMissingSeasonsIntoOneRunAndKeepsALoneOneSingle() {
         // Bob's Burgers: season 1 in the library, 2–16 missing.
         val bobs = SeasonPicker.entries(listOf(have(1)), (2..16).map(::missing), unfolded = emptySet())

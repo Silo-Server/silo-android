@@ -35,6 +35,7 @@ import org.siloserver.silo.model.catalog.withLastPlayedFile
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.catalog.Season
+import org.siloserver.silo.model.catalog.SeasonPicker
 import org.siloserver.silo.model.catalog.SeasonUserData
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.catalog.initialSeasonDisplayPlan
@@ -2225,7 +2226,7 @@ class TvItemDetailViewModel(
 
     // Also true for a selected season that has left the library (its files removed).
     private fun TvItemDetailUiState.selectsUnavailableSeason(): Boolean =
-        selectedSeason != null && seasons.isNotEmpty() && seasons.none { it.seasonNumber == selectedSeason }
+        SeasonPicker.selectsUnavailableSeason(seasons, selectedSeason)
 
     /**
      * The selected library season shows no episodes and none are loading, as

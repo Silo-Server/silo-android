@@ -48,6 +48,7 @@ import org.siloserver.silo.model.catalog.hasMachineTranslatedOverview
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.ItemExtra
 import org.siloserver.silo.model.catalog.Season
+import org.siloserver.silo.model.catalog.SeasonPicker
 import org.siloserver.silo.model.catalog.trailerRailEntries
 import org.siloserver.silo.model.settings.EpisodeSpoilers
 import org.siloserver.silo.model.catalog.isEpisodeDescriptionTranslating
@@ -156,9 +157,12 @@ fun SeriesDetailContent(
     // Such a season's rail is its gap cards alone: it loads until they answer.
     val awaitsUnavailableSeasonGaps = selectedUnavailableSeason?.let { !gapsState.gapsAnswered(it.contentId) } == true
     val selectedSeason = selectedUnavailableSeason ?: seasons.firstOrNull { it.seasonNumber == selectedSeasonNumber }
-    // Watch Party plays the episode Play would, so it drops out with Play
-    // while a season the library has none of is selected, as on TV.
-    val seasonPartyAction = partyAction.takeIf { selectedUnavailableSeason == null }
+    // Nothing to play while a season the library has none of is selected:
+    // decided from the library seasons, since the unavailable list is read
+    // again on return from another page. Watch Party plays the episode Play
+    // would, so it drops out with Play, as on TV.
+    val offersPlay = !SeasonPicker.selectsUnavailableSeason(seasons, selectedSeasonNumber)
+    val seasonPartyAction = partyAction.takeIf { offersPlay }
     val gapRail = rememberEpisodeGapRail(
         series = detail,
         season = selectedSeason,
@@ -451,8 +455,8 @@ fun SeriesDetailContent(
                     } ?: computePlayLabel(resources, detail, nextEpisodeLabel),
                     // A season the library has none of has nothing to play,
                     // and Play must not fall back to the series.
-                    onPlay = onPlayClick.takeIf { selectedUnavailableSeason == null },
-                    onPlayFromBeginning = onPlayFromBeginning.takeIf { selectedUnavailableSeason == null },
+                    onPlay = onPlayClick.takeIf { offersPlay },
+                    onPlayFromBeginning = onPlayFromBeginning.takeIf { offersPlay },
                     resumeStoppedAtLabel = resumeStoppedAtLabel,
                     isFavorite = isFavorite,
                     isInWatchlist = isInWatchlist,

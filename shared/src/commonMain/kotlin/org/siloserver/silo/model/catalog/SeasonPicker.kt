@@ -91,6 +91,18 @@ object SeasonPicker {
     }
 
     /**
+     * The selected [seasonNumber] is not one of the [library]'s seasons, so
+     * the page has nothing to play: no Play and no Watch Party. Decided from
+     * [library] alone, so it holds while the list of unavailable seasons is
+     * still being read (back from another page) or after that read failed;
+     * that list only describes such a season. False while [library] is empty
+     * (not read yet, or its read failed), so a page's default season never
+     * counts as one.
+     */
+    fun selectsUnavailableSeason(library: List<Season>, seasonNumber: Int?): Boolean =
+        seasonNumber != null && library.isNotEmpty() && library.none { it.seasonNumber == seasonNumber }
+
+    /**
      * The season numbered [seasonNumber] when it is one the library has none
      * of: missing or upcoming, and not in [library]. Null for a library
      * season, one in a state this app does not know, or one not listed, and

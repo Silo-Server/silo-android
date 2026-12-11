@@ -19,6 +19,7 @@ import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.catalog.Season
+import org.siloserver.silo.model.catalog.SeasonPicker
 import org.siloserver.silo.model.catalog.SeasonUserData
 import org.siloserver.silo.model.catalog.initialSeasonDisplayPlan
 import org.siloserver.silo.model.catalog.sortedForDisplay
@@ -263,7 +264,7 @@ class ItemDetailViewModel(
 
     // Also true for a selected season that has left the library (its files removed).
     private fun ItemDetailUiState.selectsUnavailableSeason(): Boolean =
-        seasons.isNotEmpty() && seasons.none { it.seasonNumber == selectedSeasonNumber }
+        SeasonPicker.selectsUnavailableSeason(seasons, selectedSeasonNumber)
 
     /** Live mirror of the shared records flow; the screen reads this to
      *  derive per-version download state (isDownloaded / progress). */
