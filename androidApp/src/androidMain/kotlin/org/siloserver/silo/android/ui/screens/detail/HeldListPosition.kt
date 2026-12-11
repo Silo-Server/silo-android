@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -23,13 +24,14 @@ import kotlin.math.roundToInt
  *
  * The hold lasts until the list next scrolls, by the user or by code, and
  * absorbs every height change above the row until then, not only the one the
- * tap caused. Code that scrolls the list itself should [release] the hold
+ * tap caused. Resizing the list (rotating or unfolding the device, which can
+ * also switch the page's layout) ends it too. Code that scrolls the list itself should [release] the hold
  * first: a programmatic scroll that ends within one frame may never be seen
  * as a scroll in progress.
  */
 @Stable
 class HeldListPosition internal constructor(private val listState: LazyListState) {
-    private class Held(val key: Any, val index: Int, val offset: Int, val anchorTop: Float?)
+    private class Held(val key: Any, val index: Int, val offset: Int, val anchorTop: Float?, val viewport: IntSize)
 
     private var held: Held? = null
 
@@ -43,7 +45,7 @@ class HeldListPosition internal constructor(private val listState: LazyListState
      */
     fun hold(key: Any) {
         val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key } ?: return
-        held = Held(key, item.index, item.offset, anchorTop())
+        held = Held(key, item.index, item.offset, anchorTop(), listState.layoutInfo.viewportSize)
     }
 
     /** Lets the held row move with the content again. */
@@ -56,6 +58,10 @@ class HeldListPosition internal constructor(private val listState: LazyListState
     /** How far the held row has moved since [hold]; null when that can't be told. */
     internal fun drift(info: LazyListLayoutInfo): Int? {
         val held = held ?: return null
+        if (info.viewportSize != held.viewport) {
+            release()
+            return null
+        }
         val visible = info.visibleItemsInfo
         visible.firstOrNull { it.key == held.key }?.let { item ->
             val anchorDrift = held.anchorTop?.let { heldTop -> anchorTop()?.minus(heldTop)?.roundToInt() }

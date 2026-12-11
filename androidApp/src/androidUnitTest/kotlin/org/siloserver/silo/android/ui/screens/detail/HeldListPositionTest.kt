@@ -35,6 +35,7 @@ class HeldListPositionTest {
     val composeRule = createComposeRule()
 
     private var heroHeight by mutableStateOf(600.dp)
+    private var feedHeight by mutableStateOf(400.dp)
     private lateinit var listState: LazyListState
     private lateinit var held: HeldListPosition
 
@@ -43,7 +44,7 @@ class HeldListPositionTest {
             // The row sits mid-screen, the hero's top scrolled away above it.
             listState = rememberLazyListState(initialFirstVisibleItemIndex = 0, initialFirstVisibleItemScrollOffset = 1000)
             held = rememberHeldListPosition(listState)
-            LazyColumn(state = listState, modifier = Modifier.height(400.dp).testTag("feed")) {
+            LazyColumn(state = listState, modifier = Modifier.height(feedHeight).testTag("feed")) {
                 item(key = "hero") { Box(Modifier.fillMaxWidth().height(heroHeight)) }
                 item(key = "row") { Box(Modifier.fillMaxWidth().height(50.dp).testTag("row")) }
                 item(key = "rest") { Box(Modifier.fillMaxWidth().height(2000.dp)) }
@@ -130,5 +131,23 @@ class HeldListPositionTest {
         heroHeight = 1200.dp
         composeRule.waitForIdle()
         assertNear(afterScroll - 100.dp, rowTop())
+    }
+
+    /**
+     * Rotating or unfolding the device resizes the list and rebuilds the page
+     * in another layout: a hold taken before then no longer means anything,
+     * so the row moves with the content instead of jumping the page.
+     */
+    @Test
+    fun resizingTheListLetsTheRowGo() {
+        heroHeight = 1300.dp
+        setFeed()
+        composeRule.runOnUiThread { held.hold("row") }
+
+        feedHeight = 350.dp
+        heroHeight = 1000.dp
+        composeRule.waitForIdle()
+        // The hero's top stays scrolled 1000dp away, so the row now starts at the top.
+        assertNear(0.dp, rowTop())
     }
 }
