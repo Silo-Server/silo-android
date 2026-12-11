@@ -1820,7 +1820,7 @@ class TvPlayerViewModel(
         onNotice = ::showBufferingQualityNotice,
         onPlanSummary = { playbackSessionManager.emitPlanSummary(it) },
         planThroughputKbps = playbackSessionManager::observedPlanThroughputKbps,
-        onCountedStall = { throughputMeter?.resetRecovery() },
+        onCleanWindowReset = { throughputMeter?.resetRecovery() },
     )
 
     /**

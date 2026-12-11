@@ -23,7 +23,9 @@ import org.siloserver.silo.model.playback.PlaybackDelivery
 interface BufferingPlaybackEventSink {
     fun onPlaying()
     fun onWaiting(cause: BufferingWaitCause)
-    fun onPause()
+
+    /** Stopped: paused, or with [ended], played to the end. */
+    fun onPause(ended: Boolean = false)
     fun onSeek()
     fun onTransportErrorStart()
     fun onTransportErrorEnd()
@@ -35,7 +37,7 @@ fun BufferingQualityController.asPlaybackEventSink(): BufferingPlaybackEventSink
     return object : BufferingPlaybackEventSink {
         override fun onPlaying() = controller.onPlaying()
         override fun onWaiting(cause: BufferingWaitCause) = controller.onWaiting(cause)
-        override fun onPause() = controller.onPause()
+        override fun onPause(ended: Boolean) = controller.onPause(ended)
         override fun onSeek() = controller.onSeek()
         override fun onTransportErrorStart() = controller.onTransportErrorStart()
         override fun onTransportErrorEnd() = controller.onTransportErrorEnd()
@@ -78,7 +80,7 @@ fun BufferingQualityController.asPlaybackEventSink(): BufferingPlaybackEventSink
  *   and decoder failure handling owns it. The adapter checks every
  *   [WAIT_CHECK_MS] while a wait lasts, and at each [sampleBuffer].
  * - `playWhenReady` false, `STATE_ENDED` or `STATE_IDLE` →
- *   [BufferingPlaybackEventSink.onPause].
+ *   [BufferingPlaybackEventSink.onPause], with `ended` on `STATE_ENDED`.
  * - A seek discontinuity → [BufferingPlaybackEventSink.onSeek]. During a
  *   stall it also re-announces the wait as a seek wait, as [markReload] does
  *   for a reload.
@@ -531,7 +533,7 @@ class BufferingQualityPlayerAdapter(
                 checkSilence()
                 scheduleWaitCheck()
             }
-            Phase.STOPPED -> sink.onPause()
+            Phase.STOPPED -> sink.onPause(ended = playbackState == Player.STATE_ENDED)
         }
     }
 
@@ -645,9 +647,9 @@ private fun BufferingPlaybackEventSink.logged(detail: () -> String): BufferingPl
             sink.onWaiting(cause)
         }
 
-        override fun onPause() {
-            log("pause")
-            sink.onPause()
+        override fun onPause(ended: Boolean) {
+            log(if (ended) "pause ended=true" else "pause")
+            sink.onPause(ended)
         }
 
         override fun onSeek() {

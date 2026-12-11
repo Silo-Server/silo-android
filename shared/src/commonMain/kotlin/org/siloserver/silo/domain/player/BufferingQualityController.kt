@@ -130,7 +130,10 @@ data class BufferingPlanSummary(
      * share it, so they can go out as the same event.
      */
     val adoptionId: String = planId,
-    /** Continuous playing time since plan adoption or last counted stall (>= STALL_MIN_MS). */
+    /**
+     * `clean_played_ms`: continuous playing time since the latest of the
+     * plan's adoption, a counted stall, a pause and the start of an outage.
+     */
     val cleanPlayedMs: Long = 0L,
 )
 
@@ -221,8 +224,12 @@ class BufferingQualityController(
      * and that any lowering needs to claim a slow link.
      */
     private val planThroughputKbps: () -> Int?,
-    /** Invoked when a counted stall (>= STALL_MIN_MS) ends so recovery meters discard pre-stall data. */
-    private val onCountedStall: () -> Unit = {},
+    /**
+     * A new clean window starts ([BufferingPlanSummary.cleanPlayedMs] from
+     * zero): a counted stall ended, the viewer paused, or an outage began.
+     * The headroom meter starts over with it, so nothing from before counts.
+     */
+    private val onCleanWindowReset: () -> Unit = {},
 ) {
     companion object {
         const val STARTUP_GRACE_MS: Long = 10_000L
@@ -567,8 +574,13 @@ class BufferingQualityController(
         startStallTiming(state, now)
     }
 
-    /** The viewer paused. */
-    fun onPause(): Unit {
+    /**
+     * The viewer paused, or ([ended]) the media played to its end. A pause
+     * starts a new clean window, so nothing played before it counts once
+     * playback resumes; the end does not, so the plan's summary still
+     * reports the window that ran to it.
+     */
+    fun onPause(ended: Boolean = false): Unit {
         paused = true
         waitCause = null
         if (!enabled) return
@@ -577,6 +589,7 @@ class BufferingQualityController(
         val now = clock()
         stopPlayedClock(state, now)
         interrupt(state, now)
+        if (!ended) restartCleanWindow(state, now)
     }
 
     /** The viewer seeked. A seek before the plan first plays leaves the start's wait running. */
@@ -594,6 +607,7 @@ class BufferingQualityController(
         transportTrouble = true
         if (!enabled) return
         val state = current ?: return
+        restartCleanWindow(state, clock())
         if (state.tracker.stallStartedAt != null) {
             // Still stalled, but the outage owns this wait now.
             clearStallTiming(state)
@@ -994,6 +1008,15 @@ class BufferingQualityController(
         state.playingSince = null
     }
 
+    /** Starts [state]'s clean window over at [now], and the headroom meter with it. */
+    private fun restartCleanWindow(state: PlanState, now: Long) {
+        val playing = state.playingSince != null
+        stopPlayedClock(state, now)
+        if (playing) state.playingSince = now
+        state.cleanPlayedMs = 0L
+        onCleanWindowReset()
+    }
+
     /**
      * Adds one stall to the summary: every stall's time counts in the total
      * and the longest, and a [count]ed one of [STALL_MIN_MS] or more in the
@@ -1003,8 +1026,7 @@ class BufferingQualityController(
         if (durationMs <= 0L) return
         if (count && durationMs >= STALL_MIN_MS) {
             state.stallCount += 1
-            state.cleanPlayedMs = 0L
-            onCountedStall()
+            restartCleanWindow(state, clock())
         }
         state.stallTotalMs += durationMs
         state.stallLongestMs = max(state.stallLongestMs, durationMs)
