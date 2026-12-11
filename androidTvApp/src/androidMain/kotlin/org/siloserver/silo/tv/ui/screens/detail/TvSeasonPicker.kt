@@ -192,12 +192,17 @@ fun TvSeriesModePicker(
     }
     // A run folding or unfolding replaces the focused entry: focus moves to
     // the entry that now holds the run's key (the run, or its first Fold).
+    // Folding from a long run's end Fold can leave that entry off-screen and
+    // not composed, so the row scrolls to it first.
     var pendingFocusKey by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(pendingFocusKey, entries) {
         val key = pendingFocusKey ?: return@LaunchedEffect
         repeat(8) {
             withFrameNanos { }
-            if (focusRequesters[key]?.requestFocus() == true) {
+            val requester = focusRequesters[key]
+            if (requester == null) {
+                entries.indexOfFirst { it.key == key }.takeIf { it >= 0 }?.let { listState.scrollToItem(it) }
+            } else if (requester.requestFocus()) {
                 pendingFocusKey = null
                 return@LaunchedEffect
             }
