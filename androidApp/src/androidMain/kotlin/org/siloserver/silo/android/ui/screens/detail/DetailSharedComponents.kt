@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.screens.detail
 
 import org.siloserver.silo.common.episodegaps.GapAmber
+import org.siloserver.silo.common.episodegaps.GapAmberOnLight
 import org.siloserver.silo.common.episodegaps.SeasonPickerModel
 import org.siloserver.silo.common.episodegaps.accent
 import org.siloserver.silo.common.episodegaps.foldRun
@@ -1895,7 +1896,7 @@ fun SeasonChips(
             // iOS PhoneSeasonChips: 14pt (semibold selected / medium
             // unselected), hpad 16, height 36, unselected fill white-0.06.
             // A season the library has none of keeps its amber or dashed
-            // outline, with its marker icon, while unselected.
+            // outline and its marker icon, selected or not.
             Box {
                 Surface(
                     shape = PillShape,
@@ -1907,7 +1908,7 @@ fun SeasonChips(
                     },
                     modifier = Modifier
                         .height(36.dp)
-                        .seasonPickerOutline(entry, cornerRadius = { it.height / 2 }, visible = !isSelected)
+                        .seasonPickerOutline(entry, cornerRadius = { it.height / 2 }, onLight = isSelected)
                         .then(
                             if (accessibilityLabel != null) {
                                 Modifier.semantics { contentDescription = accessibilityLabel }
@@ -1939,7 +1940,7 @@ fun SeasonChips(
                             Icon(
                                 imageVector = icon,
                                 contentDescription = null,
-                                tint = if (isSelected && entry.accent == GapAmber) Color(0xFFB45309) else if (isSelected) Color.Black else entry.accent,
+                                tint = if (isSelected && entry.accent == GapAmber) GapAmberOnLight else if (isSelected) Color.Black else entry.accent,
                                 modifier = Modifier.size(16.dp),
                             )
                         }

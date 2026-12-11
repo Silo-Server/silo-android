@@ -98,6 +98,9 @@ import org.siloserver.silo.viewmodel.GapRequestState
 /** amber-500. */
 val GapAmber = Color(0xFFF59E0B)
 
+/** [GapAmber] darkened to read on a white fill (a selected or focused pill). */
+val GapAmberOnLight = Color(0xFFB45309)
+
 /**
  * The upcoming pill and tag colour: the app theme's primary, which each
  * app's theme provides (white until it does).

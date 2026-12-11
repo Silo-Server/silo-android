@@ -362,7 +362,7 @@ internal fun TvModeTab(
     )
     val ownOutline = entry != null && entry !is SeasonPickerEntry.Library
     val borderWidth = when {
-        ownOutline && !isFocused -> 0.dp
+        ownOutline -> 0.dp
         isFocused -> 0.75.dp
         isSelected -> 1.dp
         else -> 0.75.dp
@@ -393,7 +393,7 @@ internal fun TvModeTab(
             .seriesModeFocusRing(visible = isFocused)
             .background(fill, CircleShape)
             .border(borderWidth, borderColor, CircleShape)
-            .then(if (entry != null) Modifier.seasonPickerOutline(entry, cornerRadius = { it.height / 2 }, visible = !isFocused) else Modifier)
+            .then(if (entry != null) Modifier.seasonPickerOutline(entry, cornerRadius = { it.height / 2 }, onLight = isFocused) else Modifier)
             // tvOS treats each season as a focus-driven mode: moving
             // laterally updates the page immediately, without an extra Select.
             // The ViewModel ignores the already-selected season and generation-

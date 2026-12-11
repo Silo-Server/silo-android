@@ -160,19 +160,27 @@ fun seasonPickerAccessibilityLabel(entry: SeasonPickerEntry, name: String): Stri
  * The outline of an entry for a season the library has none of: solid amber
  * for a missing season or run, dashed white for an upcoming one, dashed amber
  * for Fold. Drawn inside the bounds; a library season's entry gets none.
+ * It stays on a selected or focused entry, as the web keeps a season card's
+ * outline on hover and focus: [onLight] draws it in darker colours that
+ * read on that entry's white fill.
  */
-fun Modifier.seasonPickerOutline(entry: SeasonPickerEntry, cornerRadius: (Size) -> Float, visible: Boolean = true): Modifier {
+fun Modifier.seasonPickerOutline(entry: SeasonPickerEntry, cornerRadius: (Size) -> Float, onLight: Boolean = false): Modifier {
     if (entry is SeasonPickerEntry.Library) return this
     val upcoming = entry is SeasonPickerEntry.Unavailable && entry.season.isUpcoming
     val dashed = upcoming || entry is SeasonPickerEntry.Fold
+    val color = when {
+        onLight && upcoming -> Color.Black.copy(alpha = 0.45f)
+        onLight -> GapAmberOnLight
+        upcoming -> Color.White.copy(alpha = 0.45f)
+        else -> GapAmber.copy(alpha = 0.7f)
+    }
     return drawWithContent {
         drawContent()
-        if (!visible) return@drawWithContent
         val width = 1.5.dp.toPx()
         val inset = width / 2
         val radius = cornerRadius(size) - inset
         drawRoundRect(
-            color = if (upcoming) Color.White.copy(alpha = 0.45f) else GapAmber.copy(alpha = 0.7f),
+            color = color,
             topLeft = Offset(inset, inset),
             size = Size(size.width - width, size.height - width),
             cornerRadius = CornerRadius(radius, radius),
