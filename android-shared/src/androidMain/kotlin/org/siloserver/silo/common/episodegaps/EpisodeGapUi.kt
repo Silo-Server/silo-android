@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -245,33 +246,71 @@ fun EpisodeGapStill(
             )
         }
         if (upcoming) GapHatch(scale)
-        Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                // A long date or translation ellipsizes clear of the outline.
-                .padding(horizontal = 8.dp * scale),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp * scale),
-        ) {
-            GapPill(
-                text = pillText ?: gapPillText(gap),
-                icon = if (upcoming) Icons.Outlined.CalendarMonth else Icons.Outlined.ErrorOutline,
-                color = if (upcoming) LocalGapAccent.current else GapAmber,
-                scale = scale,
-                // Callers label the still with everything the pill says.
-                modifier = Modifier.testTag(GAP_PILL_TAG).clearAndSetSemantics {},
-            )
-            pillSubtext?.let {
-                BasicText(
-                    text = it,
-                    style = TextStyle(color = Color.White.copy(alpha = 0.75f), fontSize = 10.5.sp * scale, fontWeight = FontWeight.Medium),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clearAndSetSemantics {},
+        GapPillLayout(accessory = accessory, modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    // A long date or translation ellipsizes clear of the outline.
+                    .padding(horizontal = 8.dp * scale),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp * scale),
+            ) {
+                GapPill(
+                    text = pillText ?: gapPillText(gap),
+                    icon = if (upcoming) Icons.Outlined.CalendarMonth else Icons.Outlined.ErrorOutline,
+                    color = if (upcoming) LocalGapAccent.current else GapAmber,
+                    scale = scale,
+                    // Callers label the still with everything the pill says.
+                    modifier = Modifier.testTag(GAP_PILL_TAG).clearAndSetSemantics {},
                 )
+                pillSubtext?.let {
+                    BasicText(
+                        text = it,
+                        style = TextStyle(color = Color.White.copy(alpha = 0.75f), fontSize = 10.5.sp * scale, fontWeight = FontWeight.Medium),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
             }
         }
-        Box(Modifier.align(Alignment.BottomEnd)) { accessory() }
+    }
+}
+
+/**
+ * Centres [pill] and puts [accessory] (the Request chip) in the bottom end
+ * corner. On a narrow card, where the chip would reach under the centred
+ * pill, the pill moves up into the space above the chip.
+ */
+@Composable
+private fun GapPillLayout(
+    accessory: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    pill: @Composable () -> Unit,
+) {
+    Layout(
+        content = {
+            Box { pill() }
+            Box { accessory() }
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val pillPlaceable = measurables[0].measure(loose)
+        val chip = measurables[1].measure(loose)
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        val pillX = (width - pillPlaceable.width) / 2
+        val chipX = width - chip.width
+        val chipY = height - chip.height
+        val centredY = (height - pillPlaceable.height) / 2
+        val reachesUnderChip = chip.width > 0 && chip.height > 0 &&
+            pillX + pillPlaceable.width > chipX && centredY + pillPlaceable.height > chipY
+        val pillY = if (reachesUnderChip) ((chipY - pillPlaceable.height) / 2).coerceAtLeast(0) else centredY
+        layout(width, height) {
+            // Relative, so the chip keeps to the end corner in right-to-left layouts.
+            pillPlaceable.placeRelative(pillX, pillY)
+            chip.placeRelative(chipX, chipY)
+        }
     }
 }
 
