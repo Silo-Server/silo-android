@@ -1009,7 +1009,7 @@ class ItemDetailViewModel(
      * opens on once the picker's settled list of such seasons
      * ([unavailableSeasonNumbers]) no longer has it: back from another page,
      * its new read failed or another library gained the season. Left selected,
-     * it would show no rail, no picker entry and Play again.
+     * it would show no rail and no picker entry.
      *
      * It also moves a selected library season that leaves the library while
      * the page is open (its files removed): the list, read once per page, does
