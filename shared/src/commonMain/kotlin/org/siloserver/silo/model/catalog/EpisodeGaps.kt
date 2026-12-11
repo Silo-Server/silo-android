@@ -220,8 +220,9 @@ object EpisodeGaps {
      *
      * Where the rail crosses from one season to a later one over seasons
      * [missingSeasons] lists as missing, a [EpisodeRailEntry.SeasonGap] sits
-     * between them, after the first season's trailing gaps. Upcoming seasons
-     * never sit between two library seasons, so they get none, and nothing
+     * between them, after the first season's trailing gaps: one per run of
+     * missing seasons, split where the picker splits its runs, at any other
+     * listed season (an upcoming one). Upcoming seasons get none, and nothing
      * marks the seasons before the first or after the last one shown.
      */
     fun seasonsRail(
@@ -237,15 +238,26 @@ object EpisodeGaps {
             if (runs.lastOrNull()?.last()?.seasonNumber == episode.seasonNumber) runs.last() += episode
             else runs += mutableListOf(episode)
         }
-        val missing = missingSeasons.filter { it.isMissing && it.seasonNumber > 0 }
+        val listed = missingSeasons.filter { it.seasonNumber > 0 }
             .distinctBy { it.seasonNumber }.sortedBy { it.seasonNumber }
         return runs.flatMapIndexed { index, run ->
             val season = run.first().seasonNumber
             val previous = runs.getOrNull(index - 1)?.first()?.seasonNumber
-            val skipped = if (previous == null || previous >= season) emptyList()
-            else missing.filter { it.seasonNumber in (previous + 1) until season }
-            val marker = if (skipped.isEmpty()) emptyList() else listOf(EpisodeRailEntry.SeasonGap(skipped))
-            marker + rail(run, unavailable[season].orEmpty(), today, unfolded)
+            val between = if (previous == null || previous >= season) emptyList()
+            else listed.filter { it.seasonNumber in (previous + 1) until season }
+            // A season that isn't missing (an upcoming one) breaks the
+            // picker's run, so it splits the marker too.
+            val markers = mutableListOf<EpisodeRailEntry>()
+            var skipped = mutableListOf<UnavailableSeason>()
+            for (listedSeason in between + null) {
+                if (listedSeason?.isMissing == true) {
+                    skipped += listedSeason
+                } else if (skipped.isNotEmpty()) {
+                    markers += EpisodeRailEntry.SeasonGap(skipped)
+                    skipped = mutableListOf()
+                }
+            }
+            markers + rail(run, unavailable[season].orEmpty(), today, unfolded)
         }
     }
 
