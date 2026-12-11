@@ -266,6 +266,15 @@ class EpisodeGapsTest {
         )
         assertEquals(listOf("s1e1", "season-gap:season-2", "season-gap:season-4", "s7e1"), keys(singles))
         assertEquals(listOf(null, null), singles.filterIsInstance<EpisodeRailEntry.SeasonGap>().map { it.run })
+
+        // A season in a state this app doesn't know is left out, as the picker leaves it out.
+        val unknown = listOf(unavailableSeason(2), unavailableSeason(3, "archived"), unavailableSeason(4))
+        val acrossUnknown = EpisodeGaps.seasonsRail(real, emptyMap(), "2026-12-08", emptySet(), missingSeasons = unknown)
+        assertEquals(
+            SeasonPicker.entries(listOf(1, 7).map { Season(contentId = "lib-$it", seasonNumber = it) }, unknown, emptySet())
+                .filterIsInstance<SeasonPickerEntry.Run>().map { it.run.key },
+            acrossUnknown.filterIsInstance<EpisodeRailEntry.SeasonGap>().map { it.run?.key },
+        )
     }
 
     @Test

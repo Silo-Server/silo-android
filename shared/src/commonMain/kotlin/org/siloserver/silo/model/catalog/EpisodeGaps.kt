@@ -242,7 +242,9 @@ object EpisodeGaps {
             if (runs.lastOrNull()?.last()?.seasonNumber == episode.seasonNumber) runs.last() += episode
             else runs += mutableListOf(episode)
         }
-        val listed = missingSeasons.filter { it.seasonNumber > 0 && it.seasonNumber !in librarySeasons }
+        // The seasons the picker lists: a state this app doesn't know is left out.
+        val listed = missingSeasons
+            .filter { it.seasonNumber > 0 && it.seasonNumber !in librarySeasons && (it.isMissing || it.isUpcoming) }
             .distinctBy { it.seasonNumber }.associateBy { it.seasonNumber }
         return runs.flatMapIndexed { index, run ->
             val season = run.first().seasonNumber
