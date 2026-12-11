@@ -233,9 +233,10 @@ fun TvSeriesModePicker(
     LazyRow(
         modifier = modifier
             // Focus enters on the selected season's tab; while seasons load
-            // or none is selected, keep the default entry.
+            // or none is selected, keep the default entry. Focus sent to an
+            // entry from outside the row (a rail marker) goes where it was sent.
             .focusProperties {
-                selectedIndex?.let { index ->
+                if (pendingFocusKey == null) selectedIndex?.let { index ->
                     focusRequesters[entries[index].key]?.let { requester -> enter = { requester } }
                 }
             }
