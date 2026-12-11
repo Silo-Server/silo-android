@@ -922,25 +922,93 @@ class DiagnosticsCoordinatorTest {
             transitions,
             RecordingCaptureController(),
             backgroundScope,
-            UnconfinedTestDispatcher(testScheduler),
+            StandardTestDispatcher(testScheduler),
         )
         fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
         val coordinator = fixture.coordinator
         coordinator.start()
         coordinator.refresh()
 
-        val change = transitions.changing(IdentityTransitionKind.PROFILE_SWITCH) {
-            identity.current = ADULT_B.copy(profileId = "child", isChild = true)
-            // The previous adult's controls are still visible until the next refresh.
-            assertFalse(coordinator.state.value.isChild)
-            assertTrue(coordinator.state.value.profileEligible)
-            async(start = CoroutineStart.UNDISPATCHED) {
-                coordinator.setDestination(DiagnosticsDestinationKind.HOSTED)
-            }
+        val change = async(start = CoroutineStart.UNDISPATCHED) {
+            coordinator.setDestination(DiagnosticsDestinationKind.HOSTED)
         }
-
+        transitions.changing(IdentityTransitionKind.PROFILE_SWITCH) {
+            identity.current = ADULT_B
+        }
         change.await()
         assertEquals(DiagnosticsDestinationKind.SELF_HOSTED, fixture.settings.destinationKind())
+    }
+
+    @Test
+    fun settingsRequireLiveAdultEvenWhenProfileIdHasNotChanged() = runTest {
+        val identity = MutableIdentityResolver(ADULT_A)
+        val capture = RecordingCaptureController()
+        val fixture = fixture(
+            identity, DefaultIdentityTransitionBarrier(), capture, backgroundScope,
+            UnconfinedTestDispatcher(testScheduler),
+        )
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        val coordinator = fixture.coordinator
+        coordinator.start()
+        coordinator.refresh()
+        identity.current = ADULT_A.copy(isChild = true)
+
+        coordinator.setConsent(DiagnosticsConsentMode.ALWAYS)
+        coordinator.setDebugLogging(true)
+        coordinator.setDestination(DiagnosticsDestinationKind.HOSTED)
+
+        assertEquals(DiagnosticsConsentMode.ASK, fixture.settings.consent(ADULT_A.binding, 2).mode)
+        assertFalse(fixture.settings.debugLogging())
+        assertFalse(capture.debugLoggingEnabled)
+        assertEquals(DiagnosticsDestinationKind.SELF_HOSTED, fixture.settings.destinationKind())
+    }
+
+    @Test
+    fun childCaptureDisablesVerboseLogsAndPreservesAdultPreference() = runTest {
+        val identity = MutableIdentityResolver(ADULT_A)
+        val capture = RecordingCaptureController()
+        val fixture = fixture(
+            identity, DefaultIdentityTransitionBarrier(), capture, backgroundScope,
+            UnconfinedTestDispatcher(testScheduler),
+        )
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        val coordinator = fixture.coordinator
+        coordinator.start()
+        coordinator.refresh()
+        coordinator.setDebugLogging(true)
+        assertTrue(capture.debugLoggingEnabled)
+
+        identity.current = ADULT_A.copy(isChild = true)
+        coordinator.refresh()
+        assertTrue(capture.persistentBreadcrumbsEnabled)
+        assertFalse(capture.debugLoggingEnabled)
+        assertFalse(coordinator.state.value.debugLogging)
+        assertTrue(fixture.settings.debugLogging())
+
+        identity.current = ADULT_A
+        coordinator.refresh()
+        assertTrue(capture.debugLoggingEnabled)
+    }
+
+    @Test
+    fun adultCanChangeDestinationWhileCaptureStorageIsUnavailable() = runTest {
+        val identity = MutableIdentityResolver(ADULT_A)
+        val fixture = fixture(
+            identity, DefaultIdentityTransitionBarrier(),
+            RecordingCaptureController().apply { reconciliationFailuresRemaining = 3 },
+            backgroundScope, UnconfinedTestDispatcher(testScheduler),
+        )
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        val coordinator = fixture.coordinator
+        coordinator.start()
+        coordinator.refresh()
+        assertEquals(DiagnosticsAvailabilityUi.STORAGE_UNAVAILABLE, coordinator.state.value.availability)
+        identity.current = ADULT_A.copy(isChild = true)
+        coordinator.setDestination(DiagnosticsDestinationKind.HOSTED)
+        assertEquals(DiagnosticsDestinationKind.SELF_HOSTED, fixture.settings.destinationKind())
+        identity.current = ADULT_A
+        coordinator.setDestination(DiagnosticsDestinationKind.HOSTED)
+        assertEquals(DiagnosticsDestinationKind.HOSTED, fixture.settings.destinationKind())
     }
 
     @Test

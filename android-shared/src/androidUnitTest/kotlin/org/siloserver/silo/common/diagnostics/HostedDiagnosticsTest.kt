@@ -74,6 +74,10 @@ class HostedDiagnosticsTest {
             bindingOwners = bindingOwners,
         )
 
+        tokens.setProfileId(null)
+        assertNull(resolver.resolve(true))
+        assertNull(resolver.resolveForUpload(true))
+        tokens.setProfileId("adult-profile")
         child = true
         assertEquals(false, resolver.resolve(true)?.profileEligible)
         child = null

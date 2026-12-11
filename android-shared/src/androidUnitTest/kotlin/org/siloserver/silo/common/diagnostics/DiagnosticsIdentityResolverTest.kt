@@ -39,11 +39,10 @@ class DiagnosticsIdentityResolverTest {
     }
 
     @Test
-    fun accountScopedCaptureWithoutAnActiveProfileRemainsValidAndUnattributed() = runTest {
+    fun captureWaitsForProfileSelection() = runTest {
         val context = fixture(profileId = null, child = null).resolver.resolve(true)
 
-        assertEquals(null, context?.profileId)
-        assertTrue(context?.profileEligible == true)
+        assertNull(context)
     }
 
     @Test

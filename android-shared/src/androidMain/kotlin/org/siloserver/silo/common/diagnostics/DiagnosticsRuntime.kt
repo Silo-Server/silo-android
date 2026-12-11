@@ -1,7 +1,6 @@
 package org.siloserver.silo.common.diagnostics
 
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 
 class DefaultDiagnosticsRuntimePublisher(
     private val ledger: DiagnosticsRunLedger,
@@ -13,23 +12,28 @@ class DefaultDiagnosticsRuntimePublisher(
     private val processStartedAtEpochMs: Long = System.currentTimeMillis(),
     private val captureSessionIdFactory: () -> String = { UUID.randomUUID().toString() },
 ) : DiagnosticsRuntimePublisher {
-    private val active = AtomicReference<PublishedRuntime?>(null)
+    private var active: PublishedRuntime? = null
 
+    @Synchronized
     override fun closeGate() {
+        val closedAt = System.currentTimeMillis()
         playbackSessions.close()
-        active.set(null)
         CrashCapture.closeGate()
+        active?.let { ledger.closeRun(it.runToken, closedAt) }
+        active = null
     }
 
     override suspend fun publish(context: DiagnosticsCaptureContext) {
         require(context.profileEligible)
         CrashCapture.installLogBuffer(logBuffer)
-        val playbackScope = playbackSessions.open(context.identityKey)
-        val existing = active.get()?.takeIf { it.identityKey == context.identityKey }
-        val published = existing ?: run {
-            val captureSessionId = captureSessionIdFactory().take(128)
-            val runToken = ledger.beginRun(context, processStartedAtEpochMs, captureSessionId)
-            PublishedRuntime(context.identityKey, captureSessionId, runToken).also(active::set)
+        val (playbackScope, published) = synchronized(this) {
+            if (active != null && active?.identityKey != context.identityKey) closeGate()
+            val runtime = active ?: run {
+                val captureSessionId = captureSessionIdFactory().take(128)
+                val runToken = ledger.beginRun(context, processStartedAtEpochMs, captureSessionId)
+                PublishedRuntime(context.identityKey, captureSessionId, runToken).also { active = it }
+            }
+            playbackSessions.open(context.identityKey) to runtime
         }
         val snapshot = runCatching {
             deviceSnapshots.capture(org.siloserver.silo.model.diagnostics.DiagnosticsDeviceProvenance.PRE_FAILURE)

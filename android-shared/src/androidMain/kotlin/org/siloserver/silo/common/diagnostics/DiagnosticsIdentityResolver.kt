@@ -163,18 +163,12 @@ class DefaultDiagnosticsIdentityResolver(
                 if (identityTransitions.generation.value != generation) continue
                 return null
             }
-            val profileId = tokenManager.getProfileId()
-            val isChild = if (profileId == null) {
-                false
-            } else {
-                val child = profileProvider.isChild(profileId)
-                if (child == null) {
-                    if (identityTransitions.generation.value != generation) continue
-                    return null
-                }
-                child
+            val profileId = tokenManager.getProfileId()?.takeIf(String::isNotBlank)
+            val isChild = profileId?.let { profileProvider.isChild(it) }
+            if (isChild == null) {
+                if (identityTransitions.generation.value != generation) continue
+                return null
             }
-
             val credentialFingerprint = currentCredentialFingerprint()
             if (identityTransitions.generation.value != generation) continue
             val context = DiagnosticsCaptureContext(
@@ -211,7 +205,7 @@ class DefaultDiagnosticsIdentityResolver(
                 currentCredentialFingerprint()?.let { current ->
                     MessageDigest.isEqual(current.encodeToByteArray(), cachedCredential.encodeToByteArray())
                 } == true &&
-                tokenManager.getProfileId() == cached.profileId
+                !cached.profileId.isNullOrBlank() && tokenManager.getProfileId() == cached.profileId
             if (identityTransitions.generation.value != generation) continue
             return matches
         }

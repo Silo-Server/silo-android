@@ -2393,8 +2393,9 @@ fun AppNavigation(
     }
         diagnosticsState.prompt
             ?.takeIf {
-                currentEntry?.destination?.route != Route.Diagnostics.route &&
-                    currentEntry?.destination?.route != Route.DiagnosticsReport.ROUTE
+                val route = currentEntry?.destination?.route
+                route != null && route !in ProfileFreeRoutes &&
+                    route != Route.Diagnostics.route && route != Route.DiagnosticsReport.ROUTE
             }
             ?.let { prompt ->
             DiagnosticsPromptDialog(
