@@ -1535,7 +1535,8 @@ class TvItemDetailViewModel(
     /**
      * Replaces the season list (and its watched state) without touching the
      * selection. A selected season the library had none of that the new list
-     * holds now has episodes to show, so they load.
+     * holds now has episodes to show, so they load; a selected season the new
+     * list no longer holds drops its episodes.
      */
     private fun refreshSeasonsQuietly(seriesContentId: String, fresh: Boolean = false) {
         // Only the latest read publishes; a season watched change bumps the
@@ -1546,8 +1547,10 @@ class TvItemDetailViewModel(
             if (result !is ApiResult.Success) return@launch
             val seasons = result.data.seasons.sortedForDisplay()
             var gainedSeason: Int? = null
+            var lostSeason: Int? = null
             _uiState.update { state ->
                 gainedSeason = null
+                lostSeason = null
                 if (generation != seasonsRefreshGeneration || state.detail?.contentId != seriesContentId ||
                     seasons.isEmpty()
                 ) {
@@ -1556,11 +1559,16 @@ class TvItemDetailViewModel(
                     val next = state.copy(seasons = seasons)
                     if (state.selectsUnavailableSeason() && !next.selectsUnavailableSeason()) {
                         gainedSeason = state.selectedSeason
+                    } else if (!state.selectsUnavailableSeason() && next.selectsUnavailableSeason()) {
+                        lostSeason = state.selectedSeason
                     }
                     next
                 }
             }
             gainedSeason?.let { loadEpisodes(seriesContentId, it, freshRead = fresh) }
+            // Its files are gone: its old episodes and next-up must leave the
+            // hero and rail, and a read still under way must not restore them.
+            lostSeason?.let(::showUnavailableSeason)
         }
     }
 
@@ -1891,6 +1899,32 @@ class TvItemDetailViewModel(
     }
 
     /**
+     * Shows [seasonNumber], which the library has none of, with an empty rail
+     * and nothing to play. An episode read under way can no longer publish.
+     */
+    private fun showUnavailableSeason(seasonNumber: Int) {
+        activeSeriesEpisodeContentId = null
+        pendingCarouselSeasonJump = null
+        episodeLoadRequestGeneration += 1
+        episodeLoadJob?.cancel()
+        // A failed switch to another season comes back here, with no episodes.
+        loadedSeason = seasonNumber
+        episodeListGeneration += 1
+        _uiState.update {
+            it.copy(
+                selectedSeason = seasonNumber,
+                episodes = emptyList(),
+                episodesLoading = false,
+                carouselEpisodes = emptyList(),
+                carouselPreviousSeason = null,
+                carouselNextSeason = null,
+                carouselJump = null,
+            )
+        }
+        updateNextUp(null)
+    }
+
+    /**
      * An [unavailable] season (one the library has none of, from the season
      * picker) has no episodes to read: it is selected at once with an empty
      * rail, which its gap cards fill, and nothing to play. No read can then
@@ -1906,24 +1940,7 @@ class TvItemDetailViewModel(
         // chooses its own suggested/current episode, exactly like tvOS.
         activeSeriesEpisodeContentId = null
         if (unavailable && _uiState.value.seasons.none { it.seasonNumber == seasonNumber }) {
-            pendingCarouselSeasonJump = null
-            episodeLoadRequestGeneration += 1
-            episodeLoadJob?.cancel()
-            // A failed switch to another season comes back here, with no episodes.
-            loadedSeason = seasonNumber
-            episodeListGeneration += 1
-            _uiState.update {
-                it.copy(
-                    selectedSeason = seasonNumber,
-                    episodes = emptyList(),
-                    episodesLoading = false,
-                    carouselEpisodes = emptyList(),
-                    carouselPreviousSeason = null,
-                    carouselNextSeason = null,
-                    carouselJump = null,
-                )
-            }
-            updateNextUp(null)
+            showUnavailableSeason(seasonNumber)
             return
         }
         pendingCarouselSeasonJump = seasonNumber

@@ -300,6 +300,38 @@ class TvNextUpSelectionHandoffTest {
     }
 
     @Test
+    fun aSelectedSeasonThatLeftTheLibraryWhileAwayKeepsNoneOfItsEpisodes() = runDetailTest {
+        // Season 5 is shown; while the viewer is on another page its files are
+        // removed. On return its episode read fails before the season list
+        // (which no longer holds it) arrives, and the season stays selected
+        // as a missing one.
+        val scenario = Scenario(suffix = "-season-left-while-away")
+        scenario.seasonFiveInLibrary = true
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitEpisode(viewModel, scenario.episodeOneId)
+        viewModel.onSeasonSelected(5)
+        awaitCondition { viewModel.uiState.value.nextUpEpisode?.contentId == scenario.seasonFiveEpisodeId }
+
+        scenario.seasonFiveInLibrary = false
+        val seasonsGate = CompletableDeferred<Unit>()
+        scenario.seasonsGate = seasonsGate
+        viewModel.refreshOnReturn()
+        awaitCondition { scenario.seasonFiveReads.get() > 0 && !viewModel.uiState.value.episodesLoading }
+        seasonsGate.complete(Unit)
+        awaitCondition { viewModel.uiState.value.seasons.none { it.seasonNumber == 5 } }
+        delay(50)
+
+        viewModel.uiState.value.let { state ->
+            assertEquals(5, state.selectedSeason)
+            assertEquals(emptyList(), state.episodes)
+            assertTrue(state.carouselEpisodes.none { it.seasonNumber == 5 })
+            assertNull(state.nextUpEpisode)
+            assertFalse(state.nextUpTargetReady)
+        }
+    }
+
+    @Test
     fun aFailedSwitchBackToTheLibraryKeepsASeasonTheLibraryHasNoneOfUnread() = runDetailTest {
         val scenario = Scenario(suffix = "-unavailable-season-failed-switch")
         // Season 1 never loads, so nothing caches it and the switch back to it fails.

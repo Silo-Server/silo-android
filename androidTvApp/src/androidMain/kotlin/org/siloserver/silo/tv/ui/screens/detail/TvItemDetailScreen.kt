@@ -2174,7 +2174,8 @@ private fun HeroActionRow(
             libraryId = libraryId,
             spoilers = WatchPartySpoilers.of(detail),
         )
-        detail.type == "series" && nextUp != null && playReady -> tvWatchPartyItem(
+        // A season the library has none of offers no Play, so no party either.
+        detail.type == "series" && !seriesActionsOnly && nextUp != null && playReady -> tvWatchPartyItem(
             contentId = nextUp.contentId,
             contentType = "episode",
             // The party item is sent to the server and shown to every
