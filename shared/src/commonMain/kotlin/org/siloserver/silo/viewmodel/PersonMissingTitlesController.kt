@@ -29,9 +29,15 @@ data class PersonMissingTitlesState(
     /** The server serves the read; the toggle also needs the person's TMDB ID ([showsToggle]). */
     val capabilityState: String? = null,
     val view: PersonFilmographyView = PersonFilmographyView.InLibrary,
+    /** The first page is loading. */
     val isLoading: Boolean = false,
-    /** The read failed; the page offers a retry. */
+    /** The first page failed; the page offers a retry in place of the list. */
     val failed: Boolean = false,
+    /** The server has another page, read as the grid nears its end. */
+    val hasMore: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    /** A later page failed: the titles so far stay, and the grid's tail offers a retry. */
+    val pagingFailed: Boolean = false,
     /** Null until a read lands. False: the person has no TMDB ID, so nothing can be listed. */
     val tmdbLinked: Boolean? = null,
     val items: List<PersonMissingTitle> = emptyList(),
@@ -56,8 +62,8 @@ data class PersonMissingTitlesState(
 
 /**
  * The Not in library half of a person page, shared by the phone and TV view
- * models: the capability probe, the list read for the active media filter,
- * and one-tap requests through [RequestsRepository], so every other request
+ * models: the capability probe, the list read page by page for the active
+ * media filter, and one-tap requests through [RequestsRepository], so every other request
  * surface hears about them and this list hears about theirs.
  */
 class PersonMissingTitlesController(
@@ -69,6 +75,8 @@ class PersonMissingTitlesController(
     val state: StateFlow<PersonMissingTitlesState> = _state.asStateFlow()
 
     private var mediaType: String? = null
+    /** The next page's cursor; bound to [mediaType], so a filter change drops it. */
+    private var nextCursor: String? = null
     private var loadJob: Job? = null
     private var generation = 0
 
@@ -100,19 +108,72 @@ class PersonMissingTitlesController(
         if (_state.value.view == PersonFilmographyView.Missing) load(mediaType)
     }
 
-    fun retry() = load(mediaType)
+    /** Retries what failed: the later page when one did, otherwise the whole list. */
+    fun retry() {
+        if (_state.value.pagingFailed) {
+            _state.update { it.copy(pagingFailed = false) }
+            loadMore()
+        } else {
+            load(mediaType)
+        }
+    }
+
+    /** Reads the next page as the grid nears its end. A failed page waits for [retry]. */
+    fun loadMore() {
+        val current = _state.value
+        val cursor = nextCursor
+        if (current.view != PersonFilmographyView.Missing || cursor == null || !current.hasMore ||
+            current.isLoading || current.isLoadingMore || current.pagingFailed
+        ) {
+            return
+        }
+        val run = generation
+        _state.update { it.copy(isLoadingMore = true) }
+        loadJob = scope.launch {
+            val result = repository.personMissingTitles(personId, mediaType, cursor, PageSize)
+            if (run != generation) return@launch
+            if (result is ApiResult.Success) nextCursor = result.data.page.nextCursor
+            _state.update {
+                when (result) {
+                    is ApiResult.Success -> it.copy(
+                        isLoadingMore = false,
+                        items = (it.items + result.data.items).distinctBy(PersonMissingTitlesState::key),
+                        hasMore = result.data.page.hasMore && nextCursor != null,
+                    )
+                    else -> it.copy(isLoadingMore = false, pagingFailed = true)
+                }
+            }
+        }
+    }
 
     private fun load(mediaType: String?) {
         this.mediaType = mediaType
+        nextCursor = null
         val run = ++generation
         loadJob?.cancel()
-        _state.update { it.copy(isLoading = true, failed = false, items = emptyList(), tmdbLinked = null) }
+        _state.update {
+            it.copy(
+                isLoading = true,
+                failed = false,
+                items = emptyList(),
+                tmdbLinked = null,
+                hasMore = false,
+                isLoadingMore = false,
+                pagingFailed = false,
+            )
+        }
         loadJob = scope.launch {
-            val result = repository.personMissingTitles(personId, mediaType)
+            val result = repository.personMissingTitles(personId, mediaType, cursor = null, limit = PageSize)
             if (run != generation) return@launch
+            if (result is ApiResult.Success) nextCursor = result.data.page.nextCursor
             _state.update {
                 when (result) {
-                    is ApiResult.Success -> it.copy(isLoading = false, tmdbLinked = result.data.tmdbLinked, items = result.data.items)
+                    is ApiResult.Success -> it.copy(
+                        isLoading = false,
+                        tmdbLinked = result.data.tmdbLinked,
+                        items = result.data.items.distinctBy(PersonMissingTitlesState::key),
+                        hasMore = result.data.page.hasMore && nextCursor != null,
+                    )
                     else -> it.copy(isLoading = false, failed = true)
                 }
             }
@@ -155,6 +216,9 @@ class PersonMissingTitlesController(
     }
 
     companion object {
+        /** Titles per page; the server's default. */
+        const val PageSize = 50
+
         /** The missing list's filter for a filmography filter key; only movies and series exist there. */
         fun mediaTypeFor(filterKey: String): String? = when (filterKey) {
             RequestMediaType.Movie -> RequestMediaType.Movie

@@ -674,7 +674,10 @@ class ApiV2ContractTest {
             ApiV2Fixtures.bodyObject("list_person_missing_titles_ok"),
         )
         assertTrue(list.tmdbLinked)
-        val heat = list.items.single()
+        assertEquals(listOf(949, 950), list.items.map { it.result.tmdbId })
+        assertFalse(list.page.hasMore)
+        assertNull(list.page.nextCursor)
+        val heat = list.items.first()
         assertEquals("movie", heat.result.mediaType)
         assertEquals(949, heat.result.tmdbId)
         assertEquals("Heat", heat.result.title)
@@ -682,11 +685,19 @@ class ApiV2ContractTest {
         assertEquals("missing", heat.result.availability)
         assertTrue(heat.result.request.requestable)
         assertNull(heat.result.posterPath)
-        assertEquals(listOf("Vincent Hanna", "Producer"), heat.roles)
-        assertEquals("Vincent Hanna, Producer", heat.rolesLine)
+        assertEquals(listOf("Lead Detective", "Producer"), heat.roles)
+        assertEquals("Lead Detective, Producer", heat.rolesLine)
+
+        val first = ApiV2Fixtures.decode<org.siloserver.silo.model.request.PersonMissingTitles>(
+            ApiV2Fixtures.json.parseToJsonElement(
+                """{"tmdb_linked":true,"items":[],"page":{"has_more":true,"next_cursor":"c2"}}""",
+            ).jsonObject,
+        )
+        assertTrue(first.page.hasMore)
+        assertEquals("c2", first.page.nextCursor)
 
         val unlinked = ApiV2Fixtures.decode<org.siloserver.silo.model.request.PersonMissingTitles>(
-            ApiV2Fixtures.json.parseToJsonElement("""{"tmdb_linked":false,"items":[]}""").jsonObject,
+            ApiV2Fixtures.json.parseToJsonElement("""{"tmdb_linked":false,"items":[],"page":{"has_more":false}}""").jsonObject,
         )
         assertFalse(unlinked.tmdbLinked)
         assertTrue(unlinked.items.isEmpty())

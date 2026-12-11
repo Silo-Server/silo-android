@@ -1,6 +1,14 @@
 package org.siloserver.silo.tv.ui.screens.people
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import org.siloserver.silo.tv.ui.components.TvLoadMoreRetryFooter
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -33,6 +41,9 @@ import org.siloserver.silo.common.R as CommonR
  * The Not in library filmography: request cards with the person's roles.
  * Pressing a requestable card requests it, as its focused "Request" label
  * says; the others show their request state and do nothing on press.
+ * Like [org.siloserver.silo.tv.ui.components.TvCatalogGrid], the next page
+ * loads when focus comes within [loadMoreThreshold] cards of the end, and a
+ * failed page leaves the cards and offers a focusable retry at the tail.
  */
 @Composable
 internal fun TvPersonMissingGrid(
@@ -42,20 +53,37 @@ internal fun TvPersonMissingGrid(
     horizontalSpacing: Dp,
     verticalSpacing: Dp,
     onRequest: (PersonMissingTitle) -> Unit,
+    onLoadMore: () -> Unit,
+    onRetryMore: () -> Unit,
     header: @Composable () -> Unit,
+    loadMoreThreshold: Int = 6,
 ) {
     val requestLabel = stringResource(CommonR.string.requests_action_request)
     val requestingLabel = stringResource(CommonR.string.requests_action_requesting)
+    val gridState = rememberLazyGridState()
+    val showsCards = !state.isLoading && !state.failed && state.tmdbLinked == true
+    val canLoadMore = showsCards && state.hasMore && !state.isLoadingMore && !state.pagingFailed
+    val shouldLoadMore by remember(state.items.size, canLoadMore) {
+        derivedStateOf {
+            if (!canLoadMore || state.items.isEmpty()) return@derivedStateOf false
+            // The header is one slot ahead of the cards.
+            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: return@derivedStateOf false
+            lastVisible - 1 >= state.items.size - loadMoreThreshold
+        }
+    }
+    LaunchedEffect(shouldLoadMore) {
+        if (shouldLoadMore) onLoadMore()
+    }
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
-        state = rememberLazyGridState(),
+        state = gridState,
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
         verticalArrangement = Arrangement.spacedBy(verticalSpacing),
         modifier = Modifier.fillMaxSize(),
     ) {
         item(span = { GridItemSpan(maxLineSpan) }, contentType = "header") { header() }
-        if (!state.isLoading && !state.failed && state.tmdbLinked == true) {
+        if (showsCards) {
             items(state.items, key = { PersonMissingTitlesState.key(it) }, contentType = { "missing-title" }) { item ->
                 val requesting = PersonMissingTitlesState.key(item) in state.requesting
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -70,6 +98,18 @@ internal fun TvPersonMissingGrid(
                             else -> null
                         },
                     )
+                }
+            }
+            if (state.pagingFailed) {
+                item(span = { GridItemSpan(maxLineSpan) }, contentType = "paging-retry") {
+                    TvLoadMoreRetryFooter(onRetry = onRetryMore)
+                }
+            }
+            if (state.isLoadingMore) {
+                item(span = { GridItemSpan(maxLineSpan) }, contentType = "paging-loading") {
+                    Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
                 }
             }
         }

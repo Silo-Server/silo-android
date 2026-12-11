@@ -142,6 +142,7 @@ fun TvPersonDetailScreen(
                 missing = missing,
                 onViewSelected = viewModel::showView,
                 onRetryMissing = viewModel::retryMissing,
+                onLoadMoreMissing = viewModel::loadMoreMissing,
                 onRequestMissing = viewModel::requestMissing,
             )
         }
@@ -159,6 +160,7 @@ private fun TvPersonDetailContent(
     missing: PersonMissingTitlesState = PersonMissingTitlesState(),
     onViewSelected: (PersonFilmographyView) -> Unit = {},
     onRetryMissing: () -> Unit = {},
+    onLoadMoreMissing: () -> Unit = {},
     onRequestMissing: (PersonMissingTitle) -> Unit = {},
 ) {
     val showsToggle = missing.showsToggle(person)
@@ -276,8 +278,9 @@ private fun TvPersonDetailContent(
                 selected = state.selectedFilter,
                 availableFilters = if (showsMissing) TvPersonMissingFilters else state.availableFilters,
                 totalLoaded = if (showsMissing) missing.items.size else state.items.size,
-                totalItems = if (showsMissing) missing.items.size else state.totalItems,
-                hasMore = if (showsMissing) false else state.hasMore,
+                // The missing list has no total: its count reads "50+" until the last page.
+                totalItems = if (showsMissing) 0 else state.totalItems,
+                hasMore = if (showsMissing) missing.hasMore else state.hasMore,
                 selectedFilterFocusRequester = selectedFilterFocusRequester,
                 onMoveUp = if (hasBio) focusBio else restoreHeaderTop,
                 onSelect = onFilterSelected,
@@ -326,6 +329,8 @@ private fun TvPersonDetailContent(
             horizontalSpacing = PersonGridItemSpacing,
             verticalSpacing = Spacing.sectionSpacing,
             onRequest = onRequestMissing,
+            onLoadMore = onLoadMoreMissing,
+            onRetryMore = onRetryMissing,
             header = header,
         )
         return

@@ -91,10 +91,17 @@ interface RequestsApi {
         ApiResult.Error(0, "capability_unsupported", "Missing titles are not supported.")
 
     /**
-     * `GET /api/v2/catalog/people/{id}/missing-titles`: the person's movies and
-     * series the library lacks, each with its request state. A null [mediaType] reads both.
+     * `GET /api/v2/catalog/people/{id}/missing-titles`: one page of the
+     * person's movies and series the library lacks, each with its request
+     * state. A null [mediaType] reads both. [cursor] is the previous page's
+     * `next_cursor` and is only valid for the same person and [mediaType].
      */
-    suspend fun personMissingTitles(personId: Long, mediaType: String?): ApiResult<PersonMissingTitles> =
+    suspend fun personMissingTitles(
+        personId: Long,
+        mediaType: String?,
+        cursor: String? = null,
+        limit: Int? = null,
+    ): ApiResult<PersonMissingTitles> =
         ApiResult.Error(0, "capability_unsupported", "Missing titles are not supported.")
 }
 
@@ -223,10 +230,16 @@ class DefaultRequestsApi(
         client.get("/api/v2/capabilities/person-missing-titles")
     }
 
-    override suspend fun personMissingTitles(personId: Long, mediaType: String?): ApiResult<PersonMissingTitles> =
-        safeApiV2Call(gate) {
-            client.get("/api/v2/catalog/people/$personId/missing-titles") {
-                parameter("media_type", mediaType ?: RequestMediaType.All)
-            }
+    override suspend fun personMissingTitles(
+        personId: Long,
+        mediaType: String?,
+        cursor: String?,
+        limit: Int?,
+    ): ApiResult<PersonMissingTitles> = safeApiV2Call(gate) {
+        client.get("/api/v2/catalog/people/$personId/missing-titles") {
+            parameter("media_type", mediaType ?: RequestMediaType.All)
+            parameter("cursor", cursor)
+            parameter("limit", limit)
         }
+    }
 }

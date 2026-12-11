@@ -182,9 +182,14 @@ class RequestsRepository(
     suspend fun personMissingTitlesCapability(): ApiResult<org.siloserver.silo.model.request.PersonMissingTitlesCapability> =
         read({ api.personMissingTitlesCapability() })
 
-    /** A person's movies and series the library lacks, each with its request state. */
-    suspend fun personMissingTitles(personId: Long, mediaType: String?): ApiResult<org.siloserver.silo.model.request.PersonMissingTitles> =
-        read({ api.personMissingTitles(personId, mediaType) })
+    /** One page of a person's movies and series the library lacks, each with its request state. */
+    suspend fun personMissingTitles(
+        personId: Long,
+        mediaType: String?,
+        cursor: String? = null,
+        limit: Int? = null,
+    ): ApiResult<org.siloserver.silo.model.request.PersonMissingTitles> =
+        read({ api.personMissingTitles(personId, mediaType, cursor, limit) })
 
     /** Warms the first rows' details so opening them lands on a finished page. */
     fun prefetch(records: List<MediaRequest>) {

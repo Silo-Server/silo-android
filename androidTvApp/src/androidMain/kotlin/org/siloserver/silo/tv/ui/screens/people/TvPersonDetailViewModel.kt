@@ -109,6 +109,8 @@ class TvPersonDetailViewModel(
 
     fun retryMissing() { missing?.retry() }
 
+    fun loadMoreMissing() { missing?.loadMore() }
+
     fun requestMissing(item: PersonMissingTitle) { missing?.request(item) }
 
     // The chip row is the intersection of two independently-loaded gates;

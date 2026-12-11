@@ -137,6 +137,7 @@ fun PersonDetailScreen(
                     missing = missing,
                     onViewSelected = viewModel::showView,
                     onRetryMissing = viewModel::retryMissing,
+                    onLoadMoreMissing = viewModel::loadMoreMissing,
                     onRequestMissing = viewModel::requestMissing,
                     onOpenMissing = { onRequestDetailClick(it.result.mediaType, it.result.tmdbId) },
                 )
@@ -182,6 +183,7 @@ private fun PersonDetailContent(
     missing: PersonMissingTitlesState = PersonMissingTitlesState(),
     onViewSelected: (PersonFilmographyView) -> Unit = {},
     onRetryMissing: () -> Unit = {},
+    onLoadMoreMissing: () -> Unit = {},
     onRequestMissing: (PersonMissingTitle) -> Unit = {},
     onOpenMissing: (PersonMissingTitle) -> Unit = {},
 ) {
@@ -218,8 +220,9 @@ private fun PersonDetailContent(
                     selected = selectedFilter,
                     availableFilters = if (showsMissing) availableFilters.filter { it in PersonMissingFilters } else availableFilters,
                     totalLoaded = if (showsMissing) missing.items.size else items.size,
-                    totalItems = if (showsMissing) missing.items.size else totalItems,
-                    hasMore = if (showsMissing) false else hasMore,
+                    // The missing list has no total: its count reads "50+" until the last page.
+                    totalItems = if (showsMissing) 0 else totalItems,
+                    hasMore = if (showsMissing) missing.hasMore else hasMore,
                     onSelect = onFilterSelected,
                     view = if (showsToggle) missing.view else null,
                     onViewSelected = onViewSelected,
@@ -231,6 +234,7 @@ private fun PersonDetailContent(
             personMissingTitles(
                 state = missing,
                 onRetry = onRetryMissing,
+                onLoadMore = onLoadMoreMissing,
                 onRequest = onRequestMissing,
                 onOpen = onOpenMissing,
             )
@@ -519,7 +523,7 @@ private fun ExternalProfileSection(person: Person) {
 }
 
 @Composable
-private fun PagingFooter(
+internal fun PagingFooter(
     isLoading: Boolean,
     error: UiText?,
     onRetry: () -> Unit,

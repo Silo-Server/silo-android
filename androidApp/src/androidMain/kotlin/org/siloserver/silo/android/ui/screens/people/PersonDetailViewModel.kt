@@ -114,6 +114,8 @@ class PersonDetailViewModel(
 
     fun retryMissing() { missing?.retry() }
 
+    fun loadMoreMissing() { missing?.loadMore() }
+
     fun requestMissing(item: PersonMissingTitle) { missing?.request(item) }
 
     private var metadataRefreshJob: kotlinx.coroutines.Job? = null

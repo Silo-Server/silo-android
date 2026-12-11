@@ -25,6 +25,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +49,7 @@ import org.siloserver.silo.android.ui.theme.SiloOnSurface
 import org.siloserver.silo.android.ui.theme.SiloSecondaryText
 import org.siloserver.silo.android.ui.theme.SiloSurfaceElevated
 import org.siloserver.silo.android.ui.theme.SiloSurfaceVariant
+import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.request.PersonMissingTitle
 import org.siloserver.silo.model.request.RequestDisplayState
@@ -100,10 +102,15 @@ internal fun FilmographyViewToggle(
     }
 }
 
-/** The Not in library grid: request cards with the person's roles, or the state that replaces them. */
+/**
+ * The Not in library grid: request cards with the person's roles, or the
+ * state that replaces them. Later pages load as the grid nears its end, with
+ * the In library grid's footer.
+ */
 internal fun LazyGridScope.personMissingTitles(
     state: PersonMissingTitlesState,
     onRetry: () -> Unit,
+    onLoadMore: () -> Unit,
     onRequest: (PersonMissingTitle) -> Unit,
     onOpen: (PersonMissingTitle) -> Unit,
 ) {
@@ -140,6 +147,18 @@ internal fun LazyGridScope.personMissingTitles(
                     onOpen = if (state.requestsOff) null else ({ onOpen(item) }),
                     onRequest = { onRequest(item) },
                 )
+            }
+            if (state.hasMore || state.isLoadingMore || state.pagingFailed) {
+                fullSpan {
+                    LaunchedEffect(state.items.size, state.hasMore) {
+                        if (state.hasMore && !state.isLoadingMore) onLoadMore()
+                    }
+                    PagingFooter(
+                        isLoading = state.isLoadingMore,
+                        error = UiText.Res(CommonR.string.person_missing_error).takeIf { state.pagingFailed },
+                        onRetry = onRetry,
+                    )
+                }
             }
         }
     }

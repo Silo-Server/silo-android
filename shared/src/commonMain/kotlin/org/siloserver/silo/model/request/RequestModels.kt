@@ -292,14 +292,16 @@ data class PersonMissingTitlesCapability(
 )
 
 /**
- * `GET /api/v2/catalog/people/{id}/missing-titles`: the person's movies and
- * series the library does not have, newest first and undated titles last.
+ * One page of `GET /api/v2/catalog/people/{id}/missing-titles`: the person's
+ * movies and series the library does not have, newest first and undated
+ * titles last. [page] carries the cursor for the next page.
  * Without a TMDB ID ([tmdbLinked] false) there is no list to read.
  */
 @Serializable
 data class PersonMissingTitles(
     @SerialName("tmdb_linked") val tmdbLinked: Boolean,
     val items: List<PersonMissingTitle> = emptyList(),
+    val page: org.siloserver.silo.network.apiv2.PageInfo = org.siloserver.silo.network.apiv2.PageInfo(hasMore = false),
 )
 
 /**

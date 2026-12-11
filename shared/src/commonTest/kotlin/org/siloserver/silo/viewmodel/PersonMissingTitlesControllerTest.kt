@@ -1,0 +1,156 @@
+package org.siloserver.silo.viewmodel
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.siloserver.silo.model.request.CreateMediaRequest
+import org.siloserver.silo.model.request.MediaRequest
+import org.siloserver.silo.model.request.PersonMissingTitle
+import org.siloserver.silo.model.request.PersonMissingTitles
+import org.siloserver.silo.model.request.PersonMissingTitlesCapability
+import org.siloserver.silo.model.request.RequestDiscoverySection
+import org.siloserver.silo.model.request.RequestMediaDetail
+import org.siloserver.silo.model.request.RequestMediaPage
+import org.siloserver.silo.model.request.RequestMediaResult
+import org.siloserver.silo.model.request.RequestsDiscoverResponse
+import org.siloserver.silo.model.request.RequestsFeatureStatus
+import org.siloserver.silo.model.request.RequestsListResponse
+import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.api.RequestsApi
+import org.siloserver.silo.network.apiv2.PageInfo
+import org.siloserver.silo.repository.RequestsRepository
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/** The Not in library list pages by cursor as the grid scrolls. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class PersonMissingTitlesControllerTest {
+
+    private data class Read(val mediaType: String?, val cursor: String?)
+
+    /** Serves [pages] in order, each page's cursor naming the next; [failNext] fails one read. */
+    private class PagedApi(private val pages: Map<String?, List<List<Int>>>) : RequestsApi {
+        val reads = mutableListOf<Read>()
+        var failNext = false
+
+        override suspend fun personMissingTitles(
+            personId: Long,
+            mediaType: String?,
+            cursor: String?,
+            limit: Int?,
+        ): ApiResult<PersonMissingTitles> {
+            reads += Read(mediaType, cursor)
+            if (failNext) {
+                failNext = false
+                return ApiResult.NetworkError(IllegalStateException("offline"))
+            }
+            val filterPages = pages.getValue(mediaType)
+            val index = cursor?.removePrefix("$mediaType-")?.toInt() ?: 0
+            val next = (index + 1).takeIf { it < filterPages.size }
+            return ApiResult.Success(
+                PersonMissingTitles(
+                    tmdbLinked = true,
+                    items = filterPages[index].map { id ->
+                        PersonMissingTitle(RequestMediaResult(mediaType = mediaType ?: "movie", tmdbId = id, title = "T$id"))
+                    },
+                    page = PageInfo(hasMore = next != null, nextCursor = next?.let { "$mediaType-$it" }),
+                ),
+            )
+        }
+
+        override suspend fun personMissingTitlesCapability(): ApiResult<PersonMissingTitlesCapability> =
+            ApiResult.Success(PersonMissingTitlesCapability(state = "available"))
+
+        override suspend fun status() = ApiResult.Success(RequestsFeatureStatus(requestsEnabled = true))
+        override suspend fun discover() = ApiResult.Success(RequestsDiscoverResponse())
+        override suspend fun discoverRow(rowKey: String, page: Int) =
+            ApiResult.Success(RequestDiscoverySection(key = rowKey, title = rowKey, page = page))
+        override suspend fun search(query: String, mediaType: String?, page: Int) = ApiResult.Success(RequestMediaPage())
+        override suspend fun detail(mediaType: String, tmdbId: Int): ApiResult<RequestMediaDetail> = unused()
+        override suspend fun create(request: CreateMediaRequest): ApiResult<MediaRequest> = unused()
+        override suspend fun mine(status: String?, outcome: String?, limit: Int?, offset: Int?) =
+            ApiResult.Success(RequestsListResponse())
+        override suspend fun get(id: String): ApiResult<MediaRequest> = unused()
+        override suspend fun cancel(id: String): ApiResult<MediaRequest> = unused()
+
+        private fun <T> unused(): ApiResult<T> = ApiResult.NetworkError(IllegalStateException("unused"))
+    }
+
+    private fun TestScope.controller(api: PagedApi) =
+        PersonMissingTitlesController(backgroundScope, RequestsRepository(api), personId = 7L)
+
+    private val PersonMissingTitlesState.ids get() = items.map { it.result.tmdbId }
+
+    @Test
+    fun followsNextCursorAndStopsAtTheLastPage() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1, 2), listOf(3, 4), listOf(5))))
+        val missing = controller(api)
+
+        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        runCurrent()
+        assertEquals(listOf(1, 2), missing.state.value.ids)
+        assertTrue(missing.state.value.hasMore)
+
+        missing.loadMore()
+        runCurrent()
+        missing.loadMore()
+        runCurrent()
+        assertEquals(listOf(1, 2, 3, 4, 5), missing.state.value.ids)
+        assertFalse(missing.state.value.hasMore)
+
+        missing.loadMore() // The last page has no cursor: nothing left to read.
+        runCurrent()
+        assertEquals(listOf(Read(null, null), Read(null, "null-1"), Read(null, "null-2")), api.reads)
+    }
+
+    @Test
+    fun aFailedLaterPageKeepsTheTitlesAndRetriesTheSameCursor() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1, 2), listOf(3))))
+        val missing = controller(api)
+        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        runCurrent()
+
+        api.failNext = true
+        missing.loadMore()
+        runCurrent()
+        val failed = missing.state.value
+        assertEquals(listOf(1, 2), failed.ids)
+        assertTrue(failed.pagingFailed)
+        assertFalse(failed.failed) // Not the whole-list error: the titles stay.
+
+        missing.loadMore() // Scrolling does not hammer a failed page; the retry does.
+        runCurrent()
+        assertEquals(2, api.reads.size)
+
+        missing.retry()
+        runCurrent()
+        assertEquals(listOf(1, 2, 3), missing.state.value.ids)
+        assertFalse(missing.state.value.pagingFailed)
+        assertEquals(Read(null, "null-1"), api.reads.last())
+    }
+
+    @Test
+    fun aFilterChangeRestartsFromTheFirstPage() = runTest {
+        val api = PagedApi(
+            mapOf(
+                null to listOf(listOf(1), listOf(2)),
+                "series" to listOf(listOf(10), listOf(11)),
+            ),
+        )
+        val missing = controller(api)
+        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        runCurrent()
+
+        // A cursor is bound to its filter, so the new filter reads without one.
+        missing.setMediaType("series")
+        runCurrent()
+        assertEquals(listOf(10), missing.state.value.ids)
+        missing.loadMore()
+        runCurrent()
+        assertEquals(listOf(10, 11), missing.state.value.ids)
+        assertEquals(listOf(Read(null, null), Read("series", null), Read("series", "series-1")), api.reads)
+    }
+}
