@@ -1203,20 +1203,20 @@ private fun TvDetailContent(
                                         modifier = Modifier.rememberHeroAction(heroActionFocus, heroActionFocus.play),
                                         focusRequester = heroActionFocus.play,
                                     )
-                                } else if (selectedUnavailableSeason != null) {
-                                    // A missing or upcoming season has nothing
-                                    // to play: no Play, selectors or More.
                                 } else {
                                 // Series keeps the full action row whether the
                                 // hero shows the series or an episode. Because
                                 // episode focus updates state.nextUpEpisode,
                                 // Play/Resume always follows the focused episode
                                 // while the series-level actions stay available.
+                                // A missing or upcoming season has nothing to
+                                // play: its row keeps only the series actions.
                                 HeroActionRow(
                                     detail = detail,
                                     state = state,
                                     viewModel = viewModel,
                                     focus = heroActionFocus,
+                                    seriesActionsOnly = selectedUnavailableSeason != null,
                                     onPlay = onPlay,
                                     onSeriesClick = onSeriesClick,
                                     onSeasonClick = onSeasonClick,
@@ -2007,6 +2007,8 @@ private class TvHeroActionFocus(val play: FocusRequester) {
     var last by mutableStateOf(play)
     var startOverShown by mutableStateOf(false)
     var editionShown by mutableStateOf(false)
+    /** Play and the selectors are shown; a season the library has none of hides them. */
+    var playbackShown by mutableStateOf(true)
 
     /**
      * Where focus returns: [last], unless that control is hidden right now.
@@ -2017,6 +2019,7 @@ private class TvHeroActionFocus(val play: FocusRequester) {
      */
     val target: FocusRequester
         get() = when {
+            !playbackShown && last !== watchlist && last !== more -> watchlist
             last === startOver && !startOverShown -> play
             last === edition && !editionShown -> version
             else -> last
@@ -2051,6 +2054,11 @@ private fun HeroActionRow(
     onShuffleSeason: (org.siloserver.silo.model.catalog.Season) -> Unit = {},
     /** Series page only, while the hero shows an episode: returns it to the series. */
     onShowSeriesInfo: (() -> Unit)? = null,
+    /**
+     * A season the library has none of is selected: no Play, Start Over or
+     * selectors, only the actions that need no episode.
+     */
+    seriesActionsOnly: Boolean = false,
 ) {
     val resources = localizedResources()
     val watchPartyEntry = rememberTvWatchPartyDetailEntry()
@@ -2215,7 +2223,10 @@ private fun HeroActionRow(
     // already moved into the seasons/episodes rails.
 
     // Start Over shows only while the item is in progress.
-    SideEffect { focus.startOverShown = hasResume }
+    SideEffect {
+        focus.startOverShown = hasResume && !seriesActionsOnly
+        focus.playbackShown = !seriesActionsOnly
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Action row — approved tvOS `HStack(spacing: 18)` mapped through the
@@ -2237,128 +2248,130 @@ private fun HeroActionRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
-                TvPrimaryPillButton(
-                    stableHero = true,
-                    icon = Icons.Filled.PlayArrow,
-                    title = if (state.isProvisional) {
-                        stringResource(CommonR.string.common_loading)
-                    } else {
-                        playButtonLabel(
-                            resources = resources,
-                            isSeriesOrSeason = isSeriesOrSeason,
-                            seriesContainer = detail.type == "series",
-                            nextUp = nextUp,
-                            hasResume = hasResume,
-                            resumePosition = resumePosition,
-                            episodeLabels = detail.episodeLabels,
-                        )
-                    },
-                    onClick = {
-                        if (playReady && !playLaunchPending) {
-                            playLaunchPending = true
-                            onPlay(
-                                playContentId, playFileId, playVersionChosen,
-                                // Only a pick on this page travels as the start's
-                                // audio. Auto is resolved by the start itself,
-                                // from the server's current answer: a preview
-                                // can be older than a choice cleared here.
-                                selectorAudioIndex,
-                                selectorAudioPicked,
-                                subtitleLaunchSelection,
-                                playType, resumePosition,
+                if (!seriesActionsOnly) {
+                    TvPrimaryPillButton(
+                        stableHero = true,
+                        icon = Icons.Filled.PlayArrow,
+                        title = if (state.isProvisional) {
+                            stringResource(CommonR.string.common_loading)
+                        } else {
+                            playButtonLabel(
+                                resources = resources,
+                                isSeriesOrSeason = isSeriesOrSeason,
+                                seriesContainer = detail.type == "series",
+                                nextUp = nextUp,
+                                hasResume = hasResume,
+                                resumePosition = resumePosition,
+                                episodeLabels = detail.episodeLabels,
                             )
-                        }
-                    },
-                    // tvOS reserves 340pt for the Series Play/Resume label.
-                    // Android's half-scale canvas maps that to 170dp, keeping
-                    // every circular action on a fixed x-position as episode
-                    // titles and progress state change.
-                    // A date-labeled series (sports) reads "Play Nov 20, 2026", and a
-                    // multi-episode video "Resume S1·E4–E5"; both outgrow that slot,
-                    // so their pill grows from the same minimum.
-                    modifier = when {
-                        detail.type != "series" -> Modifier
-                        EpisodeLabel.labelsByAirDate(detail.episodeLabels) -> Modifier.widthIn(min = 170.dp)
-                        nextUp?.let(EpisodeRange::isMultiEpisode) == true -> Modifier.widthIn(min = 170.dp)
-                        else -> Modifier.width(170.dp)
-                    }.rememberHeroAction(focus, focus.play),
-                    focusRequester = focus.play,
-                )
-
-
-                if (hasResume) {
-                    // tvOS Start Over uses `backward.end.fill` (skip-to-start),
-                    // not a replay arrow. It is an icon-only circular companion
-                    // to the primary Play/Resume pill.
-                    TvSquareToggleButton(
-                        icon = Icons.Filled.SkipPrevious,
-                        iconActive = Icons.Filled.SkipPrevious,
-                        contentDescription = stringResource(CommonR.string.detail_startOver),
-                        titleOnFocus = stringResource(CommonR.string.detail_startOver),
-                        isActive = false,
-                        modifier = Modifier.rememberHeroAction(focus, focus.startOver),
-                        focusRequester = focus.startOver,
+                        },
                         onClick = {
                             if (playReady && !playLaunchPending) {
                                 playLaunchPending = true
                                 onPlay(
                                     playContentId, playFileId, playVersionChosen,
+                                    // Only a pick on this page travels as the start's
+                                    // audio. Auto is resolved by the start itself,
+                                    // from the server's current answer: a preview
+                                    // can be older than a choice cleared here.
                                     selectorAudioIndex,
                                     selectorAudioPicked,
                                     subtitleLaunchSelection,
-                                    playType, 0.0,
+                                    playType, resumePosition,
                                 )
                             }
                         },
+                        // tvOS reserves 340pt for the Series Play/Resume label.
+                        // Android's half-scale canvas maps that to 170dp, keeping
+                        // every circular action on a fixed x-position as episode
+                        // titles and progress state change.
+                        // A date-labeled series (sports) reads "Play Nov 20, 2026", and a
+                        // multi-episode video "Resume S1·E4–E5"; both outgrow that slot,
+                        // so their pill grows from the same minimum.
+                        modifier = when {
+                            detail.type != "series" -> Modifier
+                            EpisodeLabel.labelsByAirDate(detail.episodeLabels) -> Modifier.widthIn(min = 170.dp)
+                            nextUp?.let(EpisodeRange::isMultiEpisode) == true -> Modifier.widthIn(min = 170.dp)
+                            else -> Modifier.width(170.dp)
+                        }.rememberHeroAction(focus, focus.play),
+                        focusRequester = focus.play,
+                    )
+
+
+                    if (hasResume) {
+                        // tvOS Start Over uses `backward.end.fill` (skip-to-start),
+                        // not a replay arrow. It is an icon-only circular companion
+                        // to the primary Play/Resume pill.
+                        TvSquareToggleButton(
+                            icon = Icons.Filled.SkipPrevious,
+                            iconActive = Icons.Filled.SkipPrevious,
+                            contentDescription = stringResource(CommonR.string.detail_startOver),
+                            titleOnFocus = stringResource(CommonR.string.detail_startOver),
+                            isActive = false,
+                            modifier = Modifier.rememberHeroAction(focus, focus.startOver),
+                            focusRequester = focus.startOver,
+                            onClick = {
+                                if (playReady && !playLaunchPending) {
+                                    playLaunchPending = true
+                                    onPlay(
+                                        playContentId, playFileId, playVersionChosen,
+                                        selectorAudioIndex,
+                                        selectorAudioPicked,
+                                        subtitleLaunchSelection,
+                                        playType, 0.0,
+                                    )
+                                }
+                            },
+                        )
+                    }
+
+                    TvPlaybackActionSelectors(
+                        versions = selectorVersions,
+                        playbackVariants = if (isSeriesOrSeason) nextUpDetail?.playbackVariants.orEmpty() else detail.playbackVariants,
+                        currentVersion = selectedVersion,
+                        selectedVersionFileId = selectorSelectedFileId,
+                        selectedAudioTrackIndex = selectorAudioIndex,
+                        selectedSubtitleTrackIndex = selectorSubtitleIndex,
+                        automaticAudioTrackOrdinal = automaticAudioTrackOrdinal,
+                        automaticAudioResolutionKnown = automaticAudioResolutionKnown,
+                        preferredSubtitleLanguage = state.preferredSubtitleLanguage,
+                        subtitleMode = state.subtitleMode,
+                        showForcedSubtitles = state.showForcedSubtitles,
+                        subtitleAutoContextFor = { audioLanguage ->
+                            state.subtitleAutoContext(
+                                playbackDetail = if (isSeriesOrSeason) nextUpDetail else detail,
+                                audioLanguage = audioLanguage,
+                            )
+                        },
+                        preferredQuality = state.preferredQuality,
+                        onSelectVersion = if (isSeriesOrSeason) {
+                            viewModel::onNextUpVersionSelected
+                        } else {
+                            viewModel::onVersionSelected
+                        },
+                        onSelectEdition = if (isSeriesOrSeason) {
+                            viewModel::onNextUpEditionSelected
+                        } else {
+                            viewModel::onEditionSelected
+                        },
+                        onSelectAudioTrack = if (isSeriesOrSeason) {
+                            viewModel::onNextUpAudioTrackSelected
+                        } else {
+                            viewModel::onAudioTrackSelected
+                        },
+                        onSelectSubtitleTrack = if (isSeriesOrSeason) {
+                            viewModel::onNextUpSubtitleTrackSelected
+                        } else {
+                            viewModel::onSubtitleTrackSelected
+                        },
+                        editionFocusRequester = focus.edition,
+                        versionFocusRequester = focus.version,
+                        audioFocusRequester = focus.audio,
+                        subtitleFocusRequester = focus.subtitles,
+                        onTriggerFocused = { focus.last = it },
+                        onEditionsShown = { focus.editionShown = it },
                     )
                 }
-
-                TvPlaybackActionSelectors(
-                    versions = selectorVersions,
-                    playbackVariants = if (isSeriesOrSeason) nextUpDetail?.playbackVariants.orEmpty() else detail.playbackVariants,
-                    currentVersion = selectedVersion,
-                    selectedVersionFileId = selectorSelectedFileId,
-                    selectedAudioTrackIndex = selectorAudioIndex,
-                    selectedSubtitleTrackIndex = selectorSubtitleIndex,
-                    automaticAudioTrackOrdinal = automaticAudioTrackOrdinal,
-                    automaticAudioResolutionKnown = automaticAudioResolutionKnown,
-                    preferredSubtitleLanguage = state.preferredSubtitleLanguage,
-                    subtitleMode = state.subtitleMode,
-                    showForcedSubtitles = state.showForcedSubtitles,
-                    subtitleAutoContextFor = { audioLanguage ->
-                        state.subtitleAutoContext(
-                            playbackDetail = if (isSeriesOrSeason) nextUpDetail else detail,
-                            audioLanguage = audioLanguage,
-                        )
-                    },
-                    preferredQuality = state.preferredQuality,
-                    onSelectVersion = if (isSeriesOrSeason) {
-                        viewModel::onNextUpVersionSelected
-                    } else {
-                        viewModel::onVersionSelected
-                    },
-                    onSelectEdition = if (isSeriesOrSeason) {
-                        viewModel::onNextUpEditionSelected
-                    } else {
-                        viewModel::onEditionSelected
-                    },
-                    onSelectAudioTrack = if (isSeriesOrSeason) {
-                        viewModel::onNextUpAudioTrackSelected
-                    } else {
-                        viewModel::onAudioTrackSelected
-                    },
-                    onSelectSubtitleTrack = if (isSeriesOrSeason) {
-                        viewModel::onNextUpSubtitleTrackSelected
-                    } else {
-                        viewModel::onSubtitleTrackSelected
-                    },
-                    editionFocusRequester = focus.edition,
-                    versionFocusRequester = focus.version,
-                    audioFocusRequester = focus.audio,
-                    subtitleFocusRequester = focus.subtitles,
-                    onTriggerFocused = { focus.last = it },
-                    onEditionsShown = { focus.editionShown = it },
-                )
 
                 TvSquareToggleButton(
                     icon = Icons.Filled.BookmarkBorder,
