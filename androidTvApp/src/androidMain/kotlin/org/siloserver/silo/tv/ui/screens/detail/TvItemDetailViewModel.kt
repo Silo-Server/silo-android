@@ -1858,11 +1858,15 @@ class TvItemDetailViewModel(
      * ([unavailableSeasonNumbers]) no longer has it: back from another page,
      * its new read failed or another library gained the season. Left selected,
      * it would show no rail, no picker entry and Play again.
+     *
+     * The page opens on [openingSeasonNumber], the route's season (a series
+     * detail has no season number of its own), else on its default season.
      */
-    fun reconcileUnavailableSelection(unavailableSeasonNumbers: Set<Int>) {
+    fun reconcileUnavailableSelection(unavailableSeasonNumbers: Set<Int>, openingSeasonNumber: Int? = null) {
         val state = _uiState.value
         if (!state.selectsUnavailableSeason() || state.selectedSeason in unavailableSeasonNumbers) return
-        val fallback = state.seasons.initialSeasonDisplayPlan(state.detail?.seasonNumber).selectedSeasonNumber ?: return
+        val preferred = openingSeasonNumber ?: state.detail?.seasonNumber
+        val fallback = state.seasons.initialSeasonDisplayPlan(preferred).selectedSeasonNumber ?: return
         // Ruled out: a failed fallback read keeps the fallback selected rather
         // than returning here, which would reconcile and read again.
         loadedSeason = null

@@ -804,7 +804,10 @@ private fun TvDetailContent(
     // selected: once it answers, such a selection returns to the opening season.
     LaunchedEffect(gapsState?.unavailableSeasonsSettled, gapsState?.unavailableSeasons, state.seasons, state.selectedSeason) {
         if (gapsState?.unavailableSeasonsSettled == true && state.seasons.isNotEmpty()) {
-            viewModel.reconcileUnavailableSelection(gapsState.unavailableSeasons.mapTo(HashSet()) { it.seasonNumber })
+            viewModel.reconcileUnavailableSelection(
+                gapsState.unavailableSeasons.mapTo(HashSet()) { it.seasonNumber },
+                openingSeasonNumber = initialSeasonNumber,
+            )
         }
     }
     val seasonPicker = rememberSeasonPicker(state.seasons, gapsState?.unavailableSeasons.orEmpty(), resetKey = detail.contentId)

@@ -228,6 +228,20 @@ class TvNextUpSelectionHandoffTest {
     }
 
     @Test
+    fun aStrandedSelectionFallsBackToTheSeasonTheRouteOpenedOn() = runDetailTest {
+        // A series page opened from a Season 2 card: the series detail has no
+        // season number, so only the route says where the page opened.
+        val scenario = Scenario(suffix = "-unavailable-season-route-entry")
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitEpisode(viewModel, scenario.episodeOneId)
+        viewModel.onSeasonSelected(5, unavailable = true)
+
+        viewModel.reconcileUnavailableSelection(emptySet(), openingSeasonNumber = 2)
+        assertEquals(2, viewModel.uiState.value.selectedSeason)
+    }
+
+    @Test
     fun aFailedFallbackReadKeepsTheFallbackSelectedAndReadsOnce() = runDetailTest {
         // The screen re-runs reconciliation whenever the selection changes, so
         // a rollback to season 5 would read season 1 again for as long as the
