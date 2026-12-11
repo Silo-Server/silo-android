@@ -147,6 +147,9 @@ fun SeriesDetailContent(
     // Such a season's rail is its gap cards alone: it loads until they answer.
     val awaitsUnavailableSeasonGaps = selectedUnavailableSeason?.let { !gapsState.gapsAnswered(it.contentId) } == true
     val selectedSeason = selectedUnavailableSeason ?: seasons.firstOrNull { it.seasonNumber == selectedSeasonNumber }
+    // Watch Party plays the episode Play would, so it drops out with Play
+    // while a season the library has none of is selected, as on TV.
+    val seasonPartyAction = partyAction.takeIf { selectedUnavailableSeason == null }
     val gapRail = rememberEpisodeGapRail(
         series = detail,
         season = selectedSeason,
@@ -449,7 +452,7 @@ fun SeriesDetailContent(
                     onToggleWatchlist = onWatchlistClick,
                     onToggleWatched = onToggleWatched,
                     overflow = if (
-                        markableSelectedSeason != null || partyAction != null ||
+                        markableSelectedSeason != null || seasonPartyAction != null ||
                         onShuffleSeries != null || shuffleableSelectedSeason != null
                     ) {
                         { dismiss ->
@@ -511,15 +514,15 @@ fun SeriesDetailContent(
                                     },
                                 )
                             }
-                            if (partyAction != null) {
+                            if (seasonPartyAction != null) {
                                 SiloDropdownMenuItem(
-                                    text = { Text(partyAction.label) },
+                                    text = { Text(seasonPartyAction.label) },
                                     leadingIcon = {
                                         Icon(Icons.Outlined.Groups, contentDescription = null)
                                     },
                                     onClick = {
                                         dismiss()
-                                        partyAction.onClick()
+                                        seasonPartyAction.onClick()
                                     },
                                 )
                             }
