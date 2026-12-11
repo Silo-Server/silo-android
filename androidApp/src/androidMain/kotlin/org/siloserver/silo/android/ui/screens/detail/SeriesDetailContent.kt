@@ -437,8 +437,10 @@ fun SeriesDetailContent(
                     primaryLabel = selectedEpisode?.let {
                         stringResource(CommonR.string.detail_playEpisodeCode, episodeNumberText(resources, it, detail.episodeLabels))
                     } ?: computePlayLabel(resources, detail, nextEpisodeLabel),
-                    onPlay = onPlayClick,
-                    onPlayFromBeginning = onPlayFromBeginning,
+                    // A season the library has none of has nothing to play,
+                    // and Play must not fall back to the series.
+                    onPlay = onPlayClick.takeIf { selectedUnavailableSeason == null },
+                    onPlayFromBeginning = onPlayFromBeginning.takeIf { selectedUnavailableSeason == null },
                     resumeStoppedAtLabel = resumeStoppedAtLabel,
                     isFavorite = isFavorite,
                     isInWatchlist = isInWatchlist,

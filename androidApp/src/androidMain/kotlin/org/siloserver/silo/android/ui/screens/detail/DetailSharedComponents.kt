@@ -1624,7 +1624,8 @@ fun VersionPillButton(
 @Composable
 fun HeroActionStack(
     primaryLabel: String,
-    onPlay: () -> Unit,
+    /** Null hides Play, where there is nothing to play. */
+    onPlay: (() -> Unit)?,
     isFavorite: Boolean,
     isInWatchlist: Boolean,
     isWatched: Boolean,
@@ -1655,12 +1656,14 @@ fun HeroActionStack(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        PrimaryPillButton(
-            label = primaryLabel,
-            onClick = { if (onPlayFromBeginning != null) showResumeDialog = true else onPlay() },
-            progress = primaryProgress,
-            playsOnConnectedTv = playsOnConnectedTv,
-        )
+        if (onPlay != null) {
+            PrimaryPillButton(
+                label = primaryLabel,
+                onClick = { if (onPlayFromBeginning != null) showResumeDialog = true else onPlay() },
+                progress = primaryProgress,
+                playsOnConnectedTv = playsOnConnectedTv,
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1732,7 +1735,7 @@ fun HeroActionStack(
         }
     }
 
-    if (showResumeDialog && onPlayFromBeginning != null) {
+    if (showResumeDialog && onPlay != null && onPlayFromBeginning != null) {
         val stoppedAt = resumeStoppedAtLabel
         SiloDialog(
             title = stringResource(CommonR.string.detail_resumeDialog_title),
