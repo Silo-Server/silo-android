@@ -124,3 +124,6 @@
 -dontwarn org.apache.logging.log4j.**
 -dontwarn org.newsclub.net.unix.**
 -dontwarn javax.security.auth.kerberos.**
+
+# Silo+ VPN: wireguard-go's JNI side and the VpnService the system binds by name.
+-keep class com.wireguard.** { *; }

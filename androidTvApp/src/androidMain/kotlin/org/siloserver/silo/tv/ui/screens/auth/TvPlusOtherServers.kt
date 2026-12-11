@@ -27,6 +27,7 @@ internal fun TvPlusOtherServers(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     // Re-reads sign-in state after signing in or out on a server's screen.
     @Suppress("UNUSED_VARIABLE") val changes = EmbyClient.changes.intValue
+    @Suppress("UNUSED_VARIABLE") val vpnChanges = org.siloserver.silo.common.vpn.SiloVpn.changes.intValue
     val signedIn = EmbyClient.KINDS.filter { EmbyClient.account(context, it) != null }
     Column(modifier) {
         Text(
@@ -60,6 +61,19 @@ internal fun TvPlusOtherServers(modifier: Modifier = Modifier) {
                         maxLines = 1,
                     )
                 }
+            }
+            // Silo+ VPN: sign in to the VPN before (or without) Silo.
+            TvMarqueeButton(
+                onClick = { org.siloserver.silo.common.vpn.VpnActivity.start(context) },
+                kind = TvMarqueeButtonKind.Glass,
+                compact = true,
+            ) { ink ->
+                PlusOtherServers.VpnBadge(18.dp)
+                Text(
+                    if (org.siloserver.silo.common.vpn.SiloVpn.phase == org.siloserver.silo.common.vpn.SiloVpn.Phase.CONNECTED) "VPN on" else "VPN",
+                    color = ink,
+                    maxLines = 1,
+                )
             }
         }
     }

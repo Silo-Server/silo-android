@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
@@ -190,6 +191,67 @@ object PlusOtherServers {
                     }
                 }
             }
+            VpnRow(Modifier.padding(top = 12.dp))
+        }
+    }
+
+    /** Silo+ VPN on the phone's sign-in pages: sign in to the VPN before (or without) Silo. */
+    @Composable
+    fun VpnRow(modifier: Modifier = Modifier) {
+        val context = LocalContext.current
+        val changes = org.siloserver.silo.common.vpn.SiloVpn.changes.intValue
+        val line = androidx.compose.runtime.remember(changes) { org.siloserver.silo.common.vpn.SiloVpn.statusLine(context) }
+        val shape = RoundedCornerShape(16.dp)
+        Row(
+            modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(Color.White.copy(alpha = 0.07f))
+                .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
+                .clickable(role = Role.Button) { org.siloserver.silo.common.vpn.VpnActivity.start(context) }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            VpnBadge(40.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                BasicText(
+                    "VPN",
+                    style = TextStyle(color = MarqueeColors.Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                )
+                BasicText(
+                    line,
+                    style = TextStyle(color = MarqueeColors.InkTertiary, fontSize = 13.sp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Image(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(MarqueeColors.InkTertiary),
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+
+    /** The VPN's rounded-square badge, in the style of [Badge]. */
+    @Composable
+    fun VpnBadge(size: Dp) {
+        Box(
+            Modifier
+                .size(size)
+                .clip(RoundedCornerShape(size * 0.26f))
+                .background(Brush.linearGradient(listOf(Color(0xFF2F6FEB), Color(0xFF1B3F99)))),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                androidx.compose.material.icons.Icons.Filled.VpnKey,
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(Color.White),
+                modifier = Modifier.size(size * 0.55f),
+            )
         }
     }
 }

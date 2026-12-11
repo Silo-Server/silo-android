@@ -81,6 +81,7 @@ object SiloPlusTransfer {
                 .put("path", l.path).put("user", l.user).put("password", l.password).put("domain", l.domain))
         }
         o.put("games", games)
+        org.siloserver.silo.common.vpn.SiloVpn.export(context)?.let { o.put("vpn", it) }
         return o
     }
 
@@ -104,6 +105,7 @@ object SiloPlusTransfer {
         if (search > 0) lines += "$search recent search" + if (search == 1) "" else "es"
         val games = bundle.optJSONArray("games")?.length() ?: 0
         if (games > 0) lines += "$games games network location" + if (games == 1) "" else "s"
+        org.siloserver.silo.common.vpn.SiloVpn.summary(bundle.optJSONObject("vpn"))?.let { lines += it }
         return Summary(lines)
     }
 
@@ -142,6 +144,7 @@ object SiloPlusTransfer {
                     g.optString("path"), g.optString("user"), g.optString("password"), g.optString("domain")),
             )
         }
+        org.siloserver.silo.common.vpn.SiloVpn.importFrom(context, bundle.optJSONObject("vpn"))
         SiloPlusThemes.reload(context)
         SiloPlusSeasons.reload(context)
     }

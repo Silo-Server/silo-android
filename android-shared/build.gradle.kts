@@ -79,6 +79,11 @@ kotlin {
             // META-INF/versions entries removed). SLF4J and BouncyCastle,
             // which smbj needs, are already in the app.
             implementation(files("libs/smbj-0.13.0.jar", "libs/asn-one-0.6.0.jar", "libs/mbassador-1.3.2.jar", "libs/jsch-2.28.9.jar"))
+            // Silo+ VPN: WireGuard's own Android tunnel library 1.0.20260102
+            // (Apache-2.0, com.wireguard.android:tunnel from Maven Central,
+            // sha256 2b9c16db026496123e4db695d26d03d1958a201096c7c4c89b21077dc70f3119):
+            // GoBackend and its VpnService, with wireguard-go for every ABI.
+            implementation(files("libs/wireguard-tunnel-1.0.20260102.aar"))
 
             // Coroutines
             implementation(libs.kotlinx.coroutines.android)

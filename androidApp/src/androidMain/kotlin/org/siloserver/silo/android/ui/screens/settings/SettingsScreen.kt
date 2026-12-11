@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Favorite
@@ -226,7 +227,7 @@ fun SettingsScreen(
             }
 
             val siloPlusQuery = query.trim().lowercase()
-            if (siloPlusQuery.isEmpty() || listOf("theme", "css", "colour", "color", "silo+", "update", "version", "menu", "sidebar", "side bar", "bottom bar", "games", "emulator", "rom").any { it.contains(siloPlusQuery) || siloPlusQuery.contains(it) }) {
+            if (siloPlusQuery.isEmpty() || listOf("theme", "css", "colour", "color", "silo+", "update", "version", "menu", "sidebar", "side bar", "bottom bar", "games", "emulator", "rom", "vpn", "wireguard", "openvpn").any { it.contains(siloPlusQuery) || siloPlusQuery.contains(it) }) {
                 item(key = "silo-plus") {
                     val ctx = androidx.compose.ui.platform.LocalContext.current
                     SettingsSection(title = "Silo+") {
@@ -241,6 +242,14 @@ fun SettingsScreen(
                             label = "Games",
                             icon = Icons.Filled.SportsEsports,
                             onClick = { org.siloserver.silo.common.games.GamesActivity.start(ctx) },
+                        )
+                        // Silo+ VPN: account, WireGuard/OpenVPN servers and the connection.
+                        val vpnChanges = org.siloserver.silo.common.vpn.SiloVpn.changes.intValue
+                        SettingsNavigationRow(
+                            label = "VPN",
+                            icon = Icons.Filled.VpnKey,
+                            value = remember(vpnChanges) { org.siloserver.silo.common.vpn.SiloVpn.statusLine(ctx) },
+                            onClick = { org.siloserver.silo.common.vpn.VpnActivity.start(ctx) },
                         )
                         SettingsNavigationRow(
                             label = "Menu",

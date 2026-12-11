@@ -27,6 +27,8 @@
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
+        <!-- Silo+ VPN: OpenVPN for Android runs OpenVPN servers for Silo+. -->
+        <package android:name="de.blinkt.openvpn" />
     </queries>
 
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -194,6 +196,23 @@
             android:label="Multi view"
             android:screenOrientation="sensorLandscape"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
+        <!-- Silo+ VPN: VPN account, WireGuard/OpenVPN server files and the connection. -->
+        <activity
+            android:name="org.siloserver.silo.common.vpn.VpnActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|locale|layoutDirection"
+            android:label="VPN"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <!-- WireGuard's tunnel service (from its library; declared here too, as the AAR is a local file). -->
+        <service
+            android:name="com.wireguard.android.backend.GoBackend$VpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
         <!-- Silo+ Speed test: ping, jitter and download speed to the Silo server. -->
         <activity
             android:name="org.siloserver.silo.common.plus.SpeedTestActivity"

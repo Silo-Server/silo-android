@@ -2462,6 +2462,18 @@ private fun TvServerSettingsPane(
                 }
             }
         }
+        // Silo+ VPN: account, WireGuard/OpenVPN servers and the connection.
+        item {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val vpnChanges = org.siloserver.silo.common.vpn.SiloVpn.changes.intValue
+            SettingsGroup(title = "VPN") {
+                SettingsValueRow(
+                    label = "VPN",
+                    value = remember(vpnChanges) { org.siloserver.silo.common.vpn.SiloVpn.statusLine(context) },
+                    onClick = { org.siloserver.silo.common.vpn.VpnActivity.start(context) },
+                )
+            }
+        }
     }
 }
 
