@@ -319,8 +319,11 @@ internal class TvGapHeroButton(
     /** It offers a press the controller takes now. */
     val acting: Boolean get() = onClick != null && !pending && !requesting
 
-    /** The same button, showing what it shows but no longer acting. */
-    fun inert(): TvGapHeroButton = TvGapHeroButton(label, icon, onClick = null, toggle = toggle)
+    /**
+     * The same button, showing what it shows but no longer acting: a held
+     * Notify me or Notifying is no longer a switch TalkBack offers.
+     */
+    fun inert(): TvGapHeroButton = TvGapHeroButton(label, icon, onClick = null)
 }
 
 /**

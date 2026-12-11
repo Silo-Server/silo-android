@@ -244,6 +244,24 @@ class TvEpisodeGapCardSemanticsTest {
     }
 
     @Test
+    fun aHeldFollowButtonIsNotAnnouncedAsASwitch() {
+        val button = mutableStateOf<TvGapHeroButton?>(
+            TvGapHeroButton("Notify me", Icons.Filled.Add, onClick = {}, toggle = ToggleableState.Off),
+        )
+        composeRule.setContent {
+            TvGapHeroActionButton(button.value, holdKey = "e9", modifier = Modifier.testTag("hero"))
+        }
+        val hero = composeRule.onNodeWithTag("hero")
+        hero.requestFocus()
+        hero.assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.Off))
+        button.value = null
+        hero.assertIsFocused()
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnClick))
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ToggleableState))
+        composeRule.onNodeWithText("Notify me").assertExists()
+    }
+
+    @Test
     fun anUnfocusedHeroButtonGoesWhenItsSeasonIsRefused() {
         val button = mutableStateOf<TvGapHeroButton?>(TvGapHeroButton("Request Season 3", Icons.Filled.Add, onClick = {}))
         composeRule.setContent {
