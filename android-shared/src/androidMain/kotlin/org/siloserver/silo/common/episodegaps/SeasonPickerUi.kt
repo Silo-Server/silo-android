@@ -59,7 +59,8 @@ fun rememberSeasonPicker(seasons: List<Season>, unavailable: List<UnavailableSea
     var unfolded by remember(resetKey) { mutableStateOf(emptySet<String>()) }
     val entries = remember(seasons, unavailable, unfolded) { SeasonPicker.entries(seasons, unavailable, unfolded) }
     // The same model while nothing changed, so the pickers can skip recomposing.
-    return remember(entries, unavailable) {
+    // Keyed on resetKey too, so toggleRun never writes a discarded unfold state.
+    return remember(entries, unavailable, resetKey) {
         SeasonPickerModel(entries, unavailable) { run ->
             unfolded = if (run.key in unfolded) unfolded - run.key else unfolded + run.key
         }
