@@ -9,6 +9,12 @@ import androidx.media3.datasource.TransferListener
 import java.util.IdentityHashMap
 import org.siloserver.silo.domain.player.SpeedTestMeter
 
+/** An ending plan's `throughput_kbps` and `headroom_kbps`, either null when not measured. */
+data class PlanThroughputMeasurement(
+    val throughputKbps: Int?,
+    val headroomKbps: Int?,
+)
+
 /**
  * `throughput_kbps` for a plan's `plan_summary`: the rate the player's long
  * media requests received data, counted only while a request was receiving
@@ -31,15 +37,17 @@ import org.siloserver.silo.domain.player.SpeedTestMeter
  * changes while a count runs, as seen at a transfer or at [takeKbps], that
  * count reports nothing.
  *
+ * `headroom_kbps` ([takePlanMeasurements]) counts only what arrived in the
+ * clean window the buffering-quality controller reports, which [resetRecovery]
+ * starts over: the higher of the long requests' rate and 0.4 times the rate
+ * of the completed media segments ([recordCompletedMediaLoad]) of at least
+ * [MIN_HEADROOM_SEGMENT_BYTES] that each took [MIN_HEADROOM_SEGMENT_SPAN_MS],
+ * once [MIN_HEADROOM_SEGMENTS] of them took [MIN_HEADROOM_UNION_MS] between
+ * them.
+ *
  * It also keeps when a media request last received bytes, which the
  * buffering-quality adapter reads to tell a dead link from a slow one.
  */
-/** Per-plan sustained throughput and conservative post-stall headroom measurements. */
-data class PlanThroughputMeasurement(
-    val throughputKbps: Int?,
-    val headroomKbps: Int?,
-)
-
 @OptIn(UnstableApi::class)
 class PlaybackThroughputMeter(
     private val clock: () -> Long = { SystemClock.elapsedRealtime() },
@@ -121,14 +129,18 @@ class PlaybackThroughputMeter(
         }
     }
 
-    /** Records one completed main media load (from Media3 `onLoadCompleted`) for post-stall headroom. */
+    /**
+     * Records one completed main media load (from Media3 `onLoadCompleted`)
+     * for headroom. It counts when it carried [MIN_HEADROOM_SEGMENT_BYTES] over
+     * at least [MIN_HEADROOM_SEGMENT_SPAN_MS], all of it in the clean window.
+     */
     fun recordCompletedMediaLoad(
         bytesLoaded: Long,
         loadDurationMs: Long,
         completedAtMs: Long = clock(),
     ) = synchronized(lock) {
         noteNetwork()
-        if (bytesLoaded < MIN_HEADROOM_SEGMENT_BYTES || loadDurationMs <= 0L) return
+        if (bytesLoaded < MIN_HEADROOM_SEGMENT_BYTES || loadDurationMs < MIN_HEADROOM_SEGMENT_SPAN_MS) return
         val startMs = completedAtMs - loadDurationMs
         if (startMs < recoveryResetAtMs) return
         cleanSegmentBytes += bytesLoaded
@@ -136,7 +148,10 @@ class PlaybackThroughputMeter(
         cleanSegmentCount += 1
     }
 
-    /** Discards pre-stall recovery bytes and completed segments after a counted stall. */
+    /**
+     * A new clean window starts (a counted stall, a pause or an outage): the
+     * headroom counts drop everything received before it.
+     */
     fun resetRecovery() = synchronized(lock) {
         recoveryResetAtMs = clock()
         cleanCounted.clear()
@@ -228,10 +243,10 @@ class PlaybackThroughputMeter(
         } else {
             null
         }
-        val shortFloor = if (cleanSegmentCount >= MIN_HEADROOM_SEGMENTS) {
-            val ms = maxOf(unionMs(cleanSegmentSpans), MIN_HEADROOM_DURATION_MS)
-            val raw = (cleanSegmentBytes * 8) / ms
-            val discounted = (raw * HEADROOM_BURST_NUMERATOR) / HEADROOM_BURST_DENOMINATOR
+        val segmentsMs = unionMs(cleanSegmentSpans)
+        val shortFloor = if (cleanSegmentCount >= MIN_HEADROOM_SEGMENTS && segmentsMs >= MIN_HEADROOM_UNION_MS) {
+            // floor(0.4 × bytes × 8 / ms), in exact integers.
+            val discounted = cleanSegmentBytes * 8 * HEADROOM_BURST_NUMERATOR / (segmentsMs * HEADROOM_BURST_DENOMINATOR)
             discounted.takeIf { it >= SpeedTestMeter.MIN_KBPS }?.coerceAtMost(SpeedTestMeter.MAX_KBPS.toLong())?.toInt()
         } else {
             null
@@ -268,9 +283,11 @@ class PlaybackThroughputMeter(
         const val MIN_HEADROOM_SEGMENT_BYTES = 262_144L
         /** Minimum completed media segments required before emitting short-segment headroom. */
         const val MIN_HEADROOM_SEGMENTS = 8
-        /** Minimum denominator ms to avoid clock-quantization spikes on very fast links. */
-        const val MIN_HEADROOM_DURATION_MS = 10L
-        /** Continuous stall-free playing time required before emitting headroom. */
+        /** A completed segment that took less than this does not count: its rate is clock quantization. */
+        const val MIN_HEADROOM_SEGMENT_SPAN_MS = 10L
+        /** The counted segments must take this long between them before they give a headroom. */
+        const val MIN_HEADROOM_UNION_MS = 100L
+        /** The clean playing time (`clean_played_ms`) a headroom needs, here and on the server. */
         const val MIN_HEADROOM_CLEAN_PLAYED_MS = 120_000L
         /** Conservative 0.4x burst-discount factor for short HLS segments (exact integer * 4 / 10). */
         private const val HEADROOM_BURST_NUMERATOR = 4L

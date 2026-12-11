@@ -220,4 +220,38 @@ class PlaybackThroughputMeterTest {
         // 8 x 375,000 bytes over 240 ms union span = 100,000 kbps raw -> 40,000 kbps at 0.4x.
         assertEquals(40_000, meter.takePlanMeasurements(cleanPlayedMs = 120_000L).headroomKbps)
     }
+
+    @Test
+    fun `a segment that took under ten milliseconds does not count toward headroom`() {
+        // Seven that count and one of 9 ms: seven segments give no headroom.
+        repeat(7) { i -> meter.recordCompletedMediaLoad(375_000L, loadDurationMs = 30L, completedAtMs = 1_000L + i * 200L) }
+        meter.recordCompletedMediaLoad(375_000L, loadDurationMs = 9L, completedAtMs = 3_000L)
+        assertNull(meter.takePlanMeasurements(cleanPlayedMs = 120_000L).headroomKbps)
+
+        repeat(7) { i -> meter.recordCompletedMediaLoad(375_000L, loadDurationMs = 30L, completedAtMs = 10_000L + i * 200L) }
+        meter.recordCompletedMediaLoad(375_000L, loadDurationMs = 10L, completedAtMs = 12_000L)
+        // 3,000,000 bytes over 7 × 30 + 10 = 220 ms: floor(0.4 × 24,000,000 / 220) = 43,636.
+        assertEquals(43_636, meter.takePlanMeasurements(cleanPlayedMs = 120_000L).headroomKbps)
+    }
+
+    @Test
+    fun `headroom needs the segments to take a hundred milliseconds between them`() {
+        // Eight segments of 12 ms, overlapping in pairs: 4 × 12 = 48 ms between them.
+        repeat(8) { i -> meter.recordCompletedMediaLoad(375_000L, loadDurationMs = 12L, completedAtMs = 1_000L + (i / 2) * 100L) }
+        assertNull(meter.takePlanMeasurements(cleanPlayedMs = 120_000L).headroomKbps)
+
+        // Eight of 12.5 ms on average, 100 ms between them: exactly enough.
+        repeat(4) { i -> meter.recordCompletedMediaLoad(375_000L, loadDurationMs = 12L, completedAtMs = 10_000L + i * 100L) }
+        repeat(4) { i -> meter.recordCompletedMediaLoad(375_000L, loadDurationMs = 13L, completedAtMs = 20_000L + i * 100L) }
+        // floor(0.4 × 3,000,000 × 8 / 100) = 96,000.
+        assertEquals(96_000, meter.takePlanMeasurements(cleanPlayedMs = 120_000L).headroomKbps)
+    }
+
+    @Test
+    fun `headroom is the exact floor of four tenths of the segment rate`() {
+        // 8 × 262,154 bytes over 8 × 30 = 240 ms: 0.4 × 16,777,856 / 240 = 27,963.09..., where
+        // flooring the rate first (69,907) and then taking 0.4 gives 27,962.
+        repeat(8) { i -> meter.recordCompletedMediaLoad(262_154L, loadDurationMs = 30L, completedAtMs = 1_000L + i * 100L) }
+        assertEquals(27_963, meter.takePlanMeasurements(cleanPlayedMs = 120_000L).headroomKbps)
+    }
 }
