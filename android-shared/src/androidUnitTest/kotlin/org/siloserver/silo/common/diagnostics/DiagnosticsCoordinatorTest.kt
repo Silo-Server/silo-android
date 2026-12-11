@@ -7,6 +7,7 @@ import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -849,6 +850,36 @@ class DiagnosticsCoordinatorTest {
         assertFalse(coordinator.state.value.profileEligible)
         assertNull(coordinator.state.value.prompt)
         assertNull(coordinator.captureNow())
+    }
+
+    @Test
+    fun destinationChangeDuringProfileSwitchRequiresCurrentAdult() = runTest {
+        val identity = MutableIdentityResolver(ADULT_A)
+        val transitions = DefaultIdentityTransitionBarrier()
+        val fixture = fixture(
+            identity,
+            transitions,
+            RecordingCaptureController(),
+            backgroundScope,
+            UnconfinedTestDispatcher(testScheduler),
+        )
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        val coordinator = fixture.coordinator
+        coordinator.start()
+        coordinator.refresh()
+
+        val change = transitions.changing(IdentityTransitionKind.PROFILE_SWITCH) {
+            identity.current = ADULT_B.copy(profileId = "child", isChild = true)
+            // The previous adult's controls are still visible until the next refresh.
+            assertFalse(coordinator.state.value.isChild)
+            assertTrue(coordinator.state.value.profileEligible)
+            async(start = CoroutineStart.UNDISPATCHED) {
+                coordinator.setDestination(DiagnosticsDestinationKind.HOSTED)
+            }
+        }
+
+        change.await()
+        assertEquals(DiagnosticsDestinationKind.SELF_HOSTED, fixture.settings.destinationKind())
     }
 
     @Test

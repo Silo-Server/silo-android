@@ -2399,7 +2399,7 @@ fun AppNavigation(
             ?.let { prompt ->
             DiagnosticsPromptDialog(
                 prompt = prompt,
-                onReview = { navController.navigate(Route.Diagnostics.route) },
+                onReview = { navController.navigate(Route.DiagnosticsReport(prompt.reportId).route) },
                 onSend = { diagnosticsViewModel.uploadPrompt(prompt) },
                 onAlwaysSend = { diagnosticsViewModel.alwaysSendPrompt(prompt) },
                 onDontSend = { diagnosticsViewModel.declinePrompt(prompt) },

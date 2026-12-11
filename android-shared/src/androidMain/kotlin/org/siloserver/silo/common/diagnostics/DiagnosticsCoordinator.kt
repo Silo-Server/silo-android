@@ -331,7 +331,7 @@ class DefaultDiagnosticsCoordinator(
             runCatching { capture.setDebugLogging(null, false) }
             runCatching { capture.setPersistentBreadcrumbs(null, false) }
             runtimePublisher.closeGate()
-            val cached = trustedCachedContext()?.takeUnless { it.isChild }
+            val cached = trustedCachedContext()
             try {
                 settings.retryPendingErasures(cached?.binding)
             } catch (cancelled: CancellationException) {
@@ -619,19 +619,22 @@ class DefaultDiagnosticsCoordinator(
     }
 
     private suspend fun setDestinationOwned(destinationKind: DiagnosticsDestinationKind) {
-        if (!mutableState.value.profileEligible || mutableState.value.isChild) return
-        if (settings.destinationKind() == destinationKind) return
-        privacyBarrier.withRevocation {
-            capture.closeGate()
-            runtimePublisher.closeGate()
-            val active = activeCapture
-            activeCapture = null
-            if (active != null) runCatching { capture.cancel(active) }
-            runCatching { settings.clearCachedContext() }
-            settings.setDestinationKind(destinationKind)
-            currentContext = null
-            mutableState.value = mutableState.value.copy(timedCapture = TimedCaptureState())
+        val context = currentEligibleContext() ?: return
+        if (context.isChild || settings.destinationKind() == destinationKind) return
+        val committed = identityTransitions.withCurrentGeneration(context.ownershipGeneration) {
+            privacyBarrier.withRevocation {
+                capture.closeGate()
+                runtimePublisher.closeGate()
+                val active = activeCapture
+                activeCapture = null
+                if (active != null) runCatching { capture.cancel(active) }
+                runCatching { settings.clearCachedContext() }
+                settings.setDestinationKind(destinationKind)
+                currentContext = null
+                mutableState.value = mutableState.value.copy(timedCapture = TimedCaptureState())
+            }
         }
+        if (committed == null) return
         refreshOwnedState()
     }
 
@@ -805,7 +808,7 @@ class DefaultDiagnosticsCoordinator(
             if (context?.isChild == true && report?.binding?.matches(context) != true) return@withRevocation false
             val liveBinding = context?.binding
             val cachedBinding = if (liveBinding == null) {
-                trustedCachedContext()?.takeUnless { it.isChild }?.binding
+                trustedCachedContext()?.binding
             } else {
                 null
             }
@@ -878,7 +881,7 @@ class DefaultDiagnosticsCoordinator(
         if (context != null && !report.binding.matches(context)) return
         val liveBinding = context?.binding
         val cachedBinding = if (liveBinding == null) {
-            trustedCachedContext()?.takeUnless { it.isChild }?.binding
+            trustedCachedContext()?.binding
         } else {
             null
         }
@@ -903,7 +906,7 @@ class DefaultDiagnosticsCoordinator(
     }
 
     private suspend fun trustedCachedContext(): CachedDiagnosticsContext? =
-        runCatching { settings.cachedContext() }.getOrNull()?.takeIf { cached ->
+        runCatching { settings.cachedContext() }.getOrNull()?.takeUnless { it.isChild }?.takeIf { cached ->
             runCatching { identity.matchesCachedIdentity(cached) }.getOrDefault(false)
         }
 

@@ -131,20 +131,7 @@ internal fun DiagnosticsSettingsContent(
                 )
             }
         }
-        if (state.isChild) {
-            item(key = "send") {
-                SettingsSection(title = null) {
-                    SettingsNavigationRow(
-                        label = stringResource(CommonR.string.settings_diagnostics_send),
-                        onClick = onSendNow,
-                        enabled = model.canCapture,
-                        showChevron = false,
-                    )
-                }
-            }
-            return@SettingsPageScaffold
-        }
-        item(key = "capture") {
+        if (!state.isChild) item(key = "capture") {
             SettingsSection(
                 title = stringResource(CommonR.string.diagnostics_section_capture),
                 footer = if (hosted) {
@@ -208,6 +195,19 @@ internal fun DiagnosticsSettingsContent(
                     )
                 }
             }
+        }
+        if (state.isChild) {
+            item(key = "send") {
+                SettingsSection(title = null) {
+                    SettingsNavigationRow(
+                        label = stringResource(CommonR.string.settings_diagnostics_send),
+                        onClick = onSendNow,
+                        enabled = model.canCapture,
+                        showChevron = false,
+                    )
+                }
+            }
+            return@SettingsPageScaffold
         }
         item(key = "send") {
             SettingsSection(
