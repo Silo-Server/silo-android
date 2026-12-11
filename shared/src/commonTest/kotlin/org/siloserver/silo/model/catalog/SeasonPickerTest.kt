@@ -73,6 +73,14 @@ class SeasonPickerTest {
     }
 
     @Test
+    fun listsNoUnavailableSeasonUntilTheLibrarysSeasonsAreRead() {
+        // The unavailable-seasons read answered first, or the library's read
+        // failed: a missing or upcoming entry could be picked before the
+        // page can open it as one.
+        assertEquals(emptyList(), describe(SeasonPicker.entries(emptyList(), listOf(missing(2), missing(3), upcoming(4)), emptySet())))
+    }
+
+    @Test
     fun anUnfoldedRunShowsItsSeasonsBetweenTwoFoldEntries() {
         val folded = SeasonPicker.entries(listOf(have(1)), listOf(missing(2), missing(3), upcoming(4)), emptySet())
         val run = (folded[1] as SeasonPickerEntry.Run).run

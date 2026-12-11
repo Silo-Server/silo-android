@@ -111,9 +111,12 @@ object SeasonPicker {
      * entry sits at each end of its seasons instead. Gaps in numbering alone
      * do not break a run; upcoming seasons never fold. An unavailable season
      * the library now has, specials, and a season in a state other than
-     * missing or upcoming are left out, as on the web.
+     * missing or upcoming are left out, as on the web. Empty while [library]
+     * is (not read yet, or its read failed): no entry could be opened as an
+     * unavailable season until it is, see [unavailableSeason].
      */
     fun entries(library: List<Season>, unavailable: List<UnavailableSeason>, unfolded: Set<String>): List<SeasonPickerEntry> {
+        if (library.isEmpty()) return emptyList()
         val have = library.mapTo(HashSet()) { it.seasonNumber }
         val merged = (
             library.map { it.seasonNumber to SeasonPickerEntry.Library(it) } +
