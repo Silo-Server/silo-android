@@ -110,6 +110,7 @@ class TvPersonDetailViewModel(
     }
 
     fun retryMissing() { missing?.retry() }
+    fun retryMissingRequests() { missing?.retryRequestsCheck() }
 
     fun loadMoreMissing() { missing?.loadMore() }
 

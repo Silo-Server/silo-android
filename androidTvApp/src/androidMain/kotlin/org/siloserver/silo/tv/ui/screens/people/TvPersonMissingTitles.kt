@@ -137,7 +137,7 @@ internal fun TvPersonMissingGrid(
                     )
                 }
             }
-            if (state.offersRetry) {
+            if (state.pagingFailed) {
                 item(span = { GridItemSpan(maxLineSpan) }, contentType = "paging-retry") {
                     TvLoadMoreRetryFooter(onRetry = onRetryMore)
                 }
@@ -155,7 +155,7 @@ internal fun TvPersonMissingGrid(
 
 /** What stands in for the cards, under the chips: loading, the error with retry, empty or unlinked, and the notes. */
 @Composable
-internal fun TvPersonMissingStatus(state: PersonMissingTitlesState, onRetry: () -> Unit) {
+internal fun TvPersonMissingStatus(state: PersonMissingTitlesState, onRetry: () -> Unit, onRetryRequests: () -> Unit) {
     val linked = state.tmdbLinked
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         when {
@@ -170,6 +170,14 @@ internal fun TvPersonMissingStatus(state: PersonMissingTitlesState, onRetry: () 
             state.items.isEmpty() -> StatusText(stringResource(CommonR.string.person_missing_empty))
             else -> {
                 if (state.requestsOff) StatusText(stringResource(CommonR.string.person_missing_requestsOff))
+                // The requests status couldn't be read: the cards stay inert
+                // until this retry, above them, gets an answer.
+                if (state.requestsCheckFailed) {
+                    StatusText(stringResource(CommonR.string.requests_error_loadHub))
+                    Button(onClick = onRetryRequests, contentPadding = PaddingValues(horizontal = 32.dp, vertical = 12.dp)) {
+                        Text(stringResource(CommonR.string.common_retry), style = MaterialTheme.typography.labelLarge)
+                    }
+                }
             }
         }
     }

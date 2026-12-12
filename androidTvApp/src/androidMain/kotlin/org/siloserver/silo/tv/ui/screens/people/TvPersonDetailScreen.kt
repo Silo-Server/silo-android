@@ -146,6 +146,7 @@ fun TvPersonDetailScreen(
                 missing = missing,
                 onViewSelected = viewModel::showView,
                 onRetryMissing = viewModel::retryMissing,
+                onRetryMissingRequests = viewModel::retryMissingRequests,
                 onLoadMoreMissing = viewModel::loadMoreMissing,
                 onOpenMissing = { onOpenRequestDetail(it.result.mediaType, it.result.tmdbId) },
             )
@@ -164,6 +165,7 @@ private fun TvPersonDetailContent(
     missing: PersonMissingTitlesState = PersonMissingTitlesState(),
     onViewSelected: (PersonFilmographyView) -> Unit = {},
     onRetryMissing: () -> Unit = {},
+    onRetryMissingRequests: () -> Unit = {},
     onLoadMoreMissing: () -> Unit = {},
     onOpenMissing: (PersonMissingTitle) -> Unit = {},
 ) {
@@ -327,6 +329,12 @@ private fun TvPersonDetailContent(
         selectedFilterFocusRequester.claimFocusOrReport(target = "person_missing_filter", action = "retry")
         onRetryMissing()
     }
+    // The requests-status retry sits in the header too and goes away as it
+    // reads; the chips above it take focus.
+    val retryMissingRequests: () -> Unit = {
+        selectedFilterFocusRequester.claimFocusOrReport(target = "person_missing_filter", action = "retry_requests")
+        onRetryMissingRequests()
+    }
     val retryMissingPage: () -> Unit = {
         focusManager.moveFocus(FocusDirection.Up)
         onRetryMissing()
@@ -360,7 +368,7 @@ private fun TvPersonDetailContent(
                 onViewChipsFocused = { viewChipsHadFocus = it },
             )
             if (showsMissing) {
-                TvPersonMissingStatus(state = missing, onRetry = retryMissingList)
+                TvPersonMissingStatus(state = missing, onRetry = retryMissingList, onRetryRequests = retryMissingRequests)
             } else {
                 state.pagingError?.let { error ->
                     Text(

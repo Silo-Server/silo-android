@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
@@ -109,6 +110,7 @@ internal fun FilmographyViewToggle(
 internal fun LazyGridScope.personMissingTitles(
     state: PersonMissingTitlesState,
     onRetry: () -> Unit,
+    onRetryRequests: () -> Unit,
     onLoadMore: () -> Unit,
     onRequest: (PersonMissingTitle) -> Unit,
     onOpen: (PersonMissingTitle) -> Unit,
@@ -137,6 +139,16 @@ internal fun LazyGridScope.personMissingTitles(
             if (state.requestsOff) {
                 fullSpan { MissingNote(stringResource(CommonR.string.person_missing_requestsOff)) }
             }
+            // The requests status couldn't be read: the cards stay inert,
+            // and the retry sits above them rather than at the list's end.
+            if (state.requestsCheckFailed) {
+                fullSpan {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(modifier = Modifier.weight(1f)) { MissingNote(stringResource(CommonR.string.requests_error_loadHub)) }
+                        TextButton(onClick = onRetryRequests) { Text(stringResource(CommonR.string.common_retry)) }
+                    }
+                }
+            }
             items(state.items, key = { PersonMissingTitlesState.key(it) }) { item ->
                 val isRequesting = state.isRequesting(item)
                 MissingTitleCard(
@@ -150,7 +162,7 @@ internal fun LazyGridScope.personMissingTitles(
                     onRequest = if (state.requestsOn) ({ onRequest(item) }) else null,
                 )
             }
-            if (state.hasMore || state.isLoadingMore || state.offersRetry) {
+            if (state.hasMore || state.isLoadingMore || state.pagingFailed) {
                 fullSpan {
                     // Keyed on pages read too: a page of titles already shown
                     // leaves the count alone but still moves the cursor on.
@@ -159,7 +171,7 @@ internal fun LazyGridScope.personMissingTitles(
                     }
                     PagingFooter(
                         isLoading = state.isLoadingMore,
-                        error = UiText.Res(CommonR.string.person_missing_error).takeIf { state.offersRetry },
+                        error = UiText.Res(CommonR.string.person_missing_error).takeIf { state.pagingFailed },
                         onRetry = onRetry,
                     )
                 }

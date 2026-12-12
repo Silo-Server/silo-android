@@ -1063,12 +1063,78 @@ class PersonMissingTitlesControllerTest {
         missing.show(PersonFilmographyView.Missing)
         runCurrent()
         assertFalse(missing.state.value.requestsOn)
-        assertTrue(missing.state.value.offersRetry)
+        assertTrue(missing.state.value.requestsCheckFailed)
         api.statusFails = false
-        missing.retry()
+        missing.retryRequestsCheck()
         runCurrent()
         assertTrue(missing.state.value.requestsOn)
-        assertFalse(missing.state.value.offersRetry)
+        assertFalse(missing.state.value.requestsCheckFailed)
+    }
+
+    /** A list read once, reopened while the requests status can't be read. */
+    private fun TestScope.reopenedWithAFailedStatusCheck(api: PagedApi, feature: RequestsFeatureStore): PersonMissingTitlesController {
+        val missing = controller(api, feature)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        missing.show(PersonFilmographyView.InLibrary)
+        api.statusFails = true
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertTrue(missing.state.value.requestsCheckFailed)
+        api.statusFails = false
+        return missing
+    }
+
+    @Test
+    fun aNewAnswerAboutRequestsAccessClearsAFailedStatusCheck() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        feature.refresh()
+        val missing = reopenedWithAFailedStatusCheck(api, feature)
+
+        // Another read hears that requests went off, then on again.
+        api.requestsEnabled = false
+        feature.refresh()
+        runCurrent()
+        assertFalse(missing.state.value.requestsCheckFailed)
+        api.requestsEnabled = true
+        feature.refresh()
+        runCurrent()
+        assertTrue(missing.state.value.requestsOn)
+    }
+
+    @Test
+    fun aDroppedListForgetsAFailedStatusCheck() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1), listOf(2))))
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        feature.refresh()
+        val missing = reopenedWithAFailedStatusCheck(api, feature)
+
+        // The profile lost the list: the next page answers 403.
+        api.forbidCursors = true
+        missing.loadMore()
+        runCurrent()
+        assertEquals(PersonFilmographyView.InLibrary, missing.state.value.view)
+        assertFalse(missing.state.value.requestsCheckFailed)
+        assertFalse(missing.state.value.requestsChecking)
+    }
+
+    @Test
+    fun retryReloadsAFailedListWhileTheStatusCheckHasFailed() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1)), "series" to listOf(listOf(2))))
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        feature.refresh()
+        val missing = reopenedWithAFailedStatusCheck(api, feature)
+        api.statusFails = true
+        api.failNext = true
+        missing.select("series")
+        runCurrent()
+        assertTrue(missing.state.value.failed)
+
+        missing.retry()
+        runCurrent()
+        assertEquals(listOf(2), missing.state.value.ids)
+        assertTrue(missing.state.value.requestsCheckFailed)
     }
 
     @Test

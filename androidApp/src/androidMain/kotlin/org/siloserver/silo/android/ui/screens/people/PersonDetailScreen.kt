@@ -147,6 +147,7 @@ fun PersonDetailScreen(
                     missing = missing,
                     onViewSelected = viewModel::showView,
                     onRetryMissing = viewModel::retryMissing,
+                    onRetryMissingRequests = viewModel::retryMissingRequests,
                     onLoadMoreMissing = viewModel::loadMoreMissing,
                     onRequestMissing = viewModel::requestMissing,
                     onOpenMissing = { onRequestDetailClick(it.result.mediaType, it.result.tmdbId) },
@@ -193,6 +194,7 @@ private fun PersonDetailContent(
     missing: PersonMissingTitlesState = PersonMissingTitlesState(),
     onViewSelected: (PersonFilmographyView) -> Unit = {},
     onRetryMissing: () -> Unit = {},
+    onRetryMissingRequests: () -> Unit = {},
     onLoadMoreMissing: () -> Unit = {},
     onRequestMissing: (PersonMissingTitle) -> Unit = {},
     onOpenMissing: (PersonMissingTitle) -> Unit = {},
@@ -244,6 +246,7 @@ private fun PersonDetailContent(
             personMissingTitles(
                 state = missing,
                 onRetry = onRetryMissing,
+                onRetryRequests = onRetryMissingRequests,
                 onLoadMore = onLoadMoreMissing,
                 onRequest = onRequestMissing,
                 onOpen = onOpenMissing,

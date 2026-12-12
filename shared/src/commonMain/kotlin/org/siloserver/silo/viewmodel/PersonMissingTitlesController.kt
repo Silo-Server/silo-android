@@ -83,7 +83,11 @@ data class PersonMissingTitlesState(
      * answers.
      */
     val requestsChecking: Boolean = false,
-    /** That read failed: actions stay off, and the grid's tail offers the retry. */
+    /**
+     * That read failed: actions stay off, and the note above the cards offers
+     * its own retry ([PersonMissingTitlesController.retryRequestsCheck]).
+     * Any later answer about requests access clears it.
+     */
     val requestsCheckFailed: Boolean = false,
 ) {
     /**
@@ -92,9 +96,6 @@ data class PersonMissingTitlesState(
      * answers `409` while requests are off.
      */
     val requestsOn: Boolean get() = requestsAvailable == true && !requestsChecking && !requestsCheckFailed
-
-    /** The grid's tail offers a retry: a later page failed, or the requests status check did. */
-    val offersRetry: Boolean get() = pagingFailed || requestsCheckFailed
 
     /**
      * Requests are turned off on the server. The page says so once and the
@@ -161,6 +162,8 @@ class PersonMissingTitlesController(
     private var statusSeen = false
     /** The newest [org.siloserver.silo.repository.SubmissionSettlement] this page has applied. */
     private var settlementsSeen = 0L
+    /** The requests access the collector last saw; null before its first value. */
+    private var heardAccess: RequestsAccess? = null
     /** This page's requests-status read still out; asks while one is out share it. */
     private var statusProbe: Job? = null
 
@@ -177,6 +180,10 @@ class PersonMissingTitlesController(
                         RequestsAccess.Unknown -> null
                     }
                     val switchedOff = access == RequestsAccess.SwitchedOff
+                    // A new answer about access, from any read, settles a
+                    // status check this page is waiting on or that failed.
+                    if (heardAccess != null && access != heardAccess && access != RequestsAccess.Unknown) endRequestsCheck()
+                    heardAccess = access
                     // The first known status (as the page opened, or the
                     // first answer after it) is no change: the first
                     // capability probe is already out for it.
@@ -294,6 +301,17 @@ class PersonMissingTitlesController(
         }
     }
 
+    /** Retries a failed requests-status check; the list's own retry is [retry]. */
+    fun retryRequestsCheck() {
+        if (_state.value.requestsCheckFailed) revalidateRequests()
+    }
+
+    /** Stops waiting on this page's status check and forgets that one failed. */
+    private fun endRequestsCheck() {
+        statusProbe?.cancel()
+        _state.update { it.copy(requestsChecking = false, requestsCheckFailed = false) }
+    }
+
     /** Asks for the capability again now, whatever an earlier probe said; a refusal drops the list. */
     private fun recheckCapability() {
         capabilityProbe?.cancel()
@@ -333,6 +351,7 @@ class PersonMissingTitlesController(
     private fun dropList() {
         generation += 1
         loadJob?.cancel()
+        endRequestsCheck()
         nextCursor = null
         listStale = true
         _state.update {
@@ -404,14 +423,11 @@ class PersonMissingTitlesController(
     }
 
     /**
-     * Retries what failed: the later page when one did, otherwise the whole
-     * list. A page whose cursor the server keeps refusing restarts the list.
+     * Retries what failed in the list: the later page when one did, otherwise
+     * the whole list. A page whose cursor the server keeps refusing restarts
+     * the list. A failed requests-status check has its own retry.
      */
     fun retry() {
-        if (_state.value.requestsCheckFailed) {
-            revalidateRequests()
-            return
-        }
         if (_state.value.pagingFailed && !cursorRefusedForGood) {
             emptyPages = 0
             _state.update { it.copy(pagingFailed = false) }
