@@ -106,6 +106,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.common.player.playbackDisplayId
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.qualifier.named
@@ -945,6 +946,21 @@ fun TvAppNavigation(
     val currentEntry by navController.currentBackStackEntryAsState()
     LaunchedEffect(currentEntry?.destination?.route) {
         DiagnosticsLifecycleLogger.route(currentEntry?.destination?.route)
+    }
+    // Request pages opened from a person page close once the server answers
+    // that requests are off, back to the page that opened them, as the shell
+    // does for its own (TvMainShell). Stacked pages ("More like this") share
+    // one route, so pop the whole run at once. They stay while the status is
+    // unknown or its read failed.
+    val requestsFeatureStore: RequestsFeatureStore = koinInject()
+    val requestsKnownUnavailable by requestsFeatureStore.isKnownUnavailable.collectAsState()
+    LaunchedEffect(currentEntry?.destination?.route, requestsKnownUnavailable) {
+        if (!requestsKnownUnavailable) return@LaunchedEffect
+        while (navController.currentDestination?.route == TvRoute.RequestDetail.ROUTE &&
+            navController.previousBackStackEntry != null
+        ) {
+            if (!navController.popBackStack()) break
+        }
     }
     val overlaySessionKey by produceState<String?>(
         initialValue = null,
