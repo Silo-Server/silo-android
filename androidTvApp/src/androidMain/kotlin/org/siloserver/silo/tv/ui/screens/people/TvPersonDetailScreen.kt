@@ -298,7 +298,7 @@ private fun TvPersonDetailContent(
         ) {
             PersonHeader(person = person, bioFocusRequester = bioFocusRequester)
             FilmographyHeader(
-                selected = if (showsMissing) state.missingFilter else state.selectedFilter,
+                selected = if (showsMissing) missing.selectedFilter else state.selectedFilter,
                 availableFilters = if (showsMissing) TvPersonMissingFilters else state.availableFilters,
                 totalLoaded = if (showsMissing) missing.items.size else state.items.size,
                 // The missing list has no total: its count reads "50+" until the last page.

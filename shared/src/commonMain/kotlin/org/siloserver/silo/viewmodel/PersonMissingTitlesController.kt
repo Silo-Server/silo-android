@@ -39,6 +39,8 @@ data class PersonMissingTitlesState(
     /** The server's answer for the read; the toggle also needs the person's TMDB ID ([showsToggle]). */
     val capability: PersonMissingTitlesCapability? = null,
     val view: PersonFilmographyView = PersonFilmographyView.InLibrary,
+    /** The missing list's own filter: `movie`, `series`, or null for both ([PersonMissingTitlesController.select]). */
+    val mediaType: String? = null,
     /** The first page is loading. */
     val isLoading: Boolean = false,
     /** The first page failed; the page offers a retry in place of the list. */
@@ -114,6 +116,7 @@ class PersonMissingTitlesController(
     private val _state = MutableStateFlow(PersonMissingTitlesState())
     val state: StateFlow<PersonMissingTitlesState> = _state.asStateFlow()
 
+    /** The media type the list was last read for; [PersonMissingTitlesState.mediaType] is the one picked. */
     private var mediaType: String? = null
     /** The next page's cursor; bound to [mediaType], so a filter change drops it. */
     private var nextCursor: String? = null
@@ -158,7 +161,7 @@ class PersonMissingTitlesController(
                     // Titles read while requests were off all say they can't be
                     // requested: read them again now that they can be.
                     if (wasOff && available == true) {
-                        if (_state.value.view == PersonFilmographyView.Missing) load(mediaType) else listStale = true
+                        refresh()
                     }
                 }
             }
@@ -185,12 +188,12 @@ class PersonMissingTitlesController(
         }
     }
 
-    /** Shows [view]; the missing list reads for [mediaType] (`movie`, `series`, or null for both). */
-    fun show(view: PersonFilmographyView, mediaType: String?) {
+    /** Shows [view]; the missing list reads for its own filter ([select]). */
+    fun show(view: PersonFilmographyView) {
         _state.update { it.copy(view = view, actionMessage = null) }
         val current = _state.value
-        val stale = listStale || current.failed || (current.tmdbLinked == null && !current.isLoading) || mediaType != this.mediaType
-        if (view == PersonFilmographyView.Missing && stale) load(mediaType)
+        val stale = listStale || current.failed || (current.tmdbLinked == null && !current.isLoading) || current.mediaType != mediaType
+        if (view == PersonFilmographyView.Missing && stale) load(current.mediaType)
     }
 
     /**
@@ -216,11 +219,18 @@ class PersonMissingTitlesController(
      */
     fun refresh() {
         if (!capabilityResolved) probeCapability()
-        if (_state.value.view == PersonFilmographyView.Missing) load(mediaType) else listStale = true
+        val current = _state.value
+        if (current.view == PersonFilmographyView.Missing) load(current.mediaType) else listStale = true
     }
 
-    /** The media filter changed; re-reads only while the missing list shows. */
-    fun setMediaType(mediaType: String?) {
+    /**
+     * Picks the missing list's filter (`movie`, `series`, or null for both).
+     * Picking the one in force does nothing; a new one reads from the first
+     * page while the list shows, otherwise when it next does.
+     */
+    fun select(mediaType: String?) {
+        if (mediaType == _state.value.mediaType) return
+        _state.update { it.copy(mediaType = mediaType) }
         if (_state.value.view == PersonFilmographyView.Missing) load(mediaType)
     }
 

@@ -128,26 +128,6 @@ class PersonDetailViewModelTest {
     }
 
     @Test
-    fun aFilterPickedInNotInLibraryReadsOnlyThatList() = runPersonTest {
-        val queries = mutableListOf<Map<String, String?>>()
-        val missingReads = mutableListOf<String?>()
-        val viewModel = PersonDetailViewModel(
-            repositoryFor(queries),
-            SavedStateHandle(mapOf("personId" to 7)),
-            requestsRepository = requestsFor(missingReads),
-        )
-        awaitState(viewModel) { !it.isLoading && !it.isLoadingItems && it.items.size == 60 }
-        viewModel.showView(PersonFilmographyView.Missing)
-        awaitCondition { missingReads.size == 1 }
-        val before = libraryReads(queries)
-
-        viewModel.applyFilter(PersonMediaFilter.Movies)
-        awaitCondition { missingReads == listOf("all", "movie") }
-        assertEquals(before, libraryReads(queries))
-        assertEquals(PersonMediaFilter.All, viewModel.uiState.value.selectedFilter)
-    }
-
-    @Test
     fun pullToRefreshReloadsTheNotInLibraryList() = runPersonTest {
         val missingReads = mutableListOf<String?>()
         val viewModel = PersonDetailViewModel(
@@ -260,6 +240,7 @@ class PersonDetailViewModelTest {
                         }
                         respondJson(body)
                     }
+                    "/api/v2/requests/mine" -> respondJson("""{"items":[],"page":{"has_more":false}}""")
                     else -> error("Unexpected path ${request.url.encodedPath}")
                 }
             },
@@ -280,6 +261,7 @@ class PersonDetailViewModelTest {
                         synchronized(missingReads) { missingReads += request.url.parameters["media_type"] }
                         respondJson("""{"tmdb_linked":true,"items":[],"page":{"has_more":false}}""")
                     }
+                    "/api/v2/requests/mine" -> respondJson("""{"items":[],"page":{"has_more":false}}""")
                     else -> error("Unexpected path ${request.url.encodedPath}")
                 }
             },
@@ -296,10 +278,6 @@ class PersonDetailViewModelTest {
             }
         }
     }
-
-    /** Filmography reads, not the limit=1 probes that gate the filter chips. */
-    private fun libraryReads(queries: List<Map<String, String?>>): Int =
-        synchronized(queries) { queries.count { it["limit"] != "1" } }
 
     private fun MockRequestHandleScope.respondJson(body: String) = respond(
         content = body,

@@ -53,14 +53,16 @@ private val TvPersonMediaFilters: List<TvPersonMediaFilter> =
 val TvPersonMissingFilters: List<TvPersonMediaFilter> =
     listOf(TvPersonMediaFilter.All, TvPersonMediaFilter.Movies, TvPersonMediaFilter.Series)
 
+/** The chip for the missing list's own filter, which the shared controller keeps. */
+val PersonMissingTitlesState.selectedFilter: TvPersonMediaFilter
+    get() = TvPersonMissingFilters.firstOrNull { PersonMissingTitlesController.mediaTypeFor(it.key) == mediaType } ?: TvPersonMediaFilter.All
+
 data class TvPersonDetailUiState(
     val isLoading: Boolean = true,
     val person: Person? = null,
     val items: List<BrowseItem> = emptyList(),
     val isLoadingItems: Boolean = false,
     val selectedFilter: TvPersonMediaFilter = TvPersonMediaFilter.All,
-    /** The Not in library view's own filter, one of [TvPersonMissingFilters]. */
-    val missingFilter: TvPersonMediaFilter = TvPersonMediaFilter.All,
     val availableFilters: List<TvPersonMediaFilter> =
         TvPersonMediaFilters.filterNot { it == TvPersonMediaFilter.Audiobooks },
     val totalItems: Int = 0,
@@ -104,7 +106,7 @@ class TvPersonDetailViewModel(
      * filters it has works for, the missing list always Movies and Series.
      */
     fun showView(view: PersonFilmographyView) {
-        missing?.show(view, PersonMissingTitlesController.mediaTypeFor(_uiState.value.missingFilter.key))
+        missing?.show(view)
     }
 
     fun retryMissing() { missing?.retry() }
@@ -227,9 +229,7 @@ class TvPersonDetailViewModel(
     /** A filter chip press: it filters the list in view and leaves the other alone. */
     fun applyFilter(filter: TvPersonMediaFilter) {
         if (missing != null && missing.state.value.view == PersonFilmographyView.Missing) {
-            if (filter == _uiState.value.missingFilter) return
-            _uiState.update { it.copy(missingFilter = filter) }
-            missing.setMediaType(PersonMissingTitlesController.mediaTypeFor(filter.key))
+            missing.select(PersonMissingTitlesController.mediaTypeFor(filter.key))
             return
         }
         // Re-selecting the active filter is a no-op — unless its load failed, in

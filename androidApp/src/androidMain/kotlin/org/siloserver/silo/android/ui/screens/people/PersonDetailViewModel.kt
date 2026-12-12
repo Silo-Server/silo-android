@@ -58,14 +58,16 @@ private val MobilePersonMediaFilters: List<PersonMediaFilter> =
 val PersonMissingFilters: List<PersonMediaFilter> =
     listOf(PersonMediaFilter.All, PersonMediaFilter.Movies, PersonMediaFilter.Series)
 
+/** The chip for the missing list's own filter, which the shared controller keeps. */
+val PersonMissingTitlesState.selectedFilter: PersonMediaFilter
+    get() = PersonMissingFilters.firstOrNull { PersonMissingTitlesController.mediaTypeFor(it.key) == mediaType } ?: PersonMediaFilter.All
+
 data class PersonDetailUiState(
     val isLoading: Boolean = true,
     val person: Person? = null,
     val items: List<BrowseItem> = emptyList(),
     val isLoadingItems: Boolean = false,
     val selectedFilter: PersonMediaFilter = PersonMediaFilter.All,
-    /** The Not in library view's own filter, one of [PersonMissingFilters]. */
-    val missingFilter: PersonMediaFilter = PersonMediaFilter.All,
     val availableFilters: List<PersonMediaFilter> = MobilePersonMediaFilters,
     val totalItems: Int = 0,
     val hasMore: Boolean = false,
@@ -110,7 +112,7 @@ class PersonDetailViewModel(
      * movies and series.
      */
     fun showView(view: PersonFilmographyView) {
-        missing?.show(view, PersonMissingTitlesController.mediaTypeFor(_uiState.value.missingFilter.key))
+        missing?.show(view)
     }
 
     fun retryMissing() { missing?.retry() }
@@ -184,9 +186,7 @@ class PersonDetailViewModel(
     /** A filter chip press: it filters the list in view and leaves the other alone. */
     fun applyFilter(filter: PersonMediaFilter) {
         if (missing != null && missing.state.value.view == PersonFilmographyView.Missing) {
-            if (filter == _uiState.value.missingFilter) return
-            _uiState.update { it.copy(missingFilter = filter) }
-            missing.setMediaType(PersonMissingTitlesController.mediaTypeFor(filter.key))
+            missing.select(PersonMissingTitlesController.mediaTypeFor(filter.key))
             return
         }
         if (filter == _uiState.value.selectedFilter) return

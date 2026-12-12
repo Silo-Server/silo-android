@@ -151,7 +151,7 @@ class PersonMissingTitlesControllerTest {
         val api = PagedApi(mapOf(null to listOf(listOf(1, 2), listOf(3, 4), listOf(5))))
         val missing = controller(api)
 
-        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        missing.show(PersonFilmographyView.Missing)
         runCurrent()
         assertEquals(listOf(1, 2), missing.state.value.ids)
         assertTrue(missing.state.value.hasMore)
@@ -172,7 +172,7 @@ class PersonMissingTitlesControllerTest {
     fun aFailedLaterPageKeepsTheTitlesAndRetriesTheSameCursor() = runTest {
         val api = PagedApi(mapOf(null to listOf(listOf(1, 2), listOf(3))))
         val missing = controller(api)
-        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        missing.show(PersonFilmographyView.Missing)
         runCurrent()
 
         api.failNext = true
@@ -203,17 +203,33 @@ class PersonMissingTitlesControllerTest {
             ),
         )
         val missing = controller(api)
-        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        missing.show(PersonFilmographyView.Missing)
         runCurrent()
 
         // A cursor is bound to its filter, so the new filter reads without one.
-        missing.setMediaType("series")
+        missing.select("series")
         runCurrent()
         assertEquals(listOf(10), missing.state.value.ids)
         missing.loadMore()
         runCurrent()
         assertEquals(listOf(10, 11), missing.state.value.ids)
         assertEquals(listOf(Read(null, null), Read("series", null), Read("series", "series-1")), api.reads)
+
+        // Picking the filter in force reads nothing.
+        missing.select("series")
+        runCurrent()
+        assertEquals(3, api.reads.size)
+
+        // A pick while the library view shows waits for the list to show again.
+        missing.show(PersonFilmographyView.InLibrary)
+        missing.select(null)
+        runCurrent()
+        assertEquals(3, api.reads.size)
+        assertEquals(null, missing.state.value.mediaType)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertEquals(Read(null, null), api.reads.last())
+        assertEquals(listOf(1), missing.state.value.ids)
     }
 
     @Test
@@ -238,7 +254,7 @@ class PersonMissingTitlesControllerTest {
     fun anInvalidCursorRestartsTheListOnceThenOffersTheRetry() = runTest {
         val api = PagedApi(mapOf(null to listOf(listOf(1, 2), listOf(3))))
         val missing = controller(api)
-        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        missing.show(PersonFilmographyView.Missing)
         runCurrent()
 
         // Access or the TMDB link changed: the server refuses the cursor, so read from the top.
@@ -255,7 +271,7 @@ class PersonMissingTitlesControllerTest {
         // Refused again straight after the restart: no loop, the tail offers a retry.
         val again = PagedApi(mapOf(null to listOf(listOf(1, 2), listOf(3))))
         val looping = controller(again)
-        looping.show(PersonFilmographyView.Missing, mediaType = null)
+        looping.show(PersonFilmographyView.Missing)
         runCurrent()
         again.refuseCursors = 2
         looping.loadMore()
@@ -280,7 +296,7 @@ class PersonMissingTitlesControllerTest {
         val api = PagedApi(mapOf(null to listOf(listOf(1, 2))), reason = RequestReason.AlreadyRequested)
         api.requestsEnabled = false
         val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
-        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        missing.show(PersonFilmographyView.Missing)
         runCurrent()
 
         val off = missing.state.value
@@ -295,7 +311,7 @@ class PersonMissingTitlesControllerTest {
         api.statusFails = true
         val feature = RequestsFeatureStore(RequestsRepository(api))
         val missing = controller(api, feature)
-        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        missing.show(PersonFilmographyView.Missing)
         runCurrent()
 
         val unknown = missing.state.value
@@ -320,7 +336,7 @@ class PersonMissingTitlesControllerTest {
         api.requestsEnabled = false
         val feature = RequestsFeatureStore(RequestsRepository(api))
         val missing = controller(api, feature)
-        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        missing.show(PersonFilmographyView.Missing)
         runCurrent()
         assertFalse(missing.state.value.items.single().result.request.requestable)
 
@@ -335,7 +351,7 @@ class PersonMissingTitlesControllerTest {
     fun aRequestThatLandsDuringAReloadStaysOnItsCard() = runTest {
         val api = PagedApi(mapOf(null to listOf(listOf(1)), "movie" to listOf(listOf(1))))
         val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
-        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        missing.show(PersonFilmographyView.Missing)
         runCurrent()
         val title = missing.state.value.items.single()
 
@@ -350,7 +366,7 @@ class PersonMissingTitlesControllerTest {
         runCurrent()
         // The viewer switches to Movies while the request is out; that read answers late.
         api.listGate = CompletableDeferred()
-        missing.setMediaType("movie")
+        missing.select("movie")
         runCurrent()
         api.createGate!!.complete(Unit)
         runCurrent()
@@ -376,7 +392,7 @@ class PersonMissingTitlesControllerTest {
             ),
         )
         val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
-        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        missing.show(PersonFilmographyView.Missing)
         runCurrent()
 
         val card = missing.state.value.items.single()
@@ -391,7 +407,7 @@ class PersonMissingTitlesControllerTest {
         val api = PagedApi(mapOf(null to listOf(listOf(1))))
         api.allowed = false
         val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
-        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        missing.show(PersonFilmographyView.Missing)
         runCurrent()
 
         val denied = missing.state.value
@@ -404,7 +420,7 @@ class PersonMissingTitlesControllerTest {
     fun anUnconfirmedRequestHoldsItsTitleUntilTheHoldLapses() = runTest {
         val api = PagedApi(mapOf(null to listOf(listOf(1))))
         val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
-        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        missing.show(PersonFilmographyView.Missing)
         runCurrent()
 
         // The send timed out: the server may still be creating the request, so
