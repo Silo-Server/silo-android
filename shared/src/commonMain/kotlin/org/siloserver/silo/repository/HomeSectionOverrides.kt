@@ -5,8 +5,8 @@ import org.siloserver.silo.model.section.SectionOverride
 
 /**
  * The override set a profile saves for its Home page
- * (`PUT /api/v2/profile/sections?scope=home`), which replaces every override
- * the profile saved for Home. Mirrors the web editor's `buildSectionOverrides`.
+ * (`PUT /api/v2/profile/sections?scope=home`), scoped to the listed rows when
+ * the server supports it. Mirrors the web editor's `buildSectionOverrides`.
  *
  * [rows] is the Home settings list (`/profile/sections/settings`) in the new
  * display order, with each row's chosen visibility; [baseline] is the same
@@ -22,13 +22,15 @@ import org.siloserver.silo.model.section.SectionOverride
  * A row with a saved override keeps that override, its id and every other
  * field (a rename, a featured or item-limit change, a profile-built row's
  * recipe and config). A saved override whose row is not in [rows] (a row the
- * profile removed, or one it cannot currently see) is kept unchanged.
+ * profile removed, or one it cannot currently see) is kept by the server
+ * for a scoped save and sent back unchanged for a whole-page save.
  */
 fun buildHomeSectionOverrides(
     rows: List<ProfileSectionSetting>,
     saved: List<SectionOverride>,
     baseline: List<ProfileSectionSetting>,
     newId: () -> String,
+    scopedReplace: Boolean = false,
 ): List<SectionOverride> {
     // The server resolves the last saved override for a section, so that is
     // the one a row keeps.
@@ -60,6 +62,10 @@ fun buildHomeSectionOverrides(
             else -> null
         }
     }
+    // Naming an unlisted override would replace it even in a scoped save.
+    // Leave those rows to the server so concurrent changes survive.
+    if (scopedReplace) return rowOverrides
+
     // Unlisted overrides go first: should one duplicate a listed row's
     // section, the listed row's override is still the last and wins.
     val unlisted = saved.filter { it !in matched }

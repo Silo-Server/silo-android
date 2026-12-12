@@ -27,6 +27,7 @@ class HomeLayoutChanges {
 data class ProfileHomeLayout(
     val owner: AuthScopeSnapshot,
     val rows: List<ProfileSectionSetting>,
+    val scopedReplace: Boolean,
 )
 
 /**
@@ -49,8 +50,15 @@ class ProfileHomeLayoutRepository(
 
     suspend fun load(): ApiResult<ProfileHomeLayout> {
         val owner = api.capture() ?: return noProfile()
+        // Probe once per editor load. A failed probe must not silently turn
+        // a scoped save into a replacement of the entire page.
+        val scoped = when (val flags = api.supportsScopedReplace(owner)) {
+            is ApiResult.Success -> flags.data
+            is ApiResult.Error -> return flags
+            is ApiResult.NetworkError -> return flags
+        }
         return when (val rows = api.homeSettings(owner)) {
-            is ApiResult.Success -> ApiResult.Success(ProfileHomeLayout(owner, rows.data))
+            is ApiResult.Success -> ApiResult.Success(ProfileHomeLayout(owner, rows.data, scoped))
             is ApiResult.Error -> rows
             is ApiResult.NetworkError -> rows
         }
@@ -63,16 +71,19 @@ class ProfileHomeLayoutRepository(
      * see [buildHomeSectionOverrides].
      */
     suspend fun save(
-        owner: AuthScopeSnapshot,
+        layout: ProfileHomeLayout,
         rows: List<ProfileSectionSetting>,
         baseline: List<ProfileSectionSetting>,
     ): ApiResult<Unit> {
+        val owner = layout.owner
         val saved = when (val read = api.homeOverrides(owner)) {
             is ApiResult.Success -> read.data
             is ApiResult.Error -> return read
             is ApiResult.NetworkError -> return read
         }
-        val result = api.replaceHome(owner, buildHomeSectionOverrides(rows, saved, baseline, newId))
+        val overrides = buildHomeSectionOverrides(rows, saved, baseline, newId, layout.scopedReplace)
+        val listedIds = if (layout.scopedReplace) rows.map { it.id } else null
+        val result = api.replaceHome(owner, overrides, listedIds)
         if (result is ApiResult.Success) changes.changed()
         return result
     }

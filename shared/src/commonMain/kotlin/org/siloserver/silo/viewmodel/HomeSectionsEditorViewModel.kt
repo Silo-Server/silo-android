@@ -16,7 +16,7 @@ import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
 import org.siloserver.silo.model.section.ProfileSectionSetting
 import org.siloserver.silo.network.ApiResult
-import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.repository.ProfileHomeLayout
 import org.siloserver.silo.repository.ProfileHomeLayoutRepository
 import org.siloserver.silo.repository.sameLayoutAs
 
@@ -41,7 +41,7 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
     val state: StateFlow<HomeSectionsEditorState> = _state.asStateFlow()
 
     /** The profile the rows were read for; every save is pinned to it. */
-    private var owner: AuthScopeSnapshot? = null
+    private var layout: ProfileHomeLayout? = null
 
     /** The rows as the server last confirmed them: read, or saved. A failed save goes back to these unless a later change carries it. */
     private var confirmed: List<ProfileSectionSetting> = emptyList()
@@ -61,14 +61,14 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
      */
     fun load() {
         loadJob?.cancel()
-        owner = null
+        layout = null
         rowsGeneration++
         _state.update { it.copy(isLoading = true, rows = emptyList(), loadError = null, saveError = null) }
         loadJob = viewModelScope.launch {
             saves.withLock {
                 when (val result = repository.load()) {
                     is ApiResult.Success -> {
-                        owner = result.data.owner
+                        layout = result.data
                         confirmed = result.data.rows
                         _state.update { it.copy(isLoading = false, rows = result.data.rows, loadError = null, saveError = null) }
                     }
@@ -111,8 +111,8 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
     }
 
     private fun commit(next: List<ProfileSectionSetting>) {
-        val owner = owner
-        if (next == _state.value.rows || owner == null) return
+        val layout = layout ?: return
+        if (next == _state.value.rows) return
         _state.update { it.copy(rows = next, saveError = null) }
         val edit = ++rowsGeneration
         viewModelScope.launch {
@@ -120,7 +120,7 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
             // already sees saved must still reach the server.
             withContext(NonCancellable) {
                 saves.withLock {
-                    val result = repository.save(owner, next, baseline = confirmed)
+                    val result = repository.save(layout, next, baseline = confirmed)
                     if (result is ApiResult.Success) {
                         confirmed = next
                         _state.update { it.copy(saveError = null) }
@@ -129,7 +129,7 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
                     // The reply can be lost after the server stored the
                     // change, so read back what it has instead of assuming
                     // the old rows.
-                    val serverRows = repository.readBack(owner, previous = confirmed)
+                    val serverRows = repository.readBack(layout.owner, previous = confirmed)
                     if (serverRows != null) confirmed = serverRows
                     val landed = serverRows?.sameLayoutAs(next) == true
                     // A later change or reload carries this one and reports

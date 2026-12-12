@@ -82,6 +82,18 @@ class ProfileSectionsV2Test {
     }
 
     @Test
+    fun ambiguousRowIdsCannotReachTheEditor() = runTest {
+        val (api, client) = api {
+            respond("""{"items":[{"id":"one"},{"id":"one","is_custom":true}]}""", HttpStatusCode.OK, json)
+        }
+        try {
+            assertIs<ApiResult.Error>(api.homeSettings(owner))
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
     fun replaceSendsOnlyWritableMembersAndOmitsNoOverrideNulls() = runTest {
         var sent: JsonObject? = null
         val (api, client) = api { request ->
@@ -89,6 +101,7 @@ class ProfileSectionsV2Test {
             assertEquals("/api/v2/profile/sections", request.url.encodedPath)
             assertEquals("home", request.url.parameters["scope"])
             assertEquals(owner, request.attributes[AuthScopeAttributeKey])
+            assertTrue(request.attributes.getOrNull(SingleAttemptAttributeKey) == true)
             sent = Json.parseToJsonElement((request.body as io.ktor.http.content.TextContent).text).jsonObject
             respond("", HttpStatusCode.NoContent)
         }

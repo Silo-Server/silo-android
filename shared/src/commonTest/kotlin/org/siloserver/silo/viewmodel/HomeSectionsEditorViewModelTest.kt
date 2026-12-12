@@ -30,6 +30,7 @@ class HomeSectionsEditorViewModelTest {
         {"id":"ov-recent","section_id":"recent","position":null,"hidden":false,"removed":false,"section_type":"","title":"New this week","featured":null,"item_limit":null,"is_user_added":false,"user_section_type":"","user_title":"","created_at":null,"updated_at":null},
         {"id":"ov-gone","section_id":"gone","position":null,"hidden":false,"removed":true,"section_type":"","title":"","featured":null,"item_limit":null,"is_user_added":false,"user_section_type":"","user_title":"","created_at":null,"updated_at":null}
     ]}"""
+    private var flags = "{}"
     private var settingsBody = settings
     private var putStatus = HttpStatusCode.NoContent
     /** Statuses for the next PUTs in turn; [putStatus] once they run out. */
@@ -58,6 +59,7 @@ class HomeSectionsEditorViewModelTest {
                         putGate?.await()
                         respond("", putStatuses.removeFirstOrNull() ?: putStatus)
                     }
+                    request.url.encodedPath.endsWith("/flags") -> respond(flags, HttpStatusCode.OK, json)
                     request.url.encodedPath.endsWith("/settings") -> {
                         settingsReads++
                         if (settingsStatus == HttpStatusCode.OK) respond(settingsBody, HttpStatusCode.OK, json)
@@ -104,6 +106,22 @@ class HomeSectionsEditorViewModelTest {
         )
         assertEquals(1L, changes.revision.value)
         assertNull(vm.state.value.saveError)
+    }
+
+    @Test
+    fun scopedSaveLeavesUnlistedOverridesWithTheServer() {
+        flags = """{"scoped_override_replace":true}"""
+        scenario { vm ->
+            runCurrent()
+            vm.setHidden("recent", true)
+            runCurrent()
+
+            val sent = puts.single().jsonObject
+            assertEquals(setOf("recent", "continue"), sent.getValue("listed_ids").jsonArray.map { it.jsonPrimitive.content }.toSet())
+            val only = sent.getValue("overrides").jsonArray.single().jsonObject
+            assertEquals(JsonPrimitive("ov-recent"), only["id"])
+            assertEquals(JsonPrimitive(true), only["hidden"])
+        }
     }
 
     @Test

@@ -5,6 +5,7 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.HttpResponse
 import io.ktor.http.content.TextContent
 import io.ktor.http.*
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.*
@@ -15,7 +16,7 @@ import org.siloserver.silo.network.*
 /**
  * The acting profile's Home layout on API v2 (`/api/v2/profile/sections`,
  * `scope=home`): the rows as the profile sees them, its saved overrides, and
- * the whole-set replace. The same overrides drive Home on every
+ * the replacement of listed overrides. The same overrides drive Home on every
  * device and the admin's per-profile Home sections card. Every call is pinned
  * to the profile captured before it and refused when that profile changed.
  */
@@ -23,9 +24,24 @@ class ProfileSectionsV2Api(
     private val client: HttpClient,
     private val tokens: TokenManager,
     private val gate: ApiV2Gate,
+    private val nonReplayingClient: HttpClient = client,
 ) {
     @Serializable
-    private data class OverrideSet(val overrides: List<SectionOverride>)
+    private data class OverrideSet(
+        val overrides: List<SectionOverride>,
+        @SerialName("listed_ids") val listedIds: List<String>?,
+    )
+
+    @Serializable
+    private data class Flags(@SerialName("scoped_override_replace") val scoped: Boolean = false)
+
+    suspend fun supportsScopedReplace(owner: AuthScopeSnapshot): ApiResult<Boolean> =
+        exchange<Flags, Boolean>(owner, HttpStatusCode.OK, {
+            client.get("/api/v2/profile/sections/flags") {
+                authScope(owner)
+                requireSiloAuth()
+            }
+        }) { it.scoped }
 
     suspend fun capture(): AuthScopeSnapshot? = tokens.captureProfileScope()
 
@@ -33,7 +49,13 @@ class ProfileSectionsV2Api(
     suspend fun homeSettings(owner: AuthScopeSnapshot): ApiResult<List<ProfileSectionSetting>> =
         exchange<JsonObject, List<ProfileSectionSetting>>(owner, HttpStatusCode.OK, {
             client.get("/api/v2/profile/sections/settings") { scoped(owner) }
-        }) { body -> items(body, ProfileSectionSetting.serializer()).also { rows -> require(rows.all { it.id.isNotBlank() }) } }
+        }) { body ->
+            // Both editors use the ID for lazy list keys, moves and visibility.
+            val ids = mutableSetOf<String>()
+            items(body, ProfileSectionSetting.serializer()).also { rows ->
+                require(rows.all { it.id.isNotBlank() && ids.add(it.id) })
+            }
+        }
 
     /** GET /api/v2/profile/sections?scope=home: the profile's saved Home overrides. */
     suspend fun homeOverrides(owner: AuthScopeSnapshot): ApiResult<List<SectionOverride>> =
@@ -41,12 +63,18 @@ class ProfileSectionsV2Api(
             client.get("/api/v2/profile/sections") { scoped(owner) }
         }) { body -> items(body, SectionOverride.serializer()) }
 
-    /** PUT /api/v2/profile/sections?scope=home: replaces the whole Home override set. */
-    suspend fun replaceHome(owner: AuthScopeSnapshot, overrides: List<SectionOverride>): ApiResult<Unit> =
+    /** Older servers require the whole page and reject listed_ids. */
+    suspend fun replaceHome(
+        owner: AuthScopeSnapshot,
+        overrides: List<SectionOverride>,
+        listedIds: List<String>? = null,
+    ): ApiResult<Unit> =
         exchange<Unit, Unit>(owner, HttpStatusCode.NoContent, {
-            client.put("/api/v2/profile/sections") {
+            nonReplayingClient.put("/api/v2/profile/sections") {
                 scoped(owner)
-                setBody(TextContent(SiloJson.encodeToString(OverrideSet.serializer(), OverrideSet(overrides)), ContentType.Application.Json))
+                singleAttempt()
+                val body = OverrideSet(overrides, listedIds)
+                setBody(TextContent(SiloJson.encodeToString(OverrideSet.serializer(), body), ContentType.Application.Json))
             }
         }) { }
 

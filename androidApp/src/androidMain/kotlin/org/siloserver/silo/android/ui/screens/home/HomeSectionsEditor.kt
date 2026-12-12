@@ -155,7 +155,7 @@ private fun HomeSectionReorderList(
         userScrollEnabled = draggingId == null,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        item(key = "instructions") {
+        item {
             Text(
                 text = stringResource(CommonR.string.home_editor_profileInstructions),
                 style = MaterialTheme.typography.bodySmall,
@@ -240,7 +240,7 @@ private fun HomeSectionReorderList(
                                     if (fromIndex < 0 || fromInfo == null) return@detectDragGestures
                                     val draggedCenter = fromInfo.offset + dragOffset + fromInfo.size / 2f
                                     val targetInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
-                                        info.key != "instructions" && draggedCenter.toInt() in info.offset..(info.offset + info.size)
+                                        info.key is String && draggedCenter.toInt() in info.offset..(info.offset + info.size)
                                     } ?: return@detectDragGestures
                                     val targetId = targetInfo.key as? String ?: return@detectDragGestures
                                     val toIndex = rows.indexOfFirst { it.id == targetId }
@@ -261,6 +261,6 @@ private fun HomeSectionReorderList(
                 }
             }
         }
-        item(key = "bottom") { Spacer(Modifier.size(24.dp)) }
+        item { Spacer(Modifier.size(24.dp)) }
     }
 }
