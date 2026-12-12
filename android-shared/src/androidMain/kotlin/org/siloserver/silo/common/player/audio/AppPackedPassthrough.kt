@@ -75,7 +75,7 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
     /** Invalidate the old receiver even if HDMI returns before the route settles. */
     @Synchronized
     internal fun hdmiRemoved() {
-        if (!enabled || !routeIsHdmi) return
+        if (!enabled) return
         generation++
         routeIsHdmi = false
         routeDecodesDts = false

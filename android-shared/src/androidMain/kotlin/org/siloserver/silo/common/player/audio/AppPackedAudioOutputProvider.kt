@@ -372,6 +372,15 @@ internal class AppPackedAudioOutput(
     }
 
     override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
+        if (!canOpen()) {
+            // handleBuffer checks isStalled after a partial write. During a
+            // drain there is no such check, so discard the obsolete tail.
+            if (presentationTimeUs != C.TIME_END_OF_SOURCE) return false
+            pending.clear().limit(0)
+            packedInput = null
+            buffer.position(buffer.limit())
+            return true
+        }
         if (buffer !== packedInput) {
             check(!pending.hasRemaining()) { "New input before the previous bursts were written" }
             pack(buffer)
@@ -440,7 +449,6 @@ internal class AppPackedAudioOutput(
      */
     private fun openInner(): AudioTrackAudioOutput? {
         fallbackRequestedAtMs?.let { since ->
-            if (!canOpen()) return null // isStalled asks Media3 to recreate this output.
             if (clock.elapsedRealtime() - since >= FALLBACK_TIMEOUT_MS) {
                 throw AudioOutput.WriteException(ERROR_OPEN_FAILED, /* isRecoverable= */ false)
             }
@@ -551,7 +559,7 @@ internal class AppPackedAudioOutput(
         // stream is ending, so a short tail is all that can be lost.
         bursts.clear()
         packer.drain(bursts)
-        if (bursts.size > 0 && !pending.hasRemaining()) {
+        if (bursts.size > 0 && !pending.hasRemaining() && canOpen()) {
             stage(bursts)
             runCatching { writePending(C.TIME_END_OF_SOURCE) }
         }
@@ -606,7 +614,7 @@ internal class AppPackedAudioOutput(
     // DefaultAudioSink flushes a stalled output after an incomplete write.
     // A route that returned with identical support may never trigger decoder
     // reselection, so discard the obsolete output instead of timing out.
-    override fun isStalled(): Boolean = inner?.isStalled ?: (fallbackRequestedAtMs != null && !canOpen())
+    override fun isStalled(): Boolean = !canOpen() || inner?.isStalled == true
 
     override fun addListener(listener: AudioOutput.Listener) {
         listeners += listener

@@ -133,7 +133,7 @@ class AudioCapabilityManager(
     private var latestReceivedCapabilities: AudioCapabilities? = null
     private var latestSpatializerEnabled: Boolean? = null
     private var pendingAudioRefresh = false
-    private var pendingPreQRefresh = false
+    private var pendingCapabilityProbe = false
     private var pendingDisplayRefresh = false
     private val settleRouteRunnable = Runnable { flushSettledRouteUpdate() }
 
@@ -185,14 +185,14 @@ class AudioCapabilityManager(
     private fun scheduleRouteRefresh(
         audio: Boolean = false,
         receivedCaps: AudioCapabilities? = null,
-        reReadPreQ: Boolean = false,
+        probeCapabilities: Boolean = false,
         display: Boolean = false,
     ) {
         synchronized(stateLock) {
             if (audio) {
                 pendingAudioRefresh = true
                 if (receivedCaps != null) latestReceivedCapabilities = receivedCaps
-                if (reReadPreQ) pendingPreQRefresh = true
+                if (probeCapabilities) pendingCapabilityProbe = true
             }
             if (display) {
                 pendingDisplayRefresh = true
@@ -209,11 +209,11 @@ class AudioCapabilityManager(
     private fun flushSettledRouteUpdate() {
         synchronized(stateLock) {
             val refreshAudio = pendingAudioRefresh
-            val refreshPreQ = pendingPreQRefresh
+            val probeCapabilities = pendingCapabilityProbe
             val refreshDisplay = pendingDisplayRefresh
             val receivedCaps = latestReceivedCapabilities
             pendingAudioRefresh = false
-            pendingPreQRefresh = false
+            pendingCapabilityProbe = false
             pendingDisplayRefresh = false
             if (!refreshAudio && !refreshDisplay) return
 
@@ -223,11 +223,12 @@ class AudioCapabilityManager(
             var capabilitiesChanged = false
             var audioRouteChanged = false
             if (refreshAudio) {
-                val rawCaps = if (refreshPreQ || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                val rawCaps = if (probeCapabilities || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                     AudioCapabilities.getCapabilities(appContext, mediaAttrs, null, emptyList())
                 } else {
                     receivedCaps ?: AudioCapabilities.getCapabilities(appContext, mediaAttrs, null, emptyList())
                 }
+                latestReceivedCapabilities = rawCaps
                 val mapped = mapCapabilitiesLocked(rawCaps)
                 val devices = runCatching(::currentOutputDevices).getOrDefault(emptyList())
                 val sink = sinkType(devices)
@@ -343,17 +344,16 @@ class AudioCapabilityManager(
         /* routedDevice = */ null,
     )
 
-    // Media3 only notifies when its merged capabilities change. On Amazon a
-    // forced surround setting can hide HDMI unplug/EDID changes, so pre-Q must
-    // also refresh the sink evidence independently of that merged result.
+    // Media3 can merge different HDMI reports into identical capabilities.
+    // Refresh the port evidence even when the device itself did not change.
     private val hdmiEvidenceReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (!isInitialStickyBroadcast) {
-                if (intent.getIntExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, -1) == 0) {
-                    appPackedPassthrough.hdmiRemoved()
-                }
-                scheduleRouteRefresh(audio = true, reReadPreQ = true)
+            if (isInitialStickyBroadcast) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !appPackedPassthrough.enabled) return
+            if (intent.getIntExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, -1) == 0) {
+                appPackedPassthrough.hdmiRemoved()
             }
+            scheduleRouteRefresh(audio = true, probeCapabilities = true)
         }
     }
 
@@ -361,10 +361,10 @@ class AudioCapabilityManager(
     // Bluetooth, wired or line output can own playback while HDMI stays plugged.
     private val preQDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) =
-            scheduleRouteRefresh(audio = true, reReadPreQ = true)
+            scheduleRouteRefresh(audio = true, probeCapabilities = true)
         override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
             handleRemovedOutputs(removedDevices)
-            scheduleRouteRefresh(audio = true, reReadPreQ = true)
+            scheduleRouteRefresh(audio = true, probeCapabilities = true)
         }
     }
 
@@ -390,7 +390,7 @@ class AudioCapabilityManager(
 
     private val preQSurroundSettingsObserver = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) =
-            scheduleRouteRefresh(audio = true, reReadPreQ = true)
+            scheduleRouteRefresh(audio = true, probeCapabilities = true)
     }
 
     // Spatializer (Android 12+ / API 31+). The head-tracking + enabled state
@@ -426,22 +426,21 @@ class AudioCapabilityManager(
                     Settings.Global.getUriFor(setting), false, preQSurroundSettingsObserver,
                 )
             }
-            appContext.registerReceiver(
-                hdmiEvidenceReceiver,
-                IntentFilter(AudioManager.ACTION_HDMI_AUDIO_PLUG),
-                /* broadcastPermission = */ null,
-                mainHandler,
-            )
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        } else {
             audioManager.registerAudioDeviceCallback(appPackedDeviceCallback, mainHandler)
         }
+        appContext.registerReceiver(
+            hdmiEvidenceReceiver,
+            IntentFilter(AudioManager.ACTION_HDMI_AUDIO_PLUG),
+            /* broadcastPermission = */ null,
+            mainHandler,
+        )
         // Republish through the settled route path: a changed claim set is a
         // planning route change, so the open session replans against it.
         // Registered before the first publish, which reads the switch: the
         // TV app sets it from another thread at launch, and a change landing
         // between that read and a later registration would never republish.
-        appPackedPassthrough.addListener { scheduleRouteRefresh(audio = true, reReadPreQ = true) }
+        appPackedPassthrough.addListener { scheduleRouteRefresh(audio = true, probeCapabilities = true) }
         synchronized(stateLock) {
             latestReceivedCapabilities = initialCapabilities
             publishAudioCapabilitiesLocked(mapCapabilitiesLocked(initialCapabilities))
@@ -454,6 +453,8 @@ class AudioCapabilityManager(
     }
 
     private fun mapCapabilitiesLocked(caps: AudioCapabilities): AudioPassthroughCapabilities {
+        // A toggle or removal can invalidate even the first read of the port.
+        val switchGeneration = appPackedPassthrough.generationIfEnabled()
         // The platform can accept DTS for a sink that does not decode it (an
         // Amlogic box in front of an LG 2025 TV); never claim passthrough there.
         val sinkDtsReport by lazy { HdmiSinkDtsSupport.hdmiSinkDtsReport(appContext) }
@@ -499,9 +500,7 @@ class AudioCapabilityManager(
             maxChannels = maxChannels,
             entries = entries,
         )
-        // The TV app toggles the switch from another thread; a verdict is kept
-        // only if no toggle landed while this mapping read the route.
-        val switchGeneration = appPackedPassthrough.generationIfEnabled() ?: return probed
+        if (switchGeneration == null) return probed
         val hdmi = appPackedRouteIsHdmi(preQ, rawSinkReport)
         // A forced surround policy can hide the port description. In that
         // case require DTS from the platform probe or the HDMI plug report.

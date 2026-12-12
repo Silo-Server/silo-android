@@ -121,6 +121,15 @@ class AppPackedFallbackTest {
     }
 
     @Test
+    fun removalDuringTheFirstInspectionRejectsTheOldReceiver() {
+        val switch = AppPackedPassthroughSwitch(initial = true)
+        val inspecting = checkNotNull(switch.generationIfEnabled())
+        switch.hdmiRemoved()
+        assertFalse(switch.publishRoute(inspecting, hdmi = true, decodesDts = true))
+        assertFalse(switch.allowsPacking(dts = false))
+    }
+
+    @Test
     fun aRefusalSurvivesRefreshButNotLeavingHdmi() {
         val switch = AppPackedPassthroughSwitch(initial = true)
         val generation = checkNotNull(switch.generationIfEnabled())
@@ -151,6 +160,8 @@ class AppPackedFallbackTest {
         assertFalse(output.write(frame, 1, 0L))
         // DefaultAudioSink flushes and recreates a stalled output on this path.
         assertTrue(output.isStalled)
+        assertTrue(output.write(frame, 1, C.TIME_END_OF_SOURCE))
+        assertFalse(frame.hasRemaining())
         assertFalse(AppPackedFallback.isDecodedInstead(AppPackedStreams.Kind.DTS))
         output.release()
     }
