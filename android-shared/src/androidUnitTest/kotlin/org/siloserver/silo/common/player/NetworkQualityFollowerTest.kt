@@ -79,20 +79,23 @@ class NetworkQualityFollowerTest {
     }
 
     @Test
-    fun `a later start of the title keeps a picked rung's cap, and Auto takes the saved one`() {
-        val picked = pickedQualityPair("2160p-Low", active = PlaybackQualityPair("2160p-low", 10_000))
-        assertEquals(PlaybackQualityPair("2160p-low", 10_000), picked)
-        assertEquals(10_000, startBandwidthCapKbps("2160p-low", picked, saved = 2_000))
+    fun `a later start of the file keeps a picked rung's cap, and anything else takes the saved one`() {
+        val picked = pickedQuality("2160p-Low", fileId = 7, active = PlaybackQualityPair("2160p-low", 10_000))
+        assertEquals(PickedQuality(7, PlaybackQualityPair("2160p-low", 10_000)), picked)
+        assertEquals(10_000, startBandwidthCapKbps("2160p-low", fileId = 7, picked, saved = 2_000))
         // A pick that plays uncapped stays uncapped.
-        assertEquals(null, startBandwidthCapKbps("1080p-source", PlaybackQualityPair("1080p-source", null), saved = 2_000))
-        // Another quality, Auto, or no pick takes the saved cap.
-        assertEquals(2_000, startBandwidthCapKbps("1080p-high", picked, saved = 2_000))
-        assertEquals(2_000, startBandwidthCapKbps("auto", PlaybackQualityPair("auto", 40_000), saved = 2_000))
-        assertEquals(2_000, startBandwidthCapKbps("2160p-low", picked = null, saved = 2_000))
-        // Only the committed rung's own session pair is carried.
-        assertEquals(null, pickedQualityPair("auto", active = PlaybackQualityPair("auto", 40_000)))
-        assertEquals(null, pickedQualityPair("2160p-low", active = PlaybackQualityPair("1080p-high", 10_000)))
-        assertEquals(null, pickedQualityPair("2160p-low", active = null))
+        val uncapped = PickedQuality(7, PlaybackQualityPair("1080p-source", null))
+        assertEquals(null, startBandwidthCapKbps("1080p-source", fileId = 7, uncapped, saved = 2_000))
+        // Another file (the next episode), another quality, or no pick takes the saved cap.
+        assertEquals(2_000, startBandwidthCapKbps("2160p-low", fileId = 8, picked, saved = 2_000))
+        assertEquals(2_000, startBandwidthCapKbps("1080p-high", fileId = 7, picked, saved = 2_000))
+        assertEquals(2_000, startBandwidthCapKbps("auto", fileId = 7, picked, saved = 2_000))
+        assertEquals(2_000, startBandwidthCapKbps("2160p-low", fileId = 7, picked = null, saved = 2_000))
+        // Only the picked rung's own session pair is carried.
+        assertEquals(null, pickedQuality("auto", fileId = 7, active = PlaybackQualityPair("auto", 40_000)))
+        assertEquals(null, pickedQuality("2160p-low", fileId = 7, active = PlaybackQualityPair("1080p-high", 10_000)))
+        assertEquals(null, pickedQuality("2160p-low", fileId = null, active = PlaybackQualityPair("2160p-low", 10_000)))
+        assertEquals(null, pickedQuality(null, fileId = 7, active = PlaybackQualityPair("2160p-low", 10_000)))
     }
 
     @Test

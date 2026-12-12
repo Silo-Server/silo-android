@@ -124,25 +124,31 @@ suspend fun PlayerSettingsStore.inPlayerQualityPair(
 }
 
 /**
- * The cap a start at [quality] sends: [picked]'s when the viewer picked that
- * rung in the player earlier in this title, else [saved], the cap of the
- * settings for the connection. Auto always takes [saved].
+ * A rung the viewer picked in the player's Quality menu: the file it was
+ * picked on and the [pair] playback moved to. A later start of that file at
+ * that rung keeps the pair's cap.
  */
-fun startBandwidthCapKbps(quality: String?, picked: PlaybackQualityPair?, saved: Int?): Int? {
-    val carried = picked?.takeIf {
-        it.qualityPreference != PLAYBACK_QUALITY_AUTO && it.qualityPreference == videoQualityPreference(quality)
-    }
-    return if (carried != null) carried.bandwidthCapKbps else saved
+data class PickedQuality(val fileId: Int, val pair: PlaybackQualityPair)
+
+/**
+ * The session's [active] pair on [fileId] as a [PickedQuality], when it is
+ * the rung [picked] names; null for Auto, another quality, or no session.
+ */
+fun pickedQuality(picked: String?, fileId: Int?, active: PlaybackQualityPair?): PickedQuality? {
+    val quality = videoQualityPreference(picked)?.takeUnless { it == PLAYBACK_QUALITY_AUTO } ?: return null
+    if (fileId == null || active?.qualityPreference != quality) return null
+    return PickedQuality(fileId, active)
 }
 
 /**
- * [active] as the pair to carry into a later start of this title, when it is
- * the rung [committed] the viewer picked; null for Auto or another quality.
+ * The cap a start of [fileId] at [quality] sends: [picked]'s when the viewer
+ * picked that rung on that file, else [saved], the cap of the settings for
+ * the connection.
  */
-fun pickedQualityPair(committed: String?, active: PlaybackQualityPair?): PlaybackQualityPair? =
-    active?.takeIf {
-        it.qualityPreference != PLAYBACK_QUALITY_AUTO && it.qualityPreference == videoQualityPreference(committed)
-    }
+fun startBandwidthCapKbps(quality: String?, fileId: Int, picked: PickedQuality?, saved: Int?): Int? {
+    val carried = picked?.takeIf { it.fileId == fileId && it.pair.qualityPreference == videoQualityPreference(quality) }
+    return if (carried != null) carried.pair.bandwidthCapKbps else saved
+}
 
 private suspend fun PlayerSettingsStore.autoQualityPair(tier: PlaybackNetworkTier): PlaybackQualityPair =
     PlaybackQualityPair(PLAYBACK_QUALITY_AUTO, qualityPair(tier).bandwidthCapKbps)

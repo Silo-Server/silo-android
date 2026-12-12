@@ -296,12 +296,7 @@ internal class MobileVideoPlaybackStarter(
             // nothing on the playback path reads the stored setting — so
             // sending the resolution alone lets a capped preset ("1080p Low")
             // stream at the bandwidth the user explicitly declined.
-            // A rung picked in the player keeps the cap that pick played at.
-            val maxBitrateKbps = startBandwidthCapKbps(
-                quality = playbackQualityIntent,
-                picked = request.pickedQualityPair,
-                saved = qualityPair.bandwidthCapKbps,
-            )
+            val savedMaxBitrateKbps = qualityPair.bandwidthCapKbps
             val configuredAudioLanguage = playerSettingsStore.audioLanguageFlow
                 .first().ifBlank { null }
             val room = request.room
@@ -425,6 +420,13 @@ internal class MobileVideoPlaybackStarter(
                 return failure(request.contentId, MobilePlayerStartErrors.IDENTITY_CHANGED + MobilePlayerStartErrors.VIEWER_CHANGED_BEFORE_ADMISSION, diagnosticsCode = PlaybackDiagnosticsCode.START_REQUEST)
             // Watch Party playback stays on the saved address, admission included.
             val allowsLocalRoute = request.roomId.isNullOrBlank() && room == null
+            // A rung picked in the player on this file keeps the cap that pick played at.
+            val maxBitrateKbps = startBandwidthCapKbps(
+                quality = playbackQualityIntent,
+                fileId = version.fileId,
+                picked = request.pickedQuality,
+                saved = savedMaxBitrateKbps,
+            )
             val v3Start = when (
                 val r = sessionAllocator?.allocate(
                     MobileVideoSessionAllocation(

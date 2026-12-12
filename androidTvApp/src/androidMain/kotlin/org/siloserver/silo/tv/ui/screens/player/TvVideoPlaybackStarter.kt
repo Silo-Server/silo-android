@@ -279,10 +279,11 @@ class TvVideoPlaybackStarter(
                 ),
             )
 
-            // A rung picked in the player keeps the cap that pick played at.
+            // A rung picked in the player on this file keeps the cap that pick played at.
             val maxBitrateKbps = startBandwidthCapKbps(
                 quality = playbackQualityIntent,
-                picked = request.pickedQualityPair,
+                fileId = version.fileId,
+                picked = request.pickedQuality,
                 saved = playerSettingsStore.maxBitrateKbpsFlow.first(),
             )
             if (!ownerCurrent() || profileId != expectedMetadataOwner.profileId || serverUrl != expectedMetadataOwner.serverUrl) {

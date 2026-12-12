@@ -30,8 +30,8 @@ import org.siloserver.silo.common.player.PlaybackServerEnd
 import org.siloserver.silo.common.player.playbackServerEnd
 import org.siloserver.silo.common.player.PlaybackSessionManager
 import org.siloserver.silo.common.player.PlaybackNetworkTier
-import org.siloserver.silo.common.player.PlaybackQualityPair
-import org.siloserver.silo.common.player.pickedQualityPair
+import org.siloserver.silo.common.player.PickedQuality
+import org.siloserver.silo.common.player.pickedQuality
 import org.siloserver.silo.common.player.inPlayerQualityPair
 import org.siloserver.silo.common.player.PlaybackTeardownGate
 import org.siloserver.silo.common.player.video.MountedAudioTrack
@@ -1082,8 +1082,11 @@ class TvPlayerViewModel(
     // [preferredQuality] as the default output ceiling.
     private var qualityOverride: String? = null
 
-    /** The pair [qualityOverride] played at when it is a picked rung; see [pickedQualityPair]. */
-    private var qualityOverridePair: PlaybackQualityPair? = null
+    /** The rung the viewer last picked in the Quality menu; see [qualityOverridePicked]. */
+    private var menuPickedQuality: String? = null
+
+    /** [qualityOverride] when the viewer picked it in the Quality menu, for later starts of its file. */
+    private var qualityOverridePicked: PickedQuality? = null
 
     /**
      * The rung a Watch Party lower-quality offer is moving to. Accepting the
@@ -1737,9 +1740,16 @@ class TvPlayerViewModel(
             val committedQuality = snapshot.transition.committed.qualityPreference
             if (!snapshot.subtitleApplying && committedQuality != null) {
                 qualityOverride = committedQuality
-                // Kept while a reload has no active attempt to read.
-                pickedQualityPair(committedQuality, playbackSessionManager.activeVideoQualityPair())
-                    ?.let { qualityOverridePair = it }
+                // Only a menu pick carries its cap, and only to later starts of
+                // the file it was picked on. Kept while a reload has no active
+                // attempt to read.
+                pickedQuality(
+                    picked = committedQuality.takeIf {
+                        videoQualityPreference(it) == videoQualityPreference(menuPickedQuality)
+                    },
+                    fileId = playbackSessionManager.activeVideoFileId(),
+                    active = playbackSessionManager.activeVideoQualityPair(),
+                )?.let { qualityOverridePicked = it }
             }
             _uiState.update { state ->
                 state.copy(
@@ -3001,7 +3011,7 @@ class TvPlayerViewModel(
                         preferredQualityOverride = recoveryStartParams?.qualityPreference
                             ?: preferredQuality,
                         playbackQualityIntent = qualityOverride,
-                        pickedQualityPair = qualityOverridePair.takeIf { qualityOverride != null },
+                        pickedQuality = qualityOverridePicked.takeIf { qualityOverride != null },
                         suppressResumeRewind = suppressResumeRewind,
                         force = force,
                         episodeSelectionHandoff = episodeSelectionHandoff,
@@ -6942,6 +6952,7 @@ class TvPlayerViewModel(
         val current = sessionQualityPreference() ?: PlaybackQuality.Auto.wireValue
         if (wireValue == current) return false
         roomOfferedQuality = wireValue.takeIf { roomOffer }
+        menuPickedQuality = wireValue.takeUnless { roomOffer }
         // The viewer's own pick (the HUD menu or a phone remote) replaces a
         // waiting Restore. Once its plan plays it is a quality change
         // (adoptBufferingQualityPlan); a refused pick is none. The
