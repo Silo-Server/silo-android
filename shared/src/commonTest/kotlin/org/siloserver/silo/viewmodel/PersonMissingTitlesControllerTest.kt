@@ -363,6 +363,30 @@ class PersonMissingTitlesControllerTest {
     }
 
     @Test
+    fun aTitleWhoseOwnRequestFinishedDownloadingCannotBeRequestedAgain() = runTest {
+        // The server's per-title state skips a completed request that hasn't
+        // reached the library, so the card reads requestable; the viewer's own
+        // record still knows it's on the way.
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        api.mineRecords = listOf(
+            MediaRequest(
+                id = "r1", mediaType = "movie", tmdbId = 1, title = "T1",
+                status = RequestStatus.Completed, outcome = RequestOutcome.Active, state = RequestUserState.Processing,
+                createdAt = "2026-12-01T00:00:00Z", updatedAt = "2026-12-01T00:00:00Z",
+            ),
+        )
+        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        runCurrent()
+
+        val card = missing.state.value.items.single()
+        assertFalse(card.result.request.requestable)
+        missing.request(card)
+        runCurrent()
+        assertEquals(0, api.creates)
+    }
+
+    @Test
     fun anAccountDeniedRequestsGetsInertCardsButNoServerWideNote() = runTest {
         val api = PagedApi(mapOf(null to listOf(listOf(1))))
         api.allowed = false

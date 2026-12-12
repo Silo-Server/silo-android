@@ -15,12 +15,16 @@ import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.showsPersonMissingTitles
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.CreateMediaRequest
+import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.PersonMissingTitle
 import org.siloserver.silo.model.request.PersonMissingTitlesCapability
 import org.siloserver.silo.model.request.RequestActionMessage
 import org.siloserver.silo.model.request.RequestMediaType
 import org.siloserver.silo.model.request.RequestMutationFailure
+import org.siloserver.silo.model.request.applying
+import org.siloserver.silo.model.request.inFlightState
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.repository.RequestDetailCache
 import org.siloserver.silo.repository.RequestEvent
 import org.siloserver.silo.repository.RequestsRepository
 import org.siloserver.silo.repository.applyingRequestEvent
@@ -151,6 +155,11 @@ class PersonMissingTitlesController(
             }
         }
         scope.launch {
+            repository.mine.collect { mine ->
+                _state.update { it.copy(items = it.items.withOwnRequests(mine)) }
+            }
+        }
+        scope.launch {
             repository.lastUpdate.drop(1).filterNotNull().collect { event ->
                 heard[PersonMissingTitlesState.key(event.record.mediaType, event.record.tmdbId)] = event
                 lastHeardSequence = event.sequence
@@ -229,7 +238,8 @@ class PersonMissingTitlesController(
                 when (result) {
                     is ApiResult.Success -> it.copy(
                         isLoadingMore = false,
-                        items = (it.items + result.data.items.withEventsAfter(since)).distinctBy(PersonMissingTitlesState::key),
+                        items = (it.items + result.data.items.withEventsAfter(since).withOwnRequests(repository.mine.value))
+                            .distinctBy(PersonMissingTitlesState::key),
                         hasMore = result.data.page.hasMore && nextCursor != null,
                     )
                     else -> it.copy(isLoadingMore = false, pagingFailed = true)
@@ -258,6 +268,8 @@ class PersonMissingTitlesController(
                 pagingFailed = false,
             )
         }
+        // The viewer's own requests know what a title's card can't (see withOwnRequests).
+        scope.launch { repository.ensureMine() }
         loadJob = scope.launch {
             val result = repository.personMissingTitles(personId, mediaType, cursor = null, limit = PageSize)
             if (run != generation) return@launch
@@ -267,7 +279,8 @@ class PersonMissingTitlesController(
                     is ApiResult.Success -> it.copy(
                         isLoading = false,
                         tmdbLinked = result.data.tmdbLinked,
-                        items = result.data.items.withEventsAfter(since).distinctBy(PersonMissingTitlesState::key),
+                        items = result.data.items.withEventsAfter(since).withOwnRequests(repository.mine.value)
+                            .distinctBy(PersonMissingTitlesState::key),
                         hasMore = result.data.page.hasMore && nextCursor != null,
                     )
                     else -> it.copy(isLoading = false, failed = true)
@@ -287,11 +300,30 @@ class PersonMissingTitlesController(
         if (event == null) title else title.copy(result = title.result.applyingRequestEvent(event))
     }
 
+    /**
+     * These titles with the viewer's own request where it still stands but the
+     * card reads requestable: the server leaves a request whose download
+     * finished but hasn't reached the library out of a title's state. The
+     * request page decides the same way ([inFlightState]).
+     */
+    private fun List<PersonMissingTitle>.withOwnRequests(mine: List<MediaRequest>): List<PersonMissingTitle> {
+        if (mine.isEmpty()) return this
+        return map { title ->
+            if (!title.result.request.requestable) return@map title
+            val own = RequestDetailCache.currentRecord(
+                mine.filter { it.mediaType == title.result.mediaType && it.tmdbId == title.result.tmdbId },
+            )
+            if (own?.inFlightState() == null) title else title.copy(result = title.result.applying(own))
+        }
+    }
+
     /** One tap, no confirmation, as on the request page. */
     fun request(item: PersonMissingTitle) {
         val key = PersonMissingTitlesState.key(item)
         val state = _state.value
-        if (!state.requestsOn || key in state.requesting || !item.result.request.requestable) return
+        // The card as the page has it now, which may know more than the tapped copy.
+        val current = state.items.firstOrNull { PersonMissingTitlesState.key(it) == key } ?: item
+        if (!state.requestsOn || key in state.requesting || !current.result.request.requestable) return
         _state.update { it.copy(requesting = it.requesting + key, actionMessage = null) }
         scope.launch {
             val card = item.result
