@@ -48,11 +48,20 @@ class PersonMissingTitlesControllerTest {
      */
     private class PagedApi(
         private val pages: Map<String?, List<List<Int>>>,
-        private val capability: PersonMissingTitlesCapability = PersonMissingTitlesCapability(state = "available", allowed = true),
+        var capability: PersonMissingTitlesCapability = PersonMissingTitlesCapability(state = "available", allowed = true),
         var reason: String = "",
     ) : RequestsApi {
         val reads = mutableListOf<Read>()
         var capabilityFails = false
+        /** Answers the capability probe in place of [capability] while set. */
+        var capabilityAnswer: ApiResult<PersonMissingTitlesCapability>? = null
+        var capabilityReads = 0
+        /** Later pages answer `403 forbidden`: the profile lost access. */
+        var forbidCursors = false
+        /** Holds every read of the viewer's own requests until completed. */
+        var mineGate: CompletableDeferred<Unit>? = null
+        var mineFails = false
+        var mineReads = 0
         /** The account may use requests (`allowed`); the server switch is [requestsEnabled]. */
         var allowed = true
         /** The viewer's own requests, as `GET /api/v2/requests/mine` lists them. */
@@ -80,6 +89,7 @@ class PersonMissingTitlesControllerTest {
                 failNext = false
                 return ApiResult.NetworkError(IllegalStateException("offline"))
             }
+            if (cursor != null && forbidCursors) return ApiResult.Error(403, "forbidden", "Requests are blocked for this profile.")
             if (cursor != null && refuseCursors > 0) {
                 refuseCursors -= 1
                 return ApiResult.Error(400, "invalid_cursor", "The cursor no longer applies.")
@@ -105,8 +115,11 @@ class PersonMissingTitlesControllerTest {
             )
         }
 
-        override suspend fun personMissingTitlesCapability(): ApiResult<PersonMissingTitlesCapability> =
-            if (capabilityFails) ApiResult.NetworkError(IllegalStateException("offline")) else ApiResult.Success(capability)
+        override suspend fun personMissingTitlesCapability(): ApiResult<PersonMissingTitlesCapability> {
+            capabilityReads += 1
+            capabilityAnswer?.let { return it }
+            return if (capabilityFails) ApiResult.NetworkError(IllegalStateException("offline")) else ApiResult.Success(capability)
+        }
 
         override suspend fun status(): ApiResult<RequestsFeatureStatus> = if (statusFails) {
             ApiResult.NetworkError(IllegalStateException("offline"))
@@ -133,8 +146,12 @@ class PersonMissingTitlesControllerTest {
             createGate?.await()
             return createAnswer
         }
-        override suspend fun mine(status: String?, outcome: String?, limit: Int?, offset: Int?) =
-            ApiResult.Success(RequestsListResponse(requests = mineRecords))
+        override suspend fun mine(status: String?, outcome: String?, limit: Int?, offset: Int?): ApiResult<RequestsListResponse> {
+            mineReads += 1
+            mineGate?.await()
+            if (mineFails) return ApiResult.NetworkError(IllegalStateException("offline"))
+            return ApiResult.Success(RequestsListResponse(requests = mineRecords))
+        }
         override suspend fun get(id: String): ApiResult<MediaRequest> = unused()
         override suspend fun cancel(id: String): ApiResult<MediaRequest> = unused()
 
@@ -454,4 +471,25 @@ class PersonMissingTitlesControllerTest {
         runCurrent()
         assertTrue(missing.state.value.showsToggle(linked))
     }
+
+    @Test
+    fun aServerErrorDuringTheCapabilityProbeIsAskedAgainOnRefresh() = runTest {
+        val linked = Person(id = 7, name = "Emilia Clarke", tmdbId = "1223786")
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        api.capabilityAnswer = ApiResult.Error(502, "", "Bad gateway")
+        val missing = controller(api)
+        runCurrent()
+        assertFalse(missing.state.value.showsToggle(linked))
+
+        api.capabilityAnswer = null
+        missing.refresh()
+        runCurrent()
+        assertTrue(missing.state.value.showsToggle(linked))
+    }
+
+    private fun finishedDownload(tmdbId: Int) = MediaRequest(
+        id = "r1", mediaType = "movie", tmdbId = tmdbId, title = "T$tmdbId",
+        status = RequestStatus.Completed, outcome = RequestOutcome.Active, state = RequestUserState.Processing,
+        createdAt = "2026-12-01T00:00:00Z", updatedAt = "2026-12-01T00:00:00Z",
+    )
 }

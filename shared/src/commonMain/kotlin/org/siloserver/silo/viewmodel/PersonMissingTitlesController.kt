@@ -197,15 +197,17 @@ class PersonMissingTitlesController(
     }
 
     /**
-     * Asks whether the server has the read, unless a probe is out. A failed
-     * probe (offline, or an answer this client couldn't read) leaves it
-     * unresolved, so [refresh] asks again; the toggle stays hidden meanwhile.
+     * Asks whether the server has the read, unless a probe is out. Only an
+     * answer (200) or `404` (a server without the read) settles it; any other
+     * failure (offline, a 5xx or 429, a reply this client couldn't read)
+     * leaves it unresolved, so [refresh] asks again. The toggle stays hidden
+     * meanwhile.
      */
     private fun probeCapability() {
         if (capabilityProbe?.isActive == true) return
         capabilityProbe = scope.launch {
             val result = repository.personMissingTitlesCapability()
-            val answered = result is ApiResult.Success || (result is ApiResult.Error && result.code != 0)
+            val answered = result is ApiResult.Success || (result is ApiResult.Error && result.code == 404)
             if (!answered) return@launch
             capabilityResolved = true
             _state.update { it.copy(capability = (result as? ApiResult.Success)?.data) }
