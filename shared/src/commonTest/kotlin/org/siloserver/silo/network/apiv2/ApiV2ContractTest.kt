@@ -709,5 +709,12 @@ class ApiV2ContractTest {
             ).jsonObject,
         )
         assertEquals(emptyList(), nullRoles.items.single().roles)
+
+        // A row that isn't an object fails as a decoding error the API layer handles, not a crash.
+        kotlin.test.assertFailsWith<kotlinx.serialization.SerializationException> {
+            ApiV2Fixtures.decode<org.siloserver.silo.model.request.PersonMissingTitles>(
+                ApiV2Fixtures.json.parseToJsonElement("""{"tmdb_linked":true,"items":[null],"page":{"has_more":false}}""").jsonObject,
+            )
+        }
     }
 }

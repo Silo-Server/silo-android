@@ -3,6 +3,7 @@ package org.siloserver.silo.model.request
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.descriptors.buildClassSerialDescriptor
@@ -335,7 +336,8 @@ internal object PersonMissingTitleSerializer : KSerializer<PersonMissingTitle> {
 
     override fun deserialize(decoder: Decoder): PersonMissingTitle {
         val input = decoder as JsonDecoder
-        val element = input.decodeJsonElement() as JsonObject
+        val element = input.decodeJsonElement() as? JsonObject
+            ?: throw SerializationException("A missing title must be a JSON object")
         return PersonMissingTitle(
             result = input.json.decodeFromJsonElement(RequestMediaResult.serializer(), element),
             // A null list reads as none, as SiloJson's coerceInputValues does for other fields.

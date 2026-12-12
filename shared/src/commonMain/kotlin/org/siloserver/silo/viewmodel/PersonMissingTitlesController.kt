@@ -71,7 +71,10 @@ data class PersonMissingTitlesState(
     fun showsToggle(person: Person?): Boolean = showsPersonMissingTitles(capability, person)
 
     companion object {
-        fun key(item: PersonMissingTitle): String = "${item.result.mediaType}-${item.result.tmdbId}"
+        fun key(item: PersonMissingTitle): String = key(item.result.mediaType, item.result.tmdbId)
+
+        /** One title's key, whatever names it: a card or a request record. */
+        fun key(mediaType: String, tmdbId: Int): String = "$mediaType-$tmdbId"
     }
 }
 
@@ -141,7 +144,7 @@ class PersonMissingTitlesController(
         }
         scope.launch {
             repository.lastUpdate.drop(1).filterNotNull().collect { event ->
-                heard["${event.record.mediaType}-${event.record.tmdbId}"] = event
+                heard[PersonMissingTitlesState.key(event.record.mediaType, event.record.tmdbId)] = event
                 lastHeardSequence = event.sequence
                 _state.update { state ->
                     val patched = state.items.map { it.copy(result = it.result.applyingRequestEvent(event)) }
