@@ -1943,6 +1943,10 @@ class TvPlayerViewModel(
      */
     val roomAudioTrackChanges: SharedFlow<Unit> = _roomAudioTrackChanges
 
+    private val _closeAtEndRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    /** Screen leaves the player the way Back does: playback ended with Next Up off. */
+    val closeAtEndRequests: SharedFlow<Unit> = _closeAtEndRequests
+
     private val _remoteStopRequests = MutableSharedFlow<UiText?>(extraBufferCapacity = 1)
     /** Screen collects this and runs its teardown/exit, showing the notice when there is one. */
     val remoteStopRequests: SharedFlow<UiText?> = _remoteStopRequests
@@ -1958,6 +1962,9 @@ class TvPlayerViewModel(
     // Playback reached the closing credits or the end of this item. Unlike
     // autoAdvanceHandled, opening Up Next by hand or Keep Watching never sets it.
     private var reachedCreditsOrEnd = false
+    // The showing Up Next overlay is one the viewer opened by hand. Set by
+    // every path that shows it, so it is read only while it shows.
+    private var nextUpOpenedByViewer = false
     // The identity generation this player was launched under.
     private val launchIdentityGeneration: Long? = identityTransitions?.generation?.value
     private val nextUpTransitionGate = NextUpTransitionGate()
@@ -1966,6 +1973,15 @@ class TvPlayerViewModel(
     // so the Up-Next overlay couldn't arm its countdown. Carries the "video has
     // ended" flag forward so the countdown re-arms once nextEpisode resolves.
     private var pendingApproachingEndVideoEnded: Boolean? = null
+    // Playback reached STATE_ENDED and no seek has moved it since. The overlay's
+    // nextUpVideoEnded outlives a seek back, so closing at the end reads this.
+    private var endedSinceSeek = false
+    // Media3 is in STATE_ENDED: set with [endedSinceSeek] but cleared only
+    // when Media3 leaves that state. A rolled-back re-anchor never touched the
+    // Media3 item, so it restores [endedSinceSeek] from this.
+    private var mediaEnded = false
+    // This end already asked the screen to close; cleared with [mediaEnded].
+    private var closeAtEndRequested = false
     // The running shuffle this player plays picks from; null outside a shuffle.
     private var shufflePlayback: org.siloserver.silo.playback.ShufflePlayback? =
         launchArgs.shuffleId?.takeIf { it.isNotBlank() }?.let { id -> shuffleFeatureStore?.playback(id) }
@@ -2099,6 +2115,28 @@ class TvPlayerViewModel(
     // Seconds before the end of the file to surface Up Next (0 = only at end).
     private val nextUpPromptSeconds: StateFlow<Int> = playerSettingsStore.nextUpPromptSecondsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, 30)
+    // Show Next Up: Off means no overlay, and the player closes at the end.
+    private val nextUpEnabled: StateFlow<Boolean> = playerSettingsStore.nextUpEnabledFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    init {
+        // Next Up turned off while an automatic overlay shows: one before the
+        // end goes away as Keep Watching would, and one at the end closes the
+        // player as Off would have. An overlay the viewer opened stays theirs.
+        // Playback still at the end closes even when its overlay is already gone.
+        viewModelScope.launch {
+            nextUpEnabled.collect { enabled ->
+                val state = _uiState.value
+                if (enabled || roomId != null || shufflePlayback != null) return@collect
+                if (state.isNextUpTransitioning) return@collect
+                if (state.showNextUp) {
+                    if (!nextUpOpenedByViewer) applyNextUpOffToOverlay(state)
+                } else if (!closeAtEndRequested && state.isAtEndOfPlayback()) {
+                    closeAtEndWithNextUpOff()
+                }
+            }
+        }
+    }
     val hdrEnabled: StateFlow<Boolean> = playerSettingsStore.hdrEnabledFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
     val dolbyVisionEnabled: StateFlow<Boolean> = playerSettingsStore.dolbyVisionEnabledFlow
@@ -2911,6 +2949,15 @@ class TvPlayerViewModel(
         hasRenderedFirstFrame = false
         resetSeekRecoveryForContentChange()
         transportMountGate.beginLoad()
+        // A load that replaces the ended item (a retry, a renewal) must not
+        // close as an end when Off arrives through its settings refresh. A
+        // version switch keeps the current item mounted until its replacement
+        // does, and keeps it if the switch fails, so its end still stands.
+        if (!preserveCurrentPlaybackOnFailure) {
+            endedSinceSeek = false
+            mediaEnded = false
+            closeAtEndRequested = false
+        }
         introAutoSkipController.reset()
         segmentSkipController.reset()
         beginBufferingQualityLoad()
@@ -3191,6 +3238,15 @@ class TvPlayerViewModel(
                             owner = loadOwner,
                             sessionId = allocatedSessionId,
                             publish = {
+                                // The published stream replaces the item an end
+                                // belonged to (a version switch kept it until now),
+                                // so that end no longer stands. Cleared here, in the
+                                // same step as the publication, so an end the new
+                                // item reports while the confirmation below waits
+                                // on its locks is kept.
+                                endedSinceSeek = false
+                                mediaEnded = false
+                                closeAtEndRequested = false
                                 trackChoiceOwner = loadTrackChoiceOwner
                                 // A staged pick belongs to the playback it was
                                 // made in; TV never finishes a pick through a
@@ -3446,6 +3502,10 @@ class TvPlayerViewModel(
     private fun failReplacementLoad(message: String, @StringRes messageRes: Int? = null) {
         _uiState.update { failTvReplacementLoad(it, message, messageRes) }
         bufferingPicks.refused(lastVersionPick)
+        // The mounted item plays on; a seek the switch cancelled never moved it.
+        // A seek queued since the switch started still decides, through its own
+        // adoption or rollback.
+        if (!seekRecoveryQueue.hasInFlight) settleEndAfterAbandonedMove()
     }
 
     private fun startIntroAutoSkipObserver() {
@@ -4531,6 +4591,17 @@ class TvPlayerViewModel(
         _uiState.update { it.copy(isBuffering = isBuffering || outageRecoveryJob?.isActive == true) }
     }
 
+    /**
+     * Media3 left STATE_ENDED (buffering or ready again): a seek moved playback
+     * off the end, including one from the system media controls that never
+     * reached this ViewModel.
+     */
+    fun onPlaybackLeftEnd() {
+        endedSinceSeek = false
+        mediaEnded = false
+        closeAtEndRequested = false
+    }
+
     /** A deliberate interaction shows someone is still watching. */
     private fun resetPassOutStreak() {
         autoAdvanceCount = 0
@@ -4603,6 +4674,7 @@ class TvPlayerViewModel(
     /** Coalesces rapid remote/button skips into one route-aware seek. */
     fun onSkipBy(deltaSeconds: Double): Double {
         resetPassOutStreak()
+        endedSinceSeek = false
         val state = _uiState.value
         val nowMs = SystemClock.elapsedRealtime()
         if (quickSkipAccumulator.pending == null) {
@@ -4676,6 +4748,7 @@ class TvPlayerViewModel(
      * reanchor. A missing plan timeline falls through to a raw player seek.
      */
     private fun executeSeekTarget(targetSourceSec: Double) {
+        endedSinceSeek = false
         val state = _uiState.value
         if (transportMountGate.suppressPositionReports &&
             (state.sessionId == null || state.playbackPlan == null)
@@ -5066,6 +5139,11 @@ class TvPlayerViewModel(
         if (!adopted) return
         lastAdoptedSessionId = decision.session.sessionId
         if (!isCurrentSeekRecovery(request)) return
+        // The adopted stream replaces the item an end belonged to, so that end
+        // no longer stands, even before Media3 mounts the new item.
+        endedSinceSeek = false
+        mediaEnded = false
+        closeAtEndRequested = false
         val transportMountNonce = nextTypedSubtitleMountNonce(returnedSubtitleIdentity)
         _uiState.update {
             if (!isCurrentSeekRecovery(request)) return@update it
@@ -5138,6 +5216,7 @@ class TvPlayerViewModel(
                     error = null,
                 )
             }
+            settleEndAfterAbandonedMove()
             return
         }
         DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.Failed)
@@ -5199,6 +5278,9 @@ class TvPlayerViewModel(
         autoAdvanceHandled = false
         reachedCreditsOrEnd = false
         pendingApproachingEndVideoEnded = null
+        endedSinceSeek = false
+        mediaEnded = false
+        closeAtEndRequested = false
         episodeSelectionHandoffSlot.invalidate()
         _uiState.update { it.copy(contentId = newContentId, nextEpisode = null) }
     }
@@ -5652,9 +5734,19 @@ class TvPlayerViewModel(
             // If the credits/end point already fired while we were still
             // resolving, the overlay couldn't arm — complete it now (re-arm the
             // countdown) with the strongest video-ended flag we observed.
+            // Next Up turned off while it was resolving: arm no countdown.
             if (!autoAdvanceHandled) {
                 pendingApproachingEndVideoEnded?.let { videoEnded ->
-                    commitApproachingEnd(nextState, videoEnded)
+                    if (shufflePlayback == null && !nextUpEnabled.value) {
+                        pendingApproachingEndVideoEnded = null
+                        // The end already showed the overlay on its own: close
+                        // instead, unless a seek has since moved playback off it.
+                        if (videoEnded && !nextUpOpenedByViewer && _uiState.value.isAtEndOfPlayback()) {
+                            closeAtEndWithNextUpOff()
+                        }
+                    } else {
+                        commitApproachingEnd(nextState, videoEnded)
+                    }
                 }
             }
         }
@@ -5687,7 +5779,11 @@ class TvPlayerViewModel(
         // a hand-opened Up Next also sets. The before-end prompt can open while
         // the story is still playing, so only the end counts here; the closing
         // credits are recorded where playback crosses them.
-        if (videoEnded) reachedCreditsOrEnd = true
+        if (videoEnded) {
+            reachedCreditsOrEnd = true
+            endedSinceSeek = true
+            mediaEnded = true
+        }
         if (shufflePlayback != null) {
             // A multi-part pick plays its later parts before the shuffle moves on.
             shuffleNextPartFileId?.let { fileId ->
@@ -5698,11 +5794,30 @@ class TvPlayerViewModel(
                 shuffleRefreshedForPostRoll = true
                 refreshShuffleNext()
             }
+        } else if (!nextUpEnabled.value) {
+            // Next Up off: nothing before the end, and the player closes at the
+            // end. A shuffle still moves on; the viewer asked for one. An
+            // overlay the viewer opened stays up, without a countdown; one that
+            // opened on its own before Off arrived closes with the player.
+            if (videoEnded) {
+                if (_uiState.value.showNextUp && nextUpOpenedByViewer) {
+                    // A countdown left from before Off arrived must not advance.
+                    nextUpCountdownJob?.cancel()
+                    nextUpCountdownJob = null
+                    _uiState.update { it.copy(nextUpVideoEnded = true, nextUpCountdownSeconds = null) }
+                } else if (!seekRecoveryQueue.hasInFlight) {
+                    // While a seek's server re-anchor is pending, the end belongs
+                    // to the old stream: the seek moves playback or rolls back and closes.
+                    closeAtEndWithNextUpOff()
+                }
+            }
+            return
         }
         // Playback end reopens a dismissed card without restarting its timer.
         // A card still showing keeps its existing countdown.
         if (autoAdvanceHandled) {
             if (videoEnded) {
+                nextUpOpenedByViewer = false
                 _uiState.update { it.copy(showNextUp = true, hudOpen = false, nextUpVideoEnded = true) }
             }
             return
@@ -5726,6 +5841,7 @@ class TvPlayerViewModel(
             // autoAdvanceHandled here, so a next episode that resolves moments
             // later can still arm the countdown via resolveNextEpisode.
             if (ended) {
+                nextUpOpenedByViewer = false
                 _uiState.update {
                     it.copy(
                         showNextUp = true,
@@ -5776,6 +5892,7 @@ class TvPlayerViewModel(
         if (_uiState.value.showNextUp) return
         nextUpCountdownJob?.cancel()
         nextUpCountdownJob = null
+        nextUpOpenedByViewer = true
         _uiState.update {
             it.copy(showNextUp = true, hudOpen = false, nextUpCountdownSeconds = null)
         }
@@ -5797,6 +5914,7 @@ class TvPlayerViewModel(
             else -> ceil((current.duration - current.position).coerceAtLeast(0.0)).toInt()
         }
 
+        nextUpOpenedByViewer = false
         _uiState.update {
             it.copy(
                 showNextUp = true,
@@ -5856,6 +5974,15 @@ class TvPlayerViewModel(
                 val playbackEnded =
                     if (startedAtEnd) wallRemaining <= 0 else _uiState.value.nextUpVideoEnded
                 if (!playbackEnded) continue
+                // Next Up turned off while this countdown ran: the end closes
+                // the player instead of starting the next episode. A seek that
+                // left the end first (from the system media controls, say)
+                // keeps playing, as Keep Watching would.
+                if (shufflePlayback == null && !nextUpEnabled.value) {
+                    nextUpCountdownJob = null
+                    applyNextUpOffToOverlay(_uiState.value)
+                    return@launch
+                }
                 // Automatic countdown-expiry advance: increment the pass-out streak
                 // so a long unattended binge eventually trips the "still watching?"
                 // gate. An explicit Play Now (below) resets the streak instead.
@@ -5968,6 +6095,9 @@ class TvPlayerViewModel(
             autoAdvanceHandled = false
             reachedCreditsOrEnd = false
             pendingApproachingEndVideoEnded = null
+            endedSinceSeek = false
+            mediaEnded = false
+            closeAtEndRequested = false
             shuffleNextPartFileId = null
             shuffleRefreshedForPostRoll = false
             episodeSelectionHandoffSlot.replace(handoff)
@@ -6176,13 +6306,83 @@ class TvPlayerViewModel(
         }
     }
 
+    /**
+     * The stream ended and nothing has moved it since: [endedSinceSeek] is set
+     * only by STATE_ENDED and cleared by every seek (a rolled-back re-anchor
+     * restores it) and by Media3 leaving the ended state. The position isn't
+     * compared with the duration, which can run past where the stream really
+     * ends.
+     */
+    // Not while a seek's server re-anchor is pending: that seek decides.
+    private fun UiState.isAtEndOfPlayback(): Boolean =
+        nextUpVideoEnded && endedSinceSeek && !seekRecoveryQueue.hasInFlight
+
+    /**
+     * Next Up is off while an automatic overlay shows. At the end, close.
+     * Before it, dismiss as Keep Watching would; when a seek from the finished
+     * overlay is still pending, the rollback closes if that seek fails. The
+     * settings collector and the countdown both land here, whichever sees Off
+     * first.
+     */
+    private fun applyNextUpOffToOverlay(state: UiState) {
+        if (state.isAtEndOfPlayback()) {
+            closeAtEndWithNextUpOff()
+        } else {
+            dismissNextUp()
+        }
+    }
+
+    /**
+     * A refused seek rolled back, or a failed replacement load kept the mounted
+     * item: playback is wherever that item is, so an end it reached still
+     * stands. With Next Up off, an end that arrived while the move was pending
+     * was left to it (onApproachingEnd skips ends during a re-anchor), so act
+     * on it now: close, or mark an overlay the viewer opened as ended, so
+     * dismissing it at the end leaves the player.
+     */
+    private fun settleEndAfterAbandonedMove() {
+        endedSinceSeek = mediaEnded
+        if (!mediaEnded || nextUpEnabled.value || shufflePlayback != null || roomId != null) return
+        if (_uiState.value.showNextUp && nextUpOpenedByViewer) {
+            _uiState.update { it.copy(nextUpVideoEnded = true) }
+        } else if (!closeAtEndRequested) {
+            closeAtEndWithNextUpOff()
+        }
+    }
+
+    /**
+     * Next Up off at the end: drop any overlay or countdown left from before
+     * Off arrived and ask the screen to leave the player.
+     */
+    private fun closeAtEndWithNextUpOff() {
+        nextUpCountdownJob?.cancel()
+        nextUpCountdownJob = null
+        // A later end sets it again; a stale one must not close resumed playback.
+        pendingApproachingEndVideoEnded = null
+        _uiState.update { it.copy(showNextUp = false, nextUpCountdownSeconds = null) }
+        // A quick skip still waiting out its debounce is the viewer moving
+        // playback, so it decides: its seek leaves the end, or lands there
+        // and ends again.
+        if (quickSkipAccumulator.pending != null) return
+        closeAtEndRequested = true
+        _closeAtEndRequests.tryEmit(Unit)
+    }
+
     /** Up-Next "Keep Watching" — dismiss the overlay and stay on the current episode. */
     fun dismissNextUp() {
         if (nextUpTransitionGate.isActive) return
         autoAdvanceHandled = true
         nextUpCountdownJob?.cancel()
         nextUpCountdownJob = null
+        val endedWithNextUpOff = roomId == null && shufflePlayback == null &&
+            !nextUpEnabled.value && _uiState.value.isAtEndOfPlayback()
         _uiState.update { it.copy(showNextUp = false, nextUpCountdownSeconds = null) }
+        // With Next Up off, the overlay the viewer kept up at the end was all
+        // that held the player open: leaving it leaves the player.
+        if (endedWithNextUpOff) {
+            closeAtEndRequested = true
+            _closeAtEndRequests.tryEmit(Unit)
+        }
     }
 
     /**

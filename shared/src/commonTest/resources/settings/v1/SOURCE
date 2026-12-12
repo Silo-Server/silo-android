@@ -1,6 +1,6 @@
 repository=https://github.com/Silo-Server/silo-server
 path=contracts/settings/v1
-manifest_revision=32
+manifest_revision=33
 fixture_version=1
 
 Both files are byte-identical copies of the server's canonical contract; do not
@@ -10,9 +10,9 @@ the fixture's manifest_revision, the vendored manifest's revision, and the
 generated SettingKeys.REVISION stop agreeing, which is the whole point of
 carrying the pair rather than the fixture alone.
 
-conformance.json commit=33df12ff4846f42b90282e39317bc409b6f1e8d9
-manifest.json    commit=33df12ff4846f42b90282e39317bc409b6f1e8d9
-copied from      commit=33df12ff4846f42b90282e39317bc409b6f1e8d9 (Silo-Server/silo-server, branch feat/subtitle-brightness-per-dynamic-range)
+conformance.json commit=5644c6c8ed647c3fa6b47d58794193f405497620
+manifest.json    commit=5644c6c8ed647c3fa6b47d58794193f405497620
+copied from      commit=5644c6c8ed647c3fa6b47d58794193f405497620 (Silo-Server/silo-server#4503, branch feat/web-next-up-off, unmerged)
 
 manifest.json is vendored whole, including the maintainer `notes` the server
 strips before serving /api/v1/settings/contract. Keeping it byte-identical is
