@@ -183,7 +183,7 @@ class PersonMissingTitlesController(
                             capabilityResolved = false
                             _state.update { it.copy(capability = null) }
                         }
-                        refresh()
+                        reload()
                     }
                     // Access changed: the profile may have lost the list too,
                     // which its own capability says, so it is asked again
@@ -223,8 +223,14 @@ class PersonMissingTitlesController(
         }
     }
 
-    /** Shows [view]; the missing list reads for its own filter ([select]). */
+    /**
+     * Shows [view]; the missing list reads for its own filter ([select]).
+     * Opening the list asks for the requests status too: the app may still
+     * hold an "on" from before requests were turned off, and cards would
+     * then link to a request page that refuses.
+     */
     fun show(view: PersonFilmographyView) {
+        if (view == PersonFilmographyView.Missing && _state.value.view != view) probeRequests()
         _state.update { it.copy(view = view, actionMessage = null) }
         val current = _state.value
         val stale = listStale || current.failed || (current.tmdbLinked == null && !current.isLoading) || current.mediaType != mediaType
@@ -292,18 +298,29 @@ class PersonMissingTitlesController(
     /** Asks for the requests status while no probe has answered it, so cards don't stay inert. */
     private fun probeRequestsIfUnknown() {
         val feature = requestsFeature ?: return
-        if (!feature.isEnabled.value && !feature.isKnownUnavailable.value) scope.launch { feature.refresh() }
+        if (!feature.isEnabled.value && !feature.isKnownUnavailable.value) probeRequests()
+    }
+
+    /** Asks for the requests status. */
+    private fun probeRequests() {
+        val feature = requestsFeature ?: return
+        scope.launch { feature.refresh() }
     }
 
     /**
      * Pull to refresh: reads the list again now if it shows, otherwise the
-     * next time it does, and asks again for the capability when no probe has
-     * answered it or it refused this profile, and for the requests status if
-     * no probe has answered it.
+     * next time it does, asks again for the capability when no probe has
+     * answered it or it refused this profile, and reads the requests status
+     * again, which may have changed since the app last asked.
      */
     fun refresh() {
+        probeRequests()
+        reload()
+    }
+
+    /** Reads the list again now if it shows, otherwise the next time it does. */
+    private fun reload() {
         if (!capabilityResolved || capabilityRefused()) probeCapability()
-        probeRequestsIfUnknown()
         val current = _state.value
         if (current.view == PersonFilmographyView.Missing) load(current.mediaType) else listStale = true
     }

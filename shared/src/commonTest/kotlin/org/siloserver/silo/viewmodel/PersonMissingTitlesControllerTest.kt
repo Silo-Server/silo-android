@@ -618,6 +618,29 @@ class PersonMissingTitlesControllerTest {
     }
 
     @Test
+    fun refreshAndOpeningTheListReadTheRequestsStatusAgain() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        feature.refresh()
+        val missing = controller(api, feature)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertTrue(missing.state.value.requestsOn)
+
+        // Requests went off on the server since the app last asked.
+        api.requestsEnabled = false
+        missing.refresh()
+        runCurrent()
+        assertFalse(missing.state.value.requestsOn)
+
+        api.requestsEnabled = true
+        missing.show(PersonFilmographyView.InLibrary)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertTrue(missing.state.value.requestsOn)
+    }
+
+    @Test
     fun aRecheckThatFailsAfterLosingRequestAccessHidesTheListUntilItAnswers() = runTest {
         val linked = Person(id = 7, name = "Emilia Clarke", tmdbId = "1223786")
         val api = PagedApi(mapOf(null to listOf(listOf(1))))
