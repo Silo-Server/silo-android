@@ -354,6 +354,7 @@ class RequestDetailViewModel(
                     if (next.isSubmissionUnconfirmed && released.primaryAction != RequestPrimaryAction.Request) {
                         submissionHold?.cancel()
                         submissionHold = null
+                        repository.releaseSubmission(key)
                         next = released
                     }
                     next.copy(isLoading = false)
@@ -491,11 +492,17 @@ class RequestDetailViewModel(
         }
     }
 
+    /**
+     * Holds the action after an uncertain create, here and, through the
+     * repository, on every other surface showing the title.
+     */
     private fun holdSubmission() {
         submissionHold?.cancel()
+        repository.holdSubmission(key)
         submissionHold = viewModelScope.launch {
             delay(holdLifetime)
             submissionHold = null
+            repository.releaseSubmission(key)
             _uiState.update { it.releasingSubmissionHold() }
             fetch(ownMaxAge = Duration.ZERO)
         }

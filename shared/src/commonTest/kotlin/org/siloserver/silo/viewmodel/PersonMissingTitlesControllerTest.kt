@@ -30,6 +30,7 @@ import org.siloserver.silo.model.request.RequestsListResponse
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.api.RequestsApi
 import org.siloserver.silo.network.apiv2.PageInfo
+import org.siloserver.silo.repository.RequestDetailCache
 import org.siloserver.silo.repository.RequestsRepository
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -436,6 +437,31 @@ class PersonMissingTitlesControllerTest {
         assertFalse(denied.requestsOn)
         // Requests are on for the server; only this account can't use them.
         assertFalse(denied.requestsOff)
+    }
+
+    @Test
+    fun aTitleTheRequestPageSentWithoutAnAnswerStaysHeldInTheGrid() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val repository = RequestsRepository(api)
+        val missing = PersonMissingTitlesController(
+            backgroundScope, repository, personId = 7L, requestsFeature = RequestsFeatureStore(RequestsRepository(api)),
+        )
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+
+        // The request page's create timed out, and the viewer came back here.
+        repository.holdSubmission(RequestDetailCache.Key("movie", 1))
+        runCurrent()
+        val title = missing.state.value.items.single()
+        assertTrue(missing.state.value.isRequesting(title))
+        missing.request(title)
+        runCurrent()
+        assertEquals(0, api.creates)
+
+        advanceTimeBy(RequestActionHold.Lifetime)
+        runCurrent()
+        assertFalse(missing.state.value.isRequesting(title))
+        assertTrue(repository.unconfirmedSubmissions.value.isEmpty())
     }
 
     @Test

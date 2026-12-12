@@ -92,6 +92,24 @@ class RequestsRepository(
     /** Each title's latest follow or unfollow this session, for reads that were out when it landed. */
     private val follows = mutableMapOf<RequestDetailCache.Key, RequestFollowEvent>()
 
+    private val _unconfirmedSubmissions = MutableStateFlow<Map<RequestDetailCache.Key, TimeMark>>(emptyMap())
+    /**
+     * Creates sent without a usable answer, by title, with when each was
+     * held: every surface showing the title holds its Request until one of
+     * them confirms or the hold ([org.siloserver.silo.model.request.RequestActionHold.Lifetime])
+     * lapses, so leaving the page that sent it doesn't offer it again.
+     */
+    val unconfirmedSubmissions: StateFlow<Map<RequestDetailCache.Key, TimeMark>> = _unconfirmedSubmissions.asStateFlow()
+
+    fun holdSubmission(key: RequestDetailCache.Key) {
+        val since = timeSource.markNow()
+        _unconfirmedSubmissions.update { it + (key to since) }
+    }
+
+    fun releaseSubmission(key: RequestDetailCache.Key) {
+        _unconfirmedSubmissions.update { it - key }
+    }
+
     private val _capabilityRefusals = MutableSharedFlow<Unit>(
         extraBufferCapacity = 1,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -214,6 +232,7 @@ class RequestsRepository(
         _lastUpdate.value = null
         _lastFollow.value = null
         follows.clear()
+        _unconfirmedSubmissions.value = emptyMap()
         cache.clear()
     }
 

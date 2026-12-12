@@ -21,6 +21,7 @@ import org.siloserver.silo.model.request.RequestsFeatureStatus
 import org.siloserver.silo.model.request.RequestsListResponse
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.api.RequestsApi
+import org.siloserver.silo.repository.RequestDetailCache
 import org.siloserver.silo.repository.RequestsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -268,17 +269,21 @@ class RequestsViewModelTest {
             detailResults = ArrayDeque(listOf(ApiResult.Success(requestable), ApiResult.Success(requestable))),
             createResult = ApiResult.NetworkError(IllegalStateException("timed out")),
         )
-        val viewModel = RequestDetailViewModel(RequestsRepository(api), RequestMediaType.Movie, 33)
+        val repository = RequestsRepository(api)
+        val viewModel = RequestDetailViewModel(repository, RequestMediaType.Movie, 33)
 
         viewModel.submitRequest()
         assertTrue(viewModel.uiState.value.isSubmissionUnconfirmed)
         assertTrue(viewModel.uiState.value.primaryAction != RequestPrimaryAction.Request)
         viewModel.submitRequest()
         assertEquals(1, api.createRequests.size)
+        // Other surfaces showing the title hold it too.
+        assertEquals(setOf(RequestDetailCache.Key(RequestMediaType.Movie, 33)), repository.unconfirmedSubmissions.value.keys)
 
         // The hold lapses on its own.
         dispatcher.scheduler.advanceTimeBy(61_000)
         assertFalse(viewModel.uiState.value.isSubmissionUnconfirmed)
+        assertTrue(repository.unconfirmedSubmissions.value.isEmpty())
     }
 
     @Test
