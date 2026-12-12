@@ -3,6 +3,10 @@ package org.siloserver.silo.tv.ui.screens.people
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.api.CatalogApi
 import org.siloserver.silo.repository.CatalogRepository
+import org.siloserver.silo.network.api.DefaultRequestsApi
+import org.siloserver.silo.network.apiv2.ApiV2Gate
+import org.siloserver.silo.repository.RequestsRepository
+import org.siloserver.silo.viewmodel.PersonFilmographyView
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
@@ -102,6 +106,26 @@ class TvPersonDetailViewModelTest {
         assertFalse(viewModel.uiState.value.items.any { it.type == "audiobook" })
     }
 
+    @Test
+    fun aFilterPickedInNotInLibraryLeavesTheLibraryViewAlone() = runPersonTest {
+        val queries = mutableListOf<Map<String, String?>>()
+        val missingReads = mutableListOf<String?>()
+        val viewModel = TvPersonDetailViewModel(repositoryFor(queries), personId = 7, requestsRepository = requestsFor(missingReads))
+            .also { createdViewModels += it }
+        awaitState(viewModel) { !it.isLoading && !it.isLoadingItems && it.items.size == 59 }
+        viewModel.showView(PersonFilmographyView.Missing)
+        awaitCondition { missingReads.size == 1 }
+        val before = libraryReads(queries)
+
+        viewModel.applyFilter(TvPersonMediaFilter.Series)
+        awaitCondition { missingReads == listOf("all", "series") }
+        viewModel.showView(PersonFilmographyView.InLibrary)
+
+        // The library view keeps its own filter, which may not even offer Series, and isn't re-read.
+        assertEquals(TvPersonMediaFilter.All, viewModel.uiState.value.selectedFilter)
+        assertEquals(before, libraryReads(queries))
+    }
+
     private val createdViewModels = mutableListOf<androidx.lifecycle.ViewModel>()
 
     private fun createViewModel(
@@ -143,7 +167,7 @@ class TvPersonDetailViewModelTest {
     ): CatalogRepository {
         val client = HttpClient(
             MockEngine { request ->
-                queries += request.url.parameters.names().associateWith { request.url.parameters[it] }
+                synchronized(queries) { queries += request.url.parameters.names().associateWith { request.url.parameters[it] } }
                 when (request.url.encodedPath) {
                     "/api/v2/catalog/people/7" -> respondJson(
                         """{"id":"7","name":"Person","birth_date":"1972-06-16"}""",
@@ -204,6 +228,38 @@ class TvPersonDetailViewModelTest {
         }
         return CatalogRepository(CatalogApi(client))
     }
+
+    /** Serves the Not in library capability and list for person 7, logging each list read's media_type. */
+    private fun requestsFor(missingReads: MutableList<String?>): RequestsRepository {
+        val client = HttpClient(
+            MockEngine { request ->
+                when (request.url.encodedPath) {
+                    "/api/v2/capabilities/person-missing-titles" ->
+                        respondJson("""{"revision":"r1","state":"available","allowed":true}""")
+                    "/api/v2/catalog/people/7/missing-titles" -> {
+                        synchronized(missingReads) { missingReads += request.url.parameters["media_type"] }
+                        respondJson("""{"tmdb_linked":true,"items":[],"page":{"has_more":false}}""")
+                    }
+                    else -> error("Unexpected path ${request.url.encodedPath}")
+                }
+            },
+        ) {
+            install(ContentNegotiation) { json(SiloJson) }
+        }
+        return RequestsRepository(DefaultRequestsApi(client, ApiV2Gate.Unrestricted))
+    }
+
+    private suspend fun awaitCondition(condition: () -> Boolean) {
+        withContext(Dispatchers.IO) {
+            withTimeout(30_000) {
+                while (!condition()) delay(10)
+            }
+        }
+    }
+
+    /** Filmography reads, not the limit=1 probes that gate the filter chips. */
+    private fun libraryReads(queries: List<Map<String, String?>>): Int =
+        synchronized(queries) { queries.count { it["limit"] != "1" } }
 
     private fun MockRequestHandleScope.respondJson(body: String) = respond(
         content = body,

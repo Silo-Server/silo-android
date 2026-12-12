@@ -60,6 +60,8 @@ data class TvPersonDetailUiState(
     val items: List<BrowseItem> = emptyList(),
     val isLoadingItems: Boolean = false,
     val selectedFilter: TvPersonMediaFilter = TvPersonMediaFilter.All,
+    /** The Not in library view's own filter, one of [TvPersonMissingFilters]. */
+    val missingFilter: TvPersonMediaFilter = TvPersonMediaFilter.All,
     val availableFilters: List<TvPersonMediaFilter> =
         TvPersonMediaFilters.filterNot { it == TvPersonMediaFilter.Audiobooks },
     val totalItems: Int = 0,
@@ -99,14 +101,11 @@ class TvPersonDetailViewModel(
 
     /**
      * Switches between the library filmography and the titles the library
-     * lacks. The missing list knows only movies and series, so another
-     * filter falls back to All.
+     * lacks. Each view keeps its own filter: the library offers only the
+     * filters it has works for, the missing list always Movies and Series.
      */
     fun showView(view: PersonFilmographyView) {
-        if (view == PersonFilmographyView.Missing && _uiState.value.selectedFilter !in TvPersonMissingFilters) {
-            applyFilter(TvPersonMediaFilter.All)
-        }
-        missing?.show(view, PersonMissingTitlesController.mediaTypeFor(_uiState.value.selectedFilter.key))
+        missing?.show(view, PersonMissingTitlesController.mediaTypeFor(_uiState.value.missingFilter.key))
     }
 
     fun retryMissing() { missing?.retry() }
@@ -227,14 +226,20 @@ class TvPersonDetailViewModel(
         }
     }
 
+    /** A filter chip press: it filters the list in view and leaves the other alone. */
     fun applyFilter(filter: TvPersonMediaFilter) {
+        if (missing != null && missing.state.value.view == PersonFilmographyView.Missing) {
+            if (filter == _uiState.value.missingFilter) return
+            _uiState.update { it.copy(missingFilter = filter) }
+            missing.setMediaType(PersonMissingTitlesController.mediaTypeFor(filter.key))
+            return
+        }
         // Re-selecting the active filter is a no-op — unless its load failed, in
         // which case the chip doubles as a retry so the grid can't dead-end.
         val state = _uiState.value
         if (filter == state.selectedFilter && state.pagingError == null) return
         _uiState.update { it.copy(selectedFilter = filter, items = emptyList()) }
         loadItems(filter, reset = true)
-        missing?.setMediaType(PersonMissingTitlesController.mediaTypeFor(filter.key))
     }
 
     /** Re-runs the failed page-0 load for the active filter (retry button). */
