@@ -191,7 +191,7 @@ private fun MissingTitleCard(
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             RequestMediaCard(
                 item = result,
-                onClick = { onOpen?.invoke() },
+                onClick = onOpen,
                 width = cardWidth,
                 detail = item.rolesLine,
             )

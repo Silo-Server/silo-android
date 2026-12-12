@@ -106,7 +106,8 @@ internal fun RequestStatusTint.uiColor(): Color = color(neutral = SiloSecondaryT
 @Composable
 fun RequestMediaCard(
     item: RequestMediaResult,
-    onClick: () -> Unit,
+    /** Null leaves the card inert: not clickable and not announced as a button. */
+    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
     width: Dp = requestCardWidth(),
     /** One more caption line under the year, such as a person's roles on the title. */
@@ -152,7 +153,7 @@ private fun RequestPosterCard(
     posterPath: String?,
     progress: RequestProgress?,
     showsStatusInCaption: Boolean,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
     modifier: Modifier,
     width: Dp,
     detail: String? = null,
@@ -161,7 +162,7 @@ private fun RequestPosterCard(
     Column(
         modifier = modifier
             .width(width)
-            .clickable(onClick = onClick)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .semantics(mergeDescendants = true) { contentDescription = label },
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
