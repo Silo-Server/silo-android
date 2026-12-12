@@ -56,6 +56,8 @@ class PersonMissingTitlesControllerTest {
         /** Later pages answer `403 forbidden`: the profile lost access. */
         var forbidCursors = false
         var mineReads = 0
+        /** Holds every read of a title's request detail until completed. */
+        var detailGate: CompletableDeferred<Unit>? = null
         /** The account may use requests (`allowed`); the server switch is [requestsEnabled]. */
         var allowed = true
         var failNext = false
@@ -132,7 +134,10 @@ class PersonMissingTitlesControllerTest {
         override suspend fun discoverRow(rowKey: String, page: Int) =
             ApiResult.Success(RequestDiscoverySection(key = rowKey, title = rowKey, page = page))
         override suspend fun search(query: String, mediaType: String?, page: Int) = ApiResult.Success(RequestMediaPage())
-        override suspend fun detail(mediaType: String, tmdbId: Int): ApiResult<RequestMediaDetail> = unused()
+        override suspend fun detail(mediaType: String, tmdbId: Int): ApiResult<RequestMediaDetail> {
+            detailGate?.await()
+            return unused()
+        }
         override suspend fun create(request: CreateMediaRequest): ApiResult<MediaRequest> {
             creates += 1
             createGate?.await()

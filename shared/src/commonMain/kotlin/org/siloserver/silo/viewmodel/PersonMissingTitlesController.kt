@@ -1,6 +1,7 @@
 package org.siloserver.silo.viewmodel
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -454,9 +455,6 @@ class PersonMissingTitlesController(
                 ),
             )
             val uncertain = RequestMutationFailure.isUncertain(result)
-            // Never resend after an uncertain outcome: hold the title until a
-            // read shows the request or the hold lapses.
-            if (uncertain) hold(key, card)
             // A success patches the card through the repository's broadcast.
             _state.update { current ->
                 current.copy(
@@ -469,6 +467,10 @@ class PersonMissingTitlesController(
                     },
                 )
             }
+            // Never resend after an uncertain outcome: hold the title until a
+            // read shows the request or the hold lapses. Held first, so a read
+            // that answers at once finds the title to release.
+            if (uncertain) hold(key, card)
         }
     }
 
@@ -490,7 +492,8 @@ class PersonMissingTitlesController(
      */
     private fun hold(key: String, card: RequestMediaResult) {
         holds.remove(key)?.cancel()
-        holds[key] = scope.launch {
+        // Started once registered, so a read that settles the hold at once finds it.
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val step = holdLifetime / HoldChecks
             repeat(HoldChecks) {
                 val detail = repository.detail(card.mediaType, card.tmdbId)
@@ -503,6 +506,8 @@ class PersonMissingTitlesController(
             holds.remove(key)
             _state.update { it.copy(unconfirmed = it.unconfirmed - key) }
         }
+        holds[key] = job
+        job.start()
     }
 
     /**
