@@ -34,7 +34,7 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
     private var generation = 0L
 
     fun set(value: Boolean) {
-        val changed = synchronized(this) {
+        synchronized(this) {
             if (enabled == value) return
             enabled = value
             generation++
@@ -43,11 +43,9 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
             // pack nothing until the capability manager maps the route again.
             routeIsHdmi = false
             routeDecodesDts = false
-            true
+            AppPackedFallback.clear()
         }
-        // A device that refused the carrier gets a fresh try after a toggle.
-        if (changed) AppPackedFallback.clear()
-        if (changed) listeners.forEach { it(value) }
+        listeners.forEach { it(value) }
     }
 
     /** Called on the thread that changes the value, after the change. */
@@ -65,8 +63,8 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
      * maps the route while the switch is on. The audio output packs only what
      * was claimed: nothing off HDMI, and DTS only for a sink that decodes it.
      */
-    @Volatile private var routeIsHdmi = false
-    @Volatile private var routeDecodesDts = false
+    private var routeIsHdmi = false
+    private var routeDecodesDts = false
 
     /**
      * The generation to pass to [publishRoute] for a mapping that starts now,
@@ -91,6 +89,7 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
     }
 
     /** Whether the output may pack a stream now; [dts] for the DTS family. */
+    @Synchronized
     fun allowsPacking(dts: Boolean): Boolean = enabled && routeIsHdmi && (!dts || routeDecodesDts)
 }
 

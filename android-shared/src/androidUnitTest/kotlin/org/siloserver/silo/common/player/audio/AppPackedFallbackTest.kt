@@ -143,6 +143,8 @@ class AppPackedFallbackTest {
         val config = provider.getOutputConfig(FormatConfig.Builder(format).setAudioSessionId(7).build())
         val output = provider.getAudioOutput(config)
         switch.publishRoute(generation, hdmi = false, decodesDts = false)
+        // The route is eligible again, but this output belongs to the old receiver.
+        switch.publishRoute(generation, hdmi = true, decodesDts = true)
         AppPackedFallback.forceOpenFailure = true
         // A DTS core header declaring 512 samples at 48 kHz.
         val frame = ByteBuffer.wrap(byteArrayOf(0x7f, -2, -128, 1, 0, 60, 0, -128, 52))
