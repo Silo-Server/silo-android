@@ -44,6 +44,29 @@ class ProfileHouseholdV2Test {
         } finally { c.close() }
     }
 
+    @Test fun diagnosticsRequiresAnExplicitChildFlag() = runTest {
+        val c = client {
+            val items = listOf(
+                profile, // The general profile list still defaults a missing flag to false.
+                """{"id":"unknown","is_child":null}""",
+                """{"id":"quoted","is_child":"false"}""",
+                """{"id":"adult","is_child":false}""",
+                """{"id":"kid","is_child":true}""",
+            )
+            respond("""{"items":[${items.joinToString()}]}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+        try {
+            val api = ProfileApi(c, ApiV2Gate.Unrestricted, tokens)
+            suspend fun status(id: String) = assertIs<ApiResult.Success<Boolean?>>(api.profileChildStatus(id)).data
+            assertNull(status("42"))
+            assertNull(status("unknown"))
+            assertNull(status("quoted"))
+            assertNull(status("missing"))
+            assertEquals(false, status("adult"))
+            assertEquals(true, status("kid"))
+        } finally { c.close() }
+    }
+
     @Test fun listCarriesTheProfileLimitWhenTheServerSendsOne() = runTest {
         for ((body, expected) in listOf(
             """{"items":[$profile],"max_profiles":1}""" to 1,

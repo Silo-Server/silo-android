@@ -45,17 +45,15 @@ class ProfileAvatarSupportTest {
     }
 
     @Test
-    fun diceBearPresetsStillResolveToTheDiceBearApi() {
-        // Uri.encode is stubbed under plain unit tests, so assert the routing
-        // rather than the fully-encoded query.
-        val resolved = resolveProfileAvatar(
-            "https://silo.example",
-            ProfileAvatarRef("preset:dicebear:fun-emoji:cosmic-otter"),
-        )
-        assertTrue(
-            resolved?.url?.startsWith("https://api.dicebear.com/9.x") == true,
-            "DiceBear presets must still resolve against the DiceBear API",
-        )
+    fun farmPreviewAndServerUrlResolveAgainstTheSameServer() {
+        val server = "https://silo.example/base/"
+        val ref = "preset:farm-cow"
+        val path = "/profile-avatars/farm-cow.png"
+        val expected = "https://silo.example/base$path"
+        assertEquals(expected, resolveProfileAvatar(server, ProfileAvatarRef(ref, path))?.url)
+        assertEquals(expected, resolveProfileAvatar(server, ProfileAvatarRef(ref))?.url)
+        assertNull(resolveProfileAvatar(server, ProfileAvatarRef("preset:dicebear:fun-emoji:old", "https://example.com/png")))
+        assertNull(resolveAvatarUrl(server, "preset:farm-../other"))
     }
 
     @Test
@@ -146,20 +144,13 @@ class ProfileAvatarSupportTest {
 
     @Test
     fun presetAvatarsKeepDistinctCacheKeys() {
-        // DiceBear encodes the seed in the query, so the danger is collapsing
-        // every preset onto one cache entry. Keying by the server's avatar ref
-        // avoids that — each preset carries its own ref — while also surviving
-        // a URL that changes between fetches.
-        fun keyFor(seed: String) = resolveProfileAvatar(
-            "",
-            ProfileAvatarRef(
-                "preset:dicebear:fun-emoji:$seed",
-                "https://api.dicebear.com/9.x/fun-emoji/png?seed=$seed&size=256",
-            ),
+        fun keyFor(id: String) = resolveProfileAvatar(
+            "https://silo.example",
+            ProfileAvatarRef("preset:farm-$id", "/profile-avatars/farm-$id.png"),
         )?.cacheKey
 
-        assertEquals("preset:dicebear:fun-emoji:cosmic-otter", keyFor("cosmic-otter"))
-        assertTrue(keyFor("cosmic-otter") != keyFor("sly-badger"))
+        assertEquals("preset:farm-cow", keyFor("cow"))
+        assertTrue(keyFor("cow") != keyFor("cat"))
     }
 
     @Test
@@ -167,7 +158,7 @@ class ProfileAvatarSupportTest {
         // The regression this guards: a re-signed avatar_url used to produce a
         // brand-new cache key, so the same bytes were re-downloaded and the
         // avatar visibly reloaded every time a page composed its header.
-        val ref = "preset:dicebear:fun-emoji:cosmic-otter"
+        val ref = "preset:farm-cow"
         val first = resolveProfileAvatar("", ProfileAvatarRef(ref, "https://cdn/a.png?sig=one"))
         val second = resolveProfileAvatar("", ProfileAvatarRef(ref, "https://cdn/a.png?sig=two"))
         assertEquals(first?.cacheKey, second?.cacheKey)

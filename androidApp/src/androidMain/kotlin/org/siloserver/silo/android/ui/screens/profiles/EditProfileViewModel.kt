@@ -24,6 +24,8 @@ import org.siloserver.silo.model.profile.CHOOSE_A_LIBRARY_TEXT
 data class EditProfileUiState(
     val profileId: String = "",
     val name: String = "",
+    val farmAvatarsSupported: Boolean = false,
+    val originalAvatar: String? = null,
     val selectedAvatar: String? = null,
     /**
      * Server-supplied URL for the avatar this profile was LOADED with, so an
@@ -77,10 +79,10 @@ class EditProfileViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, profileId = profileId) }
 
-            when (val result = profileRepository.listProfiles()) {
+            when (val result = profileRepository.householdProfiles()) {
                 is ApiResult.Success -> {
-                    existingProfiles = result.data
-                    val profile = result.data.find { it.id == profileId }
+                    existingProfiles = result.data.profiles
+                    val profile = result.data.profiles.find { it.id == profileId }
                     if (profile != null) {
                         loadedHasPin = profile.hasPin
                         loadedAccess = ProfileAccessLimits.of(profile)
@@ -88,6 +90,8 @@ class EditProfileViewModel(
                             it.copy(
                                 isLoading = false,
                                 name = profile.name,
+                                farmAvatarsSupported = result.data.farmAvatarsSupported,
+                                originalAvatar = profile.avatar,
                                 selectedAvatar = profile.avatar,
                                 selectedAvatarUrl = profile.avatarUrl,
                                 access = loadedAccess,
@@ -222,7 +226,7 @@ class EditProfileViewModel(
 
             val request = UpdateProfileRequest(
                 name = current.name,
-                avatar = current.selectedAvatar,
+                avatar = current.selectedAvatar.takeUnless { it == current.originalAvatar },
                 pin = pinValue,
                 qualityPreference = current.qualityPreference,
                 language = current.language,

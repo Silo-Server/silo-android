@@ -31,6 +31,7 @@ import kotlinx.coroutines.withContext
 import org.siloserver.silo.common.diagnostics.SiloLog
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
 import org.siloserver.silo.common.player.PlaybackNetworkSnapshot
+import org.siloserver.silo.common.player.PlaybackThroughputMeter
 import org.siloserver.silo.common.player.usesCellularQuality
 import org.siloserver.silo.domain.player.SpeedTestMeter
 import org.siloserver.silo.domain.player.SpeedTestMode
@@ -82,6 +83,16 @@ interface PlaybackBandwidthEstimates {
 
     /** Playback is starting: stop a running probe and hold off new ones while the media loads. */
     fun playbackStarting() = Unit
+
+    /** Marks the active connection constrained (e.g. a plan carrying `bandwidth_limit`). */
+    fun noteConstrainedPlayback() = Unit
+
+    /**
+     * A plan summary reports [headroomKbps] after [cleanPlayedMs] of clean
+     * playback. Mirrors the server: a settled probe it outgrew becomes a lower
+     * bound at the headroom, so the next start does not send the old slow probe.
+     */
+    fun notePlaybackRecovery(headroomKbps: Int, cleanPlayedMs: Long) = Unit
 
     companion object {
         /** No probe: playback requests carry no estimate. */
@@ -202,7 +213,12 @@ class BandwidthProbeTarget(
 /** The readings the server holds for this device on its current connection ([BandwidthProbeServer.storedReading]). */
 sealed interface StoredReadingLookup {
     /** The [probe] and [sample] held for this device on this connection, current or not; null when none has a time. */
-    data class Found(val probe: BandwidthEstimate?, val sample: PlaybackSample?) : StoredReadingLookup
+    data class Found(
+        val probe: BandwidthEstimate?,
+        val sample: PlaybackSample?,
+        val learnedLimitPresent: Boolean = false,
+        val retestAfterEpochMs: Long? = null,
+    ) : StoredReadingLookup
 
     data class Failed(val cause: Throwable?) : StoredReadingLookup
 }
@@ -252,11 +268,17 @@ interface BandwidthProbeServer {
  * [BandwidthProbeServer] over `/api/v2`. The probe runs only for a server
  * whose capability `features` carry [CONNECTION_SPEED_V1_FEATURE] and that
  * names a `bandwidth_probe_url`.
+ *
+ * @param awaitPlanSummaries waits, bounded, for the `plan_summary` writes in
+ *   flight ([org.siloserver.silo.common.player.PlanSummaryWrites.awaitWrites]),
+ *   so a connection read after playback answers with what the server made
+ *   of the ending plan's headroom.
  */
 class PlaybackV2BandwidthProbeServer(
     private val api: PlaybackV2Api,
     private val tokens: TokenManager,
     private val localRoutes: LocalRouteState = LocalRoutes.state,
+    private val awaitPlanSummaries: suspend () -> Unit = {},
 ) : BandwidthProbeServer {
     override suspend fun target(): BandwidthProbeTargetLookup {
         // The report is profile-scoped, so a probe needs a chosen profile.
@@ -305,8 +327,9 @@ class PlaybackV2BandwidthProbeServer(
             is ApiResult.NetworkError -> ProbeReport.UNSENT
         }
 
-    override suspend fun storedReading(target: BandwidthProbeTarget): StoredReadingLookup =
-        when (val result = api.connection(target.scope)) {
+    override suspend fun storedReading(target: BandwidthProbeTarget): StoredReadingLookup {
+        awaitPlanSummaries()
+        return when (val result = api.connection(target.scope)) {
             is ApiResult.Success -> {
                 val probe = result.data.probe?.let { stored ->
                     stored.measuredAt?.let(::parseRfc3339ToEpochMillis)?.let { measuredAt ->
@@ -321,11 +344,18 @@ class PlaybackV2BandwidthProbeServer(
                 val sample = result.data.playbackSample?.let { stored ->
                     stored.measuredAt?.let(::parseRfc3339ToEpochMillis)?.let { PlaybackSample(stored.kbps, it) }
                 }
-                StoredReadingLookup.Found(probe, sample)
+                val retestAfterEpochMs = result.data.retestAfter?.let(::parseRfc3339ToEpochMillis)
+                StoredReadingLookup.Found(
+                    probe = probe,
+                    sample = sample,
+                    learnedLimitPresent = result.data.learnedLimit != null,
+                    retestAfterEpochMs = retestAfterEpochMs,
+                )
             }
             is ApiResult.Error -> if (result.code == 404) StoredReadingLookup.Found(null, null) else StoredReadingLookup.Failed(null)
             is ApiResult.NetworkError -> StoredReadingLookup.Failed(result.exception)
         }
+    }
 }
 
 /**
@@ -345,11 +375,15 @@ class PlaybackV2BandwidthProbeServer(
  *   sample, as it does on the server. A settled probe proves the
  *   link; a lower bound proves it only while it is at least the current
  *   [BandwidthProbeTarget.targetKbps], and without a target any current reading
- *   proves it.
+ *   proves it. While the server names a `retest_after`, the readings prove
+ *   the link only until then.
  * - **Checks**: when Silo returns to the foreground, a server is signed in,
  *   the profile changes, the network changes (another network or interface,
  *   metering, VPN state, or this server's local route coming or going) or
- *   the network is validated again, and at no other time. Under a borrowed
+ *   the network is validated again, when playback ends on a constrained
+ *   connection, and at the server's `retest_after` while in the foreground
+ *   (or when the quiet period after a start that held it off ends), and at
+ *   no other time. Under a borrowed
  *   identity (a remote or Cast hand-off on the TV) a check stops after the
  *   capability read, before the server's readings or a test. A check
  *   reads the server's readings ([BandwidthProbeServer.storedReading]) at once,
@@ -405,6 +439,9 @@ class BandwidthProbeScheduler(
         val sample: PlaybackSample?,
         val lifetimeMs: Long,
         val targetKbps: Int?,
+        val retestAfterEpochMs: Long? = null,
+        /** False only when [probe] is a local measurement whose report never reached the server (`UNSENT`). */
+        val probeStored: Boolean = probe != null,
     )
 
     /** One check or test, and the outcome it ends with when something cancels it. */
@@ -435,6 +472,8 @@ class BandwidthProbeScheduler(
     // Confined to the scope.
     private var foreground = false
     private var checkJob: Job? = null
+    private var retestWakeupJob: Job? = null
+    private var constrained = false
     private var inFlight: ProbeRun? = null
 
     /**
@@ -503,7 +542,15 @@ class BandwidthProbeScheduler(
             profileSwitches.collect { onProfileSwitched() }
         }
         scope.launch {
-            mediaActive.filter { it }.collect { onPlaybackActive() }
+            var wasActive = mediaActive.value
+            mediaActive.collect { active ->
+                if (active) {
+                    onPlaybackActive()
+                } else if (wasActive && constrained && activeServer.value != null) {
+                    check()
+                }
+                wasActive = active
+            }
         }
     }
 
@@ -520,6 +567,32 @@ class BandwidthProbeScheduler(
     override fun playbackStarting() {
         lastPlaybackAtElapsedMs = elapsedClock()
         scope.launch { cancelTest(ProbeOutcome.PlaybackActive) }
+    }
+
+    override fun noteConstrainedPlayback() {
+        scope.launch { constrained = true }
+    }
+
+    /**
+     * The server's recovery rule, applied to the kept reading so the next
+     * start does not wait for a read: a settled probe measured before the
+     * clean window began, under the target, that [headroomKbps] beats by a
+     * quarter becomes a lower bound at [headroomKbps], measured now. It counts
+     * as the server's, so the next read replaces it with what the server holds.
+     */
+    override fun notePlaybackRecovery(headroomKbps: Int, cleanPlayedMs: Long) {
+        if (headroomKbps !in READING_KBPS || cleanPlayedMs < PlaybackThroughputMeter.MIN_HEADROOM_CLEAN_PLAYED_MS) return
+        scope.launch {
+            val current = cached ?: return@launch
+            val probe = current.probe?.takeUnless { it.lowerBound } ?: return@launch
+            val now = wallClock()
+            if (probe.measuredAtEpochMs > now - cleanPlayedMs) return@launch
+            if (current.targetKbps?.let { probe.kbps >= it } == true) return@launch
+            if (headroomKbps < (probe.kbps * 5 + 3) / 4) return@launch
+            val replacement = probe.copy(kbps = headroomKbps, measuredAtEpochMs = now, lowerBound = true)
+            cached = current.copy(probe = replacement, probeStored = true)
+            _lastMeasurement.value = replacement
+        }
     }
 
     /**
@@ -543,6 +616,7 @@ class BandwidthProbeScheduler(
         foreground = false
         checkJob?.cancel()
         checkJob = null
+        cancelRetestWakeup()
         // A result already measured still goes to the server.
         if (inFlight?.reporting != true) cancelInFlight(ProbeOutcome.Interrupted)
     }
@@ -565,7 +639,7 @@ class BandwidthProbeScheduler(
     }
 
     private fun onServerChanged(serverId: String?) {
-        if (cached?.serverId != serverId) forget()
+        if (serverId == null || cached?.serverId != serverId) forget()
         cancelInFlight(ProbeOutcome.Interrupted)
         if (serverId != null) check() else checkJob?.cancel()
     }
@@ -583,6 +657,8 @@ class BandwidthProbeScheduler(
 
     private fun forget() {
         cached = null
+        constrained = false
+        cancelRetestWakeup()
         _lastMeasurement.value = null
     }
 
@@ -645,11 +721,39 @@ class BandwidthProbeScheduler(
      * holding a lower bound into a test.
      */
     private fun provesTheLink(entry: Cached): Boolean {
+        val retestAfter = entry.retestAfterEpochMs
+        if (retestAfter != null) {
+            return wallClock() < retestAfter
+        }
         val target = entry.targetKbps
         val probe = entry.probe?.takeIf { isCurrent(it.measuredAtEpochMs, entry) }
         val sample = entry.sample?.takeIf { isCurrent(it.measuredAtEpochMs, entry) }
         if (probe != null && (!probe.lowerBound || target == null || probe.kbps >= target)) return true
         return sample != null && (target == null || sample.kbps >= target)
+    }
+
+    private fun scheduleRetestWakeup(retestAfterEpochMs: Long?, automatic: Boolean) {
+        val delayMs = retestAfterEpochMs?.let { it - wallClock() }
+        if (delayMs == null || delayMs <= 0L) {
+            cancelRetestWakeup()
+            return
+        }
+        scheduleRetestWakeupAfter(delayMs, automatic)
+    }
+
+    private fun scheduleRetestWakeupAfter(delayMs: Long, automatic: Boolean) {
+        cancelRetestWakeup()
+        if (!automatic || !foreground || delayMs <= 0L) return
+        retestWakeupJob = scope.launch {
+            delay(delayMs)
+            retestWakeupJob = null
+            if (foreground && activeServer.value != null && !mediaActive.value) check()
+        }
+    }
+
+    private fun cancelRetestWakeup() {
+        retestWakeupJob?.cancel()
+        retestWakeupJob = null
     }
 
     private suspend fun probeOnce(manual: Boolean): ProbeOutcome {
@@ -693,8 +797,17 @@ class BandwidthProbeScheduler(
                 is StoredReadingLookup.Failed -> return ProbeOutcome.NetworkError(lookup.cause)
             }
             val now = wallClock()
-            val entry = remember(target, networkKey, stored.probe?.fromServer(now), stored.sample?.fromServer(now))
+            constrained = stored.learnedLimitPresent || stored.retestAfterEpochMs != null
+            val entry = remember(
+                target = target,
+                networkKey = networkKey,
+                probe = stored.probe?.fromServer(now),
+                sample = stored.sample?.fromServer(now),
+                fromServer = true,
+                retestAfterEpochMs = stored.retestAfterEpochMs,
+            )
             if (provesTheLink(entry)) {
+                scheduleRetestWakeup(entry.retestAfterEpochMs, target.automatic)
                 SiloLog.i(
                     DiagnosticsLogCategory.PLAYBACK,
                     TAG,
@@ -703,6 +816,7 @@ class BandwidthProbeScheduler(
                 )
                 return ProbeOutcome.NotTested
             }
+            cancelRetestWakeup()
             if (!target.automatic) return ProbeOutcome.NotTested
             // Under a link Android does not name, a phone could be on mobile
             // data, so it tests only when the viewer asks.
@@ -718,7 +832,16 @@ class BandwidthProbeScheduler(
                 if (waitMs > 0) return ProbeOutcome.NotTested
             }
         }
-        gate(manual)?.let { return it }
+        gate(manual)?.let { outcome ->
+            if (!manual && outcome == ProbeOutcome.PlaybackActive && constrained && !mediaActive.value) {
+                val lastPlayback = lastPlaybackAtElapsedMs
+                if (lastPlayback != null) {
+                    val remainingMs = (lastPlayback + PLAYBACK_START_QUIET_MS - elapsedClock()).coerceAtLeast(1L)
+                    scheduleRetestWakeupAfter(remainingMs, target.automatic)
+                }
+            }
+            return outcome
+        }
         run.testing = true
         val mode = if (manual) SpeedTestMode.ACCURATE else SpeedTestMode.QUICK
         val measured = when (
@@ -773,6 +896,7 @@ class BandwidthProbeScheduler(
             ProbeReport.UNSENT -> remember(target, networkKey, estimate, sample = null, stored = false, keepSample = !manual)
             ProbeReport.REFUSED -> Unit
         }
+        run.reporting = false
         SiloLog.i(
             DiagnosticsLogCategory.PLAYBACK,
             TAG,
@@ -787,10 +911,16 @@ class BandwidthProbeScheduler(
     }
 
     /**
-     * Keeps the readings for [target]'s server on [networkKey]: the newer of
-     * [probe] and the probe already kept for it, and [sample] or, with
-     * [keepSample], the kept one. A [probe] the server does not hold ([stored]
-     * false) is kept for starts only, not for [lastMeasurement].
+     * Keeps the readings for [target]'s server on [networkKey].
+     *
+     * A server read ([fromServer]) is taken as the server decided it: its
+     * probe, sample and `retest_after` replace the kept ones, and
+     * [lastMeasurement] shows its probe, or nothing when it holds none. Only a
+     * measurement of this device's whose report got no answer stands against
+     * it, while it is the newer. A measurement of this device's replaces the
+     * kept probe unless that one is newer, and [lastMeasurement] shows it only
+     * once the server holds it ([stored]). With [keepSample] it keeps the
+     * kept sample.
      */
     private fun remember(
         target: BandwidthProbeTarget,
@@ -798,19 +928,31 @@ class BandwidthProbeScheduler(
         probe: BandwidthEstimate?,
         sample: PlaybackSample?,
         stored: Boolean = true,
+        fromServer: Boolean = false,
         keepSample: Boolean = true,
+        retestAfterEpochMs: Long? = null,
     ): Cached {
         val kept = cached?.takeIf { it.serverId == target.serverId && it.networkKey == networkKey }
+        // A server read leaves standing only a measurement the server never got.
+        val rival = kept?.probe?.takeIf { !fromServer || !kept.probeStored }
+        val nextProbe = if (fromServer) newer(rival, probe) else newer(probe, rival)
+        val keptLast = _lastMeasurement.value.takeIf { kept != null }
         val entry = Cached(
             serverId = target.serverId,
             networkKey = networkKey,
-            probe = newer(kept?.probe, probe),
-            sample = sample ?: kept?.sample?.takeIf { keepSample },
+            probe = nextProbe,
+            sample = if (fromServer) sample else sample ?: kept?.sample?.takeIf { keepSample },
             lifetimeMs = target.readingLifetimeMs,
             targetKbps = target.targetKbps,
+            retestAfterEpochMs = retestAfterEpochMs,
+            probeStored = nextProbe != null && (if (nextProbe === probe) stored else kept?.probeStored == true),
         )
         cached = entry
-        if (stored) _lastMeasurement.value = newer(_lastMeasurement.value.takeIf { kept != null }, probe)
+        _lastMeasurement.value = when {
+            fromServer -> probe
+            stored -> newer(probe, keptLast)
+            else -> keptLast
+        }
         return entry
     }
 
@@ -838,6 +980,7 @@ class BandwidthProbeScheduler(
 
         fun BandwidthEstimate.describe(): String = "$kbps kbps" + if (lowerBound) " (lower bound)" else ""
 
+        /** The later of [a] and [b]; [a] when they were measured at the same time. */
         fun newer(a: BandwidthEstimate?, b: BandwidthEstimate?): BandwidthEstimate? =
             listOfNotNull(a, b).maxByOrNull { it.measuredAtEpochMs }
 

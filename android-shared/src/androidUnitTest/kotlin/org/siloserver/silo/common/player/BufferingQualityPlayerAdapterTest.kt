@@ -22,7 +22,7 @@ class BufferingQualityPlayerAdapterTest {
         val events = mutableListOf<String>()
         override fun onPlaying() { events += "playing" }
         override fun onWaiting(cause: BufferingWaitCause) { events += "waiting:${cause.name.lowercase()}" }
-        override fun onPause() { events += "pause" }
+        override fun onPause(ended: Boolean) { events += if (ended) "ended" else "pause" }
         override fun onSeek() { events += "seek" }
         override fun onTransportErrorStart() { events += "transport_start" }
         override fun onTransportErrorEnd() { events += "transport_end" }
@@ -377,7 +377,7 @@ class BufferingQualityPlayerAdapterTest {
         adapter.onIsPlayingChanged(true)
         adapter.onPlaybackStateChanged(Player.STATE_ENDED)
         adapter.onIsPlayingChanged(false)
-        assertEquals(listOf("pause", "playing", "pause"), sink.events)
+        assertEquals(listOf("pause", "playing", "ended"), sink.events)
 
         // A pause during a stall is an interruption too.
         sink.events.clear()

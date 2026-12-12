@@ -2393,17 +2393,19 @@ fun AppNavigation(
     }
         diagnosticsState.prompt
             ?.takeIf {
-                currentEntry?.destination?.route != Route.Diagnostics.route &&
-                    currentEntry?.destination?.route != Route.DiagnosticsReport.ROUTE
+                val route = currentEntry?.destination?.route
+                route != null && route !in ProfileFreeRoutes &&
+                    route != Route.Diagnostics.route && route != Route.DiagnosticsReport.ROUTE
             }
             ?.let { prompt ->
             DiagnosticsPromptDialog(
                 prompt = prompt,
-                onReview = { navController.navigate(Route.Diagnostics.route) },
+                onReview = { navController.navigate(Route.DiagnosticsReport(prompt.reportId).route) },
                 onSend = { diagnosticsViewModel.uploadPrompt(prompt) },
                 onAlwaysSend = { diagnosticsViewModel.alwaysSendPrompt(prompt) },
                 onDontSend = { diagnosticsViewModel.declinePrompt(prompt) },
                 allowAlwaysSend = diagnosticsState.allowsAutomaticUpload,
+                canManageConsent = !diagnosticsState.isChild,
             )
         }
         // Menu-less routes (detail screens etc.) get the cast bar as a bottom

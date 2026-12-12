@@ -40,6 +40,7 @@ import org.siloserver.silo.network.isSameHttpOrigin
 import org.siloserver.silo.network.localroute.asRoutedFor
 import org.siloserver.silo.network.localroute.localRoute
 import org.siloserver.silo.network.requiresApproval
+import org.siloserver.silo.network.siloUserAgent
 import java.util.concurrent.TimeUnit
 
 /**
@@ -88,6 +89,7 @@ internal fun buildPlayerOkHttpClient(
         .connectionPool(ConnectionPool(maxIdleConnections = 5, keepAliveDuration = 5, timeUnit = TimeUnit.MINUTES))
         .dispatcher(Dispatcher())
         .localRoute(media = true)
+        .siloUserAgent()
         .build()
 
 internal class CleartextConsentNetworkInterceptor(
@@ -125,6 +127,7 @@ internal fun buildPlayerRefreshOkHttpClient(): OkHttpClient =
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .callTimeout(20, TimeUnit.SECONDS)
+        .siloUserAgent()
         .build()
 
 /**

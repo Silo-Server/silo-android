@@ -86,6 +86,9 @@ const val PLAYBACK_PLAN_SUMMARY_V1_FEATURE = "playback_plan_summary_v1"
 /** The server serves a bandwidth probe on the media path and takes probe results. */
 const val CONNECTION_SPEED_V1_FEATURE = "connection_speed_v1"
 
+/** The server supports post-stall playback recovery diagnostics and connection retest_after. */
+const val CONNECTION_RECOVERY_V1_FEATURE = "connection_recovery_v1"
+
 /** `bandwidth_estimate_source` values. Valid only alongside `bandwidth_estimate_kbps`. */
 const val BANDWIDTH_ESTIMATE_SOURCE_PROBE = "probe"
 const val BANDWIDTH_ESTIMATE_SOURCE_OBSERVED_REBUFFER = "observed_rebuffer"
