@@ -140,7 +140,7 @@ internal fun LazyGridScope.personMissingTitles(
             items(state.items, key = { PersonMissingTitlesState.key(it) }) { item ->
                 MissingTitleCard(
                     item = item,
-                    isRequesting = PersonMissingTitlesState.key(item) in state.requesting,
+                    isRequesting = state.isRequesting(item),
                     // The request page answers 409 while requests are off, so a
                     // card opens it, or offers Request, only once they are known on.
                     onOpen = if (state.requestsOn) ({ onOpen(item) }) else null,

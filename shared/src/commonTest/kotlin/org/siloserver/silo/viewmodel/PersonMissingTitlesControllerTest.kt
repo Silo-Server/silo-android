@@ -399,4 +399,28 @@ class PersonMissingTitlesControllerTest {
         // Requests are on for the server; only this account can't use them.
         assertFalse(denied.requestsOff)
     }
+
+    @Test
+    fun anUnconfirmedRequestHoldsItsTitleUntilTheHoldLapses() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        runCurrent()
+
+        // The send timed out: the server may still be creating the request, so
+        // the reload right after can read the title as requestable.
+        api.createAnswer = ApiResult.NetworkError(IllegalStateException("timeout"))
+        missing.request(missing.state.value.items.single())
+        runCurrent()
+        assertTrue(missing.state.value.items.single().result.request.requestable)
+        missing.request(missing.state.value.items.single())
+        runCurrent()
+        assertEquals(1, api.creates)
+
+        advanceTimeBy(RequestActionHold.Lifetime)
+        runCurrent()
+        missing.request(missing.state.value.items.single())
+        runCurrent()
+        assertEquals(2, api.creates)
+    }
 }
