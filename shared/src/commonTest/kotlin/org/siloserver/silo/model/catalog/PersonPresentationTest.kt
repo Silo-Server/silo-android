@@ -7,7 +7,6 @@ import kotlin.test.assertTrue
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.common.i18n.SharedPlural
-import org.siloserver.silo.model.request.PersonMissingTitlesCapability
 
 class PersonPresentationTest {
     @Test
@@ -86,21 +85,5 @@ class PersonPresentationTest {
         assertTrue(isReadingMediaType("comic"))
         assertTrue(isReadingMediaType("manga"))
         assertFalse(isReadingMediaType("audiobook"))
-    }
-
-    @Test
-    fun notInLibraryToggleNeedsTheCapabilityAndATmdbId() {
-        val linked = Person(id = 1, name = "Emilia Clarke", tmdbId = "1223786")
-        val available = PersonMissingTitlesCapability(state = "available", allowed = true)
-        assertTrue(showsPersonMissingTitles(available, person = linked))
-        // Older servers don't answer the capability at all.
-        assertFalse(showsPersonMissingTitles(null, person = linked))
-        assertFalse(showsPersonMissingTitles(available.copy(state = "disabled"), person = linked))
-        // A profile blocked from requests: the list would answer 403.
-        assertFalse(showsPersonMissingTitles(available.copy(allowed = false), person = linked))
-        assertFalse(showsPersonMissingTitles(available.copy(allowed = null), person = linked))
-        assertFalse(showsPersonMissingTitles(available, person = linked.copy(tmdbId = null)))
-        assertFalse(showsPersonMissingTitles(available, person = linked.copy(tmdbId = " ")))
-        assertFalse(showsPersonMissingTitles(available, person = null))
     }
 }

@@ -214,6 +214,8 @@ class PersonMissingTitlesControllerTest {
         )
         runCurrent()
         assertTrue(allowed.state.value.showsToggle(linked))
+        // Without a TMDB ID there are no credits to list.
+        assertFalse(allowed.state.value.showsToggle(linked.copy(tmdbId = " ")))
         // The list answers 403 for this profile, so the view is not offered.
         assertFalse(blocked.state.value.showsToggle(linked))
     }
