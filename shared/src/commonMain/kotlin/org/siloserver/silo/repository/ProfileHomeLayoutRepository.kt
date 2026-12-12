@@ -9,6 +9,7 @@ import org.siloserver.silo.model.section.ProfileSectionSetting
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.apiv2.ProfileSectionsV2Api
+import org.siloserver.silo.network.map
 
 /**
  * Bumped after the acting profile's Home layout changed on the server, so
@@ -64,29 +65,44 @@ class ProfileHomeLayoutRepository(
         }
     }
 
-    /**
-     * Saves [rows] (the whole Home list in its new order, with each row's
-     * visibility) as the profile's layout, keeping every other saved
-     * customization. [baseline] is the list as the server last confirmed it;
-     * see [buildHomeSectionOverrides].
-     */
-    suspend fun save(
+    /** Rebase the user's choices under editorLock. Another device may have saved since load(). */
+    internal suspend fun save(
         layout: ProfileHomeLayout,
-        rows: List<ProfileSectionSetting>,
-        baseline: List<ProfileSectionSetting>,
-    ): ApiResult<Unit> {
+        edit: HomeSectionEdit,
+    ): ApiResult<List<ProfileSectionSetting>> {
         val owner = layout.owner
+        val current = when (val read = api.homeSettings(owner)) {
+            is ApiResult.Success -> read.data
+            is ApiResult.Error -> return read
+            is ApiResult.NetworkError -> return read
+        }
         val saved = when (val read = api.homeOverrides(owner)) {
             is ApiResult.Success -> read.data
             is ApiResult.Error -> return read
             is ApiResult.NetworkError -> return read
         }
-        val overrides = buildHomeSectionOverrides(rows, saved, baseline, newId, layout.scopedReplace)
-        val listedIds = if (layout.scopedReplace) rows.map { it.id } else null
-        val result = api.replaceHome(owner, overrides, listedIds)
-        if (result is ApiResult.Success) changes.changed()
-        return result
+        val targets = edit.order.orEmpty().toSet() + edit.hidden.keys
+        val rows = edit.applyTo(current, layout.rows) ?: return layoutChanged()
+        // The two reads aren't atomic. Never resurrect a removed row or
+        // overwrite visibility that changed between settings and overrides.
+        val byId = saved.associateBy { it.sectionId.ifBlank { it.id } }
+        for (row in current) {
+            if (row.id !in targets) continue
+            val override = byId[row.id]
+            if (override?.removed == true || (override?.hidden ?: false) != row.hidden ||
+                (row.isCustom && override == null) ||
+                (override != null && override.sectionId.isBlank() != row.isCustom)
+            ) return layoutChanged()
+        }
+        val overrides = buildHomeSectionOverrides(rows, saved, targets, edit.order != null, newId, layout.scopedReplace)
+        val listedIds = if (layout.scopedReplace) targets.toList() else null
+        return api.replaceHome(owner, overrides, listedIds).map {
+            changes.changed()
+            rows
+        }
     }
+
+    private fun layoutChanged() = ApiResult.Error(0, "layout_changed", "")
 
     /**
      * After a failed [save] for [owner]: the rows the server now has, or null
@@ -109,13 +125,3 @@ class ProfileHomeLayoutRepository(
 
 @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
 private fun newOverrideId(): String = kotlin.uuid.Uuid.random().toString()
-
-/**
- * The rows both lists have are in the same order and shown or hidden alike.
- * A row the admin added or removed in the meantime doesn't count against it.
- */
-fun List<ProfileSectionSetting>.sameLayoutAs(other: List<ProfileSectionSetting>): Boolean {
-    val shared = map { it.id }.toSet().intersect(other.map { it.id }.toSet())
-    fun List<ProfileSectionSetting>.layout() = filter { it.id in shared }.map { it.id to it.hidden }
-    return layout() == other.layout()
-}

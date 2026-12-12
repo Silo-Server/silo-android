@@ -28,7 +28,7 @@ class HomeSectionOverridesTest {
         val built = buildHomeSectionOverrides(
             rows = listOf(row("continue", hidden = true), row("ov-custom", isCustom = true), row("recent")),
             saved = listOf(renamed, custom, removed),
-            baseline = listOf(row("recent"), row("ov-custom", isCustom = true), row("continue")),
+            targetIds = setOf("continue", "ov-custom", "recent"), reorder = true,
             newId = { ids.removeFirst() },
         )
 
@@ -48,7 +48,7 @@ class HomeSectionOverridesTest {
         val built = buildHomeSectionOverrides(
             rows = listOf(row("recent", hidden = true)),
             saved = listOf(renamed),
-            baseline = listOf(row("recent")),
+            targetIds = setOf("recent"), reorder = false,
             newId = { error("no new id expected") },
         )
 
@@ -60,7 +60,7 @@ class HomeSectionOverridesTest {
         val built = buildHomeSectionOverrides(
             rows = listOf(row("recent")),
             saved = listOf(renamed.copy(id = "")),
-            baseline = listOf(row("recent")),
+            targetIds = setOf("recent"), reorder = false,
             newId = { "fresh" },
         )
 
@@ -74,7 +74,7 @@ class HomeSectionOverridesTest {
         val built = buildHomeSectionOverrides(
             rows = listOf(row("recent"), row("continue", hidden = true), row("trending")),
             saved = emptyList(),
-            baseline = listOf(row("recent"), row("continue"), row("trending")),
+            targetIds = setOf("continue"), reorder = false,
             newId = { "new" },
         )
 
@@ -87,7 +87,7 @@ class HomeSectionOverridesTest {
         val built = buildHomeSectionOverrides(
             rows = listOf(row("recent"), row("continue")),
             saved = listOf(hiddenOnly),
-            baseline = listOf(row("recent"), row("continue", hidden = true)),
+            targetIds = setOf("continue"), reorder = false,
             newId = { error("no new id expected") },
         )
 
@@ -100,7 +100,7 @@ class HomeSectionOverridesTest {
         val built = buildHomeSectionOverrides(
             rows = listOf(row("continue"), row("recent")),
             saved = emptyList(),
-            baseline = listOf(row("recent"), row("continue")),
+            targetIds = setOf("recent", "continue"), reorder = true,
             newId = { ids.removeFirst() },
         )
 
@@ -114,21 +114,21 @@ class HomeSectionOverridesTest {
     }
 
     @Test
-    fun hidingARowAfterAnEarlierReorderKeepsWritingPositions() {
+    fun hidingARowPreservesSparsePositions() {
         val built = buildHomeSectionOverrides(
             rows = listOf(row("continue"), row("recent", hidden = true)),
             saved = listOf(
                 SectionOverride(id = "ov-continue", sectionId = "continue", position = 0),
-                SectionOverride(id = "ov-recent", sectionId = "recent", position = 1),
+                SectionOverride(id = "ov-recent", sectionId = "recent", position = 8),
             ),
-            baseline = listOf(row("continue"), row("recent")),
+            targetIds = setOf("recent"), reorder = false,
             newId = { error("no new id expected") },
         )
 
         assertEquals(
             listOf(
                 SectionOverride(id = "ov-continue", sectionId = "continue", position = 0),
-                SectionOverride(id = "ov-recent", sectionId = "recent", position = 1, hidden = true),
+                SectionOverride(id = "ov-recent", sectionId = "recent", position = 8, hidden = true),
             ),
             built,
         )

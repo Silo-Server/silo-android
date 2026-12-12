@@ -16,9 +16,9 @@ import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
 import org.siloserver.silo.model.section.ProfileSectionSetting
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.repository.HomeSectionEdit
 import org.siloserver.silo.repository.ProfileHomeLayout
 import org.siloserver.silo.repository.ProfileHomeLayoutRepository
-import org.siloserver.silo.repository.sameLayoutAs
 
 data class HomeSectionsEditorState(
     val isLoading: Boolean = true,
@@ -34,7 +34,7 @@ data class HomeSectionsEditorState(
  * from the acting profile's server layout, and every change is saved there
  * at once, so the order and visibility follow the profile to every device
  * and show in the admin's Home sections card. Saves run one at a time, in
- * the order they were made, each carrying the whole list.
+ * the order they were made, carrying forward only unconfirmed choices.
  */
 class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepository) : ViewModel() {
     private val _state = MutableStateFlow(HomeSectionsEditorState())
@@ -48,6 +48,9 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
 
     /** Held by each save, and by each read so it never runs beside a save and shows the layout before it. Shared by every editor instance. */
     private val saves get() = repository.editorLock
+    // Accessed under the shared lock. A queued edit carries an earlier
+    // failure, but must never replay a choice that already landed.
+    private var pending = HomeSectionEdit()
     private var loadJob: Job? = null
 
     /** Counts edits and reloads, so a failed save can tell whether something later owns the rows on screen. */
@@ -66,6 +69,7 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
         _state.update { it.copy(isLoading = true, rows = emptyList(), loadError = null, saveError = null) }
         loadJob = viewModelScope.launch {
             saves.withLock {
+                pending = HomeSectionEdit()
                 when (val result = repository.load()) {
                     is ApiResult.Success -> {
                         layout = result.data
@@ -91,7 +95,7 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
         val to = from + offset
         if (from < 0 || to !in rows.indices) return
         rows.add(to, rows.removeAt(from))
-        commit(rows)
+        commit(rows, HomeSectionEdit(order = rows.map { it.id }))
     }
 
     /** Saves the rows in the order of [ids], for a drag that ended; unknown ids are ignored. */
@@ -99,19 +103,21 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
         val current = _state.value.rows
         val byId = current.associateBy { it.id }
         val ordered = ids.distinct().mapNotNull(byId::get)
-        commit(ordered + current.filterNot { row -> ordered.any { it.id == row.id } })
+        val rows = ordered + current.filterNot { row -> ordered.any { it.id == row.id } }
+        commit(rows, HomeSectionEdit(order = rows.map { it.id }))
     }
 
     fun setHidden(id: String, hidden: Boolean) {
-        commit(_state.value.rows.map { if (it.id == id) it.copy(hidden = hidden) else it })
+        val rows = _state.value.rows.map { if (it.id == id) it.copy(hidden = hidden) else it }
+        commit(rows, HomeSectionEdit(hidden = mapOf(id to hidden)))
     }
 
     fun dismissSaveError() {
         _state.update { it.copy(saveError = null) }
     }
 
-    private fun commit(next: List<ProfileSectionSetting>) {
-        val layout = layout ?: return
+    private fun commit(next: List<ProfileSectionSetting>, change: HomeSectionEdit) {
+        val layout = layout?.copy(rows = _state.value.rows) ?: return
         if (next == _state.value.rows) return
         _state.update { it.copy(rows = next, saveError = null) }
         val edit = ++rowsGeneration
@@ -120,10 +126,12 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
             // already sees saved must still reach the server.
             withContext(NonCancellable) {
                 saves.withLock {
-                    val result = repository.save(layout, next, baseline = confirmed)
+                    pending = pending.followedBy(change)
+                    val result = repository.save(layout, pending)
                     if (result is ApiResult.Success) {
-                        confirmed = next
-                        _state.update { it.copy(saveError = null) }
+                        pending = HomeSectionEdit()
+                        confirmed = result.data
+                        if (edit == rowsGeneration) _state.update { it.copy(rows = confirmed, saveError = null) }
                         return@withLock
                     }
                     // The reply can be lost after the server stored the
@@ -131,11 +139,12 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
                     // the old rows.
                     val serverRows = repository.readBack(layout.owner, previous = confirmed)
                     if (serverRows != null) confirmed = serverRows
-                    val landed = serverRows?.sameLayoutAs(next) == true
+                    val landed = serverRows != null && pending.matches(serverRows)
                     // A later change or reload carries this one and reports
                     // its own outcome; only the latest change goes back to
                     // what the server has and says it failed.
                     val latest = edit == rowsGeneration
+                    if (landed || latest) pending = HomeSectionEdit()
                     _state.update { state ->
                         state.copy(
                             rows = if (latest) confirmed else state.rows,
