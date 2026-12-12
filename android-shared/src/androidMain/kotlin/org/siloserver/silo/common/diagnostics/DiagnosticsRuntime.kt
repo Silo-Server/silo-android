@@ -16,10 +16,14 @@ class DefaultDiagnosticsRuntimePublisher(
 
     @Synchronized
     override fun closeGate() {
-        val closedAt = System.currentTimeMillis()
         playbackSessions.close()
         CrashCapture.closeGate()
-        active?.let { ledger.closeRun(it.runToken, closedAt) }
+        val run = active ?: return
+        // A failed write leaves this run pending. A retry must not move the
+        // cutoff past a crash that happened after the profile changed.
+        val cutoff = run.closingAt ?: System.currentTimeMillis()
+        run.closingAt = cutoff
+        ledger.closeRun(run.runToken, cutoff)
         active = null
     }
 
@@ -27,7 +31,9 @@ class DefaultDiagnosticsRuntimePublisher(
         require(context.profileEligible)
         CrashCapture.installLogBuffer(logBuffer)
         val (playbackScope, published) = synchronized(this) {
-            if (active != null && active?.identityKey != context.identityKey) closeGate()
+            active?.let { run ->
+                if (run.closingAt != null || run.identityKey != context.identityKey) closeGate()
+            }
             val runtime = active ?: run {
                 val captureSessionId = captureSessionIdFactory().take(128)
                 val runToken = ledger.beginRun(context, processStartedAtEpochMs, captureSessionId)
@@ -72,5 +78,6 @@ class DefaultDiagnosticsRuntimePublisher(
         val identityKey: DiagnosticsIdentityKey,
         val captureSessionId: String,
         val runToken: String,
+        var closingAt: Long? = null,
     )
 }

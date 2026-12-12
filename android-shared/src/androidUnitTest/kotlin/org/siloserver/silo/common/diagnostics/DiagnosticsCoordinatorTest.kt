@@ -239,6 +239,82 @@ class DiagnosticsCoordinatorTest {
     }
 
     @Test
+    fun aFailedRunCloseCannotKeepAdultReportAccessAfterReclassification() = runTest {
+        val identity = MutableIdentityResolver(ADULT_A)
+        var blockWrites = false
+        var publishedToken = ""
+        val ledger = DiagnosticsRunLedger(
+            temporaryFolder.newFolder(),
+            ProcessStateSummaryPublisher { summary ->
+                check(!blockWrites) { "summary clear refused" }
+                publishedToken = summary.decodeToString()
+            },
+            directorySync = {},
+            atomicRename = { source, target ->
+                check(!blockWrites) { "ledger write failed" }
+                testAtomicRename(source, target)
+            },
+        )
+        val runtime = DefaultDiagnosticsRuntimePublisher(
+            ledger, LogRing(), DeviceSnapshotCollector(DiagnosticsPlaybackSessionTrackerTest.EmptyProbe),
+            DeviceSnapshotCache(), DiagnosticsRedactionTokenProvider { emptyList() },
+        )
+        lateinit var cache: FailingUpdateDataStore
+        val fixture = fixture(
+            identity, DefaultIdentityTransitionBarrier(), RecordingCaptureController(),
+            backgroundScope, UnconfinedTestDispatcher(testScheduler),
+            runtimePublisher = runtime,
+            dataStoreDecorator = { delegate ->
+                FailingUpdateDataStore(delegate).also {
+                    cache = it
+                    it.failUpdates = false
+                }
+            },
+        )
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        val report = fixture.reports.save(reportCapture(ADULT_B, "other-adult"))
+        val coordinator = fixture.coordinator
+        try {
+            coordinator.start()
+            coordinator.refresh()
+            val oldToken = publishedToken
+            assertEquals(report.id, coordinator.state.value.pending.single().id)
+            assertNotNull(fixture.settings.cachedContext())
+
+            blockWrites = true
+            cache.failUpdates = true
+            identity.current = ADULT_A.copy(isChild = true)
+            coordinator.refresh()
+            val afterSwitch = System.currentTimeMillis()
+            assertEquals(DiagnosticsAvailabilityUi.STORAGE_UNAVAILABLE, coordinator.state.value.availability)
+            assertFalse(coordinator.state.value.profileEligible)
+            assertTrue(coordinator.state.value.pending.isEmpty())
+            assertNull(coordinator.state.value.prompt)
+            assertFalse(coordinator.delete(report.id))
+            assertEquals(DiagnosticsUploadDecision.KeptUnavailable, coordinator.upload(report.id))
+            assertNull(CrashCapture.currentSnapshotForTests().binding)
+
+            identity.current = null
+            blockWrites = false
+            coordinator.refresh()
+            assertTrue(coordinator.state.value.pending.isEmpty())
+            assertFalse(coordinator.delete(report.id))
+            assertTrue(requireNotNull(ledger.find(oldToken)?.closedAtEpochMs) <= afterSwitch)
+
+            cache.failUpdates = false
+            identity.current = ADULT_A.copy(isChild = true)
+            coordinator.refresh()
+            assertTrue(coordinator.state.value.isChild)
+            assertTrue(coordinator.state.value.profileEligible)
+            assertFalse(coordinator.delete(report.id))
+            assertNotNull(fixture.reports.load(report.id))
+        } finally {
+            blockWrites = false
+            runtime.closeGate()
+        }
+    }
+
+    @Test
     fun offlineDestinationChangeRechecksTheCachedAdultIdentity() = runTest {
         val identity = MutableIdentityResolver(ADULT_A)
         val fixture = fixture(
@@ -933,6 +1009,42 @@ class DiagnosticsCoordinatorTest {
         coordinator.refresh()
         assertTrue(runtime.live)
         assertTrue(fixture.settings.permitsUpload(retained.binding, child.noticeVersion, requireAlwaysConsent = false))
+    }
+
+    @Test
+    fun existingAlwaysAppliesToChildOnlyAfterAdultConfirmsTheServer() = runTest {
+        val child = ADULT_A.copy(profileId = "kid", isChild = true)
+        val identity = MutableIdentityResolver(child)
+        val scheduled = mutableListOf<String>()
+        val fixture = fixture(
+            identity, DefaultIdentityTransitionBarrier(), RecordingCaptureController(),
+            backgroundScope, UnconfinedTestDispatcher(testScheduler),
+            uploadScheduler = DiagnosticsUploadScheduler(scheduled::add),
+        )
+        val server = DiagnosticsDestinationKind.SELF_HOSTED
+        fixture.dataStore.edit { it[stringPreferencesKey("diagnostics.device.destination_kind")] = server.name }
+        fixture.settings.setConsent(ADULT_A.binding, DiagnosticsConsentMode.ALWAYS, ADULT_A.noticeVersion)
+        val coordinator = fixture.coordinator
+        coordinator.start()
+        coordinator.refresh()
+        assertFalse(coordinator.state.value.profileEligible)
+        assertTrue(scheduled.isEmpty())
+
+        identity.current = ADULT_A
+        coordinator.refresh()
+        coordinator.setDestination(server)
+        val report = fixture.reports.save(reportCapture(child, "child"))
+        fixture.reports.save(reportCapture(ADULT_A, "adult"))
+        identity.current = child
+        coordinator.refresh()
+        assertEquals(listOf(report.id), scheduled)
+        assertNull(coordinator.state.value.prompt)
+
+        scheduled.clear()
+        identity.current = child.copy(noticeVersion = child.noticeVersion + 1)
+        coordinator.refresh()
+        assertTrue(scheduled.isEmpty())
+        assertEquals(report.id, coordinator.state.value.prompt?.reportId)
     }
 
     @Test

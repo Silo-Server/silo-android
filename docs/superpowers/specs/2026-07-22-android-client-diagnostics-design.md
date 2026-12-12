@@ -123,7 +123,7 @@ Bundle-time redaction repeats exact-token and textual-entry scanning. If a textu
 
 A `DiagnosticsBinding` is `(server_instance_id, account_user_id)`. Consent also records `consent_notice_version`. The capturing profile ID is attribution, not the consent scope.
 
-`DiagnosticsIdentityResolver` establishes that binding from the authenticated status response plus `AuthRepository.getCurrentUser()`. It persists only the last positively validated binding for the active saved server, along with the active profile's last positively resolved child status. Missing, stale, mid-transition, or contradictory identity data fails closed. The cache is invalidated before sign-out, server removal, account replacement, or token invalidation becomes externally visible.
+`DiagnosticsIdentityResolver` establishes that binding from the authenticated status response plus `AuthRepository.getCurrentUser()`. It caches a verified adult context for offline access. A confirmed child cannot use an older adult cache, even if the device fails to clear the cache or close the previous run. Missing, stale, mid-transition, or contradictory identity data fails closed. The cache is invalidated before sign-out, server removal, account replacement, or token invalidation becomes externally visible.
 
 Process-only `TemporaryAuthScope` sessions do not replace the saved diagnostics binding. Entering a temporary scope closes persistent capture and rotates the log generation; leaving it resolves the saved identity again before persistent capture resumes. This prevents SiloCast or remote-playback credentials from retargeting local reports.
 
@@ -136,11 +136,12 @@ Rules:
 - Reports never migrate or retarget to another server or account.
 - Signing out or removing a server purges that binding's reports, persistent logs, sessions, breadcrumbs, marker ownership, status cache, and consent history as required by the canonical contract.
 - Selecting Never purges the same evidence immediately and disarms persistent capture.
-- Never still permits an explicit one-shot or timed manual report; it never enables background capture or automatic upload.
+- With **Never** selected, adults can create a manual report. The app disables background capture and automatic upload, and hides Diagnostics for children.
 - Leaving authenticated state closes the capture gate before navigation or lifecycle state is published.
 - Server, account, and profile changes close the old gate before the new identity becomes visible.
-- Child profiles cannot manage, review, send, or persist diagnostics. A crash confirmed to have occurred under a child profile is discarded because the shipped server rejects child-profile attribution.
-- If an active profile existed but its eligibility cannot yet be resolved, evidence remains quarantined and non-uploadable until resolution; confirmed child evidence is then purged and confirmed adult evidence may proceed. A crash with no active profile is valid account-scoped evidence and remains unattributed.
+- A child can review and send their own reports only after an adult explicitly chooses This Silo server for the account and the server accepts reports. An inherited device preference cannot enable child reporting. Child reports never go to Silo Diagnostics.
+- The account’s existing consent applies once the adult confirms that destination. Under Ask, the child can review a report before sending. Under Always Send, the app can send matching reports to the household server automatically without asking the child. Only adults can change this setting.
+- Capture stays closed until the viewer selects a profile and the app confirms eligibility. Switching roles retires the previous report list and permissions even if the device must retry saving the end of the previous run.
 - Profile-generation rotation prevents child or unresolved-profile logs from entering an adult manual report.
 - A timed manual capture is bound to the identity and eligible profile active at Start. Any identity/profile change stops and invalidates it.
 
@@ -233,11 +234,11 @@ Automatic uploads use WorkManager network constraints but still perform all iden
 
 ## Phone and TV UX
 
-Diagnostics is visible in Settings only to non-child profiles. For eligible profiles it remains visible when uploads are unavailable so users can inspect and delete local reports. The last positively validated binding is cached so retained reports and sent history remain visible while that same profile goes offline; every profile transition clears the cache until the new profile is positively verified. Status copy distinguishes Available, Disabled by server, Storage unavailable, and Offline.
+Children who can report see the destination, their pending reports and Send Diagnostics Now. Adults can inspect and delete retained reports even when uploads are unavailable. Offline access requires the same verified adult profile. Status copy distinguishes Available, Disabled by server, Storage unavailable, and Offline.
 
-Settings include:
+Adults have the following controls and history.
 
-- Crash Reports: Ask, Always Send, Never.
+- Crash Reports with Ask, Always Send and Never.
 - Debug Logging toggle.
 - Pending reports with type, time, size, destination, and expiry.
 - Sent report history containing only short ID and send date.
