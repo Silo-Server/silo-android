@@ -347,17 +347,6 @@ fun requestReasonText(token: String?): UiText? {
     return value.takeUnless { RequestReasonCodePattern.matches(it) }?.replaceFirstChar { it.uppercase() }?.let(UiText::Raw)
 }
 
-/**
- * The state of the user's own request that still stands in the way of a new
- * one: active, and waiting or on its way. A title's own annotation drops a
- * request whose download finished but hasn't reached the library, and would
- * offer a duplicate request; the user's record still knows. Null otherwise.
- */
-fun MediaRequest.inFlightState(): RequestDisplayState? {
-    if (outcome != RequestOutcome.Active) return null
-    return RequestDisplayState.of(this).takeIf { it == RequestDisplayState.Pending || it == RequestDisplayState.OnTheWay }
-}
-
 /** Local reason for a create whose outcome is not known yet; shown on the held primary action. */
 const val RequestUnconfirmedToken = "request_unconfirmed"
 

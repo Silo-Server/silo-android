@@ -108,13 +108,6 @@ fun PersonDetailScreen(
         Toast.makeText(context, message.text.text(context), Toast.LENGTH_SHORT).show()
         viewModel.dismissMissingMessage()
     }
-    // A Request that couldn't check the viewer's own requests sent nothing:
-    // the request page decides instead.
-    LaunchedEffect(missing.openRequest) {
-        val title = missing.openRequest ?: return@LaunchedEffect
-        viewModel.dismissMissingOpenRequest()
-        onRequestDetailClick(title.result.mediaType, title.result.tmdbId)
-    }
 
     Box(
         modifier = Modifier

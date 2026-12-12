@@ -18,11 +18,8 @@ import org.siloserver.silo.model.request.RequestDiscoverySection
 import org.siloserver.silo.model.request.RequestMediaDetail
 import org.siloserver.silo.model.request.RequestMediaPage
 import org.siloserver.silo.model.request.RequestMediaResult
-import org.siloserver.silo.model.request.RequestOutcome
 import org.siloserver.silo.model.request.RequestReason
 import org.siloserver.silo.model.request.RequestState
-import org.siloserver.silo.model.request.RequestStatus
-import org.siloserver.silo.model.request.RequestUserState
 import org.siloserver.silo.model.request.RequestsDiscoverResponse
 import org.siloserver.silo.model.request.RequestsFeatureStatus
 import org.siloserver.silo.model.request.RequestsListResponse
@@ -58,17 +55,9 @@ class PersonMissingTitlesControllerTest {
         var capabilityReads = 0
         /** Later pages answer `403 forbidden`: the profile lost access. */
         var forbidCursors = false
-        /** Holds every read of the viewer's own requests until completed. */
-        var mineGate: CompletableDeferred<Unit>? = null
-        var mineFails = false
-        /** Answers reads of the viewer's own requests with this error while set. */
-        var mineError: ApiResult.Error? = null
-        /** The `status` and `outcome` filters of each read of the viewer's own requests. */
-        val mineQueries = mutableListOf<Pair<String?, String?>>()
+        var mineReads = 0
         /** The account may use requests (`allowed`); the server switch is [requestsEnabled]. */
         var allowed = true
-        /** The viewer's own requests, as `GET /api/v2/requests/mine` lists them. */
-        var mineRecords: List<MediaRequest> = emptyList()
         var failNext = false
         var refuseCursors = 0
         var requestsEnabled = true
@@ -150,12 +139,8 @@ class PersonMissingTitlesControllerTest {
             return createAnswer
         }
         override suspend fun mine(status: String?, outcome: String?, limit: Int?, offset: Int?): ApiResult<RequestsListResponse> {
-            mineQueries += status to outcome
-            mineGate?.await()
-            if (mineFails) return ApiResult.NetworkError(IllegalStateException("offline"))
-            mineError?.let { return it }
-            val matching = mineRecords.filter { (status == null || it.status == status) && (outcome == null || it.outcome == outcome) }
-            return ApiResult.Success(RequestsListResponse(requests = matching))
+            mineReads += 1
+            return ApiResult.Success(RequestsListResponse())
         }
         override suspend fun get(id: String): ApiResult<MediaRequest> = unused()
         override suspend fun cancel(id: String): ApiResult<MediaRequest> = unused()
@@ -401,93 +386,19 @@ class PersonMissingTitlesControllerTest {
     }
 
     @Test
-    fun aTitleWhoseOwnRequestFinishedDownloadingCannotBeRequestedAgain() = runTest {
-        // The server's per-title state skips a completed request that hasn't
-        // reached the library, so the card reads requestable; the viewer's own
-        // record, read when they tap, still knows it's on the way.
-        val api = PagedApi(mapOf(null to listOf(listOf(1))))
-        val repository = RequestsRepository(api)
-        val missing = PersonMissingTitlesController(backgroundScope, repository, personId = 7L, requestsFeature = RequestsFeatureStore(RequestsRepository(api)))
-        missing.show(PersonFilmographyView.Missing)
-        runCurrent()
-        assertTrue(missing.state.value.items.single().result.request.requestable)
-        assertTrue(api.mineQueries.isEmpty()) // Opening the list reads no request history.
-
-        api.mineRecords = listOf(finishedDownload(tmdbId = 1))
-        missing.request(missing.state.value.items.single())
-        runCurrent()
-        assertEquals(0, api.creates)
-        val card = missing.state.value.items.single().result.request
-        assertFalse(card.requestable)
-        assertEquals("r1", card.requestId)
-        // Only the requests a title's own state leaves out, and the shared full list stays as it was.
-        assertEquals(listOf<Pair<String?, String?>>(RequestStatus.Completed to RequestOutcome.Active), api.mineQueries)
-        assertTrue(repository.mine.value.isEmpty())
-    }
-
-    @Test
-    fun aTapWaitsForTheOwnRequestCheckBeforeSending() = runTest {
+    fun aTapSendsTheRequestWithoutReadingTheViewersRequests() = runTest {
+        // The server's duplicate check is the authority: a title imported and
+        // later removed reads like a download still on its way, and must stay
+        // requestable.
         val api = PagedApi(mapOf(null to listOf(listOf(1))))
         val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
         missing.show(PersonFilmographyView.Missing)
         runCurrent()
 
-        api.mineGate = CompletableDeferred()
         missing.request(missing.state.value.items.single())
-        runCurrent()
-        assertEquals(0, api.creates)
-        assertTrue(missing.state.value.isRequesting(missing.state.value.items.single()))
-
-        api.mineGate!!.complete(Unit)
         runCurrent()
         assertEquals(1, api.creates)
-    }
-
-    @Test
-    fun aFailedOwnRequestCheckOpensTheRequestPageInsteadOfSending() = runTest {
-        val api = PagedApi(mapOf(null to listOf(listOf(1))))
-        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
-        missing.show(PersonFilmographyView.Missing)
-        runCurrent()
-
-        api.mineFails = true
-        val title = missing.state.value.items.single()
-        missing.request(title)
-        runCurrent()
-        assertEquals(0, api.creates)
-        assertEquals(title, missing.state.value.openRequest)
-        assertFalse(missing.state.value.isRequesting(title))
-
-        missing.dismissOpenRequest()
-        assertEquals(null, missing.state.value.openRequest)
-    }
-
-    @Test
-    fun aCheckThatIsAnAnswerOrOutlivedItsListOpensNothing() = runTest {
-        val api = PagedApi(mapOf(null to listOf(listOf(1)), "series" to listOf(listOf(2))))
-        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
-        missing.show(PersonFilmographyView.Missing)
-        runCurrent()
-
-        // Requests went off: the request page would only say so too.
-        api.mineError = ApiResult.Error(409, "capability_disabled", "Requests are turned off.")
-        missing.request(missing.state.value.items.single())
-        runCurrent()
-        assertEquals(null, missing.state.value.openRequest)
-        assertEquals(0, api.creates)
-
-        // Offline, but the viewer moved to another list while the check was out.
-        api.mineError = null
-        api.mineFails = true
-        api.mineGate = CompletableDeferred()
-        missing.request(missing.state.value.items.single())
-        runCurrent()
-        missing.select("series")
-        runCurrent()
-        api.mineGate!!.complete(Unit)
-        runCurrent()
-        assertEquals(null, missing.state.value.openRequest)
-        assertEquals(0, api.creates)
+        assertEquals(0, api.mineReads)
     }
 
     @Test
@@ -696,10 +607,4 @@ class PersonMissingTitlesControllerTest {
         runCurrent()
         assertEquals(listOf(1, 2, 3), missing.state.value.ids)
     }
-
-    private fun finishedDownload(tmdbId: Int) = MediaRequest(
-        id = "r1", mediaType = "movie", tmdbId = tmdbId, title = "T$tmdbId",
-        status = RequestStatus.Completed, outcome = RequestOutcome.Active, state = RequestUserState.Processing,
-        createdAt = "2026-12-01T00:00:00Z", updatedAt = "2026-12-01T00:00:00Z",
-    )
 }

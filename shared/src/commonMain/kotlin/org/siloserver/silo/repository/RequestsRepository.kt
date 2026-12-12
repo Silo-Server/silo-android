@@ -2,8 +2,6 @@ package org.siloserver.silo.repository
 
 import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.MediaRequest
-import org.siloserver.silo.model.request.RequestOutcome
-import org.siloserver.silo.model.request.RequestStatus
 import org.siloserver.silo.model.request.PersonMissingTitles
 import org.siloserver.silo.model.request.PersonMissingTitlesCapability
 import org.siloserver.silo.model.request.RequestFollowEvent
@@ -164,18 +162,6 @@ class RequestsRepository(
         if (readAt != null && readAt.elapsedNow() < maxAge) return ApiResult.Success(Unit)
         return refreshMine()
     }
-
-    /**
-     * The user's requests a title's own request state leaves out: active and
-     * `completed`, a download that hasn't reached the library yet
-     * (`GET /api/v2/requests/mine?status=completed&outcome=active`). The
-     * title annotations and the create check cover every other active
-     * request, so this is the narrowest read that still finds the one a
-     * duplicate Request would miss. It leaves [mine] alone: it is filtered,
-     * so it must not stand in for the full list.
-     */
-    suspend fun finishedActiveRecords(): ApiResult<List<MediaRequest>> =
-        read({ watched { api.mine(RequestStatus.Completed, RequestOutcome.Active, null, null) } }).map { it.requests }
 
     suspend fun create(request: CreateMediaRequest): ApiResult<MediaRequest> =
         mutate({ watched { api.create(request) } }, ::publish)

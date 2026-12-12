@@ -34,7 +34,6 @@ import org.siloserver.silo.model.request.requestReasonText
 import org.siloserver.silo.model.request.requestStatusWithDetail
 import org.siloserver.silo.model.request.applyingFollow
 import org.siloserver.silo.model.request.applyingFollowUpdate
-import org.siloserver.silo.model.request.inFlightState
 import org.siloserver.silo.model.request.toRequestState
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.common.i18n.SharedString
@@ -236,7 +235,12 @@ data class RequestDetailUiState(
     }
 
     private val activeRecordState: RequestDisplayState?
-        get() = record?.inFlightState()
+        get() {
+            val record = record?.takeIf { it.outcome == RequestOutcome.Active } ?: return null
+            return RequestDisplayState.of(record).takeIf {
+                it == RequestDisplayState.Pending || it == RequestDisplayState.OnTheWay
+            }
+        }
 }
 
 class RequestDetailViewModel(

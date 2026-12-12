@@ -1,9 +1,7 @@
 package org.siloserver.silo.viewmodel
 
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,7 +16,6 @@ import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.showsPersonMissingTitles
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.CreateMediaRequest
-import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.PersonMissingTitle
 import org.siloserver.silo.model.request.PersonMissingTitlesCapability
 import org.siloserver.silo.model.request.RequestActionHold
@@ -27,11 +24,7 @@ import org.siloserver.silo.model.request.RequestDisplayState
 import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.RequestMediaType
 import org.siloserver.silo.model.request.RequestMutationFailure
-import org.siloserver.silo.model.request.applying
-import org.siloserver.silo.model.request.inFlightState
 import org.siloserver.silo.network.ApiResult
-import org.siloserver.silo.network.map
-import org.siloserver.silo.repository.RequestDetailCache
 import org.siloserver.silo.repository.RequestEvent
 import org.siloserver.silo.repository.RequestsRepository
 import org.siloserver.silo.repository.applyingRequestEvent
@@ -76,12 +69,6 @@ data class PersonMissingTitlesState(
     val unconfirmed: Set<String> = emptySet(),
     /** The outcome of the last Request that needs saying (a failure or an unconfirmed send). */
     val actionMessage: RequestActionMessage? = null,
-    /**
-     * A Request whose check of the viewer's own requests failed: nothing was
-     * sent, and the page opens this title's request page, which decides with
-     * its own reads. Cleared by [PersonMissingTitlesController.dismissOpenRequest].
-     */
-    val openRequest: PersonMissingTitle? = null,
     /**
      * Whether requests are on for this profile, from `/api/v2/requests/status`
      * ([RequestsFeatureStore]); null until a probe answers.
@@ -159,8 +146,6 @@ class PersonMissingTitlesController(
     /** The capability probe got the server's answer; until then [refresh] asks again. */
     private var capabilityResolved = false
     private var capabilityProbe: Job? = null
-    /** Checks of the viewer's own request still out, by title key, shared by taps on the same title. */
-    private val ownReads = mutableMapOf<String, Deferred<ApiResult<MediaRequest?>>>()
     /** The lapse timers of [PersonMissingTitlesState.unconfirmed], by key. */
     private val holds = mutableMapOf<String, Job>()
 
@@ -431,36 +416,9 @@ class PersonMissingTitlesController(
         if (event == null) title else title.copy(result = title.result.applyingRequestEvent(event))
     }
 
-    /** The page has opened [PersonMissingTitlesState.openRequest]. */
-    fun dismissOpenRequest() {
-        _state.update { it.copy(openRequest = null) }
-    }
-
     /**
-     * The viewer's own request for [card]'s title that its card can't show:
-     * the server's title state (and its duplicate check on create) leaves out
-     * a request whose download finished but hasn't reached the library, so
-     * this reads only those ([RequestsRepository.finishedActiveRecords]) and
-     * picks the title's current one as the request page does. Reads for the
-     * same title while one is out share it.
-     */
-    private suspend fun ownFinishedRequest(key: String, card: RequestMediaResult): ApiResult<MediaRequest?> {
-        val read = ownReads[key]?.takeIf { it.isActive }
-            ?: scope.async {
-                repository.finishedActiveRecords().map { records ->
-                    RequestDetailCache.currentRecord(records.filter { it.mediaType == card.mediaType && it.tmdbId == card.tmdbId })
-                }
-            }.also { ownReads[key] = it }
-        return read.await()
-    }
-
-    /**
-     * One tap, no confirmation, as on the request page. First it checks the
-     * viewer's own request for the title ([ownFinishedRequest]) and decides as
-     * the request page does: one still on its way ([inFlightState]) shows on
-     * the card and nothing is sent. When the check fails nothing is sent
-     * either; for a transient failure with the same list still on screen the
-     * page opens the request page instead ([PersonMissingTitlesState.openRequest]).
+     * One tap, no confirmation, as on the request page. The server's
+     * duplicate check decides whether the title can be requested.
      */
     fun request(item: PersonMissingTitle) {
         val key = PersonMissingTitlesState.key(item)
@@ -468,29 +426,9 @@ class PersonMissingTitlesController(
         // The card as the page has it now, which may know more than the tapped copy.
         val current = state.items.firstOrNull { PersonMissingTitlesState.key(it) == key } ?: item
         if (!state.requestsOn || state.isRequesting(current) || !current.result.request.requestable) return
-        _state.update { it.copy(requesting = it.requesting + key, actionMessage = null, openRequest = null) }
-        val tappedOn = generation
+        _state.update { it.copy(requesting = it.requesting + key, actionMessage = null) }
         scope.launch {
             val card = item.result
-            val own = ownFinishedRequest(key, card)
-            if (own !is ApiResult.Success) {
-                // Same list still on screen, or the tap no longer applies.
-                val stillShown = tappedOn == generation && _state.value.view == PersonFilmographyView.Missing
-                _state.update {
-                    it.copy(
-                        requesting = it.requesting - key,
-                        openRequest = current.takeIf { _ -> stillShown && own.isTransient() },
-                    )
-                }
-                return@launch
-            }
-            val record = own.data
-            if (record?.inFlightState() != null) {
-                _state.update {
-                    it.copy(requesting = it.requesting - key).withCard(key) { result -> result.applying(record) }
-                }
-                return@launch
-            }
             val result = repository.create(
                 CreateMediaRequest(
                     mediaType = card.mediaType,
@@ -521,18 +459,6 @@ class PersonMissingTitlesController(
         }
     }
 
-    /**
-     * A failed check that may pass on a second try: offline, a timeout, a 5xx
-     * or 429. Requests turned off, a refused profile, or a changed account
-     * or profile are answers, and the request page would only say the same.
-     */
-    private fun ApiResult<*>.isTransient(): Boolean = when (this) {
-        is ApiResult.Success -> false
-        is ApiResult.NetworkError -> true
-        is ApiResult.Error -> error != "identity_changed" && !RequestActionMessage.isCapabilityOff(this) &&
-            error != "permission_denied" && code != 401 && code != 403
-    }
-
     /** This state with [key]'s card changed by [change], and the holds that settles released. */
     private fun PersonMissingTitlesState.withCard(
         key: String,
@@ -547,7 +473,7 @@ class PersonMissingTitlesController(
      * few times more (the request page's read, `GET .../requests/detail/{media_type}/{tmdb_id}`,
      * which shows a new request) until it shows the request, which settles
      * the hold, or [holdLifetime] passes and the title is released as it is.
-     * A later tap checks again before sending.
+     * After that a tap sends again.
      */
     private fun hold(key: String, card: RequestMediaResult) {
         holds.remove(key)?.cancel()
