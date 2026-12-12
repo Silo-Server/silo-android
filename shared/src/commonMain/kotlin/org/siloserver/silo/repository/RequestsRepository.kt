@@ -172,6 +172,8 @@ class RequestsRepository(
                 awaitCancellation()
             }
             if (session != generation) return@launch
+            // Done: settling must not cancel this check before the broadcast below.
+            submissionChecks.remove(key)
             settle(key, confirmed, record)
             // The viewer's own request reaches the lists and pages that
             // follow [lastUpdate] as a create would.
