@@ -85,7 +85,7 @@ data class PersonMissingTitlesState(
     /**
      * That read failed: actions stay off, and the note above the cards offers
      * its own retry ([PersonMissingTitlesController.retryRequestsCheck]).
-     * Any later answer about requests access clears it.
+     * A change in requests access, or the list being dropped, clears it.
      */
     val requestsCheckFailed: Boolean = false,
 ) {
@@ -179,7 +179,7 @@ class PersonMissingTitlesController(
                         RequestsAccess.Unknown -> null
                     }
                     val switchedOff = access == RequestsAccess.SwitchedOff
-                    // A new answer about access, from any read, settles a
+                    // A change in access, heard from any read, settles a
                     // status check this page is waiting on or that failed.
                     if (heardAccess != null && access != heardAccess && access != RequestsAccess.Unknown) endRequestsCheck()
                     heardAccess = access
