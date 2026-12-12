@@ -126,9 +126,11 @@ internal fun TvPersonMissingGrid(
                     TvRequestCard(
                         result = item.result,
                         // The request page answers 409 while requests are off,
-                        // so OK opens it only once they are known on. The card
-                        // stays focusable either way, to read it.
-                        onClick = { if (state.requestsOn) onOpen(item) },
+                        // so OK opens it only once they are known on, and
+                        // not while a Request for the title is out or held
+                        // (the page would offer it again). The card stays
+                        // focusable either way, to read it.
+                        onClick = { if (state.requestsOn && !state.isRequesting(item)) onOpen(item) },
                         focusRequester = restoreItemFocusRequester.takeIf { isRestoreTarget },
                         width = maxWidth,
                         detail = item.rolesLine,
