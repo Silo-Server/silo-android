@@ -13,6 +13,7 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.RequestsRepository
+import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.PersonMissingTitle
 import org.siloserver.silo.viewmodel.PersonFilmographyView
 import org.siloserver.silo.viewmodel.PersonMissingTitlesController
@@ -84,6 +85,7 @@ class TvPersonDetailViewModel(
     private val personalDataRepository: org.siloserver.silo.repository.PersonalDataRepository? = null,
     private val showAudiobooksProvider: suspend () -> Boolean = { true },
     requestsRepository: RequestsRepository? = null,
+    requestsFeature: RequestsFeatureStore? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(TvPersonDetailUiState())
@@ -92,7 +94,7 @@ class TvPersonDetailViewModel(
     /** The Not in library list; absent without a requests repository (tests). */
     private val missing: PersonMissingTitlesController? = requestsRepository
         ?.takeIf { personId > 0L }
-        ?.let { PersonMissingTitlesController(viewModelScope, it, personId) }
+        ?.let { PersonMissingTitlesController(viewModelScope, it, personId, requestsFeature) }
     val missingState: StateFlow<PersonMissingTitlesState> = missing?.state ?: MutableStateFlow(PersonMissingTitlesState())
 
     /**

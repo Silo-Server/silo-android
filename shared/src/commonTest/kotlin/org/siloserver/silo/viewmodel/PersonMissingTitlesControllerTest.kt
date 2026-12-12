@@ -5,6 +5,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.siloserver.silo.model.catalog.Person
+import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.PersonMissingTitle
@@ -14,6 +15,8 @@ import org.siloserver.silo.model.request.RequestDiscoverySection
 import org.siloserver.silo.model.request.RequestMediaDetail
 import org.siloserver.silo.model.request.RequestMediaPage
 import org.siloserver.silo.model.request.RequestMediaResult
+import org.siloserver.silo.model.request.RequestReason
+import org.siloserver.silo.model.request.RequestState
 import org.siloserver.silo.model.request.RequestsDiscoverResponse
 import org.siloserver.silo.model.request.RequestsFeatureStatus
 import org.siloserver.silo.model.request.RequestsListResponse
@@ -40,10 +43,14 @@ class PersonMissingTitlesControllerTest {
     private class PagedApi(
         private val pages: Map<String?, List<List<Int>>>,
         private val capability: PersonMissingTitlesCapability = PersonMissingTitlesCapability(state = "available", allowed = true),
+        private val reason: String = "",
     ) : RequestsApi {
         val reads = mutableListOf<Read>()
         var failNext = false
         var refuseCursors = 0
+        var requestsEnabled = true
+        var statusFails = false
+        var creates = 0
 
         override suspend fun personMissingTitles(
             personId: Long,
@@ -67,7 +74,14 @@ class PersonMissingTitlesControllerTest {
                 PersonMissingTitles(
                     tmdbLinked = true,
                     items = filterPages[index].map { id ->
-                        PersonMissingTitle(RequestMediaResult(mediaType = mediaType ?: "movie", tmdbId = id, title = "T$id"))
+                        PersonMissingTitle(
+                            RequestMediaResult(
+                                mediaType = mediaType ?: "movie",
+                                tmdbId = id,
+                                title = "T$id",
+                                request = RequestState(requestable = reason.isEmpty(), reason = reason),
+                            ),
+                        )
                     },
                     page = PageInfo(hasMore = next != null, nextCursor = next?.let { "$mediaType-$it" }),
                 ),
@@ -77,13 +91,26 @@ class PersonMissingTitlesControllerTest {
         override suspend fun personMissingTitlesCapability(): ApiResult<PersonMissingTitlesCapability> =
             ApiResult.Success(capability)
 
-        override suspend fun status() = ApiResult.Success(RequestsFeatureStatus(requestsEnabled = true))
+        override suspend fun status(): ApiResult<RequestsFeatureStatus> = if (statusFails) {
+            ApiResult.NetworkError(IllegalStateException("offline"))
+        } else {
+            ApiResult.Success(
+                RequestsFeatureStatus(
+                    requestsEnabled = requestsEnabled,
+                    allowed = true,
+                    state = if (requestsEnabled) "available" else "disabled",
+                ),
+            )
+        }
         override suspend fun discover() = ApiResult.Success(RequestsDiscoverResponse())
         override suspend fun discoverRow(rowKey: String, page: Int) =
             ApiResult.Success(RequestDiscoverySection(key = rowKey, title = rowKey, page = page))
         override suspend fun search(query: String, mediaType: String?, page: Int) = ApiResult.Success(RequestMediaPage())
         override suspend fun detail(mediaType: String, tmdbId: Int): ApiResult<RequestMediaDetail> = unused()
-        override suspend fun create(request: CreateMediaRequest): ApiResult<MediaRequest> = unused()
+        override suspend fun create(request: CreateMediaRequest): ApiResult<MediaRequest> {
+            creates += 1
+            return unused()
+        }
         override suspend fun mine(status: String?, outcome: String?, limit: Int?, offset: Int?) =
             ApiResult.Success(RequestsListResponse())
         override suspend fun get(id: String): ApiResult<MediaRequest> = unused()
@@ -92,8 +119,8 @@ class PersonMissingTitlesControllerTest {
         private fun <T> unused(): ApiResult<T> = ApiResult.NetworkError(IllegalStateException("unused"))
     }
 
-    private fun TestScope.controller(api: PagedApi) =
-        PersonMissingTitlesController(backgroundScope, RequestsRepository(api), personId = 7L)
+    private fun TestScope.controller(api: PagedApi, feature: RequestsFeatureStore? = null) =
+        PersonMissingTitlesController(backgroundScope, RequestsRepository(api), personId = 7L, requestsFeature = feature)
 
     private val PersonMissingTitlesState.ids get() = items.map { it.result.tmdbId }
 
@@ -214,5 +241,45 @@ class PersonMissingTitlesControllerTest {
         assertEquals(listOf(Read(null, null), Read(null, "null-1"), Read(null, null), Read(null, "null-1")), again.reads)
         assertTrue(looping.state.value.pagingFailed)
         assertEquals(listOf(1, 2), looping.state.value.ids)
+    }
+
+    @Test
+    fun requestsOffComesFromTheRequestsStatusNotTheCards() = runTest {
+        // Every title already has a request, so no card reads requests_disabled.
+        val api = PagedApi(mapOf(null to listOf(listOf(1, 2))), reason = RequestReason.AlreadyRequested)
+        api.requestsEnabled = false
+        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        runCurrent()
+
+        val off = missing.state.value
+        assertTrue(off.requestsOff)
+        // The request page answers 409 while requests are off: cards don't open it.
+        assertFalse(off.requestsOn)
+    }
+
+    @Test
+    fun cardsStayInertUntilTheRequestsStatusIsKnown() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        api.statusFails = true
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        val missing = controller(api, feature)
+        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        runCurrent()
+
+        val unknown = missing.state.value
+        assertFalse(unknown.requestsOn)
+        assertFalse(unknown.requestsOff) // Not known to be off either: no note.
+        missing.request(unknown.items.single())
+        runCurrent()
+        assertEquals(0, api.creates)
+
+        api.statusFails = false
+        feature.refresh()
+        runCurrent()
+        assertTrue(missing.state.value.requestsOn)
+        missing.request(missing.state.value.items.single())
+        runCurrent()
+        assertEquals(1, api.creates)
     }
 }

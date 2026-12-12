@@ -40,7 +40,8 @@ import org.siloserver.silo.common.R as CommonR
 /**
  * The Not in library filmography: request cards with the person's roles.
  * Pressing a requestable card requests it, as its focused "Request" label
- * says; the others show their request state and do nothing on press.
+ * says, once requests are known to be on; the others show their request state
+ * and do nothing on press.
  * Like [org.siloserver.silo.tv.ui.components.TvCatalogGrid], the next page
  * loads when focus comes within [loadMoreThreshold] cards of the end, and a
  * failed page leaves the cards and offers a focusable retry at the tail.
@@ -94,7 +95,7 @@ internal fun TvPersonMissingGrid(
                         detail = item.rolesLine,
                         focusedAction = when {
                             requesting -> requestingLabel
-                            item.result.request.requestable -> requestLabel
+                            state.requestsOn && item.result.request.requestable -> requestLabel
                             else -> null
                         },
                     )

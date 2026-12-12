@@ -18,6 +18,7 @@ import kotlinx.coroutines.isActive
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.RequestsRepository
+import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.PersonMissingTitle
 import org.siloserver.silo.viewmodel.PersonFilmographyView
 import org.siloserver.silo.viewmodel.PersonMissingTitlesController
@@ -81,6 +82,7 @@ class PersonDetailViewModel(
     savedStateHandle: SavedStateHandle,
     private val tokenManager: TokenManager? = null,
     requestsRepository: RequestsRepository? = null,
+    requestsFeature: RequestsFeatureStore? = null,
 ) : ViewModel() {
 
     private val personId: Long =
@@ -97,7 +99,7 @@ class PersonDetailViewModel(
     /** The Not in library list; absent without a requests repository (tests). */
     private val missing: PersonMissingTitlesController? = requestsRepository
         ?.takeIf { personId > 0L }
-        ?.let { PersonMissingTitlesController(viewModelScope, it, personId) }
+        ?.let { PersonMissingTitlesController(viewModelScope, it, personId, requestsFeature) }
     val missingState: StateFlow<PersonMissingTitlesState> = missing?.state ?: MutableStateFlow(PersonMissingTitlesState())
 
     /**

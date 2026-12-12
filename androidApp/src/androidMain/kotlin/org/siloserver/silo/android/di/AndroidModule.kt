@@ -547,7 +547,7 @@ val androidModule = module {
             seriesTrackChoiceWriter = get(),
         )
     }
-    viewModel { params -> PersonDetailViewModel(get(), params.get(), get(), getOrNull()) }
+    viewModel { params -> PersonDetailViewModel(get(), params.get(), get(), getOrNull(), getOrNull()) }
     // Box set id, then its library id.
     viewModel { params -> org.siloserver.silo.viewmodel.BoxSetViewModel(get(), params[0], params[1]) }
     viewModel { params -> LibraryCollectionsViewModel(get(), params.get()) }

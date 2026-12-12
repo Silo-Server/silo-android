@@ -5,6 +5,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
@@ -12,13 +13,13 @@ import kotlinx.coroutines.launch
 import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.showsPersonMissingTitles
+import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.PersonMissingTitle
 import org.siloserver.silo.model.request.PersonMissingTitlesCapability
 import org.siloserver.silo.model.request.RequestActionMessage
 import org.siloserver.silo.model.request.RequestMediaType
 import org.siloserver.silo.model.request.RequestMutationFailure
-import org.siloserver.silo.model.request.RequestReason
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.RequestsRepository
 import org.siloserver.silo.repository.applyingRequestEvent
@@ -46,13 +47,25 @@ data class PersonMissingTitlesState(
     val requesting: Set<String> = emptySet(),
     /** The outcome of the last Request that needs saying (a failure or an unconfirmed send). */
     val actionMessage: RequestActionMessage? = null,
+    /**
+     * Whether requests are on for this profile, from `/api/v2/requests/status`
+     * ([RequestsFeatureStore]); null until a probe answers.
+     */
+    val requestsAvailable: Boolean? = null,
 ) {
     /**
-     * Requests are off on the server: every card reads `requests_disabled`.
-     * The page says so once, and the cards carry no badge for it.
+     * Requests are known to be on: cards offer Request and open the request
+     * page. Until the status is known they do neither, since the request page
+     * answers `409` while requests are off.
      */
-    val requestsOff: Boolean
-        get() = items.any { it.result.request.reason == RequestReason.RequestsDisabled }
+    val requestsOn: Boolean get() = requestsAvailable == true
+
+    /**
+     * Requests are known to be off. The page says so once and the titles stay
+     * browsable. The cards can't tell: only those without an active request
+     * read `requests_disabled`.
+     */
+    val requestsOff: Boolean get() = requestsAvailable == false
 
     fun showsToggle(person: Person?): Boolean = showsPersonMissingTitles(capability, person)
 
@@ -65,12 +78,15 @@ data class PersonMissingTitlesState(
  * The Not in library half of a person page, shared by the phone and TV view
  * models: the capability probe, the list read page by page for the active
  * media filter, and one-tap requests through [RequestsRepository], so every other request
- * surface hears about them and this list hears about theirs.
+ * surface hears about them and this list hears about theirs. Whether requests
+ * are on comes from [requestsFeature], the app's requests-status probe;
+ * without one, requests stay unknown and the cards inert.
  */
 class PersonMissingTitlesController(
     private val scope: CoroutineScope,
     private val repository: RequestsRepository,
     private val personId: Long,
+    requestsFeature: RequestsFeatureStore? = null,
 ) {
     private val _state = MutableStateFlow(PersonMissingTitlesState())
     val state: StateFlow<PersonMissingTitlesState> = _state.asStateFlow()
@@ -87,6 +103,22 @@ class PersonMissingTitlesController(
         scope.launch {
             val capability = repository.personMissingTitlesCapability()
             _state.update { it.copy(capability = (capability as? ApiResult.Success)?.data) }
+        }
+        if (requestsFeature != null) {
+            scope.launch {
+                combine(requestsFeature.isEnabled, requestsFeature.isKnownUnavailable) { enabled, unavailable ->
+                    when {
+                        enabled -> true
+                        unavailable -> false
+                        else -> null
+                    }
+                }.collect { available -> _state.update { it.copy(requestsAvailable = available) } }
+            }
+            // The shell probes at start; a page opened before it answered, or
+            // after it failed, asks again rather than staying inert.
+            if (!requestsFeature.isEnabled.value && !requestsFeature.isKnownUnavailable.value) {
+                scope.launch { requestsFeature.refresh() }
+            }
         }
         scope.launch {
             repository.lastUpdate.drop(1).filterNotNull().collect { event ->
@@ -200,7 +232,7 @@ class PersonMissingTitlesController(
     fun request(item: PersonMissingTitle) {
         val key = PersonMissingTitlesState.key(item)
         val state = _state.value
-        if (key in state.requesting || !item.result.request.requestable) return
+        if (!state.requestsOn || key in state.requesting || !item.result.request.requestable) return
         _state.update { it.copy(requesting = it.requesting + key, actionMessage = null) }
         scope.launch {
             val card = item.result

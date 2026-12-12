@@ -143,9 +143,10 @@ internal fun LazyGridScope.personMissingTitles(
                 MissingTitleCard(
                     item = item,
                     isRequesting = PersonMissingTitlesState.key(item) in state.requesting,
-                    // With requests off the request page has nothing to offer.
-                    onOpen = if (state.requestsOff) null else ({ onOpen(item) }),
-                    onRequest = { onRequest(item) },
+                    // The request page answers 409 while requests are off, so a
+                    // card opens it, or offers Request, only once they are known on.
+                    onOpen = if (state.requestsOn) ({ onOpen(item) }) else null,
+                    onRequest = if (state.requestsOn) ({ onRequest(item) }) else null,
                 )
             }
             if (state.hasMore || state.isLoadingMore || state.pagingFailed) {
@@ -183,7 +184,7 @@ private fun MissingTitleCard(
     item: PersonMissingTitle,
     isRequesting: Boolean,
     onOpen: (() -> Unit)?,
-    onRequest: () -> Unit,
+    onRequest: (() -> Unit)?,
 ) {
     val result = item.result
     val progress = RequestProgress.of(result.availability, result.request)
@@ -197,7 +198,7 @@ private fun MissingTitleCard(
                 detail = item.rolesLine,
             )
             when {
-                result.request.requestable -> RequestPill(isRequesting = isRequesting, onClick = onRequest)
+                onRequest != null && result.request.requestable -> RequestPill(isRequesting = isRequesting, onClick = onRequest)
                 progress != null && progress.display !is RequestDisplayState.Unavailable -> RequestStatusLabel(progress = progress)
             }
         }
