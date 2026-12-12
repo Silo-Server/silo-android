@@ -163,18 +163,23 @@ class TvPersonDetailViewModelTest {
             install(ContentNegotiation) { json(SiloJson) }
         }
         val viewModel = TvPersonDetailViewModel(
-            repositoryFor(mutableListOf()),
+            repositoryFor(mutableListOf(), failFirstPerson = true),
             personId = 7,
             requestsRepository = RequestsRepository(DefaultRequestsApi(client, ApiV2Gate.Unrestricted)),
         ).also { createdViewModels += it }
-        awaitState(viewModel) { !it.isLoading }
+        awaitState(viewModel) { !it.isLoading && it.error != null }
         withContext(Dispatchers.IO) { withTimeout(30_000) { while (capabilityProbes < 1) delay(10) } }
 
-        viewModel.reload()
-        withContext(Dispatchers.IO) {
-            withTimeout(30_000) { while (viewModel.missingState.value.capability == null) delay(10) }
+        // Retry until the page has the capability: a retry pressed while the
+        // first probe is still out shares it, and only a later one asks again.
+        var retries = 0
+        while (viewModel.missingState.value.capability == null) {
+            check(++retries <= 100) { "Retry never asked for the capability again" }
+            viewModel.reload()
+            withContext(Dispatchers.IO) { repeat(20) { if (viewModel.missingState.value.capability == null) delay(10) } }
         }
-        assertEquals(2, capabilityProbes)
+        awaitState(viewModel) { !it.isLoading && it.person != null }
+        assertTrue(capabilityProbes >= 2)
     }
 
     private val createdViewModels = mutableListOf<androidx.lifecycle.ViewModel>()
@@ -215,14 +220,22 @@ class TvPersonDetailViewModelTest {
 
     private fun repositoryFor(
         queries: MutableList<Map<String, String?>>,
+        /** The first person read fails, as offline. */
+        failFirstPerson: Boolean = false,
     ): CatalogRepository {
+        var personReads = 0
         val client = HttpClient(
             MockEngine { request ->
                 queries += request.url.parameters.names().associateWith { request.url.parameters[it] }
                 when (request.url.encodedPath) {
-                    "/api/v2/catalog/people/7" -> respondJson(
-                        """{"id":"7","name":"Person","birth_date":"1972-06-16"}""",
-                    )
+                    "/api/v2/catalog/people/7" -> {
+                        val read = synchronized(queries) { ++personReads }
+                        if (failFirstPerson && read == 1) {
+                            respond("", HttpStatusCode.ServiceUnavailable)
+                        } else {
+                            respondJson("""{"id":"7","name":"Person","birth_date":"1972-06-16"}""")
+                        }
+                    }
                     "/api/v2/catalog" -> {
                         val body = when (request.url.parameters["type"]) {
                             "audiobook" -> catalogBody(
