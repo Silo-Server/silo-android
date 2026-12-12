@@ -79,6 +79,23 @@ class NetworkQualityFollowerTest {
     }
 
     @Test
+    fun `a later start of the title keeps a picked rung's cap, and Auto takes the saved one`() {
+        val picked = pickedQualityPair("2160p-Low", active = PlaybackQualityPair("2160p-low", 10_000))
+        assertEquals(PlaybackQualityPair("2160p-low", 10_000), picked)
+        assertEquals(10_000, startBandwidthCapKbps("2160p-low", picked, saved = 2_000))
+        // A pick that plays uncapped stays uncapped.
+        assertEquals(null, startBandwidthCapKbps("1080p-source", PlaybackQualityPair("1080p-source", null), saved = 2_000))
+        // Another quality, Auto, or no pick takes the saved cap.
+        assertEquals(2_000, startBandwidthCapKbps("1080p-high", picked, saved = 2_000))
+        assertEquals(2_000, startBandwidthCapKbps("auto", PlaybackQualityPair("auto", 40_000), saved = 2_000))
+        assertEquals(2_000, startBandwidthCapKbps("2160p-low", picked = null, saved = 2_000))
+        // Only the committed rung's own session pair is carried.
+        assertEquals(null, pickedQualityPair("auto", active = PlaybackQualityPair("auto", 40_000)))
+        assertEquals(null, pickedQualityPair("2160p-low", active = PlaybackQualityPair("1080p-high", 10_000)))
+        assertEquals(null, pickedQualityPair("2160p-low", active = null))
+    }
+
+    @Test
     fun `the start pair follows the network tier and Data Saver ceiling`() = runTest {
         assertEquals(cellular, store.qualityPair(tier = snapshot("wifi", metered = true).networkTier))
         assertEquals(main, store.qualityPair(tier = snapshot("wifi", metered = false).networkTier))

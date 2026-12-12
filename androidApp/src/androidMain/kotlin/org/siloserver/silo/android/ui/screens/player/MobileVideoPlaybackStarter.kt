@@ -5,6 +5,7 @@ import org.siloserver.silo.common.settings.reconcileStart
 import org.siloserver.silo.common.settings.audioResetToAutoPending
 import android.util.Log
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
+import org.siloserver.silo.common.player.startBandwidthCapKbps
 import org.siloserver.silo.common.player.PlaybackCapabilityDetector
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
 import org.siloserver.silo.common.player.PlaybackSessionLifecycle
@@ -295,7 +296,12 @@ internal class MobileVideoPlaybackStarter(
             // nothing on the playback path reads the stored setting — so
             // sending the resolution alone lets a capped preset ("1080p Low")
             // stream at the bandwidth the user explicitly declined.
-            val maxBitrateKbps = qualityPair.bandwidthCapKbps
+            // A rung picked in the player keeps the cap that pick played at.
+            val maxBitrateKbps = startBandwidthCapKbps(
+                quality = playbackQualityIntent,
+                picked = request.pickedQualityPair,
+                saved = qualityPair.bandwidthCapKbps,
+            )
             val configuredAudioLanguage = playerSettingsStore.audioLanguageFlow
                 .first().ifBlank { null }
             val room = request.room

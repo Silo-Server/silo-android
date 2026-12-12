@@ -321,8 +321,10 @@ internal fun switchTvPlaybackQuality(
     viewModel: TvPlayerViewModel,
     watchParty: TvWatchPartyScreenController?,
     id: String,
+    // The lower-quality offer, which keeps the session's bitrate cap.
+    roomOffer: Boolean = false,
 ) {
-    if (viewModel.switchQuality(id)) watchParty?.onQualityChanged()
+    if (viewModel.switchQuality(id, roomOffer)) watchParty?.onQualityChanged()
 }
 
 /** How often the room observation samples the player. */

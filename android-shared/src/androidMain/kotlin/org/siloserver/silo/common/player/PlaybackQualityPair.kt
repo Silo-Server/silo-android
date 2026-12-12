@@ -123,6 +123,27 @@ suspend fun PlayerSettingsStore.inPlayerQualityPair(
     return PlaybackQualityPair(picked, rung.bitrateKbps.takeIf { it > 0 && !rung.preservesSource })
 }
 
+/**
+ * The cap a start at [quality] sends: [picked]'s when the viewer picked that
+ * rung in the player earlier in this title, else [saved], the cap of the
+ * settings for the connection. Auto always takes [saved].
+ */
+fun startBandwidthCapKbps(quality: String?, picked: PlaybackQualityPair?, saved: Int?): Int? {
+    val carried = picked?.takeIf {
+        it.qualityPreference != PLAYBACK_QUALITY_AUTO && it.qualityPreference == videoQualityPreference(quality)
+    }
+    return if (carried != null) carried.bandwidthCapKbps else saved
+}
+
+/**
+ * [active] as the pair to carry into a later start of this title, when it is
+ * the rung [committed] the viewer picked; null for Auto or another quality.
+ */
+fun pickedQualityPair(committed: String?, active: PlaybackQualityPair?): PlaybackQualityPair? =
+    active?.takeIf {
+        it.qualityPreference != PLAYBACK_QUALITY_AUTO && it.qualityPreference == videoQualityPreference(committed)
+    }
+
 private suspend fun PlayerSettingsStore.autoQualityPair(tier: PlaybackNetworkTier): PlaybackQualityPair =
     PlaybackQualityPair(PLAYBACK_QUALITY_AUTO, qualityPair(tier).bandwidthCapKbps)
 

@@ -35,6 +35,7 @@ import org.siloserver.silo.common.player.FollowedSession
 import org.siloserver.silo.common.player.NetworkQualityFollower
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
 import org.siloserver.silo.common.player.PlaybackQualityPair
+import org.siloserver.silo.common.player.pickedQualityPair
 import org.siloserver.silo.common.player.inPlayerQualityPair
 import org.siloserver.silo.common.player.networkTier
 import org.siloserver.silo.common.player.PlaybackTeardownGate
@@ -773,7 +774,7 @@ class PlayerViewModel(
                     preference,
                     tier = networkEvidenceProvider.snapshot().networkTier,
                     available = playbackSessionManager.activeVideoAvailableQualities(),
-                )
+                ).takeUnless { preference != null && preference == roomOfferedQuality }
             },
             onPausedTimeout = { sessionId ->
                 // A late answer about a session this player moved on from
@@ -1977,6 +1978,7 @@ class PlayerViewModel(
                         preferredFileId = preferredFileId,
                         versionChosen = versionChosen,
                         preferredQualityOverride = loadQuality,
+                        pickedQualityPair = sessionQualityPair.takeIf { carriesPickedQuality && sessionQualityOverride != null },
                         roomId = room?.roomId,
                         resumePositionOverride = resumePositionOverride,
                         audioTrackIndex = initialAudioTrackIndex,
@@ -4493,6 +4495,15 @@ class PlayerViewModel(
     // Quality menu or the lower-quality offer).
     private var sessionQualityOverride: String? = null
 
+    /** The pair [sessionQualityOverride] played at when it is a picked rung; see [pickedQualityPair]. */
+    private var sessionQualityPair: PlaybackQualityPair? = null
+
+    /**
+     * The rung a Watch Party lower-quality offer is moving to. Accepting the
+     * offer keeps the session's cap: the rung's own bitrate can be above it.
+     */
+    private var roomOfferedQuality: String? = null
+
     /**
      * Prepares the room's playback epoch. A context for the epoch already
      * loading or playing (the screen collecting again after recreation) is a
@@ -4722,6 +4733,7 @@ class PlayerViewModel(
     /** Accepts the lower-quality offer: replans the same file one rung down. */
     fun lowerRoomQuality(): Boolean {
         val label = lowerRoomQualityLabel() ?: return false
+        roomOfferedQuality = label
         mobileSubtitleTransactions.updatePlaybackContext(mobileSubtitleContext(_uiState.value))
         mobileSubtitleTransactions.selectQuality(label)
         return true
@@ -4740,6 +4752,7 @@ class PlayerViewModel(
         // The viewer's own pick replaces a waiting Restore. Once its plan plays
         // it is a quality change (adoptBufferingQualityPlan); a refused pick is none.
         cancelBufferingRestore()
+        roomOfferedQuality = null
         // Any buffering pill hides as the pick is sent.
         val wanted = videoQualityPreference(id) ?: PLAYBACK_QUALITY_AUTO
         lastMenuPick = bufferingPicks.sent(
@@ -4765,6 +4778,7 @@ class PlayerViewModel(
     private fun noteQualityCommitted(committed: String?) {
         if (committed == null || committed == currentMobileQualityPreference()) return
         sessionQualityOverride = committed
+        sessionQualityPair = pickedQualityPair(committed, playbackSessionManager.activeVideoQualityPair())
         if (inRoom) _roomQualityChanges.tryEmit(Unit)
     }
 

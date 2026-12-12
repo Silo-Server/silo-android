@@ -30,6 +30,8 @@ import org.siloserver.silo.common.player.PlaybackServerEnd
 import org.siloserver.silo.common.player.playbackServerEnd
 import org.siloserver.silo.common.player.PlaybackSessionManager
 import org.siloserver.silo.common.player.PlaybackNetworkTier
+import org.siloserver.silo.common.player.PlaybackQualityPair
+import org.siloserver.silo.common.player.pickedQualityPair
 import org.siloserver.silo.common.player.inPlayerQualityPair
 import org.siloserver.silo.common.player.PlaybackTeardownGate
 import org.siloserver.silo.common.player.video.MountedAudioTrack
@@ -1079,6 +1081,15 @@ class TvPlayerViewModel(
     // Quality menu: a plan entry's label, or "auto". Null uses
     // [preferredQuality] as the default output ceiling.
     private var qualityOverride: String? = null
+
+    /** The pair [qualityOverride] played at when it is a picked rung; see [pickedQualityPair]. */
+    private var qualityOverridePair: PlaybackQualityPair? = null
+
+    /**
+     * The rung a Watch Party lower-quality offer is moving to. Accepting the
+     * offer keeps the session's cap: the rung's own bitrate can be above it.
+     */
+    private var roomOfferedQuality: String? = null
     // Blank means solo, exactly as the screen treats it.
     private val roomId: String? = launchArgs.roomId?.takeIf { it.isNotBlank() }
     private val resumePositionOverride: Double? = launchArgs.resumePositionOverride
@@ -1632,7 +1643,7 @@ class TvPlayerViewModel(
                     preference,
                     tier = PlaybackNetworkTier.UNMETERED,
                     available = playbackSessionManager.activeVideoAvailableQualities(),
-                )
+                ).takeUnless { preference != null && preference == roomOfferedQuality }
             },
             onPausedTimeout = { sessionId ->
                 // A late answer about a session this player moved on from
@@ -1726,6 +1737,9 @@ class TvPlayerViewModel(
             val committedQuality = snapshot.transition.committed.qualityPreference
             if (!snapshot.subtitleApplying && committedQuality != null) {
                 qualityOverride = committedQuality
+                // Kept while a reload has no active attempt to read.
+                pickedQualityPair(committedQuality, playbackSessionManager.activeVideoQualityPair())
+                    ?.let { qualityOverridePair = it }
             }
             _uiState.update { state ->
                 state.copy(
@@ -2987,6 +3001,7 @@ class TvPlayerViewModel(
                         preferredQualityOverride = recoveryStartParams?.qualityPreference
                             ?: preferredQuality,
                         playbackQualityIntent = qualityOverride,
+                        pickedQualityPair = qualityOverridePair.takeIf { qualityOverride != null },
                         suppressResumeRewind = suppressResumeRewind,
                         force = force,
                         episodeSelectionHandoff = episodeSelectionHandoff,
@@ -6923,9 +6938,10 @@ class TvPlayerViewModel(
      * Auto, which plays the source when it can). [wireValue] is a plan entry's
      * label or "auto".
      */
-    fun switchQuality(wireValue: String): Boolean {
+    fun switchQuality(wireValue: String, roomOffer: Boolean = false): Boolean {
         val current = sessionQualityPreference() ?: PlaybackQuality.Auto.wireValue
         if (wireValue == current) return false
+        roomOfferedQuality = wireValue.takeIf { roomOffer }
         // The viewer's own pick (the HUD menu or a phone remote) replaces a
         // waiting Restore. Once its plan plays it is a quality change
         // (adoptBufferingQualityPlan); a refused pick is none. The

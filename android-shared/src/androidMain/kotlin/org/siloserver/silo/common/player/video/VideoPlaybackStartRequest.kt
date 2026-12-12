@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.player.video
 
+import org.siloserver.silo.common.player.PlaybackQualityPair
 import org.siloserver.silo.common.player.StartParams
 import org.siloserver.silo.watchtogether.WatchPartyPlaybackContext
 
@@ -19,6 +20,12 @@ data class VideoPlaybackStartRequest(
      * source exceeds that rung; it never requests an upscale.
      */
     val playbackQualityIntent: String? = null,
+    /**
+     * The pair the session played at after the viewer picked a rung in the
+     * player. A start that carries that rung sends this pair's cap in place
+     * of the saved one, which would hold the rung below its listed rate.
+     */
+    val pickedQualityPair: PlaybackQualityPair? = null,
     /**
      * Suppresses skip-back-on-resume for starts that are NOT a resume — Start
      * Over, retry, or any commanded position that should land exactly. (Watch
