@@ -38,6 +38,26 @@ class ExitInfoCollectorTest {
     }
 
     @Test
+    fun childCrashKeepsOwnServerDestinationAfterRelaunch() = runTest {
+        val fixture = fixture(
+            records = listOf(exit(reason = AndroidExitReason.NATIVE_CRASH, trace = byteArrayOf(1))),
+            isChild = true,
+        )
+        val report = fixture.collector.collect().single()
+        val adult = DiagnosticsCaptureContext(
+            binding = BINDING,
+            profileId = "adult",
+            profileEligible = true,
+            noticeVersion = 2,
+            status = DiagnosticsAvailabilityStatus.AVAILABLE,
+            ownershipGeneration = 8,
+        )
+        assertEquals("profile-1", report.manifest.report.profileId)
+        assertTrue(report.binding.matches(adult))
+        assertFalse(report.binding.matches(adult.copy(destinationKind = DiagnosticsDestinationKind.HOSTED)))
+    }
+
+    @Test
     fun unmatchedRunTokenIsNotUploadable() = runTest {
         var traceReads = 0
         val fixture = fixture(
@@ -175,6 +195,56 @@ class ExitInfoCollectorTest {
         assertEquals(DiagnosticsJvmFailureCode.INVALID_LAYOUT_CONSTRAINTS, constraints)
         assertEquals(DiagnosticsJvmFailureCode.INVALID_SCROLL_POSITION, scroll)
         assertFalse(duplicate.wireValue.contains("private-title-123"))
+    }
+
+    @Test
+    fun closedHostedRunRejectsStaleExitTokensAndJvmMarkersAfterRelaunch() = runTest {
+        val root = temporaryFolder.newFolder()
+        var summary = byteArrayOf()
+        val ledger = DiagnosticsRunLedger(
+            root,
+            ProcessStateSummaryPublisher { summary = it },
+            tokenFactory = { RUN_TOKEN },
+            directorySync = {},
+            atomicRename = ::testAtomicRename,
+        )
+        val publisher = DefaultDiagnosticsRuntimePublisher(
+            ledger = ledger,
+            logBuffer = LogRing(),
+            deviceSnapshots = DeviceSnapshotCollector(DiagnosticsPlaybackSessionTrackerTest.EmptyProbe),
+            deviceSnapshotCache = DeviceSnapshotCache(),
+            redactionTokens = DiagnosticsRedactionTokenProvider { emptyList() },
+            captureSessionIdFactory = { "capture-1" },
+        )
+        val binding = DiagnosticsBinding(HOSTED_DIAGNOSTICS_COLLECTOR_ID, "anonymous-hosted-device")
+        publisher.publish(DiagnosticsCaptureContext(
+            binding = binding,
+            profileId = null,
+            sourceProfileId = "adult",
+            profileEligible = true,
+            noticeVersion = 2,
+            status = DiagnosticsAvailabilityStatus.AVAILABLE,
+            ownershipGeneration = 7,
+            destinationKind = DiagnosticsDestinationKind.HOSTED,
+        ))
+        assertEquals(RUN_TOKEN, summary.decodeToString())
+        val snapshot = CrashCapture.currentSnapshotForTests()
+        publisher.closeGate()
+        assertTrue(summary.isEmpty())
+        assertNull(CrashCapture.currentSnapshotForTests().binding)
+
+        val restored = DiagnosticsRunLedger(root)
+        val closedAt = requireNotNull(restored.find(RUN_TOKEN)?.closedAtEpochMs)
+        val marker = marker(binding = requireNotNull(snapshot.binding)).copy(occurredAtEpochMs = closedAt)
+        val markers = FakeMarkerSource(listOf(marker))
+        var traceReads = 0
+        val records = listOf(AndroidExitReason.ANR, AndroidExitReason.NATIVE_CRASH, AndroidExitReason.JVM_CRASH)
+            .map { reason -> exit(reason, closedAt + 1, onTrace = { traceReads++ }) }
+        val fixture = fixture(records, markers = markers, root = root, ledger = restored, now = closedAt + 1_000)
+        assertTrue(fixture.collector.collect().isEmpty())
+        assertEquals(0, traceReads)
+        assertEquals(listOf(marker), markers.deleted)
+        assertTrue(fixture.store.list(binding).isEmpty())
     }
 
     @Test
@@ -362,12 +432,7 @@ class ExitInfoCollectorTest {
         assertEquals(1, fixture.store.list(BINDING).size)
     }
 
-    private suspend fun fixture(
-        records: List<AndroidExitInfoRecord>,
-        markers: JvmCrashMarkerSource = FakeMarkerSource(emptyList()),
-        breadcrumbs: DiagnosticsBreadcrumbSource = DiagnosticsBreadcrumbSource.None,
-    ): Fixture {
-        val root = temporaryFolder.newFolder()
+    private fun testLedger(root: File, isChild: Boolean): DiagnosticsRunLedger {
         val ledger = DiagnosticsRunLedger(
             root,
             tokenFactory = { RUN_TOKEN },
@@ -378,6 +443,7 @@ class ExitInfoCollectorTest {
             context = DiagnosticsCaptureContext(
                 binding = BINDING,
                 profileId = "profile-1",
+                isChild = isChild,
                 profileEligible = true,
                 noticeVersion = 2,
                 status = DiagnosticsAvailabilityStatus.AVAILABLE,
@@ -386,9 +452,21 @@ class ExitInfoCollectorTest {
             processStartedAtEpochMs = EXIT_AT - 10_000,
             captureSessionId = "capture-1",
         )
+        return ledger
+    }
+
+    private fun fixture(
+        records: List<AndroidExitInfoRecord>,
+        isChild: Boolean = false,
+        markers: JvmCrashMarkerSource = FakeMarkerSource(emptyList()),
+        breadcrumbs: DiagnosticsBreadcrumbSource = DiagnosticsBreadcrumbSource.None,
+        root: File = temporaryFolder.newFolder(),
+        ledger: DiagnosticsRunLedger = testLedger(root, isChild),
+        now: Long = EXIT_AT + 1_000,
+    ): Fixture {
         val store = FilePendingReportStore(
             root,
-            nowMs = { EXIT_AT + 1_000 },
+            nowMs = { now },
             directorySync = {},
             atomicRename = ::testAtomicRename,
         )

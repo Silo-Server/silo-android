@@ -16,6 +16,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import org.siloserver.silo.model.diagnostics.DiagnosticsAvailabilityStatus
+import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.network.api.HostedDiagnosticsAvailability
 import org.siloserver.silo.network.api.HostedDiagnosticsCapabilities
 
@@ -331,7 +332,10 @@ class DiagnosticsSettingsStoreTest {
         val dataStore = PreferenceDataStoreFactory.create(scope = scope) {
             temporaryFolder.newFile("diagnostics-${System.nanoTime()}.preferences_pb")
         }
-        return DiagnosticsSettingsStore(dataStore, purger, historyLimit)
+        return DiagnosticsSettingsStore(
+            dataStore, purger, historyLimit,
+            activeAccount = { AccountEntry("account-a", "local-a") },
+        )
     }
 
     private class RecordingBindingPurger : DiagnosticsBindingPurger {

@@ -1,11 +1,8 @@
 package org.siloserver.silo.android.ui.screens.profiles
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -49,7 +46,7 @@ import org.koin.compose.viewmodel.koinViewModel
  * @param profileId The ID of the profile to edit.
  * @param onNavigateBack Called when the user presses the back arrow or save succeeds.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditProfileScreen(
     profileId: String,
@@ -127,18 +124,8 @@ fun EditProfileScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for (avatarRef in AvatarOptions.presets) {
-                        AvatarPickerItem(
-                            avatarRef = avatarRef,
-                            isSelected = state.selectedAvatar == avatarRef,
-                            onClick = { viewModel.onAvatarSelected(avatarRef) },
-                        )
-                    }
+                if (state.farmAvatarsSupported) {
+                    FarmAvatarPicker(state.selectedAvatar, viewModel::onAvatarSelected)
                 }
 
                 Spacer(modifier = Modifier.height(24.dp))

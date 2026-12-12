@@ -22,9 +22,10 @@ fun DiagnosticsPromptDialog(
     onAlwaysSend: () -> Unit,
     onDontSend: () -> Unit,
     allowAlwaysSend: Boolean = true,
+    canManageConsent: Boolean = true,
 ) {
     var confirmAlways by remember { mutableStateOf(false) }
-    if (confirmAlways && allowAlwaysSend) {
+    if (confirmAlways && allowAlwaysSend && canManageConsent) {
         SiloConfirmDialog(
             title = stringResource(CommonR.string.diagnostics_alwaysSend_title),
             body = stringResource(CommonR.string.diagnostics_alwaysSend_promptBody),
@@ -52,7 +53,7 @@ fun DiagnosticsPromptDialog(
             buildList {
                 add(SiloDialogAction(review, onReview, SiloDialogActionStyle.Primary))
                 add(SiloDialogAction(send, onSend))
-                if (allowAlwaysSend) add(SiloDialogAction(alwaysSend, { confirmAlways = true }))
+                if (allowAlwaysSend && canManageConsent) add(SiloDialogAction(alwaysSend, { confirmAlways = true }))
                 add(SiloDialogAction(dontSend, onDontSend))
             }
         },

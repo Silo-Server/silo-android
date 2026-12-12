@@ -226,6 +226,9 @@ class TvDiagnosticsStateTest {
     @Test
     fun promptStaysHiddenOnEveryDiagnosticsSurface() {
         // The report detail is still a route.
+        assertFalse(tvShouldShowDiagnosticsPrompt(null))
+        assertFalse(tvShouldShowDiagnosticsPrompt(TvRoute.ProfileSelection.route))
+        assertFalse(tvShouldShowDiagnosticsPrompt(TvRoute.ChangeAccount.ROUTE))
         assertFalse(tvShouldShowDiagnosticsPrompt(TvRoute.DiagnosticsReport.ROUTE))
         // The settings surface is a pane inside Main, so it reports presence
         // instead — without this the prompt would reopen over its own list.
