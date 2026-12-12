@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -265,7 +266,10 @@ private fun TvPersonDetailContent(
     }
 
     // Switching views swaps the whole grid, header included, so the view
-    // chip the viewer pressed is recreated: put focus back on it.
+    // chip the viewer pressed is recreated: put focus back on it. A list
+    // taken away (lost access) hides the view chips with it: the filter
+    // chips take focus then.
+    val viewChipsShown by rememberUpdatedState(showsToggle)
     LaunchedEffect(missing.view) {
         if (missing.view == lastRefocusedView) return@LaunchedEffect
         lastRefocusedView = missing.view
@@ -274,7 +278,9 @@ private fun TvPersonDetailContent(
         requestFocusUntilObserved(
             maxAttempts = TvFrameRelocationMaxAttempts,
             awaitAttempt = { withFrameNanos { } },
-            requestFocus = selectedViewFocusRequester::requestFocus,
+            requestFocus = {
+                if (viewChipsShown) selectedViewFocusRequester.requestFocus() else selectedFilterFocusRequester.requestFocus()
+            },
             isFocused = { filterRowHasFocus },
         )
     }
