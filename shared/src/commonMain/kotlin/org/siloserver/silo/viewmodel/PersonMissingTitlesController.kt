@@ -173,9 +173,20 @@ class PersonMissingTitlesController(
                         refresh()
                     }
                     // Access changed: the profile may have lost the list too,
-                    // which its own capability says. The server switch alone
-                    // doesn't take the list away, so browsing stays then.
-                    if (!wasOff && available == false) probeCapability()
+                    // which its own capability says, so it is asked again
+                    // until the server answers. The server switch alone
+                    // doesn't take the list away, so browsing stays then;
+                    // otherwise the list stays hidden until the answer.
+                    if (!wasOff && available == false) {
+                        // An answer already out predates the change.
+                        capabilityProbe?.cancel()
+                        capabilityResolved = false
+                        if (!switchedOff) {
+                            _state.update { it.copy(capability = null) }
+                            dropList()
+                        }
+                    }
+                    if (!capabilityResolved) probeCapability()
                 }
             }
             // The shell probes at start; a page opened before it answered, or

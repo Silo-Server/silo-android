@@ -532,6 +532,37 @@ class PersonMissingTitlesControllerTest {
     }
 
     @Test
+    fun aRecheckThatFailsAfterLosingRequestAccessHidesTheListUntilItAnswers() = runTest {
+        val linked = Person(id = 7, name = "Emilia Clarke", tmdbId = "1223786")
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        val missing = controller(api, feature)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertEquals(listOf(1), missing.state.value.ids)
+
+        // This profile is blocked, and the recheck of the list's capability fails.
+        api.capabilityAnswer = ApiResult.Error(503, "", "Unavailable")
+        api.allowed = false
+        feature.refresh()
+        runCurrent()
+        assertFalse(missing.state.value.showsToggle(linked))
+        assertTrue(missing.state.value.items.isEmpty())
+
+        // Each refresh asks again until the server answers.
+        val reads = api.capabilityReads
+        missing.refresh()
+        runCurrent()
+        assertEquals(reads + 1, api.capabilityReads)
+        assertFalse(missing.state.value.showsToggle(linked))
+
+        api.capabilityAnswer = null
+        missing.refresh()
+        runCurrent()
+        assertTrue(missing.state.value.showsToggle(linked))
+    }
+
+    @Test
     fun aCardThatCannotBeRequestedForAnotherReasonKeepsTheHold() = runTest {
         val api = PagedApi(mapOf(null to listOf(listOf(1))))
         val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
