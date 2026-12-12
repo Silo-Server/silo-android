@@ -13,6 +13,7 @@ import org.siloserver.silo.common.player.probe.PlaybackBandwidthEstimates
 import org.siloserver.silo.model.playback.BANDWIDTH_ESTIMATE_SOURCE_OBSERVED_REBUFFER
 import org.siloserver.silo.model.playback.BANDWIDTH_ESTIMATE_SOURCE_PROBE
 import org.siloserver.silo.model.playback.BUFFERING_QUALITY_V1_FEATURE
+import org.siloserver.silo.model.playback.CONNECTION_RECOVERY_V1_FEATURE
 import org.siloserver.silo.model.playback.LEARNED_LIMIT_CLEAR
 import org.siloserver.silo.model.playback.LEARNED_LIMIT_IGNORE
 import org.siloserver.silo.model.playback.PLAYBACK_PLAN_SUMMARY_V1_FEATURE
@@ -153,11 +154,26 @@ open class PlaybackSessionManager(
      */
     private val bandwidthEstimates: PlaybackBandwidthEstimates = PlaybackBandwidthEstimates.None,
     /**
+     * Where [emitPlanSummary] and [savePlanSummary] queue their writes, and
+     * what a video start waits for first. The process's one, shared with the
+     * connection reads, for the manager whose plans play in this process's
+     * player.
+     */
+    private val planSummaryWrites: PlanSummaryWrites = PlanSummaryWrites(),
+    /**
      * The video's receive rate since the last call, which [emitPlanSummary]
      * sends as `throughput_kbps`: [PlaybackThroughputMeter.takeKbps] for the
      * manager whose plans play in this process's player, else none.
      */
     private val throughputKbps: () -> Int? = { null },
+    /**
+     * Takes both sustained `throughput_kbps` and conservative post-stall
+     * `headroom_kbps` for an ending plan. Defaults to [throughputKbps] with no
+     * headroom for callers that pass only [throughputKbps].
+     */
+    private val takePlanMeasurements: (cleanPlayedMs: Long) -> PlanThroughputMeasurement = {
+        PlanThroughputMeasurement(throughputKbps = throughputKbps(), headroomKbps = null)
+    },
     /**
      * The playing plan's throughput so far without ending its count, which a
      * lowering sends as `observed_throughput_kbps`:
@@ -386,6 +402,9 @@ open class PlaybackSessionManager(
     }
 
     private fun rememberPlan(attempt: ActiveVideoAttempt, bandwidthEstimateKbps: Int?) {
+        if (attempt.plan.bandwidthLimit != null) {
+            bandwidthEstimates.noteConstrainedPlayback()
+        }
         val identity = PlanSummaryIdentity(
             playbackAttemptId = attempt.playbackAttemptId,
             sessionId = attempt.sessionId,
@@ -428,24 +447,6 @@ open class PlaybackSessionManager(
             val identities = recentPlans[planId] ?: return
             identities.removeAll { it.planAttemptId == planAttemptId }
             if (identities.isEmpty()) recentPlans.remove(planId)
-        }
-    }
-
-    private val planSummaryWriteLock = Any()
-
-    /**
-     * The last plan summary write queued, sent or saved. Each waits for the
-     * one before, so the journal sees them in the order they were made: a
-     * summary saved as the app left the foreground never lands after the real
-     * one that replaces it. Guarded by [planSummaryWriteLock].
-     */
-    private var lastPlanSummaryWrite: Job? = null
-
-    private fun queuePlanSummaryWrite(write: suspend () -> Unit) = synchronized(planSummaryWriteLock) {
-        val previous = lastPlanSummaryWrite
-        lastPlanSummaryWrite = telemetryScope.launch {
-            previous?.join()
-            write()
         }
     }
 
@@ -533,7 +534,7 @@ open class PlaybackSessionManager(
      * the last summary was not this plan's.
      */
     fun restartPlanThroughput() {
-        throughputKbps()
+        takePlanMeasurements(0L)
     }
 
     private fun isContentResetFenced(): Boolean = synchronized(flightFenceLock) {
@@ -942,6 +943,9 @@ open class PlaybackSessionManager(
             if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
                 return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
             val network = networkEvidenceProvider.snapshot()
+            // The ending plan's summary goes first: the server plans this start
+            // from the headroom it carries, as the probe's estimate does.
+            planSummaryWrites.awaitWrites()
             // Read before the probe hears of the start, which only stops a
             // running probe; the cached estimate stays. Only a reading for the
             // server and route this start's media takes goes with it.
@@ -3474,17 +3478,30 @@ open class PlaybackSessionManager(
      */
     fun emitPlanSummary(summary: BufferingPlanSummary) {
         // Taken first, so the next plan's count starts here even when this summary is dropped.
-        val throughput = throughputKbps()
+        val measurements = takePlanMeasurements(summary.cleanPlayedMs)
         val identity = takePlanIdentity(summary.planId) ?: run {
             Log.w(TAG, "plan_summary dropped: the plan is no longer known")
             return
         }
-        if (PLAYBACK_PLAN_SUMMARY_V1_FEATURE !in playbackRepository.playbackServerFeatures(identity.playbackAttemptId)) {
+        val features = playbackRepository.playbackServerFeatures(identity.playbackAttemptId)
+        if (PLAYBACK_PLAN_SUMMARY_V1_FEATURE !in features) {
             return
         }
-        val event = planSummaryEvent(summary, identity, throughput)
+        val recoverySupported = CONNECTION_RECOVERY_V1_FEATURE in features
+        val headroom = measurements.headroomKbps.takeIf { recoverySupported }
+        val cleanPlayedMs = summary.cleanPlayedMs.takeIf { recoverySupported }
+        if (headroom != null && cleanPlayedMs != null) {
+            bandwidthEstimates.notePlaybackRecovery(headroom, cleanPlayedMs)
+        }
+        val event = planSummaryEvent(
+            summary = summary,
+            identity = identity,
+            throughputKbps = measurements.throughputKbps,
+            headroomKbps = headroom,
+            cleanPlayedMs = cleanPlayedMs,
+        )
         val eventId = planSummaryEventId(summary, identity)
-        queuePlanSummaryWrite { playbackRepository.reportRouteEventV3(event, eventId) }
+        planSummaryWrites.queue(telemetryScope) { playbackRepository.reportRouteEventV3(event, eventId) }
     }
 
     /**
@@ -3502,15 +3519,17 @@ open class PlaybackSessionManager(
         if (PLAYBACK_PLAN_SUMMARY_V1_FEATURE !in playbackRepository.playbackServerFeatures(identity.playbackAttemptId)) {
             return
         }
-        val event = planSummaryEvent(summary, identity, throughputKbps = null)
+        val event = planSummaryEvent(summary, identity, throughputKbps = null, headroomKbps = null, cleanPlayedMs = null)
         val eventId = planSummaryEventId(summary, identity)
-        queuePlanSummaryWrite { playbackRepository.saveRouteEventV3(event, eventId) }
+        planSummaryWrites.queue(telemetryScope) { playbackRepository.saveRouteEventV3(event, eventId) }
     }
 
     private fun planSummaryEvent(
         summary: BufferingPlanSummary,
         identity: PlanSummaryIdentity,
         throughputKbps: Int?,
+        headroomKbps: Int? = null,
+        cleanPlayedMs: Long? = null,
     ) = PlaybackRouteEventV3(
         playbackAttemptId = identity.playbackAttemptId,
         sessionId = identity.sessionId,
@@ -3526,6 +3545,8 @@ open class PlaybackSessionManager(
             put("stall_longest_ms", summary.stallLongestMs.toString())
             summary.deliveredKbps?.takeIf { it > 0 }?.let { put("delivered_kbps", it.toString()) }
             throughputKbps?.let { put("throughput_kbps", it.toString()) }
+            headroomKbps?.let { put("headroom_kbps", it.toString()) }
+            cleanPlayedMs?.let { put("clean_played_ms", it.toString()) }
             put("buffering_mode", summary.mode.wireValue)
             put("buffering_action", summary.action.wireValue)
             identity.bandwidthEstimateKbps?.let { put("bandwidth_estimate_kbps", it.toString()) }

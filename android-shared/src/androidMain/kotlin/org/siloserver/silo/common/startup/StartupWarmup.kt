@@ -350,5 +350,5 @@ private fun ResolvedSection.rendersEpisodeStills(): Boolean {
 
 private const val maxProfileArtworkUrls = 8
 
-/** DiceBear presets already resolve at 256px; server avatars decode fine at it too. */
+/** Farm presets and uploaded avatar thumbnails are both 256px. */
 private const val profileAvatarWarmSizePx = 256

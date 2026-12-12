@@ -848,4 +848,85 @@ class BufferingQualityControllerTest {
         assertEquals(BufferingAction.IGNORED, summary.action)
         assertEquals(BufferingQualityMode.NEVER, summary.mode)
     }
+
+    private fun TestScope.cleanWindowController(onReset: () -> Unit) = BufferingQualityController(
+        scope = backgroundScope,
+        clock = { testScheduler.currentTime },
+        onReplan = replans::add,
+        onNotice = notices::add,
+        onPlanSummary = summaries::add,
+        planThroughputKbps = { planThroughputKbps },
+        onCleanWindowReset = onReset,
+    ).also { it.setMode(BufferingQualityMode.NEVER) }
+
+    @Test
+    fun `the clean window starts over at a pause and a counted stall, not a short wait`() = runTest {
+        var resets = 0
+        val controller = cleanWindowController { resets += 1 }
+        controller.onPlanAdopted(plan("p1"))
+        controller.onPlaying()
+        at(30_000)
+        controller.onPause()
+        assertEquals(1, resets)
+        at(50_000)
+        controller.onPlaying()
+        at(60_000)
+        // A wait under 1,000 ms is no stall.
+        controller.onWaiting()
+        at(60_500)
+        controller.onPlaying()
+        at(70_500)
+        assertEquals(1, resets)
+        controller.onWaiting()
+        at(72_000)
+        controller.onPlaying()
+        assertEquals(2, resets)
+        at(197_000)
+        controller.onPlaybackStopped()
+
+        val summary = summaries.single()
+        assertEquals(1, summary.stallCount)
+        assertEquals(175_000L, summary.playedMs)
+        assertEquals(125_000L, summary.cleanPlayedMs)
+    }
+
+    @Test
+    fun `a summary taken during a pause has no clean time, and one after the end keeps it`() = runTest {
+        val controller = cleanWindowController {}
+        controller.onPlanAdopted(plan("p1"))
+        controller.onPlaying()
+        at(150_000)
+        controller.onPause()
+        at(160_000)
+        controller.onPlaybackStopped()
+        assertEquals(0L, summaries.single().cleanPlayedMs, "time before the pause does not count")
+
+        summaries.clear()
+        controller.onPlanAdopted(plan("p2"))
+        controller.onPlaying()
+        at(310_000)
+        controller.onPause(ended = true)
+        at(312_000)
+        controller.onPlaybackStopped()
+        assertEquals(150_000L, summaries.single().cleanPlayedMs, "playing to the end is no pause")
+    }
+
+    @Test
+    fun `an outage starts the clean window over, even while the buffer still plays`() = runTest {
+        var resets = 0
+        val controller = cleanWindowController { resets += 1 }
+        controller.onPlanAdopted(plan("p1"))
+        controller.onPlaying()
+        at(100_000)
+        controller.onTransportErrorStart()
+        assertEquals(1, resets)
+        at(130_000)
+        controller.onTransportErrorEnd()
+        at(250_000)
+        controller.onPlaybackStopped()
+
+        val summary = summaries.single()
+        assertEquals(250_000L, summary.playedMs)
+        assertEquals(150_000L, summary.cleanPlayedMs)
+    }
 }
