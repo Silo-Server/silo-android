@@ -192,8 +192,11 @@ class PersonMissingTitlesControllerTest {
         }
         override suspend fun mine(status: String?, outcome: String?, limit: Int?, offset: Int?): ApiResult<RequestsListResponse> {
             mineReads += 1
-            return ApiResult.Success(RequestsListResponse())
+            return ApiResult.Success(RequestsListResponse(mine))
         }
+        /** The viewer's own requests. */
+        var mine: List<MediaRequest> = emptyList()
+        override suspend fun removeFailed(id: String): ApiResult<Unit> = ApiResult.Success(Unit)
         override suspend fun get(id: String): ApiResult<MediaRequest> {
             getGate?.await()
             return getAnswer ?: unused()
@@ -769,6 +772,24 @@ class PersonMissingTitlesControllerTest {
         assertFalse(card.result.request.requestable)
         assertEquals("r1", card.result.request.requestId)
         assertFalse(missing.state.value.isRequesting(card))
+    }
+
+    @Test
+    fun aRequestPageReadsAgainWhenItsOwnRecordIsRemoved() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val repository = RequestsRepository(api)
+        api.detailAnswer = ApiResult.Success(
+            RequestMediaDetail(mediaType = "movie", tmdbId = 1, title = "T1", request = RequestState(requestable = true)),
+        )
+        api.mine = listOf(record("r1", tmdbId = 1).copy(status = RequestStatus.Failed, outcome = RequestOutcome.Failed))
+        val page = RequestDetailViewModel(repository, "movie", 1)
+        runCurrent()
+        val shown = page.uiState.value.record!!
+
+        // Removed from My Requests while this page sits in the back stack.
+        repository.removeFailed(shown)
+        runCurrent()
+        assertEquals(null, page.uiState.value.record)
     }
 
     @Test

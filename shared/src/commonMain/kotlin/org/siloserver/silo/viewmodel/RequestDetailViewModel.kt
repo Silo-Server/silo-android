@@ -340,8 +340,9 @@ class RequestDetailViewModel(
                 if (record.mediaType != mediaType || record.tmdbId != tmdbId) return@collect
                 // This page's own action re-reads when it finishes; a held
                 // create re-reads once its hold settles, and a record the
-                // page already shows needs no read.
-                if (state.isSubmitting || state.isCancelling || state.isSubmissionUnconfirmed || state.record == record) return@collect
+                // page already shows needs no read, unless it was removed.
+                if (state.isSubmitting || state.isCancelling || state.isSubmissionUnconfirmed) return@collect
+                if (!event.removed && state.record == record) return@collect
                 reloadJob?.cancel()
                 reloadJob = viewModelScope.launch { fetch() }
             }
