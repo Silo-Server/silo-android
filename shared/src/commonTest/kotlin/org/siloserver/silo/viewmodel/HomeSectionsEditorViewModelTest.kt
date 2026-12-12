@@ -37,6 +37,7 @@ class HomeSectionsEditorViewModelTest {
     private val putStatuses = ArrayDeque<HttpStatusCode>()
     private var putGate: CompletableDeferred<Unit>? = null
     private var settingsReads = 0
+    private val overrideStatuses = ArrayDeque<HttpStatusCode>()
     private val settingsStatuses = ArrayDeque<HttpStatusCode>()
     private var settingsStatus = HttpStatusCode.OK
     /** Settings the server returns after the next PUT, stored even when the PUT's reply is an error. */
@@ -88,7 +89,7 @@ class HomeSectionsEditorViewModelTest {
                         if (status == HttpStatusCode.OK) respond(settingsBody, status, json)
                         else respond("", status)
                     }
-                    else -> respond(overrides, HttpStatusCode.OK, json)
+                    else -> respond(overrides, overrideStatuses.removeFirstOrNull() ?: HttpStatusCode.OK, json)
                 }
             }
         }))
@@ -211,6 +212,26 @@ class HomeSectionsEditorViewModelTest {
         assertEquals(JsonPrimitive(1), recent["position"])
         assertEquals(JsonPrimitive("New"), recent["title"])
         assertEquals(JsonPrimitive(7), rows.first()["user_config"]?.jsonObject?.get("limit"))
+    }
+
+    @Test
+    fun queuedHideCarriesAnUnsentMoveAfterSettingsError() = queuedHideAfterReadError(settingsStatuses)
+
+    @Test
+    fun queuedHideCarriesAnUnsentMoveAfterOverridesError() = queuedHideAfterReadError(overrideStatuses)
+
+    private fun queuedHideAfterReadError(statuses: ArrayDeque<HttpStatusCode>) = scenario { vm ->
+        runCurrent()
+        statuses += HttpStatusCode.InternalServerError
+        vm.move("continue", -1)
+        vm.setHidden("recent", true)
+        runCurrent()
+
+        val rows = puts.single().jsonObject.getValue("overrides").jsonArray.map { it.jsonObject }
+        val recent = rows.single { it["section_id"] == JsonPrimitive("recent") }
+        assertEquals(JsonPrimitive(1), recent["position"], "the first edit never reached PUT")
+        assertEquals(JsonPrimitive(true), recent["hidden"])
+        assertNull(vm.state.value.saveError)
     }
 
     @Test

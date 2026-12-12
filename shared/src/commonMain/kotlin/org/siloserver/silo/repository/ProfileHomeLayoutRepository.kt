@@ -31,6 +31,12 @@ data class ProfileHomeLayout(
     val scopedReplace: Boolean,
 )
 
+/** Only a failure after starting the replacement can conceal a committed edit. */
+internal data class HomeLayoutSave(
+    val result: ApiResult<List<ProfileSectionSetting>>,
+    val putAttempted: Boolean,
+)
+
 /**
  * Reads and writes the acting profile's Home row order and visibility on the
  * server. The server applies them to `/api/v2/home/sections` for that profile
@@ -69,20 +75,20 @@ class ProfileHomeLayoutRepository(
     internal suspend fun save(
         layout: ProfileHomeLayout,
         edit: HomeSectionEdit,
-    ): ApiResult<List<ProfileSectionSetting>> {
+    ): HomeLayoutSave {
         val owner = layout.owner
         val current = when (val read = api.homeSettings(owner)) {
             is ApiResult.Success -> read.data
-            is ApiResult.Error -> return read
-            is ApiResult.NetworkError -> return read
+            is ApiResult.Error -> return HomeLayoutSave(read, putAttempted = false)
+            is ApiResult.NetworkError -> return HomeLayoutSave(read, putAttempted = false)
         }
         val saved = when (val read = api.homeOverrides(owner)) {
             is ApiResult.Success -> read.data
-            is ApiResult.Error -> return read
-            is ApiResult.NetworkError -> return read
+            is ApiResult.Error -> return HomeLayoutSave(read, putAttempted = false)
+            is ApiResult.NetworkError -> return HomeLayoutSave(read, putAttempted = false)
         }
         val targets = edit.targetIds
-        val rows = edit.applyTo(current, layout.rows) ?: return layoutChanged()
+        val rows = edit.applyTo(current, layout.rows) ?: return HomeLayoutSave(layoutChanged(), putAttempted = false)
         // The two reads aren't atomic. Never resurrect a removed row or
         // confirm a layout whose positions or visibility disagree with the overrides.
         val byRow = saved.associateBy { it.rowKey() }
@@ -91,14 +97,15 @@ class ProfileHomeLayoutRepository(
             if (override?.removed == true || (override?.hidden ?: false) != row.hidden ||
                 (override?.position != null && override.position != row.position) ||
                 (row.isCustom && override == null)
-            ) return layoutChanged()
+            ) return HomeLayoutSave(layoutChanged(), putAttempted = false)
         }
         val overrides = buildHomeSectionOverrides(rows, saved, targets, edit.order != null, newId, layout.scopedReplace)
         val listedIds = if (layout.scopedReplace) targets.toList() else null
-        return api.replaceHome(owner, overrides, listedIds).map {
+        val result = api.replaceHome(owner, overrides, listedIds).map {
             changes.changed()
             rows
         }
+        return HomeLayoutSave(result, putAttempted = true)
     }
 
     private fun layoutChanged() = ApiResult.Error(0, "layout_changed", "")

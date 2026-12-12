@@ -129,7 +129,7 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
                 saves.withLock {
                     val baseline = if (pending.order != null) layout.copy(rows = confirmed) else layout
                     pending = pending.followedBy(change)
-                    val result = repository.save(baseline, pending)
+                    val (result, putAttempted) = repository.save(baseline, pending)
                     if (result is ApiResult.Success) {
                         pending = HomeSectionEdit()
                         confirmed = result.data
@@ -142,13 +142,14 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
                     val serverRows = repository.readBack(layout.owner, previous = confirmed)
                     val conflict = result is ApiResult.Error && result.error == "layout_changed"
                     val landed = !conflict && serverRows != null && pending.matches(serverRows)
-                    // Carry a rejected edit only if the readback still shows
-                    // our baseline. A timeout or missing readback could hide a
-                    // committed write. Never replay it with a queued edit.
+                    // A failed preflight sent nothing. A queued edit can carry
+                    // those choices through a fresh preflight. Only a failed PUT
+                    // can have committed despite a lost or ambiguous response.
                     val latest = edit == rowsGeneration
-                    val discarded = conflict || serverRows == null || !serverRows.sameHomeLayout(confirmed) ||
-                        result is ApiResult.NetworkError ||
+                    val ambiguous = result is ApiResult.NetworkError ||
                         (result is ApiResult.Error && (result.code == 408 || result.code in 500..599))
+                    val changed = serverRows != null && !serverRows.sameHomeLayout(confirmed)
+                    val discarded = conflict || changed || (putAttempted && (serverRows == null || ambiguous))
                     if (latest || landed || discarded) pending = HomeSectionEdit()
                     if (serverRows != null) confirmed = serverRows
                     _state.update { state ->
