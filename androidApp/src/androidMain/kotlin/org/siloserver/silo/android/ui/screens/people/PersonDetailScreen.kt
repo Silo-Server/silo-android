@@ -126,6 +126,7 @@ fun PersonDetailScreen(
                     items = state.items,
                     isLoadingItems = state.isLoadingItems,
                     selectedFilter = state.selectedFilter,
+                    missingFilter = state.missingFilter,
                     availableFilters = state.availableFilters,
                     totalItems = state.totalItems,
                     hasMore = state.hasMore,
@@ -172,6 +173,7 @@ private fun PersonDetailContent(
     items: List<BrowseItem>,
     isLoadingItems: Boolean,
     selectedFilter: PersonMediaFilter,
+    missingFilter: PersonMediaFilter,
     availableFilters: List<PersonMediaFilter>,
     totalItems: Int,
     hasMore: Boolean,
@@ -217,7 +219,7 @@ private fun PersonDetailContent(
             ) {
                 PersonHeader(person = person, isRefreshingMetadata = isRefreshingMetadata)
                 FilmographyHeader(
-                    selected = selectedFilter,
+                    selected = if (showsMissing) missingFilter else selectedFilter,
                     availableFilters = if (showsMissing) availableFilters.filter { it in PersonMissingFilters } else availableFilters,
                     totalLoaded = if (showsMissing) missing.items.size else items.size,
                     // The missing list has no total: its count reads "50+" until the last page.

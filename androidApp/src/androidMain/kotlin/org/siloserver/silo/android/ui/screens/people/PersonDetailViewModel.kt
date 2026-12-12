@@ -64,6 +64,8 @@ data class PersonDetailUiState(
     val items: List<BrowseItem> = emptyList(),
     val isLoadingItems: Boolean = false,
     val selectedFilter: PersonMediaFilter = PersonMediaFilter.All,
+    /** The Not in library view's own filter, one of [PersonMissingFilters]. */
+    val missingFilter: PersonMediaFilter = PersonMediaFilter.All,
     val availableFilters: List<PersonMediaFilter> = MobilePersonMediaFilters,
     val totalItems: Int = 0,
     val hasMore: Boolean = false,
@@ -104,14 +106,11 @@ class PersonDetailViewModel(
 
     /**
      * Switches between the library filmography and the titles the library
-     * lacks. The missing list knows only movies and series, so another
-     * filter falls back to All.
+     * lacks. Each view keeps its own filter; the missing list knows only
+     * movies and series.
      */
     fun showView(view: PersonFilmographyView) {
-        if (view == PersonFilmographyView.Missing && _uiState.value.selectedFilter !in PersonMissingFilters) {
-            applyFilter(PersonMediaFilter.All)
-        }
-        missing?.show(view, PersonMissingTitlesController.mediaTypeFor(_uiState.value.selectedFilter.key))
+        missing?.show(view, PersonMissingTitlesController.mediaTypeFor(_uiState.value.missingFilter.key))
     }
 
     fun retryMissing() { missing?.retry() }
@@ -178,11 +177,17 @@ class PersonDetailViewModel(
         }
     }
 
+    /** A filter chip press: it filters the list in view and leaves the other alone. */
     fun applyFilter(filter: PersonMediaFilter) {
+        if (missing != null && missing.state.value.view == PersonFilmographyView.Missing) {
+            if (filter == _uiState.value.missingFilter) return
+            _uiState.update { it.copy(missingFilter = filter) }
+            missing.setMediaType(PersonMissingTitlesController.mediaTypeFor(filter.key))
+            return
+        }
         if (filter == _uiState.value.selectedFilter) return
         _uiState.update { it.copy(selectedFilter = filter, items = emptyList()) }
         loadItems(filter, reset = true)
-        missing?.setMediaType(PersonMissingTitlesController.mediaTypeFor(filter.key))
     }
 
     private var itemsGeneration = 0
