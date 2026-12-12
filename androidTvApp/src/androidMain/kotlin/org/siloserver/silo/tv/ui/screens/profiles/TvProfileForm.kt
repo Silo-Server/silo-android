@@ -254,7 +254,9 @@ fun TvProfileForm(
                     if (state.farmAvatarsSupported) {
                         var category by remember { mutableStateOf(FarmAvatars.categoryFor(state.selectedAvatar)) }
                         val presets = category.presets
-                        val rows = (presets.size + 5) / 6
+                        val columns = 6
+                        val rows = (presets.size + columns - 1) / columns
+                        val lastPresetFocus = remember { FocusRequester() }
                         TvProfileFormSection(title = stringResource(CommonR.string.profiles_form_avatar)) {
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -269,7 +271,7 @@ fun TvProfileForm(
                                 }
                             }
                             LazyVerticalGrid(
-                                columns = GridCells.Fixed(6),
+                                columns = GridCells.Fixed(columns),
                                 modifier = Modifier
                                     .width(ProfileEditorColumnWidth)
                                     .height(ProfileAvatarCellHeight * rows + ProfileEditorGridGap * (rows - 1)),
@@ -278,7 +280,8 @@ fun TvProfileForm(
                                 userScrollEnabled = false,
                             ) {
                                 itemsIndexed(presets, key = { _, preset -> preset.id }) { index, preset ->
-                                    val isBottomRow = index + 6 >= presets.size
+                                    val isBottomRow = index / columns == rows - 1
+                                    val cell = if (index == presets.lastIndex) Modifier.focusRequester(lastPresetFocus) else Modifier
                                     TvPresetAvatarCell(
                                         preset = preset,
                                         isSelected = preset.ref == state.selectedAvatar,
@@ -286,7 +289,7 @@ fun TvProfileForm(
                                             callbacks.onAvatarSelected(if (state.selectedAvatar == preset.ref) "" else preset.ref)
                                         },
                                         modifier = if (isBottomRow) {
-                                            Modifier
+                                            cell
                                                 .focusProperties { down = nameFocusRequester }
                                                 .onPreviewKeyEvent { event ->
                                                     if (
@@ -299,8 +302,11 @@ fun TvProfileForm(
                                                         false
                                                     }
                                                 }
+                                        } else if (index + columns >= presets.size) {
+                                            // A short final row has no cell directly below this one.
+                                            cell.focusProperties { down = lastPresetFocus }
                                         } else {
-                                            Modifier
+                                            cell
                                         },
                                     )
                                 }
