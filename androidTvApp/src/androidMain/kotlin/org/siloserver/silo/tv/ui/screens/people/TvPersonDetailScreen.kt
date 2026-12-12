@@ -268,12 +268,32 @@ private fun TvPersonDetailContent(
         )
     }
 
+    // A reload of the missing list (a refused cursor, an unconfirmed request)
+    // removes the card that had focus, and nothing else would take it: put it
+    // on the filter chips.
+    var missingCardFocused by remember { mutableStateOf(false) }
+    val missingCardsShown = showsMissing && !missing.isLoading && !missing.failed &&
+        missing.tmdbLinked == true && missing.items.isNotEmpty()
+    LaunchedEffect(missingCardsShown) {
+        if (missingCardsShown || !missingCardFocused) return@LaunchedEffect
+        missingCardFocused = false
+        requestFocusUntilObserved(
+            maxAttempts = TvFrameRelocationMaxAttempts,
+            awaitAttempt = { withFrameNanos { } },
+            requestFocus = selectedFilterFocusRequester::requestFocus,
+            isFocused = { filterRowHasFocus },
+        )
+    }
+
     val header: @Composable () -> Unit = {
         // The chips live in this header and the flag belongs to the
         // screen, so observe here: "focus is in the header" is the
         // criterion the retries above are actually protecting.
         Column(
-            modifier = Modifier.onFocusChanged { filterRowHasFocus = it.hasFocus },
+            modifier = Modifier.onFocusChanged {
+                filterRowHasFocus = it.hasFocus
+                if (it.hasFocus) missingCardFocused = false
+            },
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             PersonHeader(person = person, bioFocusRequester = bioFocusRequester)
@@ -336,6 +356,7 @@ private fun TvPersonDetailContent(
             onRetryMore = onRetryMissing,
             header = header,
             gridState = gridState,
+            onCardFocused = { missingCardFocused = true },
         )
         return
     }

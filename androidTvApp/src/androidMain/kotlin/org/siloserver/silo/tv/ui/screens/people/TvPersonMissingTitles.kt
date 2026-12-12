@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
@@ -57,6 +58,8 @@ internal fun TvPersonMissingGrid(
     header: @Composable () -> Unit,
     /** The screen's grid state, so its Up handlers can scroll the header back into view. */
     gridState: LazyGridState,
+    /** A card took focus; the screen moves focus back to the chips if the cards then go away. */
+    onCardFocused: () -> Unit = {},
     loadMoreThreshold: Int = 6,
 ) {
     val showsCards = !state.isLoading && !state.failed && state.tmdbLinked == true
@@ -83,7 +86,7 @@ internal fun TvPersonMissingGrid(
         item(span = { GridItemSpan(maxLineSpan) }, contentType = "header") { header() }
         if (showsCards) {
             items(state.items, key = { PersonMissingTitlesState.key(it) }, contentType = { "missing-title" }) { item ->
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.hasFocus) onCardFocused() }) {
                     TvRequestCard(
                         result = item.result,
                         // The request page answers 409 while requests are off,
