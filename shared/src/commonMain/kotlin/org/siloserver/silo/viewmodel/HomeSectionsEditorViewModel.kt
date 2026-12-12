@@ -126,8 +126,9 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
             // already sees saved must still reach the server.
             withContext(NonCancellable) {
                 saves.withLock {
+                    val baseline = if (pending.order != null) layout.copy(rows = confirmed) else layout
                     pending = pending.followedBy(change)
-                    val result = repository.save(layout, pending)
+                    val result = repository.save(baseline, pending)
                     if (result is ApiResult.Success) {
                         pending = HomeSectionEdit()
                         confirmed = result.data
@@ -138,13 +139,15 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
                     // change, so read back what it has instead of assuming
                     // the old rows.
                     val serverRows = repository.readBack(layout.owner, previous = confirmed)
-                    if (serverRows != null) confirmed = serverRows
                     val landed = serverRows != null && pending.matches(serverRows)
-                    // A later change or reload carries this one and reports
-                    // its own outcome; only the latest change goes back to
-                    // what the server has and says it failed.
+                    // Carry a rejected edit only if the readback still shows
+                    // our baseline. A timeout or missing readback could hide a
+                    // committed write. Never replay it with a queued edit.
                     val latest = edit == rowsGeneration
-                    if (landed || latest) pending = HomeSectionEdit()
+                    val uncertain = result is ApiResult.NetworkError ||
+                        (result is ApiResult.Error && result.code in listOf(408, 502, 503, 504))
+                    if (latest || landed || uncertain || serverRows != confirmed) pending = HomeSectionEdit()
+                    if (serverRows != null) confirmed = serverRows
                     _state.update { state ->
                         state.copy(
                             rows = if (latest) confirmed else state.rows,

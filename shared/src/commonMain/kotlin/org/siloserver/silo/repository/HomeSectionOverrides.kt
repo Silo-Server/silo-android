@@ -8,6 +8,8 @@ internal data class HomeSectionEdit(
     val order: List<String>? = null,
     val hidden: Map<String, Boolean> = emptyMap(),
 ) {
+    val targetIds = order.orEmpty().toSet() + hidden.keys
+
     fun followedBy(next: HomeSectionEdit) = HomeSectionEdit(next.order ?: order, hidden + next.hidden)
 
     fun matches(rows: List<ProfileSectionSetting>): Boolean {
@@ -16,22 +18,20 @@ internal data class HomeSectionEdit(
             (order == null || rows.map { it.id }.filter { it in order } == order)
     }
 
-    /** Keep rows added elsewhere in their current slots. Refuse edits to vanished or replaced rows. */
+    /** A move assigns absolute positions. A changed list needs a fresh user choice. */
     fun applyTo(
         current: List<ProfileSectionSetting>,
         edited: List<ProfileSectionSetting>,
     ): List<ProfileSectionSetting>? {
         val byId = current.associateBy { it.id }
         val original = edited.associateBy { it.id }
-        val targets = order.orEmpty().toSet() + hidden.keys
-        if (targets.any { byId[it] == null || byId[it]?.isCustom != original[it]?.isCustom }) return null
-
-        val ordered = order.orEmpty().iterator()
-        val moving = order.orEmpty().toSet()
-        return current.map { row ->
-            val placed = if (row.id in moving) byId.getValue(ordered.next()) else row
-            hidden[placed.id]?.let { placed.copy(hidden = it) } ?: placed
+        if (targetIds.any { byId[it] == null || byId[it]?.isCustom != original[it]?.isCustom }) return null
+        if (order != null) {
+            val ids = current.map { it.id }
+            if (ids != order && ids != edited.map { it.id }) return null
         }
+        val rows = order?.map(byId::getValue) ?: current
+        return rows.map { row -> hidden[row.id]?.let { row.copy(hidden = it) } ?: row }
     }
 }
 
@@ -89,9 +89,9 @@ fun buildHomeSectionOverrides(
 }
 
 /** Admin rows are matched by section id, profile-built rows by override id. */
-private fun ProfileSectionSetting.rowKey(): String = if (isCustom) "custom:$id" else "admin:$id"
+internal fun ProfileSectionSetting.rowKey(): String = if (isCustom) "custom:$id" else "admin:$id"
 
-private fun SectionOverride.rowKey(): String? = when {
+internal fun SectionOverride.rowKey(): String? = when {
     sectionId.isNotBlank() -> "admin:$sectionId"
     id.isNotBlank() -> "custom:$id"
     else -> null

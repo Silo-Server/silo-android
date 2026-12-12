@@ -37,6 +37,7 @@ class HomeSectionsEditorViewModelTest {
     private val putStatuses = ArrayDeque<HttpStatusCode>()
     private var putGate: CompletableDeferred<Unit>? = null
     private var settingsReads = 0
+    private val settingsStatuses = ArrayDeque<HttpStatusCode>()
     private var settingsStatus = HttpStatusCode.OK
     /** Settings the server returns after the next PUT, stored even when the PUT's reply is an error. */
     private var settingsAfterPut: String? = null
@@ -83,8 +84,9 @@ class HomeSectionsEditorViewModelTest {
                     request.url.encodedPath.endsWith("/flags") -> respond(flags, HttpStatusCode.OK, json)
                     request.url.encodedPath.endsWith("/settings") -> {
                         settingsReads++
-                        if (settingsStatus == HttpStatusCode.OK) respond(settingsBody, HttpStatusCode.OK, json)
-                        else respond("", settingsStatus)
+                        val status = settingsStatuses.removeFirstOrNull() ?: settingsStatus
+                        if (status == HttpStatusCode.OK) respond(settingsBody, status, json)
+                        else respond("", status)
                     }
                     else -> respond(overrides, HttpStatusCode.OK, json)
                 }
@@ -209,6 +211,42 @@ class HomeSectionsEditorViewModelTest {
         assertEquals(JsonPrimitive(1), recent["position"])
         assertEquals(JsonPrimitive("New"), recent["title"])
         assertEquals(JsonPrimitive(7), rows.first()["user_config"]?.jsonObject?.get("limit"))
+    }
+
+    @Test
+    fun queuedHideDoesNotReplayAnUncertainMoveWhenReadbackFails() = scenario { vm ->
+        runCurrent()
+        putStatuses += HttpStatusCode.GatewayTimeout
+        settingsStatuses += HttpStatusCode.OK // preflight
+        settingsStatuses += HttpStatusCode.ServiceUnavailable // readback
+        vm.move("continue", -1)
+        vm.setHidden("recent", true)
+        runCurrent()
+        assertEquals(2, puts.size)
+        val last = puts.last().jsonObject.getValue("overrides").jsonArray.map { it.jsonObject }
+        assertTrue(last.none { "position" in it })
+        assertEquals(JsonPrimitive(true), last.single { it["section_id"] == JsonPrimitive("recent") }["hidden"])
+    }
+
+    @Test
+    fun changedMembershipRefusesTheMoveAndRefreshesTheEditor() = scenario { vm ->
+        runCurrent()
+        settingsBody = """{"items":[{"id":"recent"},{"id":"new","position":8},{"id":"continue","position":10}]}"""
+        vm.move("continue", -1)
+        runCurrent()
+        assertTrue(puts.isEmpty())
+        assertNotNull(vm.state.value.saveError)
+        assertEquals(listOf("recent", "new", "continue"), vm.state.value.rows.map { it.id })
+    }
+
+    @Test
+    fun conflictingPositionsBetweenReadsDoNotProduceAWrite() = scenario { vm ->
+        runCurrent()
+        overrides = """{"items":[{"id":"ov-recent","section_id":"recent","position":1}]}"""
+        vm.setHidden("recent", true)
+        runCurrent()
+        assertTrue(puts.isEmpty())
+        assertNotNull(vm.state.value.saveError)
     }
 
     @Test

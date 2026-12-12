@@ -81,17 +81,16 @@ class ProfileHomeLayoutRepository(
             is ApiResult.Error -> return read
             is ApiResult.NetworkError -> return read
         }
-        val targets = edit.order.orEmpty().toSet() + edit.hidden.keys
+        val targets = edit.targetIds
         val rows = edit.applyTo(current, layout.rows) ?: return layoutChanged()
         // The two reads aren't atomic. Never resurrect a removed row or
-        // overwrite visibility that changed between settings and overrides.
-        val byId = saved.associateBy { it.sectionId.ifBlank { it.id } }
+        // confirm a layout whose positions or visibility disagree with the overrides.
+        val byRow = saved.associateBy { it.rowKey() }
         for (row in current) {
-            if (row.id !in targets) continue
-            val override = byId[row.id]
+            val override = byRow[row.rowKey()]
             if (override?.removed == true || (override?.hidden ?: false) != row.hidden ||
-                (row.isCustom && override == null) ||
-                (override != null && override.sectionId.isBlank() != row.isCustom)
+                (override?.position != null && override.position != row.position) ||
+                (row.isCustom && override == null)
             ) return layoutChanged()
         }
         val overrides = buildHomeSectionOverrides(rows, saved, targets, edit.order != null, newId, layout.scopedReplace)
