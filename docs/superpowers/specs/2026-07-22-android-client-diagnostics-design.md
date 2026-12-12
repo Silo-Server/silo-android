@@ -234,7 +234,7 @@ Automatic uploads use WorkManager network constraints but still perform all iden
 
 ## Phone and TV UX
 
-Children who can report see the destination, their pending reports and Send Diagnostics Now. Adults can inspect and delete retained reports even when uploads are unavailable. Offline access requires the same verified adult profile. Status copy distinguishes Available, Disabled by server, Storage unavailable, and Offline.
+Children who can report see the destination, their pending reports and Send Diagnostics Now. Adults can inspect and delete retained reports even when uploads are unavailable. Offline access requires the same adult profile verified during the current app session. After a restart the app must confirm that profile online before showing reports or sent history. Status copy distinguishes Available, Disabled by server, Storage unavailable, and Offline.
 
 Adults have the following controls and history.
 

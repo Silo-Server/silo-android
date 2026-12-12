@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -301,6 +302,21 @@ class DiagnosticsCoordinatorTest {
             assertFalse(coordinator.delete(report.id))
             assertTrue(requireNotNull(ledger.find(oldToken)?.closedAtEpochMs) <= afterSwitch)
 
+            // The old adult entry survived the failed write. A new process
+            // has only local credentials and no confirmation of the current role.
+            assertNotNull(fixture.settings.cachedContext())
+            val restarted = fixture(
+                identity, DefaultIdentityTransitionBarrier(), RecordingCaptureController(),
+                backgroundScope, UnconfinedTestDispatcher(testScheduler),
+                dataStoreDecorator = { fixture.dataStore },
+                reportsFactory = { fixture.reports },
+            ).coordinator
+            restarted.start()
+            restarted.refresh()
+            assertFalse(restarted.state.value.profileEligible)
+            assertTrue(restarted.state.value.pending.isEmpty())
+            assertFalse(restarted.delete(report.id))
+
             cache.failUpdates = false
             identity.current = ADULT_A.copy(isChild = true)
             coordinator.refresh()
@@ -312,6 +328,30 @@ class DiagnosticsCoordinatorTest {
             blockWrites = false
             runtime.closeGate()
         }
+    }
+
+    @Test
+    fun cancellationDuringFailedRefreshStopsCleanupAndLeavesItPending() = runTest {
+        val identity = MutableIdentityResolver(ADULT_A)
+        val capture = RecordingCaptureController()
+        val coordinator = fixture(
+            identity, DefaultIdentityTransitionBarrier(), capture, backgroundScope,
+            UnconfinedTestDispatcher(testScheduler),
+        ).coordinator
+        coordinator.start()
+        coordinator.refresh()
+        coordinator.startTimedCapture()
+        assertEquals(TimedCaptureStatus.ACTIVE, coordinator.state.value.timedCapture.status)
+
+        capture.reconciliationFailuresRemaining = 1
+        capture.onCancel = { throw CancellationException("cancelled") }
+        assertFailsWith<CancellationException> { coordinator.refresh() }
+        assertEquals(0, capture.currentEvidencePurgeCount)
+        assertTrue(coordinator.state.value.pending.isEmpty())
+        capture.onCancel = null
+        coordinator.refresh()
+        assertEquals(1, capture.currentEvidencePurgeCount)
+        assertEquals(DiagnosticsAvailabilityUi.AVAILABLE, coordinator.state.value.availability)
     }
 
     @Test
@@ -2182,7 +2222,7 @@ class DiagnosticsCoordinatorTest {
             DiagnosticsIncidentCollector { _, _ -> emptyList() }
         },
         storedEvidenceReconciler: DiagnosticsStoredEvidenceReconciler = DiagnosticsStoredEvidenceReconciler.None,
-        reportsFactory: (File) -> FilePendingReportStore = { files ->
+        reportsFactory: (File) -> PendingReportStore = { files ->
             FilePendingReportStore(
                 files,
                 nowMs = { CAPTURED_AT },
@@ -2298,6 +2338,7 @@ class DiagnosticsCoordinatorTest {
         var purgeFailuresRemaining = 0
         var reconciliationFailuresRemaining = 0
         var captureNowCalls = 0
+        var onCancel: (() -> Unit)? = null
         var onPersistentBreadcrumbsChanged: ((Boolean) -> Unit)? = null
         var captureNowAction: suspend (DiagnosticsCaptureContext) -> PendingReport? = { null }
         private var nextGeneration = 0L
@@ -2322,6 +2363,7 @@ class DiagnosticsCoordinatorTest {
         }
 
         override suspend fun cancel(active: ActiveDiagnosticsCapture) {
+            onCancel?.invoke()
             cancelled += active.generation
             hasPersistentEvidence = false
         }
