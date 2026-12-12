@@ -26,6 +26,9 @@ import org.siloserver.silo.model.request.RequestDisplayState
 import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.RequestMediaType
 import org.siloserver.silo.model.request.RequestMutationFailure
+import org.siloserver.silo.model.request.RequestReason
+import org.siloserver.silo.model.request.RequestState
+import org.siloserver.silo.model.request.RequestUserState
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.RequestEvent
 import org.siloserver.silo.repository.RequestsRepository
@@ -515,6 +518,38 @@ class PersonMissingTitlesController(
             // read shows the request or the hold lapses. Held first, so a read
             // that answers at once finds the title to release.
             if (uncertain) hold(key, card)
+            if (result is ApiResult.Error && result.code == 409 && result.error == "conflict") settleConflict(key, card)
+        }
+    }
+
+    /**
+     * The server refused the create as already requested or in the library:
+     * one read of the title's detail shows which on the card. A detail that
+     * still offers Request shows the title as in the library (a series the
+     * library holds under the same TVDB ID but another TMDB ID reads as
+     * missing, and every create is refused). Without a detail the card only
+     * stops offering Request: the refusal alone doesn't say which it is.
+     */
+    private suspend fun settleConflict(key: String, card: RequestMediaResult) {
+        val detail = repository.detail(card.mediaType, card.tmdbId)
+        _state.update { state ->
+            state.withCard(key) { result ->
+                when {
+                    detail !is ApiResult.Success -> result.copy(request = RequestState(requestable = false))
+                    detail.data.request.requestable -> result.copy(
+                        request = RequestState(
+                            state = RequestUserState.Available,
+                            requestable = false,
+                            reason = RequestReason.AlreadyAvailable,
+                        ),
+                    )
+                    else -> result.copy(
+                        availability = detail.data.availability,
+                        libraryContentId = detail.data.libraryContentId,
+                        request = detail.data.request,
+                    )
+                }
+            }
         }
     }
 

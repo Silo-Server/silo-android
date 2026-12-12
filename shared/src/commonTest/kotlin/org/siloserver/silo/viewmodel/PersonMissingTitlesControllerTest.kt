@@ -479,6 +479,55 @@ class PersonMissingTitlesControllerTest {
     }
 
     @Test
+    fun aRefusedRequestShowsWhatTheTitlesDetailSays() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1, 2))))
+        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        api.createAnswer = ApiResult.Error(409, "conflict", "Already requested or available.")
+
+        // Someone else's request is waiting: the card shows it.
+        api.detailAnswer = ApiResult.Success(
+            RequestMediaDetail(
+                mediaType = "movie", tmdbId = 1, title = "T1",
+                request = RequestState(status = RequestStatus.Pending, requestable = false, requestId = "r9"),
+            ),
+        )
+        missing.request(missing.state.value.items[0])
+        runCurrent()
+        val pending = missing.state.value.items[0].result
+        assertEquals(RequestDisplayState.Pending, RequestDisplayState.of(pending.availability, pending.request))
+
+        // The detail still offers Request (a series the library holds under
+        // the same TVDB ID): the card shows the title as in the library.
+        api.detailAnswer = ApiResult.Success(
+            RequestMediaDetail(mediaType = "movie", tmdbId = 2, title = "T2", request = RequestState(requestable = true)),
+        )
+        missing.request(missing.state.value.items[1])
+        runCurrent()
+        val held = missing.state.value.items[1].result
+        assertFalse(held.request.requestable)
+        assertEquals(RequestDisplayState.InLibrary, RequestDisplayState.of(held.availability, held.request))
+        assertEquals(2, api.detailReads)
+    }
+
+    @Test
+    fun aRefusedRequestWhoseDetailCannotBeReadOnlyStopsOfferingRequest() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        api.createAnswer = ApiResult.Error(409, "conflict", "Already requested or available.")
+
+        missing.request(missing.state.value.items.single())
+        runCurrent()
+        val card = missing.state.value.items.single().result
+        assertFalse(card.request.requestable)
+        // A duplicate request and a title in the library refuse alike: no badge.
+        assertEquals(RequestDisplayState.Unavailable(null), RequestDisplayState.of(card.availability, card.request))
+    }
+
+    @Test
     fun refreshAsksForTheCapabilityAgainAfterAFailedProbe() = runTest {
         val linked = Person(id = 7, name = "Emilia Clarke", tmdbId = "1223786")
         val api = PagedApi(mapOf(null to listOf(listOf(1))))
