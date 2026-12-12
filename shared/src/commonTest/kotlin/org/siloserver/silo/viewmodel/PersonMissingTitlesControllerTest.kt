@@ -55,7 +55,7 @@ class PersonMissingTitlesControllerTest {
         var capabilityFails = false
         /** The account may use requests (`allowed`); the server switch is [requestsEnabled]. */
         var allowed = true
-        /** The viewer's own requests, as `GET /api/v2/requests` lists them. */
+        /** The viewer's own requests, as `GET /api/v2/requests/mine` lists them. */
         var mineRecords: List<MediaRequest> = emptyList()
         var failNext = false
         var refuseCursors = 0
@@ -422,5 +422,20 @@ class PersonMissingTitlesControllerTest {
         missing.request(missing.state.value.items.single())
         runCurrent()
         assertEquals(2, api.creates)
+    }
+
+    @Test
+    fun refreshAsksForTheCapabilityAgainAfterAFailedProbe() = runTest {
+        val linked = Person(id = 7, name = "Emilia Clarke", tmdbId = "1223786")
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        api.capabilityFails = true
+        val missing = controller(api)
+        runCurrent()
+        assertFalse(missing.state.value.showsToggle(linked))
+
+        api.capabilityFails = false
+        missing.refresh()
+        runCurrent()
+        assertTrue(missing.state.value.showsToggle(linked))
     }
 }

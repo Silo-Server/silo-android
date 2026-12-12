@@ -131,14 +131,14 @@ class PersonMissingTitlesController(
     private var listStale = false
     /** The failed page's cursor was refused after that restart: [retry] reads from the top, not with it. */
     private var cursorRefusedForGood = false
+    /** The capability probe got the server's answer; until then [refresh] asks again. */
+    private var capabilityResolved = false
+    private var capabilityProbe: Job? = null
     /** The lapse timers of [PersonMissingTitlesState.unconfirmed], by key. */
     private val holds = mutableMapOf<String, Job>()
 
     init {
-        scope.launch {
-            val capability = repository.personMissingTitlesCapability()
-            _state.update { it.copy(capability = (capability as? ApiResult.Success)?.data) }
-        }
+        probeCapability()
         if (requestsFeature != null) {
             scope.launch {
                 combine(
@@ -193,8 +193,29 @@ class PersonMissingTitlesController(
         if (view == PersonFilmographyView.Missing && stale) load(mediaType)
     }
 
-    /** Pull to refresh: reads the list again now if it shows, otherwise the next time it does. */
+    /**
+     * Asks whether the server has the read, unless a probe is out. A failed
+     * probe (offline, or an answer this client couldn't read) leaves it
+     * unresolved, so [refresh] asks again; the toggle stays hidden meanwhile.
+     */
+    private fun probeCapability() {
+        if (capabilityProbe?.isActive == true) return
+        capabilityProbe = scope.launch {
+            val result = repository.personMissingTitlesCapability()
+            val answered = result is ApiResult.Success || (result is ApiResult.Error && result.code != 0)
+            if (!answered) return@launch
+            capabilityResolved = true
+            _state.update { it.copy(capability = (result as? ApiResult.Success)?.data) }
+        }
+    }
+
+    /**
+     * Pull to refresh: reads the list again now if it shows, otherwise the
+     * next time it does, and asks for the capability again if no probe has
+     * answered.
+     */
     fun refresh() {
+        if (!capabilityResolved) probeCapability()
         if (_state.value.view == PersonFilmographyView.Missing) load(mediaType) else listStale = true
     }
 
