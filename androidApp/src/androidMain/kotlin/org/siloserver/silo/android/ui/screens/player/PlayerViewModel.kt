@@ -35,6 +35,7 @@ import org.siloserver.silo.common.player.FollowedSession
 import org.siloserver.silo.common.player.NetworkQualityFollower
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
 import org.siloserver.silo.common.player.PickedQuality
+import org.siloserver.silo.common.player.PlaybackQualityPair
 import org.siloserver.silo.common.player.pickedQuality
 import org.siloserver.silo.common.player.inPlayerQualityPair
 import org.siloserver.silo.common.player.networkTier
