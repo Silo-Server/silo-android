@@ -1950,6 +1950,7 @@ class TvSubtitleTransactionAdapterTest {
         runCurrent()
         val lowered = harness.port.requests.single()
         assertEquals(replan, lowered.bufferingQuality)
+        assertFalse(lowered.qualityFromMenu)
         assertEquals("quality_changed", lowered.classification)
         assertFalse(lowered.qualityChanged)
 
@@ -1964,6 +1965,7 @@ class TvSubtitleTransactionAdapterTest {
         harness.adapter.selectQuality("720p")
         runCurrent()
         assertNull(harness.port.requests.last().bufferingQuality)
+        assertTrue(harness.port.requests.last().qualityFromMenu)
     }
 
     @Test

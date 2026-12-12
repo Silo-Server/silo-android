@@ -1341,8 +1341,14 @@ open class PlaybackSessionManager(
         PlaybackQualityPair(it.qualityPreference, it.bandwidthCapKbps)
     }
 
-    /** The file the active video attempt plays, or null with none active. */
-    fun activeVideoFileId(): Int? = activeVideoAttempt.get()?.fileId
+    /** Read the file and cap from the same attempt. A replan can select another version. */
+    fun activeVideoPickedQuality(quality: String): PickedQuality? = activeVideoAttempt.get()?.let {
+        pickedQuality(
+            picked = quality,
+            fileId = it.plan.effectiveMediaFileId ?: it.fileId,
+            active = PlaybackQualityPair(it.qualityPreference, it.bandwidthCapKbps),
+        )
+    }
 
     /** The Quality menu entries of the active video attempt's plan; empty with none active. */
     fun activeVideoAvailableQualities(): List<PlaybackAvailableQualityV3> =

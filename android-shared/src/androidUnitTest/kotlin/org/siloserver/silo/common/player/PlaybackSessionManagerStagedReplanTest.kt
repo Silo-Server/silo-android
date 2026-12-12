@@ -1237,12 +1237,18 @@ class PlaybackSessionManagerStagedReplanTest {
             positionSeconds = 42.0,
             audioTrackIndex = 0,
             subtitleTrackIndex = 4,
-            qualityPreference = "720p-high",
+            qualityPair = PlaybackQualityPair("720p-high", 4_000),
         )
 
-        val candidate = assertIs<ApiResult.Success<StagedVideoReplan>>(staged).data.candidate
+        val handle = assertIs<ApiResult.Success<StagedVideoReplan>>(staged).data
+        val candidate = handle.candidate
         assertEquals(84, candidate.plan.effectiveMediaFileId)
         assertEquals(null, candidate.plan.selectedTracks.subtitle)
+
+        assertIs<ApiResult.Success<VideoSessionStartV3.Ready>>(harness.manager.commitStagedVideoReplan(handle))
+        val pick = harness.manager.activeVideoPickedQuality("720p-high")
+        assertEquals(4_000, startBandwidthCapKbps("720p-high", fileId = 84, pick, saved = 2_000))
+        assertEquals(2_000, startBandwidthCapKbps("720p-high", fileId = 42, pick, saved = 2_000))
     }
 
     @Test
