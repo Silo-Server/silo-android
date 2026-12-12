@@ -40,8 +40,8 @@ data class TvEditProfileUiState(
     val pin: String = "",
     val qualityPreference: String? = null,
     val subtitleMode: String? = null,
-    /** The server takes `requests_allowed`, so the form shows the switch and sends it. */
-    val requestsAllowedSupported: Boolean = false,
+    /** Null until we have both the profile and its server capabilities. */
+    val requestsAllowedSupported: Boolean? = null,
     val isLoading: Boolean = true,
     val isSaving: Boolean = false,
     val error: UiText? = null,
@@ -77,7 +77,7 @@ class TvEditProfileViewModel(
 
     fun loadProfile() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
+            _uiState.update { it.copy(isLoading = true, requestsAllowedSupported = null, error = null) }
 
             when (val result = profileRepository.householdProfiles()) {
                 is ApiResult.Success -> {
@@ -185,6 +185,7 @@ class TvEditProfileViewModel(
 
     fun onSaveClick() {
         val current = _uiState.value
+        val requestsAllowedSupported = current.requestsAllowedSupported ?: return
 
         if (current.name.isBlank()) {
             _uiState.update { it.copy(error = UiText.Res(CommonR.string.profiles_error_nameRequired)) }
@@ -227,7 +228,7 @@ class TvEditProfileViewModel(
                 current.access,
                 loadedAccess,
                 current.libraries.ids,
-                requestsAllowedSupported = current.requestsAllowedSupported,
+                requestsAllowedSupported = requestsAllowedSupported,
             )
 
             when (val result = profileRepository.updateProfile(current.profileId, request)) {

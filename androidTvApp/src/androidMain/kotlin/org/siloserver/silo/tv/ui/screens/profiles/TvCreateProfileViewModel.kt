@@ -13,6 +13,7 @@ import org.siloserver.silo.model.profile.ProfilesResponse
 import org.siloserver.silo.model.profile.hasProfileNamed
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.ProfileRepository
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,14 +57,17 @@ class TvCreateProfileViewModel(
      *  effort: if the load fails the server still enforces the rule. */
     private var existingProfiles: List<Profile> = emptyList()
 
+    private var householdLoad: Job? = null
+
     init {
         loadProfiles()
         loadLibraries()
     }
 
     fun loadProfiles() {
+        if (householdLoad?.isActive == true || _uiState.value.isLoading) return
         _uiState.update { it.copy(profileLoadFailed = false) }
-        viewModelScope.launch { loadHousehold() }
+        householdLoad = viewModelScope.launch { loadHousehold() }
     }
 
     private suspend fun loadHousehold(): ApiResult<ProfilesResponse> {
@@ -78,7 +82,7 @@ class TvCreateProfileViewModel(
                 )
             }
         } else {
-            _uiState.update { it.copy(profileLoadFailed = it.requestsAllowedSupported == null) }
+            _uiState.update { it.copy(profileLoadFailed = true) }
         }
         return result
     }
@@ -108,7 +112,7 @@ class TvCreateProfileViewModel(
     }
 
     fun onRequestsAllowedToggled(allowed: Boolean) {
-        _uiState.update { it.copy(access = it.access.withRequestsAllowed(allowed)) }
+        _uiState.update { if (it.isLoading) it else it.copy(access = it.access.withRequestsAllowed(allowed)) }
     }
 
     fun onLibraryRestrictionsToggled(enabled: Boolean) {
@@ -139,6 +143,7 @@ class TvCreateProfileViewModel(
 
     fun onCreateClick() {
         val current = _uiState.value
+        if (current.isLoading) return
 
         if (current.name.isBlank()) {
             _uiState.update { it.copy(error = UiText.Res(CommonR.string.profiles_error_nameRequired)) }
@@ -162,7 +167,8 @@ class TvCreateProfileViewModel(
 
             // Without the support answer a Child Profile would be created with
             // requests allowed, the server's default.
-            val requestsAllowedSupported = current.requestsAllowedSupported ?: run {
+            householdLoad?.join()
+            val requestsAllowedSupported = _uiState.value.requestsAllowedSupported ?: run {
                 val household = loadHousehold()
                 if (household !is ApiResult.Success) {
                     // Worded as a failed create below: the server's explanation

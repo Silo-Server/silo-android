@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.tv.ui.components.TvErrorScreen
 import org.siloserver.silo.tv.ui.components.TvLoadingScreen
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
@@ -49,6 +50,15 @@ fun TvEditProfileScreen(
         return
     }
 
+    val requestsAllowedSupported = state.requestsAllowedSupported
+    if (requestsAllowedSupported == null) {
+        TvErrorScreen(
+            message = state.error?.text() ?: stringResource(CommonR.string.profiles_error_loadOne),
+            onRetry = viewModel::loadProfile,
+        )
+        return
+    }
+
     TvProfileForm(
         state = TvProfileFormState(
             title = stringResource(CommonR.string.profiles_edit_title),
@@ -63,7 +73,7 @@ fun TvEditProfileScreen(
             pin = state.pin,
             qualityPreference = state.qualityPreference,
             subtitleMode = state.subtitleMode,
-            requestsAllowedSupported = state.requestsAllowedSupported,
+            requestsAllowedSupported = requestsAllowedSupported,
             pinHelper = stringResource(CommonR.string.profiles_edit_pinHintTv),
             submitLabel = stringResource(CommonR.string.profiles_edit_save),
             isSubmitting = state.isSaving,

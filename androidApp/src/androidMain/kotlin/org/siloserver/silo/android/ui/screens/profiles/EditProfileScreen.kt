@@ -30,6 +30,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.screens.auth.AuthColors
 import org.siloserver.silo.android.ui.screens.auth.AuthErrorBanner
 import org.siloserver.silo.android.ui.screens.auth.SiloButton
@@ -99,6 +100,11 @@ fun EditProfileScreen(
             ) {
                 CircularProgressIndicator(color = AuthColors.Primary)
             }
+        } else if (state.requestsAllowedSupported == null) {
+            ErrorView(
+                message = state.error?.text() ?: stringResource(CommonR.string.profiles_error_loadOne),
+                onRetry = { viewModel.loadProfile(profileId) },
+            )
         } else {
             Column(
                 modifier = Modifier
@@ -158,7 +164,7 @@ fun EditProfileScreen(
                     onRetryLibraries = viewModel::loadLibraries,
                 )
 
-                if (state.requestsAllowedSupported) {
+                if (state.requestsAllowedSupported == true) {
                     Spacer(modifier = Modifier.height(24.dp))
                     SwitchRow(
                         label = stringResource(CommonR.string.newProfile_requestsAllowed),

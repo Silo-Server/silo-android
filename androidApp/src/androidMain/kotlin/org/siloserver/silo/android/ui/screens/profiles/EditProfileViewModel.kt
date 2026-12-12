@@ -42,9 +42,9 @@ data class EditProfileUiState(
     val language: String? = null,
     val subtitleLanguage: String? = null,
     val subtitleMode: String? = null,
-    /** The server takes `requests_allowed`, so the form shows the switch and sends it. */
-    val requestsAllowedSupported: Boolean = false,
-    val isLoading: Boolean = false,
+    /** Null until we have both the profile and its server capabilities. */
+    val requestsAllowedSupported: Boolean? = null,
+    val isLoading: Boolean = true,
     val isSaving: Boolean = false,
     val error: UiText? = null,
     val saveSuccess: Boolean = false,
@@ -79,7 +79,7 @@ class EditProfileViewModel(
     fun loadProfile(profileId: String) {
         loadLibraries()
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, profileId = profileId) }
+            _uiState.update { it.copy(isLoading = true, profileId = profileId, requestsAllowedSupported = null, error = null) }
 
             when (val result = profileRepository.householdProfiles()) {
                 is ApiResult.Success -> {
@@ -199,6 +199,7 @@ class EditProfileViewModel(
 
     fun onSaveClick() {
         val current = _uiState.value
+        val requestsAllowedSupported = current.requestsAllowedSupported ?: return
 
         if (current.name.isBlank()) {
             _uiState.update { it.copy(error = UiText.Res(CommonR.string.profiles_error_nameRequired)) }
@@ -243,7 +244,7 @@ class EditProfileViewModel(
                 current.access,
                 loadedAccess,
                 current.libraries.ids,
-                requestsAllowedSupported = current.requestsAllowedSupported,
+                requestsAllowedSupported = requestsAllowedSupported,
             )
 
             when (val result = profileRepository.updateProfile(current.profileId, request)) {
