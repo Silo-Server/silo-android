@@ -281,6 +281,7 @@ private data class ProfileCollectionV2(
     val items: List<ProfileV2>,
     /** How many profiles the account may have; absent when the server did not say. */
     @SerialName("max_profiles") val maxProfiles: Int? = null,
+    @SerialName("farm_avatars_supported") val farmAvatarsSupported: Boolean = false,
 ) {
-    fun toResponse() = ProfilesResponse(items.map { it.toProfile() }, maxProfiles)
+    fun toResponse() = ProfilesResponse(items.map { it.toProfile() }, maxProfiles, farmAvatarsSupported)
 }
