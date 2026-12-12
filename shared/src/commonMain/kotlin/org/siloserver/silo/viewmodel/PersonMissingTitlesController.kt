@@ -167,7 +167,11 @@ class PersonMissingTitlesController(
                     }
                     available to switchedOff
                 }.collect { (available, switchedOff) ->
-                    val wasOff = _state.value.requestsAvailable == false
+                    val previous = _state.value
+                    val wasOff = previous.requestsAvailable == false
+                    // Off for this profile, not only by the server switch.
+                    val wasDenied = wasOff && !previous.requestsSwitchedOff
+                    val denied = available == false && !switchedOff
                     _state.update { it.copy(requestsAvailable = available, requestsSwitchedOff = switchedOff) }
                     // Titles read while requests were off all say they can't be
                     // requested: read them again now that they can be.
@@ -178,15 +182,17 @@ class PersonMissingTitlesController(
                     // which its own capability says, so it is asked again
                     // until the server answers. The server switch alone
                     // doesn't take the list away, so browsing stays then;
-                    // otherwise the list stays hidden until the answer.
-                    if (!wasOff && available == false) {
+                    // a profile denied requests, even straight after the
+                    // switch, has the list hidden until the answer.
+                    if (denied && !wasDenied) {
                         // An answer already out predates the change.
                         capabilityProbe?.cancel()
                         capabilityResolved = false
-                        if (!switchedOff) {
-                            _state.update { it.copy(capability = null) }
-                            dropList()
-                        }
+                        _state.update { it.copy(capability = null) }
+                        dropList()
+                    } else if (!wasOff && available == false) {
+                        capabilityProbe?.cancel()
+                        capabilityResolved = false
                     }
                     if (!capabilityResolved) probeCapability()
                 }

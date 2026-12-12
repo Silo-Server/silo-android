@@ -20,6 +20,8 @@ import org.siloserver.silo.model.request.RequestMediaPage
 import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.RequestReason
 import org.siloserver.silo.model.request.RequestState
+import org.siloserver.silo.model.request.RequestStatus
+import org.siloserver.silo.model.request.RequestDisplayState
 import org.siloserver.silo.model.request.RequestsDiscoverResponse
 import org.siloserver.silo.model.request.RequestsFeatureStatus
 import org.siloserver.silo.model.request.RequestsListResponse
@@ -31,6 +33,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 /** The Not in library list pages by cursor as the grid scrolls. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -58,6 +61,12 @@ class PersonMissingTitlesControllerTest {
         var mineReads = 0
         /** Holds every read of a title's request detail until completed. */
         var detailGate: CompletableDeferred<Unit>? = null
+        /** Answers the title's request detail while set; otherwise the read fails. */
+        var detailAnswer: ApiResult<RequestMediaDetail>? = null
+        var detailReads = 0
+        var statusReads = 0
+        /** Holds every requests-status read until completed. */
+        var statusGate: CompletableDeferred<Unit>? = null
         /** The account may use requests (`allowed`); the server switch is [requestsEnabled]. */
         var allowed = true
         var failNext = false
@@ -115,7 +124,13 @@ class PersonMissingTitlesControllerTest {
             return if (capabilityFails) ApiResult.NetworkError(IllegalStateException("offline")) else ApiResult.Success(capability)
         }
 
-        override suspend fun status(): ApiResult<RequestsFeatureStatus> = if (statusFails) {
+        override suspend fun status(): ApiResult<RequestsFeatureStatus> {
+            statusReads += 1
+            statusGate?.await()
+            return statusAnswer()
+        }
+
+        private fun statusAnswer(): ApiResult<RequestsFeatureStatus> = if (statusFails) {
             ApiResult.NetworkError(IllegalStateException("offline"))
         } else {
             ApiResult.Success(
@@ -135,8 +150,9 @@ class PersonMissingTitlesControllerTest {
             ApiResult.Success(RequestDiscoverySection(key = rowKey, title = rowKey, page = page))
         override suspend fun search(query: String, mediaType: String?, page: Int) = ApiResult.Success(RequestMediaPage())
         override suspend fun detail(mediaType: String, tmdbId: Int): ApiResult<RequestMediaDetail> {
+            detailReads += 1
             detailGate?.await()
-            return unused()
+            return detailAnswer ?: unused()
         }
         override suspend fun create(request: CreateMediaRequest): ApiResult<MediaRequest> {
             creates += 1
@@ -546,6 +562,29 @@ class PersonMissingTitlesControllerTest {
         api.requestsEnabled = true
         feature.refresh()
         runCurrent()
+        api.allowed = false
+        api.capability = PersonMissingTitlesCapability(state = "available", allowed = false)
+        feature.refresh()
+        runCurrent()
+        assertFalse(missing.state.value.showsToggle(linked))
+        assertTrue(missing.state.value.items.isEmpty())
+    }
+
+    @Test
+    fun goingFromRequestsSwitchedOffToBlockedDropsTheList() = runTest {
+        val linked = Person(id = 7, name = "Emilia Clarke", tmdbId = "1223786")
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        api.requestsEnabled = false
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        feature.refresh()
+        val missing = controller(api, feature)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertTrue(missing.state.value.showsToggle(linked))
+        assertEquals(listOf(1), missing.state.value.ids)
+
+        // Straight from the server switch to this profile being blocked.
+        api.requestsEnabled = true
         api.allowed = false
         api.capability = PersonMissingTitlesCapability(state = "available", allowed = false)
         feature.refresh()
