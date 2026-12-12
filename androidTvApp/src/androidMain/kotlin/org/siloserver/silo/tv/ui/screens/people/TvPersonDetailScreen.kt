@@ -42,6 +42,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvFrameRelocationMaxAttempts
@@ -57,6 +58,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -302,6 +304,20 @@ private fun TvPersonDetailContent(
         )
     }
 
+    // Retry removes the Retry button that has focus, and nothing else would
+    // take it. A first-page retry hands focus to the selected filter chip,
+    // which stays through the reload; a later page's retry hands it to the
+    // poster above the button.
+    val focusManager = LocalFocusManager.current
+    val retryMissingList: () -> Unit = {
+        selectedFilterFocusRequester.requestFocus()
+        onRetryMissing()
+    }
+    val retryMissingPage: () -> Unit = {
+        focusManager.moveFocus(FocusDirection.Up)
+        onRetryMissing()
+    }
+
     val header: @Composable () -> Unit = {
         // The chips live in this header and the flag belongs to the
         // screen, so observe here: "focus is in the header" is the
@@ -329,7 +345,7 @@ private fun TvPersonDetailContent(
                 onViewSelected = onViewSelected,
             )
             if (showsMissing) {
-                TvPersonMissingStatus(state = missing, onRetry = onRetryMissing)
+                TvPersonMissingStatus(state = missing, onRetry = retryMissingList)
             } else {
                 state.pagingError?.let { error ->
                     Text(
@@ -378,7 +394,7 @@ private fun TvPersonDetailContent(
                 onOpenMissing(item)
             },
             onLoadMore = onLoadMoreMissing,
-            onRetryMore = onRetryMissing,
+            onRetryMore = retryMissingPage,
             header = header,
             gridState = gridState,
             onCardFocused = { missingCardFocused = true },
