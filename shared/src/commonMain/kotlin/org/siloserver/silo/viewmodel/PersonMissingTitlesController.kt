@@ -227,8 +227,7 @@ class PersonMissingTitlesController(
                 heard[key] = event
                 lastHeardSequence = event.sequence
                 // A request event for a held title is the evidence its send landed.
-                holds.remove(key)?.cancel()
-                _state.update { state ->
+                updateReleasingHolds { state ->
                     val patched = state.items.map { it.copy(result = it.result.applyingRequestEvent(event)) }
                     state.copy(items = patched, unconfirmed = state.unconfirmed - key).settlingHolds()
                 }
@@ -400,7 +399,7 @@ class PersonMissingTitlesController(
                 nextCursor = result.data.page.nextCursor
                 restartedAfterRefusedCursor = false
             }
-            _state.update {
+            updateReleasingHolds {
                 when (result) {
                     is ApiResult.Success -> {
                         val items = (it.items + result.data.items.withEventsAfter(since)).distinctBy(PersonMissingTitlesState::key)
@@ -453,7 +452,7 @@ class PersonMissingTitlesController(
                 return@launch
             }
             if (result is ApiResult.Success) nextCursor = result.data.page.nextCursor
-            _state.update {
+            updateReleasingHolds {
                 when (result) {
                     is ApiResult.Success -> it.copy(
                         isLoading = false,
@@ -534,7 +533,7 @@ class PersonMissingTitlesController(
      */
     private suspend fun settleConflict(key: String, card: RequestMediaResult) {
         val detail = repository.detail(card.mediaType, card.tmdbId)
-        _state.update { state ->
+        updateReleasingHolds { state ->
             state.withCard(key) { result ->
                 when {
                     detail !is ApiResult.Success -> result.copy(request = RequestState(requestable = false))
@@ -591,7 +590,7 @@ class PersonMissingTitlesController(
                         // The read speaks for the title whether or not its
                         // card is shown (another filter may be).
                         val confirmed = showsARequest(detail.data.availability, detail.data.request)
-                        _state.update { state ->
+                        updateReleasingHolds { state ->
                             val patched = state.withCard(key) { result -> result.copy(request = detail.data.request) }
                             if (confirmed) patched.copy(unconfirmed = patched.unconfirmed - key) else patched
                         }
@@ -622,8 +621,18 @@ class PersonMissingTitlesController(
         val settled = items.filter { it.showsARequest() }.map(PersonMissingTitlesState::key).toSet()
         val released = unconfirmed intersect settled
         if (released.isEmpty()) return this
-        released.forEach { holds.remove(it)?.cancel() }
         return copy(unconfirmed = unconfirmed - released)
+    }
+
+    /**
+     * Updates the state with [transform], then stops the hold timers of the
+     * titles it released. The timers stop only once the update has landed:
+     * [MutableStateFlow.update] may run [transform] more than once.
+     */
+    private fun updateReleasingHolds(transform: (PersonMissingTitlesState) -> PersonMissingTitlesState) {
+        _state.update(transform)
+        val unconfirmed = _state.value.unconfirmed
+        holds.keys.filter { it !in unconfirmed }.forEach { holds.remove(it)?.cancel() }
     }
 
     private fun PersonMissingTitle.showsARequest(): Boolean = showsARequest(result.availability, result.request)

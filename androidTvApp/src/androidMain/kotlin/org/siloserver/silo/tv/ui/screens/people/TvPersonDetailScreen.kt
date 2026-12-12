@@ -285,7 +285,7 @@ private fun TvPersonDetailContent(
         )
     }
 
-    // A reload of the missing list (a refused cursor, an unconfirmed request)
+    // A reload of the missing list (a refused cursor, a refresh)
     // removes the card that had focus, and nothing else would take it: put it
     // on the filter chips.
     var missingCardFocused by remember { mutableStateOf(false) }
