@@ -17,6 +17,7 @@ import org.siloserver.silo.model.playback.CONNECTION_RECOVERY_V1_FEATURE
 import org.siloserver.silo.model.playback.LEARNED_LIMIT_CLEAR
 import org.siloserver.silo.model.playback.LEARNED_LIMIT_IGNORE
 import org.siloserver.silo.model.playback.PLAYBACK_PLAN_SUMMARY_V1_FEATURE
+import org.siloserver.silo.model.playback.PlaybackAvailableQualityV3
 import org.siloserver.silo.model.playback.PlaybackDecisionResponseV3
 import org.siloserver.silo.model.playback.gatedForBufferingQuality
 import org.siloserver.silo.model.playback.inPlaceMismatch
@@ -1339,6 +1340,10 @@ open class PlaybackSessionManager(
     fun activeVideoQualityPair(): PlaybackQualityPair? = activeVideoAttempt.get()?.let {
         PlaybackQualityPair(it.qualityPreference, it.bandwidthCapKbps)
     }
+
+    /** The Quality menu entries of the active video attempt's plan; empty with none active. */
+    fun activeVideoAvailableQualities(): List<PlaybackAvailableQualityV3> =
+        activeVideoAttempt.get()?.plan?.availableQualities.orEmpty()
 
     /**
      * Whether the settled active video attempt for [sessionId] (or any active

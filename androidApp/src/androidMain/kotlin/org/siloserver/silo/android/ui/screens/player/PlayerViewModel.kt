@@ -764,13 +764,15 @@ class PlayerViewModel(
 
     private val mobileSubtitleTransactions = MobileSubtitleTransactionAdapter(
         scope = viewModelScope,
-        // An Auto picked in the player takes the saved cap for the connection.
+        // An Auto picked in the player takes the saved cap for the connection;
+        // a picked rung takes its own bitrate.
         stagedPort = PlaybackSessionManagerMobileSubtitleStagedReplanPort(
             playbackSessionManager,
             inPlayerQuality = { preference ->
                 playerSettingsStore.inPlayerQualityPair(
                     preference,
                     tier = networkEvidenceProvider.snapshot().networkTier,
+                    available = playbackSessionManager.activeVideoAvailableQualities(),
                 )
             },
             onPausedTimeout = { sessionId ->

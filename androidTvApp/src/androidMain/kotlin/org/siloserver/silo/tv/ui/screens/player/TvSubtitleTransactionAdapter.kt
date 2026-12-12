@@ -28,6 +28,7 @@ import org.siloserver.silo.common.player.VideoSessionStartV3
 import org.siloserver.silo.common.player.SubDiag
 import org.siloserver.silo.domain.player.BufferingQualityReplan
 import org.siloserver.silo.model.catalog.AudioTrack
+import org.siloserver.silo.model.playback.PLAYBACK_QUALITY_AUTO
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.CommittedSubtitle
@@ -2666,7 +2667,7 @@ internal class PlaybackSessionManagerTvSubtitleStagedReplanPort(
     private val manager: PlaybackSessionManager,
     private val lifecycle: PlaybackSessionLifecycle,
     /**
-     * The pair an Auto picked in the player sends; null for other picks.
+     * The pair a quality picked in the player sends; null keeps the session's cap.
      * Asked only when the request changes the quality: a track change keeps
      * the session's quality and cap.
      */
@@ -2700,7 +2701,15 @@ internal class PlaybackSessionManagerTvSubtitleStagedReplanPort(
                 qualityPreference = request.qualityPreference,
                 capabilities = input.capabilities,
                 clientPlaybackContext = input.clientPlaybackContext,
-                qualityPair = if (request.qualityChanged) inPlayerQuality(request.qualityPreference) else null,
+                // Only the viewer's own pick of a rung replaces the cap: a rung
+                // the buffering controller moves to keeps the session's.
+                qualityPair = if (request.qualityChanged) {
+                    inPlayerQuality(request.qualityPreference)?.takeUnless {
+                        request.bufferingQuality != null && it.qualityPreference != PLAYBACK_QUALITY_AUTO
+                    }
+                } else {
+                    null
+                },
                 bufferingQuality = request.bufferingQuality,
             )
         ) {

@@ -4,6 +4,7 @@ import org.siloserver.silo.common.diagnostics.SiloLog
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.model.diagnostics.DiagnosticsLogCategory
 import org.siloserver.silo.model.playback.PLAYBACK_QUALITY_AUTO
+import org.siloserver.silo.model.playback.PlaybackAvailableQualityV3
 import org.siloserver.silo.model.playback.videoQualityPreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -96,13 +97,30 @@ fun PlayerSettingsStore.networkPreferredQualityFlow(network: Flow<PlaybackNetwor
         .flatMapLatest { cellular -> if (cellular) cellularPreferredQualityFlow else preferredQualityFlow }
 
 /**
- * The pair an Auto picked in the player sends: "auto" with the effective bitrate
- * cap for [tier] (null is No limit), so going back to Auto never lifts that cap.
- * Null for any other pick, which keeps the session's cap.
+ * The pair a quality picked in the player sends.
+ *
+ * Auto sends "auto" with the effective bitrate cap for [tier] (null is No
+ * limit), so going back to Auto never lifts that cap.
+ *
+ * A rung of the plan's menu ([available]) sends its own bitrate as the cap,
+ * as the Apple apps do. The server holds every rung to the request's cap, so
+ * a pick that kept the cap playback started with (the cellular quality, the
+ * Data Saver ceiling, or Maximum bitrate) would play below the rate its row
+ * lists while the menu marks that row. A rung that preserves the source, or
+ * lists no bitrate, sends no cap.
+ *
+ * Null for a missing pick or one [available] does not list, which keeps the
+ * session's cap.
  */
-suspend fun PlayerSettingsStore.inPlayerQualityPair(preference: String?, tier: PlaybackNetworkTier): PlaybackQualityPair? {
-    if (videoQualityPreference(preference) != PLAYBACK_QUALITY_AUTO) return null
-    return autoQualityPair(tier)
+suspend fun PlayerSettingsStore.inPlayerQualityPair(
+    preference: String?,
+    tier: PlaybackNetworkTier,
+    available: List<PlaybackAvailableQualityV3>,
+): PlaybackQualityPair? {
+    val picked = videoQualityPreference(preference) ?: return null
+    if (picked == PLAYBACK_QUALITY_AUTO) return autoQualityPair(tier)
+    val rung = available.firstOrNull { videoQualityPreference(it.label) == picked } ?: return null
+    return PlaybackQualityPair(picked, rung.bitrateKbps.takeIf { it > 0 && !rung.preservesSource })
 }
 
 private suspend fun PlayerSettingsStore.autoQualityPair(tier: PlaybackNetworkTier): PlaybackQualityPair =

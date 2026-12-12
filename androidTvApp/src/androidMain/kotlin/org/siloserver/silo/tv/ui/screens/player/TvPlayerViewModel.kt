@@ -1622,13 +1622,17 @@ class TvPlayerViewModel(
 
     private val subtitleTransactions = TvSubtitleTransactionAdapter(
         scope = viewModelScope,
-        // An Auto picked in the player takes the saved cap. The TV has no
-        // cellular pair.
+        // An Auto picked in the player takes the saved cap; a picked rung
+        // takes its own bitrate. The TV has no cellular pair.
         stagedPort = PlaybackSessionManagerTvSubtitleStagedReplanPort(
             playbackSessionManager,
             sessionLifecycle,
             inPlayerQuality = { preference ->
-                playerSettingsStore.inPlayerQualityPair(preference, tier = PlaybackNetworkTier.UNMETERED)
+                playerSettingsStore.inPlayerQualityPair(
+                    preference,
+                    tier = PlaybackNetworkTier.UNMETERED,
+                    available = playbackSessionManager.activeVideoAvailableQualities(),
+                )
             },
             onPausedTimeout = { sessionId ->
                 // A late answer about a session this player moved on from
