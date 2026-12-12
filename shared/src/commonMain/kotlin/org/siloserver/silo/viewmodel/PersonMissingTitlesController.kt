@@ -78,9 +78,8 @@ data class PersonMissingTitlesState(
     /** Requests are turned off for the whole server, not only for this account. */
     val requestsSwitchedOff: Boolean = false,
     /**
-     * A list read earlier shows again and the requests status is being read
-     * again: the titles can be browsed, but not opened or requested until it
-     * answers.
+     * The list was opened and the requests status is being read again: the
+     * titles can be browsed, but not opened or requested until it answers.
      */
     val requestsChecking: Boolean = false,
     /**
@@ -275,14 +274,14 @@ class PersonMissingTitlesController(
         val current = _state.value
         val stale = listStale || current.failed || (current.tmdbLinked == null && !current.isLoading) || current.mediaType != mediaType
         if (view != PersonFilmographyView.Missing) return
+        // Opening the list, fresh or read earlier, holds its cards' actions
+        // until a requests-status read sent now answers.
+        if (opening) revalidateRequests()
         if (stale) {
-            if (opening) probeRequests()
             load(current.mediaType)
         } else if (opening) {
             // A list read earlier shows again: check it is still this
-            // profile's to see (a fresh read would answer 403 instead), and
-            // hold its actions until the requests status answers.
-            revalidateRequests()
+            // profile's to see (a fresh read would answer 403 instead).
             recheckCapability()
         }
     }

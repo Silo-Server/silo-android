@@ -1071,6 +1071,28 @@ class PersonMissingTitlesControllerTest {
         assertFalse(missing.state.value.requestsCheckFailed)
     }
 
+    @Test
+    fun aFirstOpenWaitsForTheRequestsStatusBeforeItsCardsAct() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        feature.refresh()
+        val missing = controller(api, feature)
+        runCurrent()
+
+        // The app heard "on" earlier; the list answers before the new status read.
+        api.statusGate = CompletableDeferred()
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertEquals(listOf(1), missing.state.value.ids)
+        assertFalse(missing.state.value.requestsOn)
+        missing.request(missing.state.value.items.single())
+        runCurrent()
+        assertEquals(0, api.creates)
+        api.statusGate!!.complete(Unit)
+        runCurrent()
+        assertTrue(missing.state.value.requestsOn)
+    }
+
     /** A list read once, reopened while the requests status can't be read. */
     private fun TestScope.reopenedWithAFailedStatusCheck(api: PagedApi, feature: RequestsFeatureStore): PersonMissingTitlesController {
         val missing = controller(api, feature)
