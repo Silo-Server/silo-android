@@ -324,7 +324,7 @@ private fun TvPersonDetailContent(
     // poster above the button.
     val focusManager = LocalFocusManager.current
     val retryMissingList: () -> Unit = {
-        selectedFilterFocusRequester.claimFocusOrReport(target = "person.missing.filter", action = "retry")
+        selectedFilterFocusRequester.claimFocusOrReport(target = "person_missing_filter", action = "retry")
         onRetryMissing()
     }
     val retryMissingPage: () -> Unit = {
