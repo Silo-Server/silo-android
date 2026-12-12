@@ -113,7 +113,6 @@ class TvPersonDetailViewModel(
 
     fun loadMoreMissing() { missing?.loadMore() }
 
-
     // The chip row is the intersection of two independently-loaded gates;
     // either may resolve first, so each stores its result and recomputes.
     private val showAudiobooksDeferred = viewModelScope.async { showAudiobooksProvider() }
