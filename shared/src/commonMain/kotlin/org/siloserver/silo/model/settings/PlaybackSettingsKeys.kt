@@ -227,8 +227,8 @@ object PlaybackSettingsKeys {
      * TrueHD into DD+ and DTS-HD into its DTS core, and its forced surround
      * policy hides what the receiver decodes. No platform signal says the
      * receiver decodes TrueHD or DTS-HD there, so the user vouches for it.
-     * It describes the receiver on this device's HDMI output, not a playback
-     * preference, so this never enters [DeviceSettings].
+     * Each profile opts in separately on this TV. The choice depends on the
+     * attached receiver, so it never syncs through [DeviceSettings].
      */
     const val AppPackedAudioPassthrough = "player.app_packed_audio_passthrough"
 

@@ -82,6 +82,9 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
     internal fun publishRoute(generation: Long, hdmi: Boolean, decodesDts: Boolean) {
         synchronized(this) {
             if (generation != this.generation) return
+            // A later HDMI connection may have a different receiver. Repeated
+            // probes of the current route must keep a refused kind disabled.
+            if (routeIsHdmi && !hdmi) AppPackedFallback.clear()
             routeIsHdmi = hdmi
             routeDecodesDts = decodesDts
         }

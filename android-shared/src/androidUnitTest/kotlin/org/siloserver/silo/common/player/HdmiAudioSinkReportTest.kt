@@ -264,11 +264,24 @@ class HdmiAudioSinkReportTest {
     }
 
     @Test
+    fun appPackingNeedsDtsEvidenceEvenOnForcedSurround() {
+        Settings.Global.putString(context.contentResolver, "encoded_surround_output", "2")
+        context.sendStickyBroadcast(pluggedIntent(8, AudioFormat.ENCODING_AC3, AudioFormat.ENCODING_DOLBY_TRUEHD))
+        val switch = AppPackedPassthroughSwitch(initial = true)
+        val manager = AudioCapabilityManager(context, appPackedPassthrough = switch)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertTrue(switch.allowsPacking(dts = false))
+        assertFalse(switch.allowsPacking(dts = true))
+        assertFalse(manager.capabilities.value.passthroughCodecs.any { it == "dts" || it == "dts_hd" })
+    }
+
+    @Test
     fun appPackedPassthroughClaimsOnlyTrueHdAndDtsWhileOnAndOnlyOnHdmi() {
         // A Fire TV Cube on Surround Sound "Dolby Digital Plus" (#823).
         Settings.Global.putString(context.contentResolver, "encoded_surround_output", "2")
         context.sendStickyBroadcast(
-            pluggedIntent(8, AudioFormat.ENCODING_AC3, AudioFormat.ENCODING_E_AC3, AudioFormat.ENCODING_DOLBY_TRUEHD),
+            pluggedIntent(8, AudioFormat.ENCODING_AC3, AudioFormat.ENCODING_E_AC3, AudioFormat.ENCODING_DOLBY_TRUEHD, AudioFormat.ENCODING_DTS_HD),
         )
         val packed = setOf("truehd", "dts", "dts_hd")
         val switch = AppPackedPassthroughSwitch()

@@ -3,7 +3,9 @@ package org.siloserver.silo.common.player.audio
 import android.media.AudioFormat
 import androidx.media3.common.MimeTypes
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class HdmiSinkDtsSupportTest {
@@ -14,33 +16,33 @@ class HdmiSinkDtsSupportTest {
     @Test
     fun dolbyOnlySinkDoesNotDecodeDts() {
         val lgC5 = intArrayOf(pcm, AudioFormat.ENCODING_AC3, AudioFormat.ENCODING_E_AC3, AudioFormat.ENCODING_E_AC3_JOC, iec)
-        assertFalse(HdmiSinkDtsSupport.sinkAdvertisesDts(listOf(lgC5)))
+        assertEquals(false, HdmiSinkDtsSupport.reportedDtsSupport(listOf(lgC5)))
     }
 
     @Test
     fun sinkListingDtsDecodesDts() {
         val avr = intArrayOf(pcm, AudioFormat.ENCODING_AC3, AudioFormat.ENCODING_DTS, AudioFormat.ENCODING_DTS_HD)
-        assertTrue(HdmiSinkDtsSupport.sinkAdvertisesDts(listOf(avr)))
+        assertEquals(true, HdmiSinkDtsSupport.reportedDtsSupport(listOf(avr)))
     }
 
     /** API 34 DTS-HD MA (29) arrives as a literal on older platforms too. */
     @Test
     fun dtsHdMaLiteralCountsAsDts() {
-        assertTrue(HdmiSinkDtsSupport.sinkAdvertisesDts(listOf(intArrayOf(pcm, AudioFormat.ENCODING_AC3, 29))))
+        assertEquals(true, HdmiSinkDtsSupport.reportedDtsSupport(listOf(intArrayOf(pcm, AudioFormat.ENCODING_AC3, 29))))
     }
 
     /** PCM and IEC 61937 name no codec, so the platform keeps the decision. */
     @Test
     fun undescribedSinkKeepsPlatformBehavior() {
-        assertTrue(HdmiSinkDtsSupport.sinkAdvertisesDts(listOf(intArrayOf(pcm, iec))))
-        assertTrue(HdmiSinkDtsSupport.sinkAdvertisesDts(listOf(intArrayOf())))
-        assertTrue(HdmiSinkDtsSupport.sinkAdvertisesDts(emptyList()))
+        assertNull(HdmiSinkDtsSupport.reportedDtsSupport(listOf(intArrayOf(pcm, iec))))
+        assertNull(HdmiSinkDtsSupport.reportedDtsSupport(listOf(intArrayOf())))
+        assertNull(HdmiSinkDtsSupport.reportedDtsSupport(emptyList()))
     }
 
     @Test
     fun anyUndescribedSinkKeepsPlatformBehavior() {
         val dolbyOnly = intArrayOf(pcm, AudioFormat.ENCODING_AC3)
-        assertTrue(HdmiSinkDtsSupport.sinkAdvertisesDts(listOf(dolbyOnly, intArrayOf(pcm))))
+        assertNull(HdmiSinkDtsSupport.reportedDtsSupport(listOf(dolbyOnly, intArrayOf(pcm))))
     }
 
     @Test

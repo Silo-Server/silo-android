@@ -4,6 +4,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.util.Log
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
@@ -24,6 +25,7 @@ import org.siloserver.silo.common.player.audio.iec61937.Iec61937Carrier
 import org.siloserver.silo.common.player.audio.iec61937.Iec61937Exception
 import org.siloserver.silo.common.player.audio.iec61937.Iec61937Packer
 import org.siloserver.silo.common.player.audio.iec61937.TrueHdMatPacker
+import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CopyOnWriteArrayList
@@ -89,30 +91,9 @@ internal object AppPackedStreams {
         else -> null
     }
 
-    /** Whether this build packs [kind]; if not, the provider leaves it to the platform. */
-    fun canPack(kind: Kind): Boolean = when (kind) {
-        Kind.TRUEHD -> true
-        Kind.DTS -> true
-    }
-
-    /** A new packer for [kind] timed at [timingSampleRate], or null when [canPack] is false. */
-    fun newPacker(kind: Kind, timingSampleRate: Int): Iec61937Packer? = when (kind) {
+    fun newPacker(kind: Kind, timingSampleRate: Int): Iec61937Packer = when (kind) {
         Kind.TRUEHD -> TrueHdMatPacker()
         Kind.DTS -> DtsPacker(streamSampleRate = timingSampleRate, hdRates = DTS_HD_RATES)
-    }
-
-    /**
-     * The rate Media3 times the stream at. DTS frames count samples of the
-     * core, which never runs above 48 kHz, while a DTS-HD track can declare its
-     * extension's 96 or 192 kHz; timing those frames at the declared rate
-     * would halve the audio clock.
-     */
-    fun timingSampleRate(kind: Kind, sampleRate: Int): Int = when (kind) {
-        Kind.TRUEHD -> sampleRate
-        Kind.DTS -> when (sampleRate) {
-            96_000, 192_000 -> 48_000
-            else -> sampleRate
-        }
     }
 
     /**
@@ -167,16 +148,16 @@ internal class AppPackedAudioOutputProvider(
     /** The sinks listening for format support changes, told when a kind falls back. */
     private val listeners = CopyOnWriteArrayList<AudioOutputProvider.Listener>()
 
-    /**
-     * Output configs this provider made, so [getAudioOutput] knows them from
-     * the delegate's. Keyed without the buffer size, which the sink may lower
-     * when it retries a failed initialization.
-     */
-    private val packedConfigs = object : LinkedHashMap<OutputConfig, Unit>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<OutputConfig, Unit>?) = size > 8
-    }
+    // Media3 copies OutputConfig when retrying with a smaller buffer or
+    // assigning a session. The copies keep the same AudioAttributes instance.
+    // Give each packed config a private copy so an equal platform config
+    // can never be mistaken for ours, including after a route change.
+    private val packedAttributes = mutableListOf<WeakReference<AudioAttributes>>()
 
-    private fun OutputConfig.key(): OutputConfig = buildUpon().setBufferSize(0).build()
+    private fun packedCopy(attributes: AudioAttributes): AudioAttributes = synchronized(packedAttributes) {
+        packedAttributes.removeAll { it.get() == null }
+        attributes.buildUpon().build().also { packedAttributes.add(WeakReference(it)) }
+    }
 
     /** The kind this provider would pack, before any fallback. */
     private fun claimedKind(formatConfig: FormatConfig): AppPackedStreams.Kind? {
@@ -184,7 +165,7 @@ internal class AppPackedAudioOutputProvider(
         // stream cannot take; the TV presets turn tunneling off while this is on.
         if (formatConfig.enableTunneling) return null
         val kind = AppPackedStreams.kindOf(formatConfig.format) ?: return null
-        return kind.takeIf { AppPackedStreams.canPack(it) && allows(it) }
+        return kind.takeIf(allows)
     }
 
     private fun packedKind(formatConfig: FormatConfig): AppPackedStreams.Kind? =
@@ -210,7 +191,7 @@ internal class AppPackedAudioOutputProvider(
     private fun isDeclinedRate(formatConfig: FormatConfig): Boolean {
         if (formatConfig.enableTunneling) return false
         val kind = AppPackedStreams.kindOfMimeType(formatConfig.format.sampleMimeType) ?: return false
-        return AppPackedStreams.kindOf(formatConfig.format) == null && AppPackedStreams.canPack(kind) && allows(kind)
+        return AppPackedStreams.kindOf(formatConfig.format) == null && allows(kind)
     }
 
     private fun FormatSupport.withLevel(level: Int): FormatSupport =
@@ -230,12 +211,11 @@ internal class AppPackedAudioOutputProvider(
      * Called on the playback thread when an IEC 61937 track for [kind] would
      * not open: decode [kind] from now on and have the player choose again.
      */
-    private fun fallBackToDecoding(kind: AppPackedStreams.Kind) {
-        if (AppPackedFallback.decodeInstead(kind)) {
+    private fun fallBackToDecoding(kind: AppPackedStreams.Kind, openedOn: Long) {
+        if (allows(kind) && AppPackedFallback.decodeInstead(kind, openedOn)) {
             Log.w(
                 APP_PACKED_PASSTHROUGH_LOG_TAG,
-                "IEC 61937 track would not open; decoding $kind in the app until Silo restarts " +
-                    "or Direct HD Audio Passthrough is switched off and on",
+                "IEC 61937 track refused, decoding $kind until HDMI disconnects, the setting changes or Silo restarts",
             )
         }
         listeners.forEach { it.onFormatSupportChanged() }
@@ -244,21 +224,20 @@ internal class AppPackedAudioOutputProvider(
     override fun getOutputConfig(formatConfig: FormatConfig): OutputConfig {
         val kind = packedKind(formatConfig) ?: return super.getOutputConfig(formatConfig)
         val format = formatConfig.format
-        val timingRate = AppPackedStreams.timingSampleRate(kind, format.sampleRate)
+        val timingRate = format.sampleRate
         val carrier = AppPackedStreams.initialCarrier(kind, format.sampleMimeType, timingRate)
         val config = OutputConfig.Builder()
             .setEncoding(MimeTypes.getEncoding(format.sampleMimeType!!, format.codecs))
             .setSampleRate(timingRate)
             .setChannelMask(AppPackedStreams.channelMask(carrier))
             .setBufferSize(AppPackedAudioOutput.bufferSizeFor(carrier))
-            .setAudioAttributes(formatConfig.audioAttributes)
+            .setAudioAttributes(packedCopy(formatConfig.audioAttributes))
             .setAudioSessionId(formatConfig.audioSessionId)
             .setVirtualDeviceId(formatConfig.virtualDeviceId)
             .setIsTunneling(false)
             .setIsOffload(false)
             .setUsePlaybackParameters(false)
             .build()
-        synchronized(packedConfigs) { packedConfigs[config.key()] = Unit }
         Log.i(
             APP_PACKED_PASSTHROUGH_LOG_TAG,
             "Packing ${format.sampleMimeType} ${format.channelCount}ch ${format.sampleRate}Hz " +
@@ -268,27 +247,32 @@ internal class AppPackedAudioOutputProvider(
     }
 
     override fun getAudioOutput(config: OutputConfig): AudioOutput {
-        val ours = synchronized(packedConfigs) { config.key() in packedConfigs }
-        // The platform's own passthrough config for the same stream can equal
-        // one made here, so a config is packed only while packing is allowed.
-        val kind = AppPackedStreams.kindOf(config.encoding)?.takeIf { ours && allows(it) }
-            ?: return super.getAudioOutput(config)
+        val kind = AppPackedStreams.kindOf(config.encoding) ?: return super.getAudioOutput(config)
+        val ours = synchronized(packedAttributes) { packedAttributes.any { it.get() === config.audioAttributes } }
+        if (!ours) return super.getAudioOutput(config)
+        val openedOn = AppPackedFallback.generation
+        if (!allows(kind)) {
+            // The route changed after configuration. Ask the sink to reselect
+            // without marking the receiver as having refused an IEC track.
+            listeners.forEach { it.onFormatSupportChanged() }
+            throw AudioOutputProvider.InitializationException()
+        }
         // Already refused on this device: fail fast rather than open again
         // when the sink retries with a smaller buffer before it reselects.
         if (AppPackedFallback.isDecodedInstead(kind)) throw AudioOutputProvider.InitializationException()
         val packer = AppPackedStreams.newPacker(kind, config.sampleRate)
-            ?: throw AudioOutputProvider.InitializationException()
         return try {
             AppPackedAudioOutput(
                 config = config,
                 packer = packer,
                 initialCarrier = AppPackedStreams.carrierOf(config.channelMask, carrierRateOf(config)),
                 clock = clock,
-                onOpenFailed = { fallBackToDecoding(kind) },
+                canOpen = { allows(kind) && openedOn == AppPackedFallback.generation },
+                onOpenFailed = { fallBackToDecoding(kind, openedOn) },
             )
         } catch (e: AudioOutputProvider.InitializationException) {
             // Opened up front (no session id to keep) and refused.
-            fallBackToDecoding(kind)
+            fallBackToDecoding(kind, openedOn)
             throw e
         }
     }
@@ -337,6 +321,8 @@ internal class AppPackedAudioOutput(
     private val audioTrackFactory: (OutputConfig, Iec61937Carrier, Int) -> AudioTrack = { innerConfig, _, _ ->
         DirectPassthroughAudioTrack(innerConfig, trackEncoding = AudioFormat.ENCODING_IEC61937)
     },
+    // With an assigned session, the first write can be much later than configuration.
+    private val canOpen: () -> Boolean = { true },
     /** Told once, on the playback thread, when the IEC 61937 track would not open. */
     private val onOpenFailed: () -> Unit = {},
 ) : AudioOutput {
@@ -507,6 +493,7 @@ internal class AppPackedAudioOutput(
             .setBufferSize(bufferSizeFor(carrier))
             .setAudioSessionId(sessionId)
             .build()
+        if (!canOpen()) throw AudioOutputProvider.InitializationException()
         if (AppPackedFallback.forceOpenFailure) {
             Log.w(APP_PACKED_PASSTHROUGH_LOG_TAG, "IEC 61937 AudioTrack for $carrier refused (forced over adb)")
             throw AudioOutputProvider.InitializationException()

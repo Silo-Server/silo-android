@@ -46,7 +46,11 @@ class AppPackedFallbackTest {
                 .setIsFormatSupportedForOffload(true)
                 .build()
         override fun getOutputConfig(formatConfig: FormatConfig): OutputConfig = OutputConfig.Builder().build()
-        override fun getAudioOutput(config: OutputConfig): AudioOutput = throw AudioOutputProvider.InitializationException()
+        var opens = 0
+        override fun getAudioOutput(config: OutputConfig): AudioOutput {
+            opens++
+            throw AudioOutputProvider.InitializationException()
+        }
         override fun addListener(listener: AudioOutputProvider.Listener) {
             listeners += listener
         }
@@ -89,6 +93,62 @@ class AppPackedFallbackTest {
         val switch = AppPackedPassthroughSwitch()
         switch.set(true)
         assertFalse(AppPackedFallback.isDecodedInstead(AppPackedStreams.Kind.DTS))
+    }
+
+    @Test
+    fun routeLossKeepsPackedConfigsAndRetriesOutOfThePlatformProvider() {
+        val platform = PlatformProvider()
+        var hdmi = true
+        val provider = AppPackedAudioOutputProvider(platform, allows = { hdmi })
+        var changes = 0
+        provider.addListener { changes++ }
+        val config = provider.getOutputConfig(trueHd())
+        hdmi = false
+        val assigned = config.buildUpon().setAudioSessionId(42).build()
+        val retry = assigned.buildUpon().setBufferSize(config.bufferSize / 2).build()
+        for (candidate in listOf(config, assigned, retry)) {
+            assertFailsWith<AudioOutputProvider.InitializationException> { provider.getAudioOutput(candidate) }
+        }
+        assertEquals(0, platform.opens)
+        assertTrue(changes > 0)
+        assertFalse(AppPackedFallback.isDecodedInstead(AppPackedStreams.Kind.TRUEHD))
+
+        // An independently configured platform track can have the same values.
+        val delegated = config.buildUpon().setAudioAttributes(trueHd().audioAttributes).build()
+        assertEquals(config, delegated)
+        assertFailsWith<AudioOutputProvider.InitializationException> { provider.getAudioOutput(delegated) }
+        assertEquals(1, platform.opens)
+    }
+
+    @Test
+    fun aRefusalSurvivesRefreshButNotLeavingHdmi() {
+        val switch = AppPackedPassthroughSwitch(initial = true)
+        val generation = checkNotNull(switch.generationIfEnabled())
+        switch.publishRoute(generation, hdmi = true, decodesDts = true)
+        AppPackedFallback.decodeInstead(AppPackedStreams.Kind.TRUEHD)
+        switch.publishRoute(generation, hdmi = true, decodesDts = true)
+        assertTrue(AppPackedFallback.isDecodedInstead(AppPackedStreams.Kind.TRUEHD))
+        switch.publishRoute(generation, hdmi = false, decodesDts = false)
+        switch.publishRoute(generation, hdmi = true, decodesDts = true)
+        assertFalse(AppPackedFallback.isDecodedInstead(AppPackedStreams.Kind.TRUEHD))
+    }
+
+    @Test
+    fun aDelayedOpenAfterHdmiLossCannotBlacklistTheNextReceiver() {
+        val switch = AppPackedPassthroughSwitch(initial = true)
+        val generation = checkNotNull(switch.generationIfEnabled())
+        switch.publishRoute(generation, hdmi = true, decodesDts = true)
+        val provider = AppPackedAudioOutputProvider(PlatformProvider(), allows = { switch.allowsPacking(dts = true) })
+        val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_DTS).setSampleRate(48_000).build()
+        val config = provider.getOutputConfig(FormatConfig.Builder(format).setAudioSessionId(7).build())
+        val output = provider.getAudioOutput(config)
+        switch.publishRoute(generation, hdmi = false, decodesDts = false)
+        AppPackedFallback.forceOpenFailure = true
+        // A DTS core header declaring 512 samples at 48 kHz.
+        val frame = ByteBuffer.wrap(byteArrayOf(0x7f, -2, -128, 1, 0, 60, 0, -128, 52))
+        assertFalse(output.write(frame, 1, 0L))
+        assertFalse(AppPackedFallback.isDecodedInstead(AppPackedStreams.Kind.DTS))
+        output.release()
     }
 
     @Test

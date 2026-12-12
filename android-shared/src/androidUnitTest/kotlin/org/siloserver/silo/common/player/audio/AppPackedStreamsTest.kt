@@ -42,14 +42,6 @@ class AppPackedStreamsTest {
     }
 
     @Test
-    fun dtsIsTimedAtItsCoreRateAndTrueHdAtItsOwn() {
-        assertEquals(48_000, AppPackedStreams.timingSampleRate(AppPackedStreams.Kind.DTS, 96_000))
-        assertEquals(48_000, AppPackedStreams.timingSampleRate(AppPackedStreams.Kind.DTS, 192_000))
-        assertEquals(48_000, AppPackedStreams.timingSampleRate(AppPackedStreams.Kind.DTS, 48_000))
-        assertEquals(96_000, AppPackedStreams.timingSampleRate(AppPackedStreams.Kind.TRUEHD, 96_000))
-    }
-
-    @Test
     fun theOnlyEightChannelCarrierIs192Kilohertz() {
         val trueHd = AppPackedStreams.Kind.TRUEHD
         assertEquals(Iec61937Carrier(192_000, 8), AppPackedStreams.initialCarrier(trueHd, MimeTypes.AUDIO_TRUEHD, 48_000))

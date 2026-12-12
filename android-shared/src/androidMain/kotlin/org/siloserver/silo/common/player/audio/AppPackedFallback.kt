@@ -2,20 +2,21 @@ package org.siloserver.silo.common.player.audio
 
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Remembers which kinds of stream a device would not open an IEC 61937 track
  * for, so they are decoded in the app instead of failing playback again.
  *
- * Process-wide: a device that refuses the carrier once will refuse it again,
- * so the verdict holds until the app restarts or the setting is switched off
- * and on. Only a Fire TV Cube has been tested, and it never refuses; this is
- * for the devices nobody has tried.
+ * Keep the refusal across player remounts on the same HDMI route. Leaving
+ * HDMI, toggling the setting or restarting the app gives the carrier a new try.
  */
 @OptIn(UnstableApi::class)
 internal object AppPackedFallback {
-    private val decodedInstead: MutableSet<AppPackedStreams.Kind> = ConcurrentHashMap.newKeySet()
+    private val decodedInstead = mutableSetOf<AppPackedStreams.Kind>()
+
+    @Volatile
+    var generation = 0L
+        private set
 
     /**
      * Debug builds only, set over adb: makes the next IEC 61937 open fail as
@@ -25,10 +26,17 @@ internal object AppPackedFallback {
     @Volatile
     var forceOpenFailure: Boolean = false
 
+    @Synchronized
     fun isDecodedInstead(kind: AppPackedStreams.Kind): Boolean = kind in decodedInstead
 
-    /** Returns true the first time [kind] falls back. */
-    fun decodeInstead(kind: AppPackedStreams.Kind): Boolean = decodedInstead.add(kind)
+    /** An open started on an old route must never disable its replacement. */
+    @Synchronized
+    fun decodeInstead(kind: AppPackedStreams.Kind, openedOn: Long = generation): Boolean =
+        openedOn == generation && decodedInstead.add(kind)
 
-    fun clear() = decodedInstead.clear()
+    @Synchronized
+    fun clear() {
+        generation++
+        decodedInstead.clear()
+    }
 }

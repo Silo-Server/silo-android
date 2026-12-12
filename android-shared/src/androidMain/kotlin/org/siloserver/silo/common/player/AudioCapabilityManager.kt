@@ -444,7 +444,7 @@ class AudioCapabilityManager(
     private fun mapCapabilitiesLocked(caps: AudioCapabilities): AudioPassthroughCapabilities {
         // The platform can accept DTS for a sink that does not decode it (an
         // Amlogic box in front of an LG 2025 TV); never claim passthrough there.
-        val sinkDecodesDts by lazy { HdmiSinkDtsSupport.hdmiSinkDecodesDts(appContext) }
+        val sinkDtsReport by lazy { HdmiSinkDtsSupport.hdmiSinkDtsReport(appContext) }
         val preQ = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
         val rawSinkReport = if (preQ) readHdmiAudioSinkReport() else null
         // Codec claims and entries use only a trusted report. An untrusted one
@@ -456,7 +456,7 @@ class AudioCapabilityManager(
                     (preQ && support.codec == "dts" &&
                         sinkReport?.encodings?.contains(AudioFormat.ENCODING_DTS_HD) == true &&
                         caps.supportsEncoding(AudioFormat.ENCODING_DTS_HD))) &&
-                (support.codec !in DTS_CODECS || sinkDecodesDts)
+                (support.codec !in DTS_CODECS || sinkDtsReport != false)
         }
         val codecs = supportedEncodings.map(EncodingSupport::codec)
 
@@ -491,15 +491,22 @@ class AudioCapabilityManager(
         // only if no toggle landed while this mapping read the route.
         val switchGeneration = appPackedPassthrough.generationIfEnabled() ?: return probed
         val hdmi = appPackedRouteIsHdmi(preQ, rawSinkReport)
-        appPackedPassthrough.publishRoute(switchGeneration, hdmi = hdmi, decodesDts = hdmi && sinkDecodesDts)
+        // A forced surround policy can hide the port description. In that
+        // case require DTS from the platform probe or the HDMI plug report.
+        // A port that explicitly lacks DTS always wins over the platform.
+        val plugReportsDts = rawSinkReport?.encodings?.any {
+            it == AudioFormat.ENCODING_DTS || it == AudioFormat.ENCODING_DTS_HD
+        } == true
+        val packDts = hdmi && (sinkDtsReport ?: (plugReportsDts || codecs.any { it in DTS_CODECS }))
+        appPackedPassthrough.publishRoute(switchGeneration, hdmi = hdmi, decodesDts = packDts)
         if (!hdmi) {
             Log.i(APP_PACKED_PASSTHROUGH_LOG_TAG, "App-packed passthrough on, but HDMI does not own the media route")
             return probed
         }
-        return AppPackedPassthroughCapabilities.overlay(probed, includeDts = sinkDecodesDts).also {
+        return AppPackedPassthroughCapabilities.overlay(probed, includeDts = packDts).also {
             Log.i(
                 APP_PACKED_PASSTHROUGH_LOG_TAG,
-                "App-packed passthrough claims codecs=${AppPackedPassthroughCapabilities.codecs(sinkDecodesDts)} " +
+                "App-packed passthrough claims codecs=${AppPackedPassthroughCapabilities.codecs(packDts)} " +
                     "probedCodecs=${probed.passthroughCodecs} probedEntries=${probed.entries.size}",
             )
         }
