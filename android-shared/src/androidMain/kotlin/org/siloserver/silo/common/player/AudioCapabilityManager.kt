@@ -513,7 +513,7 @@ class AudioCapabilityManager(
         val dts = if (!hdmi) DtsSupport.NONE else sinkDtsReport
             ?: hdmiPlug?.getIntArrayExtra(AudioManager.EXTRA_ENCODINGS)?.let {
                 HdmiSinkDtsSupport.reportedDtsSupport(listOf(it))
-            }?.takeUnless { it == DtsSupport.NONE }
+            }
             ?: when {
                 "dts_hd" in codecs -> DtsSupport.HD
                 "dts" in codecs -> DtsSupport.CORE

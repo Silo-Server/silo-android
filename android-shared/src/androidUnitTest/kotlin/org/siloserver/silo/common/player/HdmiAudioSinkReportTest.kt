@@ -312,6 +312,27 @@ class HdmiAudioSinkReportTest {
     }
 
     @Test
+    @Config(sdk = [30], qualifiers = "television")
+    fun aDolbyOnlyReportOverridesStalePlatformDtsSupport() {
+        val audio = shadowOf(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+        audio.setOutputDevices(listOf(AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_HDMI).build()))
+        context.sendStickyBroadcast(pluggedIntent(8, AudioFormat.ENCODING_DTS_HD))
+        val switch = AppPackedPassthroughSwitch(initial = true)
+        val manager = AudioCapabilityManager(context, appPackedPassthrough = switch)
+        val main = shadowOf(Looper.getMainLooper())
+        val settle = Duration.ofMillis(AudioCapabilityManager.DEFAULT_ROUTE_SETTLE_DELAY_MS)
+        main.idleFor(settle)
+        assertTrue(switch.allowsPacking(AppPackedStreams.Kind.DTS_HD))
+
+        // The broadcast changed before the platform probe caught up.
+        context.sendBroadcast(pluggedIntent(6, AudioFormat.ENCODING_AC3, AudioFormat.ENCODING_E_AC3))
+        main.idleFor(settle)
+        assertTrue(AudioCapabilities.getCapabilities(context).supportsEncoding(AudioFormat.ENCODING_DTS_HD))
+        assertFalse(switch.allowsPacking(AppPackedStreams.Kind.DTS))
+        assertFalse(manager.capabilities.value.passthroughCodecs.any { it == "dts" || it == "dts_hd" })
+    }
+
+    @Test
     fun aCoreOnlyReceiverDoesNotEarnHdBursts() {
         context.sendStickyBroadcast(pluggedIntent(6, AudioFormat.ENCODING_DTS))
         val switch = AppPackedPassthroughSwitch(initial = true)
