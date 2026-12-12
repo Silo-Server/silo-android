@@ -2,6 +2,7 @@ package org.siloserver.silo.viewmodel
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +35,7 @@ import org.siloserver.silo.repository.RequestEvent
 import org.siloserver.silo.repository.RequestsRepository
 import org.siloserver.silo.repository.applyingRequestEvent
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /** Which filmography a person page shows. */
 enum class PersonFilmographyView { InLibrary, Missing }
@@ -563,9 +565,10 @@ class PersonMissingTitlesController(
 
     /**
      * Holds [key] after an uncertain send. The cards stay on screen: rather
-     * than reloading the list, it reads the title's request state now and a
-     * few times more (the request page's read, `GET .../requests/detail/{media_type}/{tmdb_id}`,
-     * which shows a new request) until it shows the request, which settles
+     * than reloading the list, it reads the title's request state a few
+     * times, further apart each time ([HoldCheckTimes]) and not while requests
+     * are off (the request page's read, `GET .../requests/detail/{media_type}/{tmdb_id}`,
+     * which shows a new request), until it shows the request, which settles
      * the hold, or [holdLifetime] passes (reads still out included) and the
      * title is released as it is.
      * After that a tap sends again.
@@ -574,11 +577,15 @@ class PersonMissingTitlesController(
         holds.remove(key)?.cancel()
         // Started once registered, so a read that settles the hold at once finds it.
         val job = scope.launch(start = CoroutineStart.LAZY) {
-            val step = holdLifetime / HoldChecks
             // One deadline for the whole hold: a slow read uses up its time
             // rather than adding to it.
             val settled = withTimeoutOrNull(holdLifetime) {
-                repeat(HoldChecks) {
+                var waited = Duration.ZERO
+                for (at in HoldCheckTimes) {
+                    delay(at - waited)
+                    waited = at
+                    // Requests off: the read would only be refused.
+                    if (_state.value.requestsAvailable == false) continue
                     val detail = repository.detail(card.mediaType, card.tmdbId)
                     if (detail is ApiResult.Success) {
                         // The read speaks for the title whether or not its
@@ -590,9 +597,9 @@ class PersonMissingTitlesController(
                         }
                         if (key !in _state.value.unconfirmed) return@withTimeoutOrNull true
                     }
-                    delay(step)
                 }
-                false
+                // No read showed the request: the hold lapses at its deadline.
+                awaitCancellation()
             }
             holds.remove(key)
             if (settled == true) return@launch
@@ -635,8 +642,12 @@ class PersonMissingTitlesController(
         /** Later pages in a row with nothing new before paging stops at the retry. */
         private const val MaxEmptyPages = 3
 
-        /** How many times a hold reads the title's request detail before it lapses. */
-        private const val HoldChecks = 6
+        /**
+         * When, after an uncertain send, a hold reads the title's request
+         * detail: soon at first, when the server most likely just finished,
+         * then further apart until the hold lapses.
+         */
+        private val HoldCheckTimes = listOf(2.seconds, 5.seconds, 10.seconds, 20.seconds, 40.seconds)
 
         /** The missing list's filter for a filmography filter key; only movies and series exist there. */
         fun mediaTypeFor(filterKey: String): String? = when (filterKey) {

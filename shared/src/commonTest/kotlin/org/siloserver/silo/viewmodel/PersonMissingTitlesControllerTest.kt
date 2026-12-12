@@ -553,6 +553,34 @@ class PersonMissingTitlesControllerTest {
     }
 
     @Test
+    fun aHoldChecksAtGrowingIntervalsAndNotWhileRequestsAreOff() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        val missing = controller(api, feature)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        api.createAnswer = ApiResult.NetworkError(IllegalStateException("timeout"))
+        missing.request(missing.state.value.items.single())
+        runCurrent()
+
+        assertEquals(0, api.detailReads)
+        advanceTimeBy(2.seconds)
+        runCurrent()
+        assertEquals(1, api.detailReads)
+        advanceTimeBy(3.seconds)
+        runCurrent()
+        assertEquals(2, api.detailReads)
+
+        // Requests turned off: nothing to confirm until they're back.
+        api.requestsEnabled = false
+        feature.refresh()
+        runCurrent()
+        advanceTimeBy(40.seconds)
+        runCurrent()
+        assertEquals(2, api.detailReads)
+    }
+
+    @Test
     fun refreshAsksForTheCapabilityAgainAfterAFailedProbe() = runTest {
         val linked = Person(id = 7, name = "Emilia Clarke", tmdbId = "1223786")
         val api = PagedApi(mapOf(null to listOf(listOf(1))))
