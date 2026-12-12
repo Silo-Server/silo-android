@@ -2,6 +2,8 @@ package org.siloserver.silo.repository
 
 import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.MediaRequest
+import org.siloserver.silo.model.request.PersonMissingTitles
+import org.siloserver.silo.model.request.PersonMissingTitlesCapability
 import org.siloserver.silo.model.request.RequestFollowEvent
 import org.siloserver.silo.model.request.RequestMediaDetail
 import org.siloserver.silo.model.request.RequestMediaPage
@@ -179,7 +181,7 @@ class RequestsRepository(
         mutate({ watched { api.unfollow(mediaType, tmdbId) } }) { publishFollow(mediaType, tmdbId, following = false, state = null) }
 
     /** Whether the server lists a person's titles missing from the library; older servers answer 404. */
-    suspend fun personMissingTitlesCapability(): ApiResult<org.siloserver.silo.model.request.PersonMissingTitlesCapability> =
+    suspend fun personMissingTitlesCapability(): ApiResult<PersonMissingTitlesCapability> =
         read({ api.personMissingTitlesCapability() })
 
     /** One page of a person's movies and series the library lacks, each with its request state. */
@@ -188,7 +190,7 @@ class RequestsRepository(
         mediaType: String?,
         cursor: String? = null,
         limit: Int? = null,
-    ): ApiResult<org.siloserver.silo.model.request.PersonMissingTitles> =
+    ): ApiResult<PersonMissingTitles> =
         read({ api.personMissingTitles(personId, mediaType, cursor, limit) })
 
     /** Warms the first rows' details so opening them lands on a finished page. */

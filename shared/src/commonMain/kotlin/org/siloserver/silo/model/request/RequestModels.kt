@@ -1,8 +1,17 @@
 package org.siloserver.silo.model.request
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonObject
+import org.siloserver.silo.network.apiv2.PageInfo
 
 object RequestMediaType {
     const val Movie = "movie"
@@ -301,7 +310,7 @@ data class PersonMissingTitlesCapability(
 data class PersonMissingTitles(
     @SerialName("tmdb_linked") val tmdbLinked: Boolean,
     val items: List<PersonMissingTitle> = emptyList(),
-    val page: org.siloserver.silo.network.apiv2.PageInfo = org.siloserver.silo.network.apiv2.PageInfo(hasMore = false),
+    val page: PageInfo = PageInfo(hasMore = false),
 )
 
 /**
@@ -316,27 +325,25 @@ data class PersonMissingTitle(
 ) {
     /** The roles on one line, as written: "Rachel, Executive Producer". */
     val rolesLine: String get() = roles.filter { it.isNotBlank() }.joinToString(", ")
-
-    fun applying(update: (RequestMediaResult) -> RequestMediaResult): PersonMissingTitle = copy(result = update(result))
 }
 
-internal object PersonMissingTitleSerializer : kotlinx.serialization.KSerializer<PersonMissingTitle> {
-    private val roles = kotlinx.serialization.builtins.ListSerializer(String.serializer())
+internal object PersonMissingTitleSerializer : KSerializer<PersonMissingTitle> {
+    private val roles = ListSerializer(String.serializer())
 
-    override val descriptor = kotlinx.serialization.descriptors.buildClassSerialDescriptor("PersonMissingTitle")
+    override val descriptor = buildClassSerialDescriptor("PersonMissingTitle")
 
-    override fun deserialize(decoder: kotlinx.serialization.encoding.Decoder): PersonMissingTitle {
-        val input = decoder as kotlinx.serialization.json.JsonDecoder
-        val element = input.decodeJsonElement() as kotlinx.serialization.json.JsonObject
+    override fun deserialize(decoder: Decoder): PersonMissingTitle {
+        val input = decoder as JsonDecoder
+        val element = input.decodeJsonElement() as JsonObject
         return PersonMissingTitle(
             result = input.json.decodeFromJsonElement(RequestMediaResult.serializer(), element),
             roles = element["roles"]?.let { input.json.decodeFromJsonElement(roles, it) }.orEmpty(),
         )
     }
 
-    override fun serialize(encoder: kotlinx.serialization.encoding.Encoder, value: PersonMissingTitle) {
-        val output = encoder as kotlinx.serialization.json.JsonEncoder
-        val card = output.json.encodeToJsonElement(RequestMediaResult.serializer(), value.result) as kotlinx.serialization.json.JsonObject
-        output.encodeJsonElement(kotlinx.serialization.json.JsonObject(card + ("roles" to output.json.encodeToJsonElement(roles, value.roles))))
+    override fun serialize(encoder: Encoder, value: PersonMissingTitle) {
+        val output = encoder as JsonEncoder
+        val card = output.json.encodeToJsonElement(RequestMediaResult.serializer(), value.result) as JsonObject
+        output.encodeJsonElement(JsonObject(card + ("roles" to output.json.encodeToJsonElement(roles, value.roles))))
     }
 }
