@@ -722,6 +722,42 @@ class PersonMissingTitlesControllerTest {
     }
 
     @Test
+    fun aBlockThatLeavesTheRequestsStatusAloneDropsTheListOnReturnOrReopen() = runTest {
+        val linked = Person(id = 7, name = "Emilia Clarke", tmdbId = "1223786")
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        // The server switch stays off throughout, so the status never changes.
+        api.requestsEnabled = false
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        feature.refresh()
+        val missing = controller(api, feature)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertEquals(listOf(1), missing.state.value.ids)
+
+        // Blocked while the app was in the background.
+        api.capability = PersonMissingTitlesCapability(state = "available", allowed = false)
+        feature.refreshAfterReturnToForeground()
+        runCurrent()
+        assertFalse(missing.state.value.showsToggle(linked))
+        assertTrue(missing.state.value.items.isEmpty())
+
+        // Unblocked, and the list read again; then blocked while it sat in
+        // the background of the page: reopening it checks.
+        api.capability = PersonMissingTitlesCapability(state = "available", allowed = true)
+        feature.refreshAfterReturnToForeground()
+        runCurrent()
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertEquals(listOf(1), missing.state.value.ids)
+        missing.show(PersonFilmographyView.InLibrary)
+        api.capability = PersonMissingTitlesCapability(state = "available", allowed = false)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertFalse(missing.state.value.showsToggle(linked))
+        assertTrue(missing.state.value.items.isEmpty())
+    }
+
+    @Test
     fun goingFromRequestsSwitchedOffToBlockedDropsTheList() = runTest {
         val linked = Person(id = 7, name = "Emilia Clarke", tmdbId = "1223786")
         val api = PagedApi(mapOf(null to listOf(listOf(1))))

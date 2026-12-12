@@ -2,7 +2,11 @@ package org.siloserver.silo.model.feature
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -138,7 +142,25 @@ class RequestsFeatureStore(
      * turned off. The newer answer wins, and an answer from before a server or
      * profile switch is discarded.
      */
-    suspend fun refreshAfterReturnToForeground() = refresh()
+    suspend fun refreshAfterReturnToForeground() {
+        try {
+            refresh()
+        } finally {
+            _foregroundReturns.tryEmit(Unit)
+        }
+    }
+
+    private val _foregroundReturns = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    /**
+     * Emits after each [refreshAfterReturnToForeground], so other access
+     * checks can run again too: a change made while the app was away (a
+     * profile blocked while the server switch stays off) may leave the status
+     * the same.
+     */
+    val foregroundReturns: SharedFlow<Unit> = _foregroundReturns.asSharedFlow()
 
     /** Sets [access], then the flows that follow it. */
     private fun publish(access: RequestsAccess) {

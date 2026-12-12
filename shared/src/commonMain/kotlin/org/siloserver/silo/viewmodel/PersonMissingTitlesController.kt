@@ -215,6 +215,9 @@ class PersonMissingTitlesController(
                     if (!capabilityResolved) probeCapability()
                 }
             }
+            // Back from the background: the profile may have been blocked or
+            // unblocked meanwhile without the status showing it.
+            scope.launch { requestsFeature.foregroundReturns.collect { recheckCapability() } }
             // The shell probes at start; a page opened before it answered, or
             // after it failed, asks again rather than staying inert.
             probeRequestsIfUnknown()
@@ -240,11 +243,21 @@ class PersonMissingTitlesController(
      * then link to a request page that refuses.
      */
     fun show(view: PersonFilmographyView) {
-        if (view == PersonFilmographyView.Missing && _state.value.view != view) probeRequests()
+        val opening = _state.value.view != view
+        if (view == PersonFilmographyView.Missing && opening) probeRequests()
         _state.update { it.copy(view = view, actionMessage = null) }
         val current = _state.value
         val stale = listStale || current.failed || (current.tmdbLinked == null && !current.isLoading) || current.mediaType != mediaType
         if (view == PersonFilmographyView.Missing && stale) load(current.mediaType)
+        // A list read earlier shows again: check it is still this profile's to
+        // see (a fresh read would answer 403 instead).
+        else if (opening && view == PersonFilmographyView.Missing) recheckCapability()
+    }
+
+    /** Asks for the capability again now, whatever an earlier probe said; a refusal drops the list. */
+    private fun recheckCapability() {
+        capabilityProbe?.cancel()
+        probeCapability()
     }
 
     /**
