@@ -287,6 +287,20 @@ private fun TvPersonDetailContent(
         )
     }
 
+    // Losing access hides the view chips; when one of them had focus, it
+    // would be stranded: the filter chips take it.
+    var viewChipsHadFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(showsToggle) {
+        if (showsToggle || !viewChipsHadFocus) return@LaunchedEffect
+        viewChipsHadFocus = false
+        requestFocusUntilObserved(
+            maxAttempts = TvFrameRelocationMaxAttempts,
+            awaitAttempt = { withFrameNanos { } },
+            requestFocus = selectedFilterFocusRequester::requestFocus,
+            isFocused = { filterRowHasFocus },
+        )
+    }
+
     // A reload of the missing list (a refused cursor, a refresh)
     // removes the card that had focus, and nothing else would take it: put it
     // on the filter chips.
@@ -343,6 +357,7 @@ private fun TvPersonDetailContent(
                 view = if (showsToggle) missing.view else null,
                 selectedViewFocusRequester = selectedViewFocusRequester,
                 onViewSelected = onViewSelected,
+                onViewChipsFocused = { viewChipsHadFocus = it },
             )
             if (showsMissing) {
                 TvPersonMissingStatus(state = missing, onRetry = retryMissingList)
@@ -397,7 +412,10 @@ private fun TvPersonDetailContent(
             onRetryMore = retryMissingPage,
             header = header,
             gridState = gridState,
-            onCardFocused = { missingCardFocused = true },
+            onCardFocused = {
+                missingCardFocused = true
+                viewChipsHadFocus = false
+            },
             restoreItemIndex = restoration.requesterItemIndex,
             restoreItemFocusRequester = restoreItemFocusRequester,
             onRestoreRequesterAttached = restoration::onRequesterAttached,
@@ -432,6 +450,7 @@ private fun TvPersonDetailContent(
             onRestoreRequesterAttached = restoration::onRequesterAttached,
             onItemFocusedAtIndex = { item, index, focused ->
                 if (focused) {
+                    viewChipsHadFocus = false
                     restoration.onItemFocused(item.contentId, index)
                 } else {
                     restoration.onItemFocusLost(item.contentId)
@@ -755,6 +774,8 @@ private fun FilmographyHeader(
     view: PersonFilmographyView? = null,
     selectedViewFocusRequester: FocusRequester? = null,
     onViewSelected: (PersonFilmographyView) -> Unit = {},
+    /** Focus moved onto one of the view chips (true) or one of the filter chips (false). */
+    onViewChipsFocused: (Boolean) -> Unit = {},
 ) {
     // tvOS `filmographyHeader` at half scale: title-case 36pt semibold
     // headline with the count label sitting beside it at the baseline,
@@ -820,11 +841,13 @@ private fun FilmographyHeader(
                         ),
                         selected = option == view,
                         onClick = { onViewSelected(option) },
-                        modifier = if (option == view && selectedViewFocusRequester != null) {
-                            Modifier.focusRequester(selectedViewFocusRequester)
-                        } else {
-                            Modifier
-                        },
+                        modifier = (
+                            if (option == view && selectedViewFocusRequester != null) {
+                                Modifier.focusRequester(selectedViewFocusRequester)
+                            } else {
+                                Modifier
+                            }
+                        ).onFocusChanged { if (it.hasFocus) onViewChipsFocused(true) },
                     )
                 }
                 Box(
@@ -843,14 +866,16 @@ private fun FilmographyHeader(
                     // Falls back to the first chip when the selection is not
                     // among the available filters, so the requester is never
                     // left unattached.
-                    modifier = if (
-                        filter == selected ||
-                        (index == 0 && selected !in availableFilters)
-                    ) {
-                        Modifier.focusRequester(selectedFilterFocusRequester)
-                    } else {
-                        Modifier
-                    },
+                    modifier = (
+                        if (
+                            filter == selected ||
+                            (index == 0 && selected !in availableFilters)
+                        ) {
+                            Modifier.focusRequester(selectedFilterFocusRequester)
+                        } else {
+                            Modifier
+                        }
+                    ).onFocusChanged { if (it.hasFocus) onViewChipsFocused(false) },
                 )
             }
         }
