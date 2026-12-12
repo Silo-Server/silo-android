@@ -152,23 +152,30 @@ class RequestsRepository(
         val session = generation
         _submissionHolds.update { it.copy(held = it.held + key) }
         val check = checkScope.launch(start = CoroutineStart.LAZY) {
-            val found = withTimeoutOrNull(RequestActionHold.Lifetime) {
+            var confirmed: RequestState? = null
+            var record: MediaRequest? = null
+            withTimeoutOrNull(RequestActionHold.Lifetime) {
                 var waited = Duration.ZERO
                 for (at in SubmissionCheckTimes) {
                     delay(at - waited)
                     waited = at
                     val access = requestsAccess()
                     if (access == RequestsAccess.SwitchedOff || access == RequestsAccess.Denied) continue
-                    checkedRequest(key)?.let { return@withTimeoutOrNull it }
+                    val request = activeRequest(key) ?: continue
+                    // Kept even if the record lookup below runs out the
+                    // deadline: the detail already showed the request.
+                    confirmed = request
+                    record = viewerRecord(request)
+                    return@withTimeoutOrNull
                 }
                 // Nothing showed a request: the hold lapses at its deadline.
                 awaitCancellation()
             }
             if (session != generation) return@launch
-            settle(key, found?.first, found?.second)
+            settle(key, confirmed, record)
             // The viewer's own request reaches the lists and pages that
             // follow [lastUpdate] as a create would.
-            found?.second?.let(::publish)
+            record?.let(::publish)
         }
         submissionChecks[key] = check
         check.start()
@@ -176,20 +183,22 @@ class RequestsRepository(
 
     /**
      * The held title's request annotation if a detail read now shows an
-     * active request on it, with the viewer's record when the request is
-     * theirs and can be read. Someone else's request settles it too: the
-     * server refuses a duplicate either way, and it may not name the
-     * request to this viewer. Null while the title still reads as
-     * requestable, or unrequestable for another reason (a quota, requests
-     * off).
+     * active request on it. Someone else's request counts too: the server
+     * refuses a duplicate either way, and it may not name the request to
+     * this viewer. Null while the title still reads as requestable, or
+     * unrequestable for another reason (a quota, requests off).
      */
-    private suspend fun checkedRequest(key: RequestDetailCache.Key): Pair<RequestState, MediaRequest?>? {
+    private suspend fun activeRequest(key: RequestDetailCache.Key): RequestState? {
         val request = (detail(key.mediaType, key.tmdbId) as? ApiResult.Success)?.data?.request ?: return null
         val active = !request.requestable &&
             (request.requestedByViewer || request.reason == RequestReason.AlreadyRequested || !request.requestId.isNullOrBlank())
-        if (!active) return null
-        val id = request.requestId?.takeIf { request.requestedByViewer && it.isNotBlank() } ?: return request to null
-        return request to (read({ watched { api.get(id) } }) as? ApiResult.Success)?.data
+        return request.takeIf { active }
+    }
+
+    /** The viewer's own record for [request], when it is theirs and can be read. */
+    private suspend fun viewerRecord(request: RequestState): MediaRequest? {
+        val id = request.requestId?.takeIf { request.requestedByViewer && it.isNotBlank() } ?: return null
+        return (read({ watched { api.get(id) } }) as? ApiResult.Success)?.data
     }
 
     /** Releases [key]'s hold, with what its check read ([request] null when it lapsed). */

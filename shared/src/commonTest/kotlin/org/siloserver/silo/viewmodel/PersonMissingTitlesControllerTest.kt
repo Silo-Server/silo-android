@@ -108,6 +108,8 @@ class PersonMissingTitlesControllerTest {
         var createAnswer: ApiResult<MediaRequest> = ApiResult.NetworkError(IllegalStateException("unused"))
         /** Answers a read of one request while set; otherwise the read fails. */
         var getAnswer: ApiResult<MediaRequest>? = null
+        /** Holds every read of one request until completed. */
+        var getGate: CompletableDeferred<Unit>? = null
 
         override suspend fun personMissingTitles(
             personId: Long,
@@ -192,7 +194,10 @@ class PersonMissingTitlesControllerTest {
             mineReads += 1
             return ApiResult.Success(RequestsListResponse())
         }
-        override suspend fun get(id: String): ApiResult<MediaRequest> = getAnswer ?: unused()
+        override suspend fun get(id: String): ApiResult<MediaRequest> {
+            getGate?.await()
+            return getAnswer ?: unused()
+        }
         override suspend fun cancel(id: String): ApiResult<MediaRequest> = unused()
 
         private fun <T> unused(): ApiResult<T> = ApiResult.NetworkError(IllegalStateException("unused"))
@@ -737,6 +742,32 @@ class PersonMissingTitlesControllerTest {
         runCurrent()
         val card = missing.state.value.items.single()
         assertFalse(card.result.request.requestable)
+        assertFalse(missing.state.value.isRequesting(card))
+    }
+
+    @Test
+    fun aRecordLookupThatOutlastsTheHoldStillLeavesTheCardRequested() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        api.createAnswer = ApiResult.NetworkError(IllegalStateException("timeout"))
+        missing.request(missing.state.value.items.single())
+        runCurrent()
+
+        // The detail shows the viewer's request; reading its record never answers.
+        api.detailAnswer = ApiResult.Success(
+            RequestMediaDetail(
+                mediaType = "movie", tmdbId = 1, title = "T1",
+                request = RequestState(status = RequestStatus.Pending, requestable = false, requestId = "r1", requestedByViewer = true),
+            ),
+        )
+        api.getGate = CompletableDeferred()
+        advanceTimeBy(RequestActionHold.Lifetime + 1.seconds)
+        runCurrent()
+        val card = missing.state.value.items.single()
+        assertFalse(card.result.request.requestable)
+        assertEquals("r1", card.result.request.requestId)
         assertFalse(missing.state.value.isRequesting(card))
     }
 
