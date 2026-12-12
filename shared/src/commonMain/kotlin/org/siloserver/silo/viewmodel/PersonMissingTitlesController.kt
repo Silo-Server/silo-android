@@ -85,13 +85,24 @@ data class PersonMissingTitlesState(
     val requestsAvailable: Boolean? = null,
     /** Requests are turned off for the whole server, not only for this account. */
     val requestsSwitchedOff: Boolean = false,
+    /**
+     * A list read earlier shows again and the requests status is being read
+     * again: the titles can be browsed, but not opened or requested until it
+     * answers.
+     */
+    val requestsChecking: Boolean = false,
+    /** That read failed: actions stay off, and the grid's tail offers the retry. */
+    val requestsCheckFailed: Boolean = false,
 ) {
     /**
      * Requests are known to be on: cards offer Request and open the request
      * page. Until the status is known they do neither, since the request page
      * answers `409` while requests are off.
      */
-    val requestsOn: Boolean get() = requestsAvailable == true
+    val requestsOn: Boolean get() = requestsAvailable == true && !requestsChecking && !requestsCheckFailed
+
+    /** The grid's tail offers a retry: a later page failed, or the requests status check did. */
+    val offersRetry: Boolean get() = pagingFailed || requestsCheckFailed
 
     /**
      * Requests are turned off on the server. The page says so once and the
@@ -249,14 +260,34 @@ class PersonMissingTitlesController(
      */
     fun show(view: PersonFilmographyView) {
         val opening = _state.value.view != view
-        if (view == PersonFilmographyView.Missing && opening) probeRequests()
         _state.update { it.copy(view = view, actionMessage = null) }
         val current = _state.value
         val stale = listStale || current.failed || (current.tmdbLinked == null && !current.isLoading) || current.mediaType != mediaType
-        if (view == PersonFilmographyView.Missing && stale) load(current.mediaType)
-        // A list read earlier shows again: check it is still this profile's to
-        // see (a fresh read would answer 403 instead).
-        else if (opening && view == PersonFilmographyView.Missing) recheckCapability()
+        if (view != PersonFilmographyView.Missing) return
+        if (stale) {
+            if (opening) probeRequests()
+            load(current.mediaType)
+        } else if (opening) {
+            // A list read earlier shows again: check it is still this
+            // profile's to see (a fresh read would answer 403 instead), and
+            // hold its actions until the requests status answers.
+            revalidateRequests()
+            recheckCapability()
+        }
+    }
+
+    /**
+     * Reads the requests status again with the cards' actions off until it
+     * answers; a failed read keeps them off and offers the retry.
+     */
+    private fun revalidateRequests() {
+        val feature = requestsFeature ?: return
+        statusProbe?.cancel()
+        _state.update { it.copy(requestsChecking = true, requestsCheckFailed = false) }
+        statusProbe = scope.launch {
+            val answered = feature.refresh()
+            _state.update { it.copy(requestsChecking = false, requestsCheckFailed = !answered) }
+        }
     }
 
     /** Asks for the capability again now, whatever an earlier probe said; a refusal drops the list. */
@@ -333,7 +364,10 @@ class PersonMissingTitlesController(
     private fun probeRequests() {
         val feature = requestsFeature ?: return
         if (statusProbe?.isActive == true) return
-        statusProbe = scope.launch { feature.refresh() }
+        statusProbe = scope.launch {
+            // An answer also clears a failed check of a reopened list.
+            if (feature.refresh()) _state.update { it.copy(requestsCheckFailed = false) }
+        }
     }
 
     /**
@@ -370,6 +404,10 @@ class PersonMissingTitlesController(
      * list. A page whose cursor the server keeps refusing restarts the list.
      */
     fun retry() {
+        if (_state.value.requestsCheckFailed) {
+            revalidateRequests()
+            return
+        }
         if (_state.value.pagingFailed && !cursorRefusedForGood) {
             emptyPages = 0
             _state.update { it.copy(pagingFailed = false) }

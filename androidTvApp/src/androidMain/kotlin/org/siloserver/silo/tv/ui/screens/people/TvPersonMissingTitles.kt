@@ -137,7 +137,7 @@ internal fun TvPersonMissingGrid(
                     )
                 }
             }
-            if (state.pagingFailed) {
+            if (state.offersRetry) {
                 item(span = { GridItemSpan(maxLineSpan) }, contentType = "paging-retry") {
                     TvLoadMoreRetryFooter(onRetry = onRetryMore)
                 }

@@ -892,6 +892,45 @@ class PersonMissingTitlesControllerTest {
     }
 
     @Test
+    fun aReopenedListWaitsForTheRequestsStatusBeforeItsCardsAct() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        feature.refresh()
+        val missing = controller(api, feature)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertTrue(missing.state.value.requestsOn)
+        missing.show(PersonFilmographyView.InLibrary)
+
+        // Reopened: the titles show at once, but act only once the status answers.
+        api.statusGate = CompletableDeferred()
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertEquals(listOf(1), missing.state.value.ids)
+        assertFalse(missing.state.value.requestsOn)
+        missing.request(missing.state.value.items.single())
+        runCurrent()
+        assertEquals(0, api.creates)
+        api.statusGate!!.complete(Unit)
+        runCurrent()
+        assertTrue(missing.state.value.requestsOn)
+
+        // A failed check keeps them off and offers the retry.
+        api.statusGate = null
+        api.statusFails = true
+        missing.show(PersonFilmographyView.InLibrary)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertFalse(missing.state.value.requestsOn)
+        assertTrue(missing.state.value.offersRetry)
+        api.statusFails = false
+        missing.retry()
+        runCurrent()
+        assertTrue(missing.state.value.requestsOn)
+        assertFalse(missing.state.value.offersRetry)
+    }
+
+    @Test
     fun aPageOpenedWithRequestsKnownOffAsksForTheCapabilityOnce() = runTest {
         val api = PagedApi(mapOf(null to listOf(listOf(1))))
         api.allowed = false

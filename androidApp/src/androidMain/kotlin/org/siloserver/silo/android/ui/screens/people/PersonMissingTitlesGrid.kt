@@ -150,7 +150,7 @@ internal fun LazyGridScope.personMissingTitles(
                     onRequest = if (state.requestsOn) ({ onRequest(item) }) else null,
                 )
             }
-            if (state.hasMore || state.isLoadingMore || state.pagingFailed) {
+            if (state.hasMore || state.isLoadingMore || state.offersRetry) {
                 fullSpan {
                     // Keyed on pages read too: a page of titles already shown
                     // leaves the count alone but still moves the cursor on.
@@ -159,7 +159,7 @@ internal fun LazyGridScope.personMissingTitles(
                     }
                     PagingFooter(
                         isLoading = state.isLoadingMore,
-                        error = UiText.Res(CommonR.string.person_missing_error).takeIf { state.pagingFailed },
+                        error = UiText.Res(CommonR.string.person_missing_error).takeIf { state.offersRetry },
                         onRetry = onRetry,
                     )
                 }

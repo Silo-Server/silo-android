@@ -104,18 +104,20 @@ class RequestsFeatureStore(
         }
     }
 
-    suspend fun refresh() {
+    /** Reads the status; true when the server answered for this session. */
+    suspend fun refresh(): Boolean {
         val refreshGeneration = generation
         val ordinal = probeOrder.withLock { ++probesStarted }
         val status = repository.status()
         probeOrder.withLock {
-            if (refreshGeneration != generation) return
+            if (refreshGeneration != generation) return false
             if (status !is ApiResult.Success) {
                 // A transient failure shouldn't yank an already-visible entry point.
                 _isResolved.value = true
-                return
+                return false
             }
-            if (ordinal <= newestAnswer) return
+            // A newer probe has answered already; its answer stands.
+            if (ordinal <= newestAnswer) return true
             newestAnswer = ordinal
             val enabled = status.data.isAvailable
             // Follow and remove support first, so nothing that watches isEnabled reads a stale value of them.
@@ -130,6 +132,7 @@ class RequestsFeatureStore(
             )
             _isResolved.value = true
         }
+        return true
     }
 
     /**
