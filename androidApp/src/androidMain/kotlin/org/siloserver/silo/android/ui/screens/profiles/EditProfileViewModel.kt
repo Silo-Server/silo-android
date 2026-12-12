@@ -13,6 +13,8 @@ import org.siloserver.silo.model.profile.hasProfileNamed
 import org.siloserver.silo.model.profile.withAccessLimits
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.ProfileRepository
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,6 +72,7 @@ class EditProfileViewModel(
 
     /** The loaded profile's limits; the save sends only the ones that changed. */
     private var loadedAccess = ProfileAccessLimits()
+    private var libraryLoad: Job? = null
 
     /**
      * Loads the profile by ID. Called once from the composable via LaunchedEffect.
@@ -128,9 +131,12 @@ class EditProfileViewModel(
     }
 
     fun loadLibraries() {
+        // Retrying the profile also reloads libraries, even if their first read is still pending.
+        libraryLoad?.cancel()
         _uiState.update { it.copy(libraries = it.libraries.loading()) }
-        viewModelScope.launch {
+        libraryLoad = viewModelScope.launch {
             val libraries = AssignableLibraries.from(profileRepository.listAssignableLibraries())
+            ensureActive()
             _uiState.update { it.copy(libraries = libraries) }
         }
     }
