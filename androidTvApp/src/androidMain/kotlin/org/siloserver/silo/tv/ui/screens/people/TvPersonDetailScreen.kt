@@ -194,14 +194,25 @@ private fun TvPersonDetailContent(
     // Returns land on the poster the viewer opened. Entry does not: this page
     // opens on the filter row so the identity header stays visible, so on a
     // fresh arrival the restoration stands down and the effect below is
-    // untouched.
+    // untouched. The target belongs to the view and filter that showed: a
+    // return from a missing title's request page restores into the missing
+    // grid, by media type and TMDB ID, never the library grid's position.
     val restoration = rememberTvFlatReturnRestoration(
-        itemIds = state.items.map { it.contentId },
-        hasMore = state.hasMore,
-        isLoadingMore = state.isLoadingItems,
-        errorMessage = state.pagingError?.text(),
-        surfaceKey = "person-${person.id}-${state.selectedFilter.name}",
-        onLoadMore = onLoadMore,
+        itemIds = if (showsMissing) missing.items.map(PersonMissingTitlesState::key) else state.items.map { it.contentId },
+        hasMore = if (showsMissing) missing.hasMore else state.hasMore,
+        isLoadingMore = if (showsMissing) missing.isLoadingMore else state.isLoadingItems,
+        isReplacingContent = showsMissing && missing.isLoading,
+        errorMessage = if (showsMissing) {
+            stringResource(CommonR.string.person_missing_error).takeIf { missing.pagingFailed || missing.failed }
+        } else {
+            state.pagingError?.text()
+        },
+        surfaceKey = if (showsMissing) {
+            "person-${person.id}-missing-${missing.mediaType ?: "all"}"
+        } else {
+            "person-${person.id}-${state.selectedFilter.name}"
+        },
+        onLoadMore = if (showsMissing) onLoadMoreMissing else onLoadMore,
         // The header is one full-span slot ahead of the posters, so the grid's
         // own index runs one past the item index.
         scrollToItem = { itemIndex -> gridState.scrollToItem(itemIndex + PersonGridHeaderSlots) },
@@ -340,6 +351,10 @@ private fun TvPersonDetailContent(
     }
 
     if (showsMissing) {
+        // The surface key changes with the missing filter, and the helper needs
+        // the cards recreated when it does: a new filter always reads from the
+        // first page, which empties the list in the same frame, so it holds
+        // without a key() that would also dispose the chip just pressed.
         TvPersonMissingGrid(
             state = missing,
             columns = tvPresetGridColumns(PersonGridColumns),
@@ -351,12 +366,22 @@ private fun TvPersonDetailContent(
             ),
             horizontalSpacing = PersonGridItemSpacing,
             verticalSpacing = Spacing.sectionSpacing,
-            onOpen = onOpenMissing,
+            onOpen = { item ->
+                val key = PersonMissingTitlesState.key(item)
+                restoration.onItemClicked(itemId = key, index = missing.items.indexOfFirst { PersonMissingTitlesState.key(it) == key })
+                onOpenMissing(item)
+            },
             onLoadMore = onLoadMoreMissing,
             onRetryMore = onRetryMissing,
             header = header,
             gridState = gridState,
             onCardFocused = { missingCardFocused = true },
+            restoreItemIndex = restoration.requesterItemIndex,
+            restoreItemFocusRequester = restoreItemFocusRequester,
+            onRestoreRequesterAttached = restoration::onRequesterAttached,
+            onItemFocusedAtIndex = { key, index, focused ->
+                if (focused) restoration.onItemFocused(key, index) else restoration.onItemFocusLost(key)
+            },
         )
         return
     }

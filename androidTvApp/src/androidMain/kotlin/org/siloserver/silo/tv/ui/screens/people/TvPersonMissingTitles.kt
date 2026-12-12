@@ -13,15 +13,19 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
@@ -60,8 +64,19 @@ internal fun TvPersonMissingGrid(
     gridState: LazyGridState,
     /** A card took focus; the screen moves focus back to the chips if the cards then go away. */
     onCardFocused: () -> Unit = {},
+    /**
+     * Return restoration, as [org.siloserver.silo.tv.ui.components.TvCatalogGrid]
+     * takes it: the requester goes on the card at [restoreItemIndex], which
+     * reports the key it is bound to, and every card reports both focus edges
+     * by [PersonMissingTitlesState.key].
+     */
+    restoreItemIndex: Int = -1,
+    restoreItemFocusRequester: FocusRequester? = null,
+    onRestoreRequesterAttached: (String?) -> Unit = {},
+    onItemFocusedAtIndex: (key: String, index: Int, focused: Boolean) -> Unit = { _, _, _ -> },
     loadMoreThreshold: Int = 6,
 ) {
+    var attachedRestoreKey by remember { mutableStateOf<String?>(null) }
     val showsCards = !state.isLoading && !state.failed && state.tmdbLinked == true
     val canLoadMore = showsCards && state.hasMore && !state.isLoadingMore && !state.pagingFailed
     val shouldLoadMore by remember(state.items.size, canLoadMore) {
@@ -85,14 +100,35 @@ internal fun TvPersonMissingGrid(
     ) {
         item(span = { GridItemSpan(maxLineSpan) }, contentType = "header") { header() }
         if (showsCards) {
-            items(state.items, key = { PersonMissingTitlesState.key(it) }, contentType = { "missing-title" }) { item ->
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.hasFocus) onCardFocused() }) {
+            itemsIndexed(state.items, key = { _, item -> PersonMissingTitlesState.key(item) }, contentType = { _, _ -> "missing-title" }) { index, item ->
+                val key = PersonMissingTitlesState.key(item)
+                val isRestoreTarget = restoreItemFocusRequester != null && index == restoreItemIndex
+                if (isRestoreTarget) {
+                    DisposableEffect(key, onRestoreRequesterAttached) {
+                        attachedRestoreKey = key
+                        onRestoreRequesterAttached(key)
+                        onDispose {
+                            // Only if this card still owns the attachment: a successor may have attached first.
+                            if (attachedRestoreKey == key) {
+                                attachedRestoreKey = null
+                                onRestoreRequesterAttached(null)
+                            }
+                        }
+                    }
+                }
+                BoxWithConstraints(
+                    modifier = Modifier.fillMaxWidth().onFocusChanged {
+                        if (it.hasFocus) onCardFocused()
+                        onItemFocusedAtIndex(key, index, it.hasFocus)
+                    },
+                ) {
                     TvRequestCard(
                         result = item.result,
                         // The request page answers 409 while requests are off,
                         // so OK opens it only once they are known on. The card
                         // stays focusable either way, to read it.
                         onClick = { if (state.requestsOn) onOpen(item) },
+                        focusRequester = restoreItemFocusRequester.takeIf { isRestoreTarget },
                         width = maxWidth,
                         detail = item.rolesLine,
                     )
