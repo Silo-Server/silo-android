@@ -148,7 +148,7 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
                     val latest = edit == rowsGeneration
                     val discarded = conflict || serverRows == null || !serverRows.sameHomeLayout(confirmed) ||
                         result is ApiResult.NetworkError ||
-                        (result is ApiResult.Error && result.code in listOf(408, 502, 503, 504))
+                        (result is ApiResult.Error && (result.code == 408 || result.code in 500..599))
                     if (latest || landed || discarded) pending = HomeSectionEdit()
                     if (serverRows != null) confirmed = serverRows
                     _state.update { state ->

@@ -214,6 +214,21 @@ class HomeSectionsEditorViewModelTest {
     }
 
     @Test
+    fun queuedHideDoesNotReplayAMoveAfter500EvenWhenReadbackMatchesTheBaseline() = scenario { vm ->
+        runCurrent()
+        putStatuses += HttpStatusCode.InternalServerError
+        vm.move("continue", -1)
+        vm.setHidden("recent", true)
+        runCurrent()
+
+        assertEquals(2, puts.size)
+        val last = puts.last().jsonObject.getValue("overrides").jsonArray.map { it.jsonObject }
+        assertTrue(last.none { "position" in it }, "a 500 does not prove the move was refused")
+        assertTrue(vm.state.value.rows.first { it.id == "recent" }.hidden)
+        assertNotNull(vm.state.value.saveError)
+    }
+
+    @Test
     fun queuedHideDoesNotReplayAnUncertainMoveWhenReadbackFails() = scenario { vm ->
         runCurrent()
         putStatuses += HttpStatusCode.GatewayTimeout
@@ -347,7 +362,8 @@ class HomeSectionsEditorViewModelTest {
     @Test
     fun aFailedSaveKeepsALaterEditThatReturnsToTheSameRows() = scenario { vm ->
         runCurrent()
-        putStatuses += HttpStatusCode.InternalServerError
+        // An explicit refusal is safe to carry into the queued correction.
+        putStatuses += HttpStatusCode.UnprocessableEntity
 
         vm.move("continue", -1)
         vm.setHidden("recent", true)
