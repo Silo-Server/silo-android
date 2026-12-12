@@ -2,6 +2,8 @@ package org.siloserver.silo.repository
 
 import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.MediaRequest
+import org.siloserver.silo.model.request.RequestOutcome
+import org.siloserver.silo.model.request.RequestStatus
 import org.siloserver.silo.model.request.PersonMissingTitles
 import org.siloserver.silo.model.request.PersonMissingTitlesCapability
 import org.siloserver.silo.model.request.RequestFollowEvent
@@ -164,21 +166,16 @@ class RequestsRepository(
     }
 
     /**
-     * The user's requests for one title, from a read of their list no older
-     * than [maxAge]; null when the read fails. The list has no per-title
-     * filter, so a recent read stands in for a new one. The request page and
-     * the person page's Request decide from this the same way
-     * ([RequestDetailCache.currentRecord], then
-     * [org.siloserver.silo.model.request.inFlightState]).
+     * The user's requests a title's own request state leaves out: active and
+     * `completed`, a download that hasn't reached the library yet
+     * (`GET /api/v2/requests/mine?status=completed&outcome=active`). The
+     * title annotations and the create check cover every other active
+     * request, so this is the narrowest read that still finds the one a
+     * duplicate Request would miss. It leaves [mine] alone: it is filtered,
+     * so it must not stand in for the full list.
      */
-    suspend fun ownRecords(mediaType: String, tmdbId: Int, maxAge: Duration = MineFreshness): List<MediaRequest>? {
-        if (ensureMine(maxAge) !is ApiResult.Success) return null
-        return ownRecordsInMine(mediaType, tmdbId)
-    }
-
-    /** The user's requests for one title in [mine] as it stands, for a caller that just read it. */
-    fun ownRecordsInMine(mediaType: String, tmdbId: Int): List<MediaRequest> =
-        mine.value.filter { it.mediaType == mediaType && it.tmdbId == tmdbId }
+    suspend fun finishedActiveRecords(): ApiResult<List<MediaRequest>> =
+        read({ watched { api.mine(RequestStatus.Completed, RequestOutcome.Active, null, null) } }).map { it.requests }
 
     suspend fun create(request: CreateMediaRequest): ApiResult<MediaRequest> =
         mutate({ watched { api.create(request) } }, ::publish)

@@ -364,9 +364,15 @@ class RequestDetailViewModel(
         }
     }
 
-    /** The user's requests for this title; null when the read fails, so the page keeps what it has. */
-    private suspend fun loadOwnRecords(maxAge: Duration): List<MediaRequest>? =
-        repository.ownRecords(mediaType, tmdbId, maxAge)
+    /**
+     * The user's requests for this title, from a read of their list no older
+     * than [maxAge]; null when the read fails, so the page keeps what it has.
+     * The list has no per-title filter, so a recent read stands in for a new one.
+     */
+    private suspend fun loadOwnRecords(maxAge: Duration): List<MediaRequest>? {
+        if (repository.ensureMine(maxAge) !is ApiResult.Success) return null
+        return repository.mine.value.filter { it.mediaType == mediaType && it.tmdbId == tmdbId }
+    }
 
     /** One tap, no confirmation dialog: the button is the confirmation. */
     fun submitRequest() {
