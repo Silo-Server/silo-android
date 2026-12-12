@@ -306,13 +306,16 @@ data class PersonMissingTitlesCapability(
  * One page of `GET /api/v2/catalog/people/{id}/missing-titles`: the person's
  * movies and series the library does not have, newest first and undated
  * titles last. [page] carries the cursor for the next page.
- * Without a TMDB ID ([tmdbLinked] false) there is no list to read.
+ * Without a TMDB ID ([tmdbLinked] false) there is no list to read. The
+ * whole envelope is required, as the contract documents: a reply without
+ * [items] or [page] fails to decode and the page offers its retry, rather
+ * than showing an empty or silently ended list.
  */
 @Serializable
 data class PersonMissingTitles(
     @SerialName("tmdb_linked") val tmdbLinked: Boolean,
-    val items: List<PersonMissingTitle> = emptyList(),
-    val page: PageInfo = PageInfo(hasMore = false),
+    val items: List<PersonMissingTitle>,
+    val page: PageInfo,
 )
 
 /**

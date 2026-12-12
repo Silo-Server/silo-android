@@ -716,5 +716,12 @@ class ApiV2ContractTest {
                 ApiV2Fixtures.json.parseToJsonElement("""{"tmdb_linked":true,"items":[null],"page":{"has_more":false}}""").jsonObject,
             )
         }
+
+        // The envelope is required: a reply without its page would silently end the list.
+        kotlin.test.assertFailsWith<kotlinx.serialization.SerializationException> {
+            ApiV2Fixtures.decode<org.siloserver.silo.model.request.PersonMissingTitles>(
+                ApiV2Fixtures.json.parseToJsonElement("""{"tmdb_linked":true,"items":[]}""").jsonObject,
+            )
+        }
     }
 }
