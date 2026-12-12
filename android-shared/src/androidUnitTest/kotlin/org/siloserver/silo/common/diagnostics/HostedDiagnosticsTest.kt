@@ -63,16 +63,26 @@ class HostedDiagnosticsTest {
         )
         var accountId = "account-a"
         val bindingOwners = InMemoryBindingOwnerStore()
+        var child: Boolean? = false
         val resolver = HostedDiagnosticsIdentityResolver(
             tokenManager = tokens,
             identityTransitions = transitions,
             registry = registry,
             accountProvider = DiagnosticsAccountProvider { accountId },
-            profileProvider = DiagnosticsProfileProvider { false },
+            profileProvider = DiagnosticsProfileProvider { child },
             capabilities = capabilities,
             bindingOwners = bindingOwners,
         )
 
+        tokens.setProfileId(null)
+        assertNull(resolver.resolve(true))
+        assertNull(resolver.resolveForUpload(true))
+        tokens.setProfileId("adult-profile")
+        child = true
+        assertEquals(false, resolver.resolve(true)?.profileEligible)
+        child = null
+        assertNull(resolver.resolve(true))
+        child = false
         val resolved = resolver.resolve(requirePersistentCapture = true)
 
         assertEquals(0, offlineApi.calls, "capture path must not contact the public collector")

@@ -912,6 +912,7 @@ class PlayerViewModel(
         onNotice = ::showBufferingQualityNotice,
         onPlanSummary = { playbackSessionManager.emitPlanSummary(it) },
         planThroughputKbps = playbackSessionManager::observedPlanThroughputKbps,
+        onCleanWindowReset = { throughputMeter?.resetRecovery() },
     )
 
     /**
@@ -922,6 +923,9 @@ class PlayerViewModel(
         bufferingQualityController.asPlaybackEventSink(),
         lastMediaByteAtMs = { throughputMeter?.lastByteAtMs() },
         loadingReplacement = { bufferingQualityController.loadingReplacement },
+        onMediaLoadCompleted = { bytesLoaded, loadDurationMs, completedAtMs ->
+            throughputMeter?.recordCompletedMediaLoad(bytesLoaded, loadDurationMs, completedAtMs)
+        },
     )
 
     /** The buffering pill: the prompt, the undo, or nothing. */

@@ -45,6 +45,7 @@ fun TvDiagnosticsPromptScreen(
     onAlwaysSend: () -> Unit,
     onDontSend: () -> Unit,
     allowAlwaysSend: Boolean = true,
+    canManageConsent: Boolean = true,
 ) {
     var confirmAlways by remember { mutableStateOf(false) }
     val safeFocus = remember(prompt.reportId, confirmAlways) { FocusRequester() }
@@ -87,7 +88,7 @@ fun TvDiagnosticsPromptScreen(
                     Modifier.width(560.dp).padding(28.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (confirmAlways && allowAlwaysSend) {
+                    if (confirmAlways && allowAlwaysSend && canManageConsent) {
                         Text(
                             stringResource(CommonR.string.diagnostics_alwaysSend_title),
                             style = MaterialTheme.typography.headlineMedium,
@@ -118,7 +119,7 @@ fun TvDiagnosticsPromptScreen(
                         }
                         TvDiagnosticsAction(stringResource(CommonR.string.diagnostics_prompt_review), onClick = onReview)
                         TvDiagnosticsAction(stringResource(CommonR.string.diagnostics_consent_confirm), onClick = onSend)
-                        if (allowAlwaysSend) {
+                        if (allowAlwaysSend && canManageConsent) {
                             TvDiagnosticsAction(
                                 stringResource(CommonR.string.diagnostics_alwaysSend_action),
                                 onClick = { confirmAlways = true },

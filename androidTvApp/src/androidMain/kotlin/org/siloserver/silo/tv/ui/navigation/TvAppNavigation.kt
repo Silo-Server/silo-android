@@ -123,7 +123,9 @@ private const val RETURN_TO_MANAGE_SERVERS_KEY = "return_to_manage_servers"
 internal fun tvShouldShowDiagnosticsPrompt(
     currentRoute: String?,
     diagnosticsSurfaceVisible: Boolean = false,
-): Boolean = currentRoute != TvRoute.DiagnosticsReport.ROUTE && !diagnosticsSurfaceVisible
+): Boolean = currentRoute != null && currentRoute !in preMainAuthRoutes &&
+    currentRoute !in TvProfilePromptPickerRoutes &&
+    currentRoute != TvRoute.DiagnosticsReport.ROUTE && !diagnosticsSurfaceVisible
 
 /**
  * Upper bound on re-navigations for one queued deep link. Arrival-gated
@@ -2306,6 +2308,7 @@ fun TvAppNavigation(
             onAlwaysSend = { diagnosticsViewModel.alwaysSendPrompt(prompt) },
             onDontSend = { diagnosticsViewModel.declinePrompt(prompt) },
             allowAlwaysSend = diagnosticsState.allowsAutomaticUpload,
+            canManageConsent = !diagnosticsState.isChild,
         )
     }
     }

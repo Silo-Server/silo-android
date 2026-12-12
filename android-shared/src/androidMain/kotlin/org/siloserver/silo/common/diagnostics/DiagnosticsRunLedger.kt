@@ -3,8 +3,8 @@ package org.siloserver.silo.common.diagnostics
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -23,7 +23,11 @@ data class DiagnosticsRunRecord(
     val captureSessionId: String,
     val ownershipGeneration: Long,
     val destinationKind: DiagnosticsDestinationKind = DiagnosticsDestinationKind.SELF_HOSTED,
-)
+    val closedAtEpochMs: Long? = null,
+) {
+    fun accepts(timestampMs: Long): Boolean =
+        profileEligible && (closedAtEpochMs == null || timestampMs < closedAtEpochMs)
+}
 
 /** Bounded local mapping from an opaque process-state token to validated capture identity. */
 class DiagnosticsRunLedger(
@@ -37,13 +41,13 @@ class DiagnosticsRunLedger(
 ) {
     private val directory = noBackupFilesDir.resolve("client-diagnostics")
     private val file = directory.resolve("run-ledger.json")
-    private val mutex = Mutex()
+    private val lock = ReentrantLock()
 
     init {
         require(maxRecords > 0) { "maxRecords must be positive" }
     }
 
-    suspend fun beginRun(
+    fun beginRun(
         context: DiagnosticsCaptureContext,
         processStartedAtEpochMs: Long,
         captureSessionId: String,
@@ -63,31 +67,45 @@ class DiagnosticsRunLedger(
             ownershipGeneration = context.ownershipGeneration,
             destinationKind = context.destinationKind,
         )
-        mutex.withLock {
+        lock.withLock {
             val records = (listOf(record) + load())
                 .distinctBy(DiagnosticsRunRecord::token)
                 .sortedByDescending(DiagnosticsRunRecord::processStartedAtEpochMs)
                 .take(maxRecords)
             persist(records)
+            // The OS-visible summary deliberately contains no identity or capture metadata.
+            processStateSummaryPublisher.publish(token.encodeToByteArray())
         }
-        // The OS-visible summary deliberately contains no identity or capture metadata.
-        processStateSummaryPublisher.publish(token.encodeToByteArray())
         return token
+    }
+
+    fun closeRun(token: String, closedAtEpochMs: Long) {
+        // Android may throttle summary updates. Persist the cutoff independently.
+        val cleared = runCatching { processStateSummaryPublisher.publish(byteArrayOf()) }.isSuccess
+        try {
+            lock.withLock {
+                val records = load()
+                val run = records.firstOrNull { it.token == token && it.closedAtEpochMs == null } ?: return
+                persist(records.map { if (it == run) run.copy(closedAtEpochMs = closedAtEpochMs) else it })
+            }
+        } catch (failure: Exception) {
+            if (!cleared) throw failure
+        }
     }
 
     suspend fun find(token: String): DiagnosticsRunRecord? {
         if (!TOKEN_PATTERN.matches(token)) return null
-        return mutex.withLock { load().firstOrNull { it.token == token } }
+        return lock.withLock { load().firstOrNull { it.token == token } }
     }
 
     suspend fun purge(binding: DiagnosticsBinding) {
-        mutex.withLock {
+        lock.withLock {
             persist(load().filterNot { it.binding == binding })
         }
     }
 
     suspend fun clear() {
-        mutex.withLock {
+        lock.withLock {
             listOf(file, temporaryFile()).forEach { evidence ->
                 deleteDiagnosticsEvidenceStrictly(evidence, deleteRecursively, directorySync)
             }
