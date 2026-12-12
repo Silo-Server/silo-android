@@ -147,6 +147,22 @@ class PersonDetailViewModelTest {
         assertEquals(PersonMediaFilter.All, viewModel.uiState.value.selectedFilter)
     }
 
+    @Test
+    fun pullToRefreshReloadsTheNotInLibraryList() = runPersonTest {
+        val missingReads = mutableListOf<String?>()
+        val viewModel = PersonDetailViewModel(
+            repositoryFor(mutableListOf()),
+            SavedStateHandle(mapOf("personId" to 7)),
+            requestsRepository = requestsFor(missingReads),
+        )
+        awaitState(viewModel) { !it.isLoading && !it.isLoadingItems && it.items.size == 60 }
+        viewModel.showView(PersonFilmographyView.Missing)
+        awaitCondition { missingReads.size == 1 }
+
+        viewModel.reload()
+        awaitCondition { missingReads.size == 2 }
+    }
+
     private fun runPersonTest(block: suspend () -> Unit) = runTest {
         Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
         try {

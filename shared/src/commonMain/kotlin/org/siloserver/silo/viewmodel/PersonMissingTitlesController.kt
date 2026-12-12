@@ -105,7 +105,7 @@ class PersonMissingTitlesController(
      */
     private val heard = mutableMapOf<String, RequestEvent>()
     private var lastHeardSequence = 0L
-    /** The list was read while requests were off and they are on now: showing it reads it again. */
+    /** The list may be out of date (requests turned on, or a refresh while hidden): showing it reads it again. */
     private var listStale = false
     /** The failed page's cursor was refused after that restart: [retry] reads from the top, not with it. */
     private var cursorRefusedForGood = false
@@ -157,6 +157,11 @@ class PersonMissingTitlesController(
         val current = _state.value
         val stale = listStale || current.failed || (current.tmdbLinked == null && !current.isLoading) || mediaType != this.mediaType
         if (view == PersonFilmographyView.Missing && stale) load(mediaType)
+    }
+
+    /** Pull to refresh: reads the list again now if it shows, otherwise the next time it does. */
+    fun refresh() {
+        if (_state.value.view == PersonFilmographyView.Missing) load(mediaType) else listStale = true
     }
 
     /** The media filter changed; re-reads only while the missing list shows. */

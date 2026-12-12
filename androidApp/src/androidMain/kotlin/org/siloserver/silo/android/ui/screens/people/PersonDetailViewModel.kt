@@ -135,7 +135,9 @@ class PersonDetailViewModel(
                 owner.profileToken == now?.profileToken && owner.credentialGenerationId == now?.credentialGenerationId)
     }
 
+    /** Reads the person again, with the filmography and, when it shows, the Not in library list. */
     fun reload() {
+        missing?.refresh()
         val run = ++detailGeneration
         detailJob?.cancel()
         metadataRefreshJob?.cancel()
