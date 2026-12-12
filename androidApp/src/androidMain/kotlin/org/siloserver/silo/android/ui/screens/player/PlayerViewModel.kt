@@ -34,7 +34,9 @@ import org.siloserver.silo.common.player.PlaybackSessionManager
 import org.siloserver.silo.common.player.FollowedSession
 import org.siloserver.silo.common.player.NetworkQualityFollower
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
+import org.siloserver.silo.common.player.PickedQuality
 import org.siloserver.silo.common.player.PlaybackQualityPair
+import org.siloserver.silo.common.player.pickedQuality
 import org.siloserver.silo.common.player.inPlayerQualityPair
 import org.siloserver.silo.common.player.networkTier
 import org.siloserver.silo.common.player.PlaybackTeardownGate
@@ -764,14 +766,16 @@ class PlayerViewModel(
 
     private val mobileSubtitleTransactions = MobileSubtitleTransactionAdapter(
         scope = viewModelScope,
-        // An Auto picked in the player takes the saved cap for the connection.
+        // An Auto picked in the player takes the saved cap for the connection;
+        // a picked rung takes its own bitrate.
         stagedPort = PlaybackSessionManagerMobileSubtitleStagedReplanPort(
             playbackSessionManager,
             inPlayerQuality = { preference ->
                 playerSettingsStore.inPlayerQualityPair(
                     preference,
                     tier = networkEvidenceProvider.snapshot().networkTier,
-                )
+                    available = playbackSessionManager.activeVideoAvailableQualities(),
+                ).takeUnless { preference != null && preference == roomOfferedQuality }
             },
             onPausedTimeout = { sessionId ->
                 // A late answer about a session this player moved on from
@@ -1975,6 +1979,7 @@ class PlayerViewModel(
                         preferredFileId = preferredFileId,
                         versionChosen = versionChosen,
                         preferredQualityOverride = loadQuality,
+                        pickedQuality = sessionPickedQuality.takeIf { carriesPickedQuality && sessionQualityOverride != null },
                         roomId = room?.roomId,
                         resumePositionOverride = resumePositionOverride,
                         audioTrackIndex = initialAudioTrackIndex,
@@ -4491,6 +4496,18 @@ class PlayerViewModel(
     // Quality menu or the lower-quality offer).
     private var sessionQualityOverride: String? = null
 
+    /** The rung the viewer last picked in the Quality menu, until it commits; see [sessionPickedQuality]. */
+    private var menuPickedQuality: String? = null
+
+    /** [sessionQualityOverride] when the viewer picked it in the Quality menu, for later starts of its file. */
+    private var sessionPickedQuality: PickedQuality? = null
+
+    /**
+     * The rung a Watch Party lower-quality offer is moving to. Accepting the
+     * offer keeps the session's cap: the rung's own bitrate can be above it.
+     */
+    private var roomOfferedQuality: String? = null
+
     /**
      * Prepares the room's playback epoch. A context for the epoch already
      * loading or playing (the screen collecting again after recreation) is a
@@ -4720,6 +4737,8 @@ class PlayerViewModel(
     /** Accepts the lower-quality offer: replans the same file one rung down. */
     fun lowerRoomQuality(): Boolean {
         val label = lowerRoomQualityLabel() ?: return false
+        roomOfferedQuality = label
+        menuPickedQuality = null
         mobileSubtitleTransactions.updatePlaybackContext(mobileSubtitleContext(_uiState.value))
         mobileSubtitleTransactions.selectQuality(label)
         return true
@@ -4738,6 +4757,8 @@ class PlayerViewModel(
         // The viewer's own pick replaces a waiting Restore. Once its plan plays
         // it is a quality change (adoptBufferingQualityPlan); a refused pick is none.
         cancelBufferingRestore()
+        roomOfferedQuality = null
+        menuPickedQuality = id
         // Any buffering pill hides as the pick is sent.
         val wanted = videoQualityPreference(id) ?: PLAYBACK_QUALITY_AUTO
         lastMenuPick = bufferingPicks.sent(
@@ -4763,6 +4784,13 @@ class PlayerViewModel(
     private fun noteQualityCommitted(committed: String?) {
         if (committed == null || committed == currentMobileQualityPreference()) return
         sessionQualityOverride = committed
+        // Only a menu pick carries its cap: a rung an offer or the buffering
+        // controller moved to keeps the saved one on a later start.
+        sessionPickedQuality = pickedQuality(
+            picked = committed.takeIf { videoQualityPreference(it) == videoQualityPreference(menuPickedQuality) },
+            fileId = playbackSessionManager.activeVideoFileId(),
+            active = playbackSessionManager.activeVideoQualityPair(),
+        )
         if (inRoom) _roomQualityChanges.tryEmit(Unit)
     }
 

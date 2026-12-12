@@ -2666,7 +2666,7 @@ internal class PlaybackSessionManagerTvSubtitleStagedReplanPort(
     private val manager: PlaybackSessionManager,
     private val lifecycle: PlaybackSessionLifecycle,
     /**
-     * The pair an Auto picked in the player sends; null for other picks.
+     * The pair a quality picked in the player sends; null keeps the session's cap.
      * Asked only when the request changes the quality: a track change keeps
      * the session's quality and cap.
      */
@@ -2700,7 +2700,13 @@ internal class PlaybackSessionManagerTvSubtitleStagedReplanPort(
                 qualityPreference = request.qualityPreference,
                 capabilities = input.capabilities,
                 clientPlaybackContext = input.clientPlaybackContext,
-                qualityPair = if (request.qualityChanged) inPlayerQuality(request.qualityPreference) else null,
+                // Only the viewer's own pick replaces the cap. A buffering
+                // replan keeps the session's, as on the phone.
+                qualityPair = if (request.qualityChanged && request.bufferingQuality == null) {
+                    inPlayerQuality(request.qualityPreference)
+                } else {
+                    null
+                },
                 bufferingQuality = request.bufferingQuality,
             )
         ) {

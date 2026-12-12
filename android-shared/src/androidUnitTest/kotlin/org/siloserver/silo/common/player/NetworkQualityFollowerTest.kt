@@ -1,6 +1,7 @@
 package org.siloserver.silo.common.player
 
 import org.siloserver.silo.common.settings.PlayerSettingsStore
+import org.siloserver.silo.model.playback.PlaybackAvailableQualityV3
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +24,10 @@ class NetworkQualityFollowerTest {
     private val main = PlaybackQualityPair("2160p", 40_000)
     private val cellular = PlaybackQualityPair("720p", 2_000)
     private val store = qualityStore(main = main, cellular = cellular)
+    private val menu = listOf(
+        PlaybackAvailableQualityV3("2160p-high", height = 2160, bitrateKbps = 60_000),
+        PlaybackAvailableQualityV3("2160p-low", height = 2160, bitrateKbps = 10_000),
+    )
 
     @Test
     fun `mobile data and metered networks use the cellular pair, a VPN only over mobile data`() {
@@ -41,16 +46,56 @@ class NetworkQualityFollowerTest {
 
     @Test
     fun `an Auto picked in the player takes the saved cap for the connection`() = runTest {
-        assertEquals(PlaybackQualityPair("auto", 40_000), store.inPlayerQualityPair("auto", tier = PlaybackNetworkTier.UNMETERED))
-        assertEquals(PlaybackQualityPair("auto", 2_000), store.inPlayerQualityPair("Auto", tier = PlaybackNetworkTier.METERED))
+        assertEquals(PlaybackQualityPair("auto", 40_000), store.inPlayerQualityPair("auto", PlaybackNetworkTier.UNMETERED, menu))
+        assertEquals(PlaybackQualityPair("auto", 2_000), store.inPlayerQualityPair("Auto", PlaybackNetworkTier.METERED, menu))
         // No limit sends no cap on Wi-Fi, and 2 Mbps in Data Saver.
         val uncapped = qualityStore(main = PlaybackQualityPair("1080p", null), cellular = PlaybackQualityPair("auto", null))
-        assertEquals(PlaybackQualityPair("auto", null), uncapped.inPlayerQualityPair("auto", tier = PlaybackNetworkTier.UNMETERED))
-        assertEquals(PlaybackQualityPair("auto", null), uncapped.inPlayerQualityPair("auto", tier = PlaybackNetworkTier.METERED))
-        assertEquals(PlaybackQualityPair("auto", LOW_DATA_CAP_KBPS), uncapped.inPlayerQualityPair("auto", tier = PlaybackNetworkTier.LOW_DATA))
-        // Any other pick keeps the session's cap.
-        assertEquals(null, store.inPlayerQualityPair("1080p-medium", tier = PlaybackNetworkTier.METERED))
-        assertEquals(null, store.inPlayerQualityPair(null, tier = PlaybackNetworkTier.METERED))
+        assertEquals(PlaybackQualityPair("auto", null), uncapped.inPlayerQualityPair("auto", PlaybackNetworkTier.UNMETERED, menu))
+        assertEquals(PlaybackQualityPair("auto", null), uncapped.inPlayerQualityPair("auto", PlaybackNetworkTier.METERED, menu))
+        assertEquals(PlaybackQualityPair("auto", LOW_DATA_CAP_KBPS), uncapped.inPlayerQualityPair("auto", PlaybackNetworkTier.LOW_DATA, menu))
+    }
+
+    @Test
+    fun `a rung picked in the player sends its own bitrate, not the saved cap`() = runTest {
+        // The store caps mobile data at 2 Mbps and Wi-Fi at 40 Mbps; the pick
+        // is "4K Low, 10 Mbps". Each tier's saved cap would hold it otherwise.
+        val picked = PlaybackQualityPair("2160p-low", 10_000)
+        assertEquals(picked, store.inPlayerQualityPair("2160p-low", PlaybackNetworkTier.METERED, menu))
+        assertEquals(picked, store.inPlayerQualityPair("2160p-Low", PlaybackNetworkTier.LOW_DATA, menu))
+        assertEquals(
+            PlaybackQualityPair("2160p-high", 60_000),
+            store.inPlayerQualityPair("2160p-high", PlaybackNetworkTier.UNMETERED, menu),
+        )
+        // A source entry or one with no bitrate has no rate to hold it to.
+        val unrated = listOf(
+            PlaybackAvailableQualityV3("1080p-source", height = 1080, bitrateKbps = 8_000, preservesSource = true),
+            PlaybackAvailableQualityV3("720p-medium", height = 720),
+        )
+        assertEquals(PlaybackQualityPair("1080p-source", null), store.inPlayerQualityPair("1080p-source", PlaybackNetworkTier.METERED, unrated))
+        assertEquals(PlaybackQualityPair("720p-medium", null), store.inPlayerQualityPair("720p-medium", PlaybackNetworkTier.METERED, unrated))
+        // No pick, or one the plan does not list, keeps the session's cap.
+        assertEquals(null, store.inPlayerQualityPair("1080p-medium", PlaybackNetworkTier.METERED, menu))
+        assertEquals(null, store.inPlayerQualityPair(null, PlaybackNetworkTier.METERED, menu))
+    }
+
+    @Test
+    fun `a later start of the file keeps a picked rung's cap, and anything else takes the saved one`() {
+        val picked = pickedQuality("2160p-Low", fileId = 7, active = PlaybackQualityPair("2160p-low", 10_000))
+        assertEquals(PickedQuality(7, PlaybackQualityPair("2160p-low", 10_000)), picked)
+        assertEquals(10_000, startBandwidthCapKbps("2160p-low", fileId = 7, picked, saved = 2_000))
+        // A pick that plays uncapped stays uncapped.
+        val uncapped = PickedQuality(7, PlaybackQualityPair("1080p-source", null))
+        assertEquals(null, startBandwidthCapKbps("1080p-source", fileId = 7, uncapped, saved = 2_000))
+        // Another file (the next episode), another quality, or no pick takes the saved cap.
+        assertEquals(2_000, startBandwidthCapKbps("2160p-low", fileId = 8, picked, saved = 2_000))
+        assertEquals(2_000, startBandwidthCapKbps("1080p-high", fileId = 7, picked, saved = 2_000))
+        assertEquals(2_000, startBandwidthCapKbps("auto", fileId = 7, picked, saved = 2_000))
+        assertEquals(2_000, startBandwidthCapKbps("2160p-low", fileId = 7, picked = null, saved = 2_000))
+        // Only the picked rung's own session pair is carried.
+        assertEquals(null, pickedQuality("auto", fileId = 7, active = PlaybackQualityPair("auto", 40_000)))
+        assertEquals(null, pickedQuality("2160p-low", fileId = 7, active = PlaybackQualityPair("1080p-high", 10_000)))
+        assertEquals(null, pickedQuality("2160p-low", fileId = null, active = PlaybackQualityPair("2160p-low", 10_000)))
+        assertEquals(null, pickedQuality(null, fileId = 7, active = PlaybackQualityPair("2160p-low", 10_000)))
     }
 
     @Test
