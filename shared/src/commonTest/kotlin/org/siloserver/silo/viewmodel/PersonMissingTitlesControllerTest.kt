@@ -555,6 +555,28 @@ class PersonMissingTitlesControllerTest {
         assertTrue(missing.state.value.isRequesting(card))
     }
 
+    @Test
+    fun anUnconfirmedRequestKeepsTheCardsOnScreen() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1, 2), listOf(3))))
+        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        missing.loadMore()
+        runCurrent()
+        val readsBefore = api.reads.size
+
+        api.createAnswer = ApiResult.NetworkError(IllegalStateException("timeout"))
+        missing.request(missing.state.value.items.last())
+        runCurrent()
+        assertEquals(listOf(1, 2, 3), missing.state.value.ids)
+        assertFalse(missing.state.value.isLoading)
+
+        advanceTimeBy(RequestActionHold.Lifetime)
+        runCurrent()
+        assertEquals(listOf(1, 2, 3), missing.state.value.ids)
+        assertEquals(readsBefore, api.reads.size)
+    }
+
     private fun finishedDownload(tmdbId: Int) = MediaRequest(
         id = "r1", mediaType = "movie", tmdbId = tmdbId, title = "T$tmdbId",
         status = RequestStatus.Completed, outcome = RequestOutcome.Active, state = RequestUserState.Processing,

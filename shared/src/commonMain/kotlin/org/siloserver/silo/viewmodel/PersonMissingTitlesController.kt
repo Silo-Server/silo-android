@@ -23,6 +23,7 @@ import org.siloserver.silo.model.request.PersonMissingTitlesCapability
 import org.siloserver.silo.model.request.RequestActionHold
 import org.siloserver.silo.model.request.RequestActionMessage
 import org.siloserver.silo.model.request.RequestDisplayState
+import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.RequestMediaType
 import org.siloserver.silo.model.request.RequestMutationFailure
 import org.siloserver.silo.model.request.applying
@@ -393,15 +394,8 @@ class PersonMissingTitlesController(
                 _state.update { it.copy(requesting = it.requesting - key, openRequest = current) }
                 return@launch
             }
-            // The request page's decision on the same records (RequestsRepository.ownRecords).
-            val own = RequestDetailCache.currentRecord(repository.ownRecordsInMine(card.mediaType, card.tmdbId))
-            if (own?.inFlightState() != null) {
-                _state.update { latest ->
-                    latest.copy(
-                        requesting = latest.requesting - key,
-                        items = latest.items.map { if (PersonMissingTitlesState.key(it) == key) it.copy(result = it.result.applying(own)) else it },
-                    )
-                }
+            if (showOwnRequestIfOnItsWay(key, card)) {
+                _state.update { it.copy(requesting = it.requesting - key) }
                 return@launch
             }
             val result = repository.create(
@@ -417,8 +411,8 @@ class PersonMissingTitlesController(
             )
             val uncertain = RequestMutationFailure.isUncertain(result)
             // Never resend after an uncertain outcome: hold the title until a
-            // read shows the request (one runs right away) or the hold lapses.
-            if (uncertain) hold(key)
+            // read shows the request or the hold lapses.
+            if (uncertain) hold(key, card)
             // A success patches the card through the repository's broadcast.
             _state.update { current ->
                 current.copy(
@@ -431,18 +425,42 @@ class PersonMissingTitlesController(
                     },
                 )
             }
-            if (uncertain) load(mediaType)
         }
     }
 
-    /** Starts [key]'s hold lapse: afterwards the title is released and read again, as on the request page. */
-    private fun hold(key: String) {
+    /**
+     * Patches [card]'s title with the viewer's own request from their last
+     * read when it is still pending or on its way, deciding as the request
+     * page does (RequestsRepository.ownRecords). True when it did.
+     */
+    private fun showOwnRequestIfOnItsWay(key: String, card: RequestMediaResult): Boolean {
+        val own = RequestDetailCache.currentRecord(repository.ownRecordsInMine(card.mediaType, card.tmdbId))
+        if (own?.inFlightState() == null) return false
+        _state.update { latest ->
+            latest.copy(
+                items = latest.items.map { if (PersonMissingTitlesState.key(it) == key) it.copy(result = it.result.applying(own)) else it },
+            ).settlingHolds()
+        }
+        return true
+    }
+
+    /**
+     * Holds [key] after an uncertain send. The cards stay on screen: rather
+     * than reloading the list, it reads the viewer's own requests now and a
+     * few times more until the title's request shows up, which settles the
+     * hold, or [holdLifetime] passes and the title is released as it is. A
+     * later tap checks again before sending.
+     */
+    private fun hold(key: String, card: RequestMediaResult) {
         holds.remove(key)?.cancel()
         holds[key] = scope.launch {
-            delay(holdLifetime)
+            val step = holdLifetime / HoldChecks
+            repeat(HoldChecks) {
+                if (readOwnRequests() && showOwnRequestIfOnItsWay(key, card)) return@launch
+                delay(step)
+            }
             holds.remove(key)
             _state.update { it.copy(unconfirmed = it.unconfirmed - key) }
-            refresh()
         }
     }
 
@@ -474,6 +492,9 @@ class PersonMissingTitlesController(
     companion object {
         /** Titles per page; the server's default. */
         const val PageSize = 50
+
+        /** How many times a hold reads the viewer's own requests before it lapses. */
+        private const val HoldChecks = 6
 
         /** The missing list's filter for a filmography filter key; only movies and series exist there. */
         fun mediaTypeFor(filterKey: String): String? = when (filterKey) {
