@@ -192,6 +192,41 @@ data class CreateMediaRequest(
     val overview: String = "",
     @SerialName("poster_path") val posterPath: String? = null,
     @SerialName("backdrop_path") val backdropPath: String? = null,
+    /** Series only: the season numbers to request; null asks for every aired season not yet complete. */
+    val seasons: List<Int>? = null,
+)
+
+/**
+ * What a season page offers for requesting that season
+ * (`getCatalogItemRequestState`): the answer the series' request page gives
+ * for it, with the exact [request] body that asks for it when it can be
+ * requested now.
+ */
+data class SeasonRequestOffer(
+    val seasonNumber: Int,
+    val state: State,
+    /** Set exactly when [state] is [State.Requestable]; it names only this season. */
+    val request: CreateMediaRequest? = null,
+    /** Someone else requested the season ([State.Requested]): the viewer can follow that request. */
+    val follow: Follow? = null,
+) {
+    enum class State { Requestable, Requested, None }
+
+    /** The series' request, followed by its [tmdbId]; [following] when the viewer already hears of it. */
+    data class Follow(val tmdbId: Int, val following: Boolean)
+}
+
+/** A request for this title, as the request page sends it. */
+fun RequestMediaDetail.toCreateMediaRequest(): CreateMediaRequest = CreateMediaRequest(
+    mediaType = mediaType,
+    tmdbId = tmdbId,
+    tvdbId = tvdbId,
+    imdbId = imdbId,
+    title = title,
+    year = year,
+    overview = overview,
+    posterPath = posterPath,
+    backdropPath = backdropPath,
 )
 
 @Serializable
@@ -274,6 +309,8 @@ data class RequestsFeatureStatus(
     @SerialName("follow_supported") val followSupported: Boolean = false,
     /** The server takes `DELETE /api/v2/requests/{id}` for a failed request; absent (false) on older servers. */
     @SerialName("remove_failed_supported") val removeFailedSupported: Boolean = false,
+    /** A series already in the library can be requested for the seasons it is missing; absent (false) on older servers. */
+    @SerialName("missing_seasons_requestable") val missingSeasonsRequestable: Boolean = false,
 ) {
     /** The feature is on and this profile may use it; a blocked account sees `allowed: false`. */
     val isAvailable: Boolean

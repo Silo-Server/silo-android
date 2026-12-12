@@ -34,6 +34,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import org.siloserver.silo.common.episodegaps.EpisodeGapRail
+import org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail
+import org.siloserver.silo.common.episodegaps.rememberEpisodeGapsController
+import org.siloserver.silo.common.episodegaps.rememberSeasonPicker
+import org.siloserver.silo.common.episodegaps.SeasonPickerModel
+import org.siloserver.silo.model.catalog.EpisodeRailEntry
+import org.siloserver.silo.model.catalog.SeasonPickerEntry
+import org.siloserver.silo.model.catalog.SeasonPicker
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -61,6 +69,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -774,6 +783,67 @@ private fun TvDetailContent(
     } else {
         state.selectedFileId
     }
+    // The selected season's upcoming and missing episodes in the Series
+    // rail. While one of their cards has focus the hero shows it, with its
+    // own main button and none of the episode actions.
+    // The rail runs on across seasons: every season's gaps sit in its own
+    // run, and the neighbours' are read ahead, so moving on from one season
+    // meets the next one's leading missing episodes in episode order.
+    val selectedSeasonIndex = state.seasons.indexOfFirst { it.seasonNumber == state.selectedSeason }
+    // Counts the viewer's explicit picks in the season picker.
+    var seasonPicks by remember(detail.contentId) { mutableIntStateOf(0) }
+    // Only a Series page can show gaps, so only it starts the gap controller
+    // (with its requests probe and date timer). The season picker also lists
+    // the seasons the library has none of. One of them selected is a rail of
+    // its own: its gap cards, with no episodes.
+    val gapsController = if (!isSeriesDetail) null else rememberEpisodeGapsController(detail.contentId, libraryId)
+    LaunchedEffect(gapsController, detail.contentId) {
+        gapsController?.loadSeasons(detail.contentId)
+    }
+    val gapsState = gapsController?.state?.collectAsState()?.value
+    // Back from another page, this read may no longer list the season still
+    // selected: once it answers, such a selection returns to the opening season.
+    LaunchedEffect(gapsState?.unavailableSeasonsSettled, gapsState?.unavailableSeasons, state.seasons, state.selectedSeason) {
+        if (gapsState?.unavailableSeasonsSettled == true && state.seasons.isNotEmpty()) {
+            viewModel.reconcileUnavailableSelection(
+                gapsState.unavailableSeasons.mapTo(HashSet()) { it.seasonNumber },
+                openingSeasonNumber = initialSeasonNumber,
+            )
+        }
+    }
+    val seasonPicker = rememberSeasonPicker(state.seasons, gapsState?.unavailableSeasons.orEmpty(), resetKey = detail.contentId)
+    // The selected season as the picker lists it when the library has none of
+    // it: the rail shows its gap cards.
+    val selectedUnavailableSeason = if (gapsController == null) null else seasonPicker.season(state.selectedSeason)
+    // Nothing to play while such a season is selected. Decided from the library
+    // seasons, not the list above: back from another page that list is read
+    // again, and until it answers the selection would offer Play.
+    val offersPlay = gapsController == null || !SeasonPicker.selectsUnavailableSeason(state.seasons, state.selectedSeason)
+    // Such a season's rail is its gap cards alone: it loads until they answer.
+    val awaitsUnavailableSeasonGaps = selectedUnavailableSeason?.let { gapsState?.gapsAnswered(it.contentId) == false } == true
+    val gapRail = if (gapsController == null) null else rememberEpisodeGapRail(
+        series = detail,
+        season = selectedUnavailableSeason ?: state.seasons.getOrNull(selectedSeasonIndex),
+        episodes = if (selectedUnavailableSeason != null) emptyList() else state.carouselEpisodes.ifEmpty { state.episodes },
+        episodesLoading = state.episodesLoading,
+        libraryId = libraryId,
+        controller = gapsController,
+        railSeasons = selectedUnavailableSeason?.let(::listOf) ?: state.seasons,
+        // The selected season follows focus along the rail; runs stay as the
+        // viewer left them until the page's seasons change or the viewer
+        // picks a season.
+        unfoldResetKey = (state.seasons.map { it.contentId } + listOfNotNull(selectedUnavailableSeason?.contentId)) to seasonPicks,
+        prefetch = if (selectedSeasonIndex < 0) emptyList() else
+            listOfNotNull(state.seasons.getOrNull(selectedSeasonIndex - 1), state.seasons.getOrNull(selectedSeasonIndex + 1)),
+        // Where the rail crosses missing seasons, a marker stands for them.
+        missingSeasons = gapsState?.unavailableSeasons.orEmpty(),
+    )
+    // A gap belongs to its season: picking another season starts on the
+    // series or episode hero, not a gap it no longer shows. Focus moving onto
+    // another season's gap selects that season too, and keeps its gap hero.
+    var focusedGapKey by remember(detail.contentId) { mutableStateOf<String?>(null) }
+    val focusedGap = gapRail?.entries?.firstOrNull { it.key == focusedGapKey && it !is EpisodeRailEntry.Episode }
+    val gapHero = if (focusedGap != null && gapRail != null) rememberTvGapHero(focusedGap, gapRail, detail.episodeLabels) else null
     val activeSeriesEpisode = state.nextUpEpisode.takeIf {
         isSeriesDetail && !isShowingSeriesOverview
     }
@@ -857,6 +927,7 @@ private fun TvDetailContent(
         selectedFileId = heroSelectedFileId,
         selectedEditionId = state.selectedEditionId,
         includePlaybackFormats = false,
+        librarySeasons = state.seasons.takeIf { isSeriesDetail }.orEmpty(),
     )
     val heroArtwork = resolveTvDetailHeroArtwork(detail, state.nextUpEpisode, spoilerPrefs)
     val detailPageTint = rememberAmbientBackdropTintState()
@@ -871,6 +942,9 @@ private fun TvDetailContent(
     // the Compose analogue of Apple's `focusScope` Up traversal into the hero
     // actions section.
     val returnToHero: () -> Boolean = {
+        // A gap hero with no button to act on has nothing to focus: Up leaves
+        // the gap and lands on the page's own hero actions instead of staying put.
+        if (gapHero != null && gapHero.button?.onClick == null) focusedGapKey = null
         coroutineScope.launch {
             // Land on the hero action the viewer left; otherwise fall back to
             // Play (audiobooks, or the next-up placeholder pill). Focus moves
@@ -1081,22 +1155,24 @@ private fun TvDetailContent(
                         )
                     } else {
                         TvDetailHero(
-                            title = shownHeroTitle,
+                            title = gapHero?.title ?: shownHeroTitle,
                             seriesTitle = when {
+                                gapHero != null -> detail.title
                                 activeSeriesEpisode != null -> detail.title
                                 detail.type == "episode" -> detail.seriesTitle
                                 else -> null
                             },
                             logoUrl = detail.logoUrl,
-                            backdropUrl = heroArtwork.url,
-                            backdropThumbhash = heroArtwork.thumbhash,
-                            sourceTokens = heroSourceTokens,
+                            backdropUrl = if (gapHero != null) gapHero.still?.url else heroArtwork.url,
+                            backdropThumbhash = if (gapHero != null) gapHero.still?.thumbhash else heroArtwork.thumbhash,
+                            sourceTokens = gapHero?.sourceTokens ?: heroSourceTokens,
                             ratingChip = TvDetailMetadata.ratingChip(detail),
-                            overview = shownHeroOverview,
-                            tagline = detail.tagline.takeIf { activeSeriesEpisode == null },
-                            factsLine = heroFactsLine,
+                            overview = if (gapHero != null) gapHero.overview else shownHeroOverview,
+                            tagline = detail.tagline.takeIf { activeSeriesEpisode == null && gapHero == null },
+                            factsLine = gapHero?.facts ?: heroFactsLine,
                             directorText = heroCreditText,
                             translation = when {
+                                gapHero != null -> null
                                 hidesHeroOverview -> null
                                 activeSeriesEpisode == null -> translationSlot
                                 shownPartIndex == 0 && activeEpisodeTranslating -> {
@@ -1104,9 +1180,9 @@ private fun TvDetailContent(
                                 }
                                 else -> null
                             },
-                            machineTranslated = shownHeroMachineTranslated && !hidesHeroOverview &&
+                            machineTranslated = gapHero == null && shownHeroMachineTranslated && !hidesHeroOverview &&
                                 !(shownPartIndex == 0 && activeEpisodeTranslating),
-                            partOfLink = foldedAnchor?.let { anchor ->
+                            partOfLink = foldedAnchor?.takeIf { gapHero == null }?.let { anchor ->
                                 {
                                     TvEpisodePartOfLink(
                                         anchor = anchor,
@@ -1114,7 +1190,7 @@ private fun TvDetailContent(
                                     )
                                 }
                             },
-                            episodeTabs = partTabs?.let { tabs ->
+                            episodeTabs = partTabs?.takeIf { gapHero == null }?.let { tabs ->
                                 {
                                     TvEpisodePartTabs(
                                         parts = tabs.parts,
@@ -1125,23 +1201,40 @@ private fun TvDetailContent(
                                 }
                             },
                             compactSeries = isSeriesDetail,
+                            namesEpisodeWithoutSynopsis = gapHero != null,
                             playbackSummary = {
-                                TvDetailPlaybackSelectionSummary(
-                                    detail = detail,
-                                    state = state,
-                                )
+                                if (gapHero == null && offersPlay) {
+                                    TvDetailPlaybackSelectionSummary(
+                                        detail = detail,
+                                        state = state,
+                                    )
+                                }
                             },
                             actions = {
+                                if (gapHero != null) {
+                                    // Only the gap's own button, or none: Play,
+                                    // the selectors and More would act on the
+                                    // last real episode.
+                                    TvGapHeroActionButton(
+                                        button = gapHero.button,
+                                        holdKey = focusedGapKey,
+                                        modifier = Modifier.rememberHeroAction(heroActionFocus, heroActionFocus.play),
+                                        focusRequester = heroActionFocus.play,
+                                    )
+                                } else {
                                 // Series keeps the full action row whether the
                                 // hero shows the series or an episode. Because
                                 // episode focus updates state.nextUpEpisode,
                                 // Play/Resume always follows the focused episode
                                 // while the series-level actions stay available.
+                                // A missing or upcoming season has nothing to
+                                // play: its row keeps only the series actions.
                                 HeroActionRow(
                                     detail = detail,
                                     state = state,
                                     viewModel = viewModel,
                                     focus = heroActionFocus,
+                                    seriesActionsOnly = !offersPlay,
                                     onPlay = onPlay,
                                     onSeriesClick = onSeriesClick,
                                     onSeasonClick = onSeasonClick,
@@ -1193,6 +1286,7 @@ private fun TvDetailContent(
                                         null
                                     },
                                 )
+                                }
                             },
                         )
                     }
@@ -1342,6 +1436,9 @@ private fun TvDetailContent(
                                 entryEpisodeContentId = initialEpisodeContentId
                                     ?.takeUnless { state.entryEpisodeSelectionApplied },
                                 showsSeasonChips = showsSeasonChips,
+                                seasonPicker = seasonPicker.takeIf { isSeriesDetail },
+                                selectedUnavailableSeason = selectedUnavailableSeason,
+                                awaitsUnavailableSeasonGaps = awaitsUnavailableSeasonGaps,
                                 onReturnToHero = returnToHero,
                                 onReturnToHeroAction = if (isSeriesDetail) {
                                     {
@@ -1353,7 +1450,12 @@ private fun TvDetailContent(
                                 onSeasonSelected = { season ->
                                     if (detail.type == "series") {
                                         isShowingSeriesOverview = false
-                                        viewModel.onSeasonSelected(season.seasonNumber)
+                                        focusedGapKey = null
+                                        seasonPicks++
+                                        viewModel.onSeasonSelected(
+                                            season.seasonNumber,
+                                            unavailable = seasonPicker.season(season.seasonNumber) != null,
+                                        )
                                     } else if (season.contentId != detail.contentId) {
                                         // Season/episode pages own their hero and
                                         // metadata. Replace that detail entry so
@@ -1398,7 +1500,18 @@ private fun TvDetailContent(
                                         )
                                     }
                                 },
+                                gapRail = gapRail,
+                                onGapFocused = { entry ->
+                                    isShowingSeriesOverview = false
+                                    focusedGapKey = entry.key
+                                    gapRail?.revisit(entry)
+                                    if (isSeriesDetail) viewModel.onSeriesGapFocused(entry.seasonNumber)
+                                },
+                                // Focus on the rail outranks a season edge still loading;
+                                // the selected season and the hero stay as they were.
+                                onSeasonGapFocused = { state.selectedSeason?.let(viewModel::onSeriesGapFocused) },
                                 onEpisodeFocused = { episode ->
+                                    focusedGapKey = null
                                     if (isSeriesDetail) {
                                         // Entering the rail swaps the hero's
                                         // editorial and Play target to the
@@ -1915,6 +2028,8 @@ private class TvHeroActionFocus(val play: FocusRequester) {
     var last by mutableStateOf(play)
     var startOverShown by mutableStateOf(false)
     var editionShown by mutableStateOf(false)
+    /** Play and the selectors are shown; a season the library has none of hides them. */
+    var playbackShown by mutableStateOf(true)
 
     /**
      * Where focus returns: [last], unless that control is hidden right now.
@@ -1925,6 +2040,7 @@ private class TvHeroActionFocus(val play: FocusRequester) {
      */
     val target: FocusRequester
         get() = when {
+            !playbackShown && last !== watchlist && last !== more -> watchlist
             last === startOver && !startOverShown -> play
             last === edition && !editionShown -> version
             else -> last
@@ -1959,6 +2075,11 @@ private fun HeroActionRow(
     onShuffleSeason: (org.siloserver.silo.model.catalog.Season) -> Unit = {},
     /** Series page only, while the hero shows an episode: returns it to the series. */
     onShowSeriesInfo: (() -> Unit)? = null,
+    /**
+     * A season the library has none of is selected: no Play, Start Over or
+     * selectors, only the actions that need no episode.
+     */
+    seriesActionsOnly: Boolean = false,
 ) {
     val resources = localizedResources()
     val watchPartyEntry = rememberTvWatchPartyDetailEntry()
@@ -2059,7 +2180,8 @@ private fun HeroActionRow(
             libraryId = libraryId,
             spoilers = WatchPartySpoilers.of(detail),
         )
-        detail.type == "series" && nextUp != null && playReady -> tvWatchPartyItem(
+        // A season the library has none of offers no Play, so no party either.
+        detail.type == "series" && !seriesActionsOnly && nextUp != null && playReady -> tvWatchPartyItem(
             contentId = nextUp.contentId,
             contentType = "episode",
             // The party item is sent to the server and shown to every
@@ -2123,7 +2245,10 @@ private fun HeroActionRow(
     // already moved into the seasons/episodes rails.
 
     // Start Over shows only while the item is in progress.
-    SideEffect { focus.startOverShown = hasResume }
+    SideEffect {
+        focus.startOverShown = hasResume && !seriesActionsOnly
+        focus.playbackShown = !seriesActionsOnly
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Action row — approved tvOS `HStack(spacing: 18)` mapped through the
@@ -2145,128 +2270,130 @@ private fun HeroActionRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
-                TvPrimaryPillButton(
-                    stableHero = true,
-                    icon = Icons.Filled.PlayArrow,
-                    title = if (state.isProvisional) {
-                        stringResource(CommonR.string.common_loading)
-                    } else {
-                        playButtonLabel(
-                            resources = resources,
-                            isSeriesOrSeason = isSeriesOrSeason,
-                            seriesContainer = detail.type == "series",
-                            nextUp = nextUp,
-                            hasResume = hasResume,
-                            resumePosition = resumePosition,
-                            episodeLabels = detail.episodeLabels,
-                        )
-                    },
-                    onClick = {
-                        if (playReady && !playLaunchPending) {
-                            playLaunchPending = true
-                            onPlay(
-                                playContentId, playFileId, playVersionChosen,
-                                // Only a pick on this page travels as the start's
-                                // audio. Auto is resolved by the start itself,
-                                // from the server's current answer: a preview
-                                // can be older than a choice cleared here.
-                                selectorAudioIndex,
-                                selectorAudioPicked,
-                                subtitleLaunchSelection,
-                                playType, resumePosition,
+                if (!seriesActionsOnly) {
+                    TvPrimaryPillButton(
+                        stableHero = true,
+                        icon = Icons.Filled.PlayArrow,
+                        title = if (state.isProvisional) {
+                            stringResource(CommonR.string.common_loading)
+                        } else {
+                            playButtonLabel(
+                                resources = resources,
+                                isSeriesOrSeason = isSeriesOrSeason,
+                                seriesContainer = detail.type == "series",
+                                nextUp = nextUp,
+                                hasResume = hasResume,
+                                resumePosition = resumePosition,
+                                episodeLabels = detail.episodeLabels,
                             )
-                        }
-                    },
-                    // tvOS reserves 340pt for the Series Play/Resume label.
-                    // Android's half-scale canvas maps that to 170dp, keeping
-                    // every circular action on a fixed x-position as episode
-                    // titles and progress state change.
-                    // A date-labeled series (sports) reads "Play Nov 20, 2026", and a
-                    // multi-episode video "Resume S1·E4–E5"; both outgrow that slot,
-                    // so their pill grows from the same minimum.
-                    modifier = when {
-                        detail.type != "series" -> Modifier
-                        EpisodeLabel.labelsByAirDate(detail.episodeLabels) -> Modifier.widthIn(min = 170.dp)
-                        nextUp?.let(EpisodeRange::isMultiEpisode) == true -> Modifier.widthIn(min = 170.dp)
-                        else -> Modifier.width(170.dp)
-                    }.rememberHeroAction(focus, focus.play),
-                    focusRequester = focus.play,
-                )
-
-
-                if (hasResume) {
-                    // tvOS Start Over uses `backward.end.fill` (skip-to-start),
-                    // not a replay arrow. It is an icon-only circular companion
-                    // to the primary Play/Resume pill.
-                    TvSquareToggleButton(
-                        icon = Icons.Filled.SkipPrevious,
-                        iconActive = Icons.Filled.SkipPrevious,
-                        contentDescription = stringResource(CommonR.string.detail_startOver),
-                        titleOnFocus = stringResource(CommonR.string.detail_startOver),
-                        isActive = false,
-                        modifier = Modifier.rememberHeroAction(focus, focus.startOver),
-                        focusRequester = focus.startOver,
+                        },
                         onClick = {
                             if (playReady && !playLaunchPending) {
                                 playLaunchPending = true
                                 onPlay(
                                     playContentId, playFileId, playVersionChosen,
+                                    // Only a pick on this page travels as the start's
+                                    // audio. Auto is resolved by the start itself,
+                                    // from the server's current answer: a preview
+                                    // can be older than a choice cleared here.
                                     selectorAudioIndex,
                                     selectorAudioPicked,
                                     subtitleLaunchSelection,
-                                    playType, 0.0,
+                                    playType, resumePosition,
                                 )
                             }
                         },
+                        // tvOS reserves 340pt for the Series Play/Resume label.
+                        // Android's half-scale canvas maps that to 170dp, keeping
+                        // every circular action on a fixed x-position as episode
+                        // titles and progress state change.
+                        // A date-labeled series (sports) reads "Play Nov 20, 2026", and a
+                        // multi-episode video "Resume S1·E4–E5"; both outgrow that slot,
+                        // so their pill grows from the same minimum.
+                        modifier = when {
+                            detail.type != "series" -> Modifier
+                            EpisodeLabel.labelsByAirDate(detail.episodeLabels) -> Modifier.widthIn(min = 170.dp)
+                            nextUp?.let(EpisodeRange::isMultiEpisode) == true -> Modifier.widthIn(min = 170.dp)
+                            else -> Modifier.width(170.dp)
+                        }.rememberHeroAction(focus, focus.play),
+                        focusRequester = focus.play,
+                    )
+
+
+                    if (hasResume) {
+                        // tvOS Start Over uses `backward.end.fill` (skip-to-start),
+                        // not a replay arrow. It is an icon-only circular companion
+                        // to the primary Play/Resume pill.
+                        TvSquareToggleButton(
+                            icon = Icons.Filled.SkipPrevious,
+                            iconActive = Icons.Filled.SkipPrevious,
+                            contentDescription = stringResource(CommonR.string.detail_startOver),
+                            titleOnFocus = stringResource(CommonR.string.detail_startOver),
+                            isActive = false,
+                            modifier = Modifier.rememberHeroAction(focus, focus.startOver),
+                            focusRequester = focus.startOver,
+                            onClick = {
+                                if (playReady && !playLaunchPending) {
+                                    playLaunchPending = true
+                                    onPlay(
+                                        playContentId, playFileId, playVersionChosen,
+                                        selectorAudioIndex,
+                                        selectorAudioPicked,
+                                        subtitleLaunchSelection,
+                                        playType, 0.0,
+                                    )
+                                }
+                            },
+                        )
+                    }
+
+                    TvPlaybackActionSelectors(
+                        versions = selectorVersions,
+                        playbackVariants = if (isSeriesOrSeason) nextUpDetail?.playbackVariants.orEmpty() else detail.playbackVariants,
+                        currentVersion = selectedVersion,
+                        selectedVersionFileId = selectorSelectedFileId,
+                        selectedAudioTrackIndex = selectorAudioIndex,
+                        selectedSubtitleTrackIndex = selectorSubtitleIndex,
+                        automaticAudioTrackOrdinal = automaticAudioTrackOrdinal,
+                        automaticAudioResolutionKnown = automaticAudioResolutionKnown,
+                        preferredSubtitleLanguage = state.preferredSubtitleLanguage,
+                        subtitleMode = state.subtitleMode,
+                        showForcedSubtitles = state.showForcedSubtitles,
+                        subtitleAutoContextFor = { audioLanguage ->
+                            state.subtitleAutoContext(
+                                playbackDetail = if (isSeriesOrSeason) nextUpDetail else detail,
+                                audioLanguage = audioLanguage,
+                            )
+                        },
+                        preferredQuality = state.preferredQuality,
+                        onSelectVersion = if (isSeriesOrSeason) {
+                            viewModel::onNextUpVersionSelected
+                        } else {
+                            viewModel::onVersionSelected
+                        },
+                        onSelectEdition = if (isSeriesOrSeason) {
+                            viewModel::onNextUpEditionSelected
+                        } else {
+                            viewModel::onEditionSelected
+                        },
+                        onSelectAudioTrack = if (isSeriesOrSeason) {
+                            viewModel::onNextUpAudioTrackSelected
+                        } else {
+                            viewModel::onAudioTrackSelected
+                        },
+                        onSelectSubtitleTrack = if (isSeriesOrSeason) {
+                            viewModel::onNextUpSubtitleTrackSelected
+                        } else {
+                            viewModel::onSubtitleTrackSelected
+                        },
+                        editionFocusRequester = focus.edition,
+                        versionFocusRequester = focus.version,
+                        audioFocusRequester = focus.audio,
+                        subtitleFocusRequester = focus.subtitles,
+                        onTriggerFocused = { focus.last = it },
+                        onEditionsShown = { focus.editionShown = it },
                     )
                 }
-
-                TvPlaybackActionSelectors(
-                    versions = selectorVersions,
-                    playbackVariants = if (isSeriesOrSeason) nextUpDetail?.playbackVariants.orEmpty() else detail.playbackVariants,
-                    currentVersion = selectedVersion,
-                    selectedVersionFileId = selectorSelectedFileId,
-                    selectedAudioTrackIndex = selectorAudioIndex,
-                    selectedSubtitleTrackIndex = selectorSubtitleIndex,
-                    automaticAudioTrackOrdinal = automaticAudioTrackOrdinal,
-                    automaticAudioResolutionKnown = automaticAudioResolutionKnown,
-                    preferredSubtitleLanguage = state.preferredSubtitleLanguage,
-                    subtitleMode = state.subtitleMode,
-                    showForcedSubtitles = state.showForcedSubtitles,
-                    subtitleAutoContextFor = { audioLanguage ->
-                        state.subtitleAutoContext(
-                            playbackDetail = if (isSeriesOrSeason) nextUpDetail else detail,
-                            audioLanguage = audioLanguage,
-                        )
-                    },
-                    preferredQuality = state.preferredQuality,
-                    onSelectVersion = if (isSeriesOrSeason) {
-                        viewModel::onNextUpVersionSelected
-                    } else {
-                        viewModel::onVersionSelected
-                    },
-                    onSelectEdition = if (isSeriesOrSeason) {
-                        viewModel::onNextUpEditionSelected
-                    } else {
-                        viewModel::onEditionSelected
-                    },
-                    onSelectAudioTrack = if (isSeriesOrSeason) {
-                        viewModel::onNextUpAudioTrackSelected
-                    } else {
-                        viewModel::onAudioTrackSelected
-                    },
-                    onSelectSubtitleTrack = if (isSeriesOrSeason) {
-                        viewModel::onNextUpSubtitleTrackSelected
-                    } else {
-                        viewModel::onSubtitleTrackSelected
-                    },
-                    editionFocusRequester = focus.edition,
-                    versionFocusRequester = focus.version,
-                    audioFocusRequester = focus.audio,
-                    subtitleFocusRequester = focus.subtitles,
-                    onTriggerFocused = { focus.last = it },
-                    onEditionsShown = { focus.editionShown = it },
-                )
 
                 TvSquareToggleButton(
                     icon = Icons.Filled.BookmarkBorder,
@@ -2550,16 +2677,47 @@ private fun EpisodesSection(
     showsSeasonChips: Boolean,
     onReturnToHero: () -> Boolean,
     onReturnToHeroAction: (() -> Boolean)? = null,
+    /** A series' seasons with the ones the library has none of. */
+    seasonPicker: SeasonPickerModel? = null,
+    /** The selected season when the library has none of it: its rail is its gap cards alone. */
+    selectedUnavailableSeason: org.siloserver.silo.model.catalog.Season? = null,
+    /** [selectedUnavailableSeason]'s gap cards have not been read yet. */
+    awaitsUnavailableSeasonGaps: Boolean = false,
     onSeasonSelected: (org.siloserver.silo.model.catalog.Season) -> Unit,
     onEpisodeSelected: (EpisodeListItem) -> Unit,
     onEpisodeFocused: (EpisodeListItem) -> Unit = {},
+    gapRail: EpisodeGapRail? = null,
+    onGapFocused: (EpisodeRailEntry) -> Unit = {},
+    onSeasonGapFocused: () -> Unit = {},
     onCarouselEdgeRequested: (String, Int) -> Unit,
     onCarouselFocusLost: () -> Unit,
     onSetEpisodeWatched: (contentId: String, watched: Boolean) -> Unit,
     onSetEpisodeFavorite: (contentId: String, favorite: Boolean) -> Unit,
 ) {
     val isSeries = detail.type == "series"
-    val railEpisodes = if (isSeries) state.carouselEpisodes.ifEmpty { state.episodes } else state.episodes
+    // A selected season the library has none of has no episodes, only gaps.
+    val railEpisodes = when {
+        isSeries && selectedUnavailableSeason != null -> emptyList()
+        isSeries -> state.carouselEpisodes.ifEmpty { state.episodes }
+        else -> state.episodes
+    }
+    // Selecting a skipped-seasons marker on the rail does what its season
+    // picker entry does, and focus moves to that entry as if it were pressed.
+    var pickerFocus by remember { mutableStateOf<TvSeasonPickerFocus?>(null) }
+    val onSeasonGapSelected: (EpisodeRailEntry.SeasonGap) -> Unit = { marker ->
+        val run = marker.run
+        if (run != null) {
+            // An unfolded run stays open; focus goes to its first Fold entry, which keeps the run's key.
+            if (seasonPicker?.entries.orEmpty().any { it is SeasonPickerEntry.Run && it.run.key == run.key }) {
+                seasonPicker?.toggleRun(run)
+            }
+            pickerFocus = TvSeasonPickerFocus(run.key, (pickerFocus?.revision ?: 0) + 1)
+        } else {
+            val season = marker.seasons.single()
+            onSeasonSelected(season.toSeason())
+            pickerFocus = TvSeasonPickerFocus(season.contentId, (pickerFocus?.revision ?: 0) + 1)
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(if (isSeries) 7.dp else 20.dp)) {
         if (!isSeries) {
             Row(
@@ -2593,6 +2751,8 @@ private fun EpisodesSection(
                     seasons = state.seasons,
                     selectedSeason = state.selectedSeason,
                     onSeasonSelected = onSeasonSelected,
+                    picker = seasonPicker,
+                    focusRequest = pickerFocus,
                     // Return to the hero action the viewer left, else Play.
                     onDirectionUp = onReturnToHeroAction ?: onReturnToHero,
                     horizontalContentPadding = TvDetailHorizontalInset,
@@ -2620,7 +2780,7 @@ private fun EpisodesSection(
         ) {
             when {
                 isSeries && railEpisodes.isEmpty() &&
-                    (state.isLoading || state.seasonsLoading || state.episodesLoading) -> {
+                    (state.isLoading || state.seasonsLoading || state.episodesLoading || awaitsUnavailableSeasonGaps) -> {
                     TvSeriesEpisodeRailSkeleton()
                 }
                 // Keep the loaded rail mounted during season jumps. Legacy routes use a spinner.
@@ -2638,7 +2798,8 @@ private fun EpisodesSection(
                 // and left nothing to show): keep the section and chips mounted and
                 // say so, rather than unmounting everything and stranding the user
                 // (T15a).
-                railEpisodes.isEmpty() -> {
+                // A season with gap cards and no episodes shows the cards alone.
+                railEpisodes.isEmpty() && gapRail == null -> {
                     Text(
                         text = stringResource(CommonR.string.detail_episodes_empty),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
@@ -2659,6 +2820,10 @@ private fun EpisodesSection(
                             favoriteStates = state.episodeFavoriteStates,
                             onEpisodeSelected = onEpisodeSelected,
                             onEpisodeFocused = onEpisodeFocused.takeIf { isSeries },
+                            gapRail = gapRail.takeIf { isSeries },
+                            onGapFocused = onGapFocused.takeIf { isSeries },
+                            onSeasonGapFocused = onSeasonGapFocused,
+                            onSeasonGapSelected = onSeasonGapSelected,
                             onSetWatched = onSetEpisodeWatched,
                             onSetFavorite = onSetEpisodeFavorite,
                             // Up returns to the hero only when the season chips aren't above

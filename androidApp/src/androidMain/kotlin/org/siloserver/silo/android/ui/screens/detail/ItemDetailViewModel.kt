@@ -19,6 +19,7 @@ import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.catalog.Season
+import org.siloserver.silo.model.catalog.SeasonPicker
 import org.siloserver.silo.model.catalog.SeasonUserData
 import org.siloserver.silo.model.catalog.initialSeasonDisplayPlan
 import org.siloserver.silo.model.catalog.sortedForDisplay
@@ -253,6 +254,17 @@ class ItemDetailViewModel(
     // not merely the previously-selected one, which may itself have failed —
     // so the chips and the episode list stay in agreement (TV parity: T15).
     private var loadedSeasonNumber: Int? = null
+
+    /**
+     * The selected season is one the library has none of (see [selectSeason]):
+     * it has no episodes to read. Decided from the loaded library seasons alone,
+     * so every way back to such a season, a failed switch included, counts.
+     */
+    private fun showsUnavailableSeason(): Boolean = _uiState.value.selectsUnavailableSeason()
+
+    // Also true for a selected season that has left the library (its files removed).
+    private fun ItemDetailUiState.selectsUnavailableSeason(): Boolean =
+        SeasonPicker.selectsUnavailableSeason(seasons, selectedSeasonNumber)
 
     /** Live mirror of the shared records flow; the screen reads this to
      *  derive per-version download state (isDownloaded / progress). */
@@ -740,12 +752,14 @@ class ItemDetailViewModel(
         loadCollections(current)
         if (current.type == "series") {
             refreshSeasonsQuietly(current.contentId, fresh = afterWatchedChange)
-            loadEpisodes(
-                current.contentId,
-                _uiState.value.selectedSeasonNumber,
-                forceRefresh = true,
-                fresh = afterWatchedChange,
-            )
+            if (!showsUnavailableSeason()) {
+                loadEpisodes(
+                    current.contentId,
+                    _uiState.value.selectedSeasonNumber,
+                    forceRefresh = true,
+                    fresh = afterWatchedChange,
+                )
+            }
         } else if (current.type == "episode") {
             current.seriesId?.let {
                 loadEpisodes(
@@ -991,11 +1005,41 @@ class ItemDetailViewModel(
     }
 
     /**
+     * Returns a selected season the library has none of to the season the page
+     * opens on once the picker's settled list of such seasons
+     * ([unavailableSeasonNumbers]) no longer has it: back from another page,
+     * its new read failed or another library gained the season. Left selected,
+     * it would show no rail and no picker entry.
+     *
+     * It also moves a selected library season that leaves the library while
+     * the page is open (its files removed): the list, read once per page, does
+     * not hold it, so the selection jumps to the opening season.
+     */
+    fun reconcileUnavailableSelection(unavailableSeasonNumbers: Set<Int>) {
+        val state = _uiState.value
+        if (!state.selectsUnavailableSeason() || state.selectedSeasonNumber in unavailableSeasonNumbers) return
+        val preferred = initialSeasonNumber ?: state.detail?.seasonNumber
+        val fallback = state.seasons.initialSeasonDisplayPlan(preferred).selectedSeasonNumber ?: return
+        // Ruled out: a failed fallback read keeps the fallback selected rather
+        // than returning here, which would reconcile and read again.
+        loadedSeasonNumber = null
+        selectSeason(fallback)
+    }
+
+    /**
      * Selects a season and loads its episodes. Works from both the series
      * page and an episode page (where the loaded detail is the episode and
      * the series id comes from its parent reference).
+     *
+     * An [unavailable] season (one the library has none of, from the season
+     * picker) has no episodes to read: it is selected with none, and its gap
+     * cards make up its rail. No read can then fail and undo the selection.
      */
-    fun selectSeason(seasonNumber: Int) {
+    fun selectSeason(seasonNumber: Int, unavailable: Boolean = false) {
+        if (unavailable && _uiState.value.seasons.none { it.seasonNumber == seasonNumber }) {
+            showUnavailableSeason(seasonNumber)
+            return
+        }
         // Optimistic write; a failed load reverts to [loadedSeasonNumber] so
         // the new season header can't sit above the old season's still-loaded
         // episodes (see loadEpisodes' error branches).
@@ -1013,6 +1057,23 @@ class ItemDetailViewModel(
         val detail = _uiState.value.detail ?: return
         val seriesId = if (detail.type == "series") detail.contentId else detail.seriesId ?: return
         loadEpisodes(seriesId, seasonNumber)
+    }
+
+    /** Shows [seasonNumber], which the library has none of, with no episodes and none selected. */
+    private fun showUnavailableSeason(seasonNumber: Int) {
+        episodeLoadJob?.cancel()
+        // A failed switch to another season comes back here, with no episodes.
+        loadedSeasonNumber = seasonNumber
+        _uiState.update {
+            it.copy(
+                selectedSeasonNumber = seasonNumber,
+                episodes = emptyList(),
+                isLoadingEpisodes = false,
+                selectedEpisodeContentId = null,
+                selectedEpisodeDetail = null,
+                isLoadingSelectedEpisodeDetail = false,
+            )
+        }
     }
 
     /** Selects an episode in place instead of pushing a separate episode route. */
@@ -1248,10 +1309,17 @@ class ItemDetailViewModel(
                 is ApiResult.Error, is ApiResult.NetworkError -> {
                     _uiState.update {
                         val fallbackSeasonNumber = loadedSeasonNumber ?: it.selectedSeasonNumber
+                        // A season that has left the library keeps its cached
+                        // rows, but their files are gone: it shows only gap cards.
+                        val fallbackEpisodes = if (SeasonPicker.selectsUnavailableSeason(it.seasons, fallbackSeasonNumber)) {
+                            emptyList()
+                        } else {
+                            it.episodesBySeason[fallbackSeasonNumber].orEmpty()
+                        }
                         it.copy(
                             isLoadingEpisodes = false,
                             selectedSeasonNumber = fallbackSeasonNumber,
-                            episodes = it.episodesBySeason[fallbackSeasonNumber].orEmpty(),
+                            episodes = fallbackEpisodes,
                         )
                     }
                     seasonsForDownloadRollup?.let { loadAllEpisodeFileIds(seriesId, it) }
@@ -1971,7 +2039,10 @@ class ItemDetailViewModel(
     /**
      * Replaces the season list (and its watched state) without touching the
      * selection. Only the latest request publishes, and a season watched
-     * change bumps the generation so an older read cannot undo it.
+     * change bumps the generation so an older read cannot undo it. A selected
+     * season the library had none of that the new list holds now has episodes
+     * to show, so they load; a selected season the new list no longer holds
+     * drops its episodes.
      */
     private fun refreshSeasonsQuietly(seriesId: String, fresh: Boolean = false) {
         val generation = ++seasonsRefreshGeneration
@@ -1979,11 +2050,30 @@ class ItemDetailViewModel(
             when (val result = catalogRepository.getSeasons(seriesId, libraryId = libraryId, fresh = fresh)) {
                 is ApiResult.Success -> {
                     val seasons = result.data.seasons.sortedForDisplay()
+                    var gainedSeason: Int? = null
+                    var lostSeason: Int? = null
                     _uiState.update { state ->
+                        gainedSeason = null
+                        lostSeason = null
                         if (generation != seasonsRefreshGeneration || state.detail?.contentId != seriesId ||
                             seasons.isEmpty()
-                        ) state else state.copy(seasons = seasons)
+                        ) {
+                            state
+                        } else {
+                            val next = state.copy(seasons = seasons)
+                            if (state.selectsUnavailableSeason() && !next.selectsUnavailableSeason()) {
+                                gainedSeason = state.selectedSeasonNumber
+                            } else if (!state.selectsUnavailableSeason() && next.selectsUnavailableSeason()) {
+                                lostSeason = state.selectedSeasonNumber
+                            }
+                            next
+                        }
                     }
+                    gainedSeason?.let { loadEpisodes(seriesId, it, forceRefresh = true, fresh = fresh) }
+                    // Its files are gone: its old episodes, the selected one
+                    // included, must not stay on screen or come back from a
+                    // read still under way.
+                    lostSeason?.let(::showUnavailableSeason)
                 }
                 // Quiet refresh: on failure keep the season state on screen.
                 is ApiResult.Error,

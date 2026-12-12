@@ -252,6 +252,251 @@ class MobileDetailActionsTest {
     }
 
     @Test
+    fun selectingASeasonTheLibraryHasNoneOfShowsNoEpisodesWithoutReadingThem() = runItemDetailTest {
+        // Every catalog read fails here, so a read of season 5 would undo the selection.
+        val catalogRequests = mutableListOf<String>()
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf()),
+            recordingCatalogRepository(catalogRequests),
+            contentId = "series-1",
+        )
+        viewModel.seedSeriesDetail()
+
+        viewModel.selectSeason(5, unavailable = true)
+        advanceUntilIdle()
+        viewModel.uiState.value.let { state ->
+            assertEquals(5, state.selectedSeasonNumber)
+            assertEquals(emptyList(), state.episodes)
+            assertFalse(state.isLoadingEpisodes)
+            assertEquals(null, state.selectedEpisodeContentId)
+        }
+
+        // A return refresh keeps it and reads no episodes for it either.
+        viewModel.refreshOnReturn()
+        advanceUntilIdle()
+        assertEquals(5, viewModel.uiState.value.selectedSeasonNumber)
+        assertTrue(catalogRequests.none { "/seasons/5/" in it }, catalogRequests.toString())
+
+        viewModel.selectSeason(1)
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.selectedSeasonNumber)
+        assertEquals(listOf("season-1-episode-1"), viewModel.uiState.value.episodes.map { it.contentId })
+    }
+
+    @Test
+    fun aSelectedSeasonThePickerNoLongerListsFallsBackToTheOpeningSeason() = runItemDetailTest {
+        // Back from a cast page: the page's new season list may no longer list
+        // the season selected before (its read failed, or another library gained it).
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf()),
+            recordingCatalogRepository(mutableListOf()),
+            contentId = "series-1",
+        )
+        viewModel.seedSeriesDetail()
+        viewModel.selectSeason(5, unavailable = true)
+
+        // Still listed: kept.
+        viewModel.reconcileUnavailableSelection(setOf(5))
+        advanceUntilIdle()
+        assertEquals(5, viewModel.uiState.value.selectedSeasonNumber)
+
+        viewModel.reconcileUnavailableSelection(emptySet())
+        advanceUntilIdle()
+        viewModel.uiState.value.let { state ->
+            assertEquals(1, state.selectedSeasonNumber)
+            assertEquals(listOf("season-1-episode-1"), state.episodes.map { it.contentId })
+        }
+
+        // A library season is never moved.
+        viewModel.selectSeason(2)
+        advanceUntilIdle()
+        viewModel.reconcileUnavailableSelection(emptySet())
+        advanceUntilIdle()
+        assertEquals(2, viewModel.uiState.value.selectedSeasonNumber)
+    }
+
+    @Test
+    fun aFailedFallbackReadKeepsTheFallbackSelectedAndReadsOnce() = runItemDetailTest {
+        // Every catalog read fails here. The screen re-runs reconciliation
+        // whenever the selection changes, so a rollback to season 5 would
+        // make it read season 1 again for as long as the outage lasts.
+        val catalogRequests = mutableListOf<String>()
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf()),
+            recordingCatalogRepository(catalogRequests),
+            contentId = "series-1",
+        )
+        viewModel.seedSeriesDetail(cachesEpisodes = false)
+        viewModel.selectSeason(5, unavailable = true)
+
+        repeat(3) {
+            viewModel.reconcileUnavailableSelection(emptySet())
+            advanceUntilIdle()
+        }
+
+        assertEquals(1, viewModel.uiState.value.selectedSeasonNumber)
+        assertFalse(viewModel.uiState.value.isLoadingEpisodes)
+        assertEquals(1, catalogRequests.count { it.endsWith("/seasons/1/episodes") }, catalogRequests.toString())
+    }
+
+    @Test
+    fun aFailedSwitchBackToTheLibraryKeepsASeasonTheLibraryHasNoneOfUnread() = runItemDetailTest {
+        // Every catalog read fails here, so the switch to season 1 fails.
+        val catalogRequests = mutableListOf<String>()
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf()),
+            recordingCatalogRepository(catalogRequests),
+            contentId = "series-1",
+        )
+        viewModel.seedSeriesDetail(cachesEpisodes = false)
+
+        viewModel.selectSeason(5, unavailable = true)
+        viewModel.selectSeason(1)
+        advanceUntilIdle()
+        assertEquals(5, viewModel.uiState.value.selectedSeasonNumber)
+
+        viewModel.refreshOnReturn()
+        advanceUntilIdle()
+        assertEquals(5, viewModel.uiState.value.selectedSeasonNumber)
+        assertTrue(catalogRequests.none { "/seasons/5/" in it }, catalogRequests.toString())
+    }
+
+    @Test
+    fun aFailedSwitchBackToASeasonThatLeftTheLibraryRestoresNoneOfItsOldEpisodes() = runItemDetailTest {
+        // Season 2 was read (its episodes cached), then its files were removed:
+        // the refreshed list holds seasons 1 and 3. Every catalog read fails.
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf()),
+            recordingCatalogRepository(mutableListOf()),
+            contentId = "series-1",
+        )
+        viewModel.seedSeriesDetail()
+        viewModel.replaceSeasons(
+            listOf(Season(contentId = "season-1", seasonNumber = 1), Season(contentId = "season-3", seasonNumber = 3)),
+        )
+
+        viewModel.selectSeason(2, unavailable = true)
+        viewModel.selectSeason(3)
+        advanceUntilIdle()
+
+        viewModel.uiState.value.let { state ->
+            assertEquals(2, state.selectedSeasonNumber)
+            assertEquals(emptyList(), state.episodes.map { it.contentId })
+        }
+    }
+
+    @Test
+    fun aSelectedSeasonThatLeftTheLibraryWhileAwayKeepsNoneOfItsEpisodeState() = runItemDetailTest {
+        // Season 2 is shown with its first episode selected; while the viewer
+        // is on another page its files are removed. On return the season list
+        // holds seasons 1 and 3, and season 2's episode read fails first.
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val seasonsGate = CompletableDeferred<Unit>()
+        var returned = false
+        val client = HttpClient(
+            MockEngine(
+                MockEngineConfig().apply {
+                    this.dispatcher = dispatcher
+                    addHandler { request ->
+                        val json = headersOf(HttpHeaders.ContentType, "application/json")
+                        when (request.url.encodedPath) {
+                            "/api/v2/catalog/items/season-2-episode-1" -> respond(
+                                """{"content_id":"season-2-episode-1","type":"episode","title":"Episode",""" +
+                                    """"season_number":2,"episode_number":1,"cast":[],"crew":[],"versions":[],"subtitles":[]}""",
+                                HttpStatusCode.OK,
+                                json,
+                            )
+                            "/api/v2/catalog/series/series-1/seasons" -> {
+                                if (returned) seasonsGate.await()
+                                respond(
+                                    """{"items":[{"content_id":"season-1","season_number":1},""" +
+                                        """{"content_id":"season-3","season_number":3}]}""",
+                                    HttpStatusCode.OK,
+                                    json,
+                                )
+                            }
+                            "/api/v2/catalog/series/series-1/seasons/2/episodes" -> respond(
+                                """{"type":"about:blank","title":"not_found","status":404,"detail":"Season not found"}""",
+                                HttpStatusCode.NotFound,
+                                headersOf(HttpHeaders.ContentType, "application/problem+json"),
+                            )
+                            else -> respond("{}")
+                        }
+                    }
+                },
+            ),
+        ) { install(ContentNegotiation) { json(SiloJson) } }
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf()),
+            CatalogRepository(CatalogApi(client), requestDispatcher = dispatcher),
+            contentId = "series-1",
+        )
+        advanceUntilIdle()
+        viewModel.seedSeriesDetail()
+        viewModel.selectSeason(2)
+        viewModel.ensureSelectedEpisodeDetailLoaded()
+        advanceUntilIdle()
+        viewModel.uiState.value.let { state ->
+            assertEquals("season-2-episode-1", state.selectedEpisodeContentId)
+            assertEquals("season-2-episode-1", state.selectedEpisodeDetail?.contentId)
+        }
+
+        returned = true
+        viewModel.refreshOnReturn()
+        advanceUntilIdle()
+        seasonsGate.complete(Unit)
+        advanceUntilIdle()
+
+        viewModel.uiState.value.let { state ->
+            assertEquals(2, state.selectedSeasonNumber)
+            assertEquals(emptyList(), state.episodes.map { it.contentId })
+            assertFalse(state.isLoadingEpisodes)
+            assertEquals(null, state.selectedEpisodeContentId)
+            assertEquals(null, state.selectedEpisodeDetail)
+        }
+    }
+
+    @Test
+    fun aSelectedSeasonTheLibraryHadNoneOfLoadsItsEpisodesOnceItGainsAFile() = runItemDetailTest {
+        // The server now lists season 5 with its first episode.
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val client = HttpClient(
+            MockEngine(
+                MockEngineConfig().apply {
+                    this.dispatcher = dispatcher
+                    addHandler { request ->
+                        val body = when (request.url.encodedPath) {
+                            "/api/v2/catalog/series/series-1/seasons" ->
+                                """{"items":[{"content_id":"season-1","season_number":1},""" +
+                                    """{"content_id":"season-2","season_number":2},{"content_id":"season-5","season_number":5}]}"""
+                            "/api/v2/catalog/series/series-1/seasons/5/episodes" ->
+                                """{"items":[{"content_id":"season-5-episode-1","season_number":5,"episode_number":1}]}"""
+                            else -> "{}"
+                        }
+                        respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                    }
+                },
+            ),
+        ) { install(ContentNegotiation) { json(SiloJson) } }
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf()),
+            CatalogRepository(CatalogApi(client), requestDispatcher = dispatcher),
+            contentId = "series-1",
+        )
+        // The page's own first load (its detail read fails) settles before the seed.
+        advanceUntilIdle()
+        viewModel.seedSeriesDetail()
+        viewModel.selectSeason(5, unavailable = true)
+
+        viewModel.refreshOnReturn()
+        advanceUntilIdle()
+        viewModel.uiState.value.let { state ->
+            assertEquals(5, state.selectedSeasonNumber)
+            assertEquals(listOf("season-5-episode-1"), state.episodes.map { it.contentId })
+        }
+    }
+
+    @Test
     fun markingEpisodeWatchedUpdatesTheEpisodeAndSeasonCache() = runItemDetailTest {
 
         val repository = RecordingPersonalDataRepository(
@@ -878,6 +1123,7 @@ class MobileDetailActionsTest {
                 episodeNumber = 1,
             ),
         ),
+        cachesEpisodes: Boolean = true,
     ) {
         val field = ItemDetailViewModel::class.java.getDeclaredField("_uiState")
         field.isAccessible = true
@@ -902,11 +1148,23 @@ class MobileDetailActionsTest {
             ),
             selectedSeasonNumber = 1,
             episodes = seasonOneEpisodes,
-            episodesBySeason = mapOf(
-                1 to seasonOneEpisodes,
-                2 to seasonTwoEpisodes,
-            ),
+            episodesBySeason = if (cachesEpisodes) {
+                mapOf(
+                    1 to seasonOneEpisodes,
+                    2 to seasonTwoEpisodes,
+                )
+            } else {
+                emptyMap()
+            },
         )
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun ItemDetailViewModel.replaceSeasons(seasons: List<Season>) {
+        val field = ItemDetailViewModel::class.java.getDeclaredField("_uiState")
+        field.isAccessible = true
+        val flow = field.get(this) as MutableStateFlow<ItemDetailUiState>
+        flow.value = flow.value.copy(seasons = seasons)
     }
 
     @Suppress("UNCHECKED_CAST")

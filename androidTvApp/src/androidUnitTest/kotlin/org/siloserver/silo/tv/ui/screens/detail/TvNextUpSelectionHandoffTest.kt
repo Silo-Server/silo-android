@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.HttpHeaders
@@ -14,6 +15,7 @@ import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.decodeFromString
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -171,6 +173,255 @@ class TvNextUpSelectionHandoffTest {
     }
 
     @Test
+    fun selectingASeasonTheLibraryHasNoneOfShowsAnEmptyRailWithoutReadingIt() = runDetailTest {
+        val scenario = Scenario(suffix = "-unavailable-season")
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitEpisode(viewModel, scenario.episodeOneId)
+        awaitCondition { viewModel.uiState.value.carouselEpisodes.size == 3 }
+
+        viewModel.onSeasonSelected(5, unavailable = true)
+        viewModel.uiState.value.let { state ->
+            assertEquals(5, state.selectedSeason)
+            assertFalse(state.episodesLoading)
+            assertEquals(emptyList(), state.episodes)
+            // The old season's cards leave the rail at once, so focus can't land on them.
+            assertEquals(emptyList(), state.carouselEpisodes)
+            assertEquals(null, state.nextUpEpisode)
+            assertFalse(state.nextUpTargetReady)
+        }
+
+        // Neither a return refresh nor a reload reads its episodes or moves the selection.
+        val seasonsBefore = scenario.seasonsRequests.get()
+        viewModel.refreshOnReturn()
+        viewModel.loadAll()
+        awaitCondition { scenario.seasonsRequests.get() > seasonsBefore && !viewModel.uiState.value.seasonsLoading }
+        delay(50)
+        assertEquals(5, viewModel.uiState.value.selectedSeason)
+        assertEquals(0, scenario.seasonFiveReads.get())
+
+        viewModel.onSeasonSelected(1)
+        awaitEpisode(viewModel, scenario.episodeOneId)
+        assertEquals(1, viewModel.uiState.value.selectedSeason)
+    }
+
+    @Test
+    fun aSelectedSeasonThePickerNoLongerListsFallsBackToTheOpeningSeason() = runDetailTest {
+        // Back from a cast page: the page's new season list may no longer list
+        // the season selected before (its read failed, or another library gained it).
+        val scenario = Scenario(suffix = "-unavailable-season-stranded")
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitEpisode(viewModel, scenario.episodeOneId)
+        viewModel.onSeasonSelected(5, unavailable = true)
+
+        // Still listed: kept.
+        viewModel.reconcileUnavailableSelection(setOf(5))
+        assertEquals(5, viewModel.uiState.value.selectedSeason)
+
+        viewModel.reconcileUnavailableSelection(emptySet())
+        assertEquals(1, viewModel.uiState.value.selectedSeason)
+        awaitEpisode(viewModel, scenario.episodeOneId)
+
+        // A library season is never moved.
+        viewModel.reconcileUnavailableSelection(emptySet())
+        assertEquals(1, viewModel.uiState.value.selectedSeason)
+        assertEquals(0, scenario.seasonFiveReads.get())
+    }
+
+    @Test
+    fun aStrandedSelectionFallsBackToTheSeasonTheRouteOpenedOn() = runDetailTest {
+        // A series page opened from a Season 2 card: the series detail has no
+        // season number, so only the route says where the page opened.
+        val scenario = Scenario(suffix = "-unavailable-season-route-entry")
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitEpisode(viewModel, scenario.episodeOneId)
+        viewModel.onSeasonSelected(5, unavailable = true)
+
+        viewModel.reconcileUnavailableSelection(emptySet(), openingSeasonNumber = 2)
+        assertEquals(2, viewModel.uiState.value.selectedSeason)
+    }
+
+    @Test
+    fun aFailedFallbackReadKeepsTheFallbackSelectedAndReadsOnce() = runDetailTest {
+        // The screen re-runs reconciliation whenever the selection changes, so
+        // a rollback to season 5 would read season 1 again for as long as the
+        // outage lasts.
+        val scenario = Scenario(suffix = "-unavailable-season-failed-fallback")
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitEpisode(viewModel, scenario.episodeOneId)
+        viewModel.onSeasonSelected(5, unavailable = true)
+        scenario.seasonOneEpisodeFailures.set(Int.MAX_VALUE)
+
+        repeat(3) {
+            viewModel.reconcileUnavailableSelection(emptySet())
+            awaitCondition { !viewModel.uiState.value.episodesLoading }
+            delay(50)
+        }
+
+        assertEquals(1, viewModel.uiState.value.selectedSeason)
+        assertEquals(1, Int.MAX_VALUE - scenario.seasonOneEpisodeFailures.get())
+    }
+
+    @Test
+    fun aWithdrawnSeasonsCardsLeaveTheRailWhenItsFallbackReadFails() = runDetailTest {
+        // Season 5's last file is removed while it is selected. Season 1 never
+        // loads, so nothing caches it and the fallback read fails.
+        val scenario = Scenario(suffix = "-withdrawn-season-failed-fallback")
+        scenario.seasonFiveInLibrary = true
+        scenario.seasonOneEpisodeFailures.set(Int.MAX_VALUE)
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitCondition {
+            viewModel.uiState.value.let { it.selectedSeason == 1 && it.seasons.isNotEmpty() && !it.episodesLoading }
+        }
+        viewModel.onSeasonSelected(5)
+        awaitCondition {
+            viewModel.uiState.value.let { state ->
+                !state.episodesLoading && state.episodes.any { it.contentId == scenario.seasonFiveEpisodeId }
+            }
+        }
+
+        scenario.seasonFiveInLibrary = false
+        viewModel.refreshOnReturn()
+        awaitCondition { viewModel.uiState.value.seasons.none { it.seasonNumber == 5 } }
+        awaitCondition { !viewModel.uiState.value.episodesLoading }
+
+        viewModel.reconcileUnavailableSelection(emptySet())
+        awaitCondition { !viewModel.uiState.value.episodesLoading }
+        delay(50)
+
+        viewModel.uiState.value.let { state ->
+            assertEquals(1, state.selectedSeason)
+            assertTrue(state.episodes.none { it.seasonNumber == 5 })
+            assertTrue(state.carouselEpisodes.none { it.seasonNumber == 5 })
+            assertNull(state.nextUpEpisode)
+        }
+    }
+
+    @Test
+    fun aSelectedSeasonThatLeftTheLibraryWhileAwayKeepsNoneOfItsEpisodes() = runDetailTest {
+        // Season 5 is shown; while the viewer is on another page its files are
+        // removed. On return the season list (which no longer holds it) and
+        // the season's failed episode read answer in either order, or the list
+        // answers before the read starts. The season stays selected as a
+        // missing one, with none of its old episodes and nothing to play.
+        for (failure in listOf(HttpStatusCode.NotFound, HttpStatusCode.InternalServerError)) {
+            for (order in WithdrawnSeasonOrder.entries) {
+                val case = "${failure.value} $order"
+                // Answers on this thread, so each completed gate below is
+                // handled in full, one answer at a time, before the next.
+                val scenario = Scenario(
+                    suffix = "-season-left-while-away-${failure.value}-$order",
+                    engineDispatcher = Dispatchers.Unconfined,
+                )
+                scenario.seasonFiveInLibrary = true
+                val viewModel = createFixture(scenario).viewModel
+                awaitEpisode(viewModel, scenario.episodeOneId)
+                viewModel.onSeasonSelected(5)
+                awaitCondition { viewModel.uiState.value.nextUpEpisode?.contentId == scenario.seasonFiveEpisodeId }
+
+                scenario.seasonFiveInLibrary = false
+                scenario.seasonFiveFailure = failure
+                val seasonsGate = CompletableDeferred<Unit>()
+                val readGate = CompletableDeferred<Unit>()
+                if (order != WithdrawnSeasonOrder.ListBeforeRead) {
+                    scenario.seasonsGate = seasonsGate
+                    scenario.seasonFiveEpisodesGate = readGate
+                }
+                viewModel.refreshOnReturn()
+                when (order) {
+                    WithdrawnSeasonOrder.ReadFailsFirst -> {
+                        assertEquals(1, scenario.seasonFiveReads.get(), case)
+                        readGate.complete(Unit)
+                        seasonsGate.complete(Unit)
+                    }
+                    WithdrawnSeasonOrder.ListFirst -> {
+                        assertEquals(1, scenario.seasonFiveReads.get(), case)
+                        seasonsGate.complete(Unit)
+                        readGate.complete(Unit)
+                    }
+                    WithdrawnSeasonOrder.ListBeforeRead -> assertEquals(0, scenario.seasonFiveReads.get(), case)
+                }
+
+                viewModel.uiState.value.let { state ->
+                    assertTrue(state.seasons.none { it.seasonNumber == 5 }, case)
+                    assertEquals(5, state.selectedSeason, case)
+                    assertEquals(emptyList(), state.episodes, case)
+                    assertTrue(state.carouselEpisodes.none { it.seasonNumber == 5 }, case)
+                    assertNull(state.nextUpEpisode, case)
+                    assertFalse(state.nextUpTargetReady, case)
+                }
+            }
+        }
+    }
+
+    private enum class WithdrawnSeasonOrder { ReadFailsFirst, ListFirst, ListBeforeRead }
+
+    @Test
+    fun aFailedSwitchBackToTheLibraryKeepsASeasonTheLibraryHasNoneOfUnread() = runDetailTest {
+        val scenario = Scenario(suffix = "-unavailable-season-failed-switch")
+        // Season 1 never loads, so nothing caches it and the switch back to it fails.
+        scenario.seasonOneEpisodeFailures.set(Int.MAX_VALUE)
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitCondition {
+            viewModel.uiState.value.let { it.selectedSeason == 1 && it.seasons.isNotEmpty() && !it.episodesLoading }
+        }
+
+        viewModel.onSeasonSelected(5, unavailable = true)
+        viewModel.onSeasonSelected(1)
+        awaitCondition { viewModel.uiState.value.let { it.selectedSeason == 5 && !it.episodesLoading } }
+
+        val seasonsBefore = scenario.seasonsRequests.get()
+        viewModel.refreshOnReturn()
+        viewModel.loadAll()
+        awaitCondition { scenario.seasonsRequests.get() > seasonsBefore && !viewModel.uiState.value.seasonsLoading }
+        delay(50)
+        assertEquals(5, viewModel.uiState.value.selectedSeason)
+        assertEquals(0, scenario.seasonFiveReads.get())
+    }
+
+    @Test
+    fun aSelectedSeasonTheLibraryHadNoneOfLoadsItsEpisodesOnceItGainsAFile() = runDetailTest {
+        val scenario = Scenario(suffix = "-unavailable-season-gains-file")
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitEpisode(viewModel, scenario.episodeOneId)
+        viewModel.onSeasonSelected(5, unavailable = true)
+
+        scenario.seasonFiveInLibrary = true
+        viewModel.refreshOnReturn()
+        awaitCondition { viewModel.uiState.value.episodes.isNotEmpty() }
+        viewModel.uiState.value.let { state ->
+            assertEquals(5, state.selectedSeason)
+            assertEquals(listOf(scenario.seasonFiveEpisodeId), state.episodes.map { it.contentId })
+        }
+    }
+
+    @Test
+    fun aWatchedWriteThatEndsOnASeasonTheLibraryHasNoneOfReadsNoEpisodes() = runDetailTest {
+        val scenario = Scenario(suffix = "-unavailable-season-watched-write")
+        val writeGate = CompletableDeferred<Unit>()
+        scenario.episodeOneWatchGate = writeGate
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitEpisode(viewModel, scenario.episodeOneId)
+
+        viewModel.onSetEpisodeWatched(scenario.episodeOneId, true)
+        viewModel.onSeasonSelected(5, unavailable = true)
+        val seasonsBefore = scenario.seasonsRequests.get()
+        writeGate.complete(Unit)
+        // The write's season list refresh is its last step.
+        awaitCondition { scenario.seasonsRequests.get() > seasonsBefore }
+        delay(50)
+        assertEquals(5, viewModel.uiState.value.selectedSeason)
+        assertEquals(0, scenario.seasonFiveReads.get())
+    }
+
+    @Test
     fun mixedCaseSeriesPublishesAndPrefetchesTheCarousel() = runDetailTest {
         val scenario = Scenario(suffix = "-mixed-case", seriesType = "Series")
         val fixture = createFixture(scenario)
@@ -192,6 +443,43 @@ class TvNextUpSelectionHandoffTest {
         assertEquals(1, fixture.viewModel.uiState.value.selectedSeason)
         assertEquals(null, fixture.viewModel.uiState.value.carouselJump)
         awaitEpisode(fixture.viewModel, scenario.episodeTwoId)
+    }
+
+    @Test
+    fun focusingAnotherSeasonsGapSelectsThatSeasonWithoutChangingPlayTarget() = runDetailTest {
+        val scenario = Scenario(suffix = "-continuous-gap-focus")
+        val fixture = createFixture(scenario)
+        awaitEpisode(fixture.viewModel, scenario.episodeOneId)
+        awaitCondition { fixture.viewModel.uiState.value.carouselEpisodes.size == 3 }
+
+        fixture.viewModel.onSeriesGapFocused(2)
+        assertEquals(2, fixture.viewModel.uiState.value.selectedSeason)
+        assertEquals(listOf(scenario.seasonTwoEpisodeId), fixture.viewModel.uiState.value.episodes.map { it.contentId })
+        // A gap has no file to play: the Play target stays where it was.
+        assertEquals(scenario.episodeOneId, fixture.viewModel.uiState.value.nextUpEpisode?.contentId)
+        assertEquals(3, fixture.viewModel.uiState.value.carouselEpisodes.size)
+
+        fixture.viewModel.onSeriesGapFocused(1)
+        assertEquals(1, fixture.viewModel.uiState.value.selectedSeason)
+        // A season outside the loaded window leaves the selection alone.
+        fixture.viewModel.onSeriesGapFocused(9)
+        assertEquals(1, fixture.viewModel.uiState.value.selectedSeason)
+    }
+
+    @Test
+    fun pickingTheSeasonAGapSelectedPlaysThatSeason() = runDetailTest {
+        val scenario = Scenario(suffix = "-continuous-gap-pick")
+        val fixture = createFixture(scenario)
+        awaitEpisode(fixture.viewModel, scenario.episodeOneId)
+        awaitCondition { fixture.viewModel.uiState.value.carouselEpisodes.size == 3 }
+        fixture.viewModel.onSeriesGapFocused(2)
+        assertEquals(scenario.episodeOneId, fixture.viewModel.uiState.value.nextUpEpisode?.contentId)
+
+        // OK on the Season 2 chip the gap selected: the hero leaves the gap
+        // for Season 2's own episode, not Season 1's.
+        fixture.viewModel.onSeasonSelected(2)
+        awaitEpisode(fixture.viewModel, scenario.seasonTwoEpisodeId)
+        assertEquals(2, fixture.viewModel.uiState.value.selectedSeason)
     }
 
     @Test
@@ -226,6 +514,9 @@ class TvNextUpSelectionHandoffTest {
         awaitCondition { fixture.viewModel.uiState.value.carouselJump != null }
         assertEquals(scenario.seasonTwoEpisodeId, fixture.viewModel.uiState.value.carouselJump?.contentId)
         assertTrue(fixture.viewModel.uiState.value.carouselJump?.requestFocus == true)
+        // It can land on the season's leading gap card: focusing that clears it, as an episode does.
+        fixture.viewModel.onSeriesGapFocused(2)
+        assertEquals(null, fixture.viewModel.uiState.value.carouselJump)
     }
 
     @Test
@@ -239,6 +530,21 @@ class TvNextUpSelectionHandoffTest {
         scenario.seasonTwoEpisodesGate?.complete(Unit)
         awaitCondition { fixture.viewModel.uiState.value.carouselEpisodes.size == 3 }
         assertEquals(null, fixture.viewModel.uiState.value.carouselJump)
+    }
+
+    @Test
+    fun backingOntoTheSelectedSeasonsGapCancelsPendingEdgeFocus() = runDetailTest {
+        val scenario = Scenario(suffix = "-continuous-gap-cancel")
+        scenario.seasonTwoEpisodesGate = CompletableDeferred()
+        val fixture = createFixture(scenario)
+        awaitEpisode(fixture.viewModel, scenario.episodeOneId)
+        // Right at Season 1's edge while Season 2 loads, then back onto a Season 1 gap card.
+        fixture.viewModel.onCarouselEdgeRequested(scenario.episodeTwoId, 1)
+        fixture.viewModel.onSeriesGapFocused(1)
+        scenario.seasonTwoEpisodesGate?.complete(Unit)
+        awaitCondition { fixture.viewModel.uiState.value.carouselEpisodes.size == 3 }
+        assertEquals(null, fixture.viewModel.uiState.value.carouselJump)
+        assertEquals(1, fixture.viewModel.uiState.value.selectedSeason)
     }
 
     @Test
@@ -1158,6 +1464,13 @@ class TvNextUpSelectionHandoffTest {
         val oldLastFileId: Int? = null,
         val newLastFileId: Int? = null,
         val preferredQuality: String = "auto",
+        /**
+         * Where the fake server answers. By default its own threads, so view-model
+         * work resumes off the test thread. [Dispatchers.Unconfined] answers on the
+         * caller's thread, so a completed gate is handled in full before
+         * `complete` returns, one answer at a time as on the main thread.
+         */
+        val engineDispatcher: CoroutineDispatcher? = null,
     ) {
         val seriesId = "series$suffix"
         val seasonOnePageId = "season-1-page$suffix"
@@ -1181,6 +1494,16 @@ class TvNextUpSelectionHandoffTest {
         /** Season 1 episode reads answer 500 while this stays above zero. */
         val seasonOneEpisodeFailures = AtomicInteger()
         val seasonsRequests = AtomicInteger()
+        /** Episode reads of season 5, which the library has none of until [seasonFiveInLibrary]. */
+        val seasonFiveReads = AtomicInteger()
+        @Volatile var seasonFiveInLibrary = false
+        val seasonFiveEpisodeId = "season-5-episode-1$suffix"
+        /** Holds season 5's failed episode read once it is out of the library. */
+        var seasonFiveEpisodesGate: CompletableDeferred<Unit>? = null
+        /** How season 5's episode read fails once it is out of the library. */
+        @Volatile var seasonFiveFailure = HttpStatusCode.NotFound
+        private val seasonFiveListing: String
+            get() = if (seasonFiveInLibrary) """,{"content_id":"season-5$suffix","season_number":5,"title":"Season 5"}""" else ""
         val episodeTwoRequests = AtomicInteger()
         val pendingEpisodeOneResponses = AtomicInteger()
         var episodeOneDefaultVersions = oldVersions
@@ -1190,7 +1513,7 @@ class TvNextUpSelectionHandoffTest {
         val episodeOneRequests = AtomicInteger()
 
         fun client(tokenManager: FakeTokenManager): HttpClient = HttpClient(
-            MockEngine { request ->
+            MockEngine(MockEngineConfig().apply { engineDispatcher?.let { dispatcher = it }; addHandler { request ->
                 if (request.url.encodedPath.startsWith("/api/v2/")) {
                     // The engine runs handlers on its own threads, so comparing
                     // against the live scope races any concurrent transition.
@@ -1213,7 +1536,7 @@ class TvNextUpSelectionHandoffTest {
                         json(
                             """{"items":[
                                 {"content_id":"season-1$suffix","season_number":1,"title":"Season 1","user_data":{"played":${episodeOneWatched && episodeTwoWatched}}},
-                                {"content_id":"season-2$suffix","season_number":2,"title":"Season 2"}
+                                {"content_id":"season-2$suffix","season_number":2,"title":"Season 2"}$seasonFiveListing
                             ]}""".trimIndent(),
                         )
                     }
@@ -1230,6 +1553,19 @@ class TvNextUpSelectionHandoffTest {
                         if (queued == null) seasonOneEpisodesGate?.await()
                         completedSeasonOneReads.incrementAndGet()
                         json(queued?.json ?: seasonOnePageOverride ?: episodesJson())
+                    }
+                    "/api/v2/catalog/series/$seriesId/seasons/5/episodes" -> if (seasonFiveInLibrary) {
+                        json(
+                            """{"items":[{"content_id":"$seasonFiveEpisodeId","season_number":5,"episode_number":1,"title":"Five"}]}""",
+                        )
+                    } else {
+                        seasonFiveReads.incrementAndGet()
+                        seasonFiveEpisodesGate?.await()
+                        respond(
+                            content = """{"error":"unavailable","message":"unavailable"}""",
+                            status = seasonFiveFailure,
+                            headers = JSON_HEADERS,
+                        )
                     }
                     "/api/v2/catalog/series/$seriesId/seasons/2/episodes" -> {
                         seasonTwoEpisodesGate?.await()
@@ -1298,7 +1634,7 @@ class TvNextUpSelectionHandoffTest {
                         headers = JSON_HEADERS,
                     )
                 }
-            },
+            } }),
         ) {
             install(ContentNegotiation) { json(SiloJson) }
         }
