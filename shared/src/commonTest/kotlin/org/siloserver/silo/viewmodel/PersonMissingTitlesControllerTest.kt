@@ -289,4 +289,21 @@ class PersonMissingTitlesControllerTest {
         runCurrent()
         assertEquals(1, api.creates)
     }
+
+    @Test
+    fun requestsTurningOnReloadsTheCardsReadWhileTheyWereOff() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))), reason = RequestReason.RequestsDisabled)
+        api.requestsEnabled = false
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        val missing = controller(api, feature)
+        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        runCurrent()
+        assertFalse(missing.state.value.items.single().result.request.requestable)
+
+        // An admin turns requests on; the foreground check probes again.
+        api.requestsEnabled = true
+        feature.refresh()
+        runCurrent()
+        assertEquals(listOf(Read(null, null), Read(null, null)), api.reads)
+    }
 }

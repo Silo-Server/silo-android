@@ -98,6 +98,8 @@ class PersonMissingTitlesController(
     private var generation = 0
     /** The list restarted because the server refused a cursor, and no later page has read since. */
     private var restartedAfterRefusedCursor = false
+    /** The list was read while requests were off and they are on now: showing it reads it again. */
+    private var listStale = false
     /** The failed page's cursor was refused after that restart: [retry] reads from the top, not with it. */
     private var cursorRefusedForGood = false
 
@@ -114,7 +116,15 @@ class PersonMissingTitlesController(
                         unavailable -> false
                         else -> null
                     }
-                }.collect { available -> _state.update { it.copy(requestsAvailable = available) } }
+                }.collect { available ->
+                    val wasOff = _state.value.requestsAvailable == false
+                    _state.update { it.copy(requestsAvailable = available) }
+                    // Titles read while requests were off all say they can't be
+                    // requested: read them again now that they can be.
+                    if (wasOff && available == true) {
+                        if (_state.value.view == PersonFilmographyView.Missing) load(mediaType) else listStale = true
+                    }
+                }
             }
             // The shell probes at start; a page opened before it answered, or
             // after it failed, asks again rather than staying inert.
@@ -136,7 +146,7 @@ class PersonMissingTitlesController(
     fun show(view: PersonFilmographyView, mediaType: String?) {
         _state.update { it.copy(view = view, actionMessage = null) }
         val current = _state.value
-        val stale = current.failed || (current.tmdbLinked == null && !current.isLoading) || mediaType != this.mediaType
+        val stale = listStale || current.failed || (current.tmdbLinked == null && !current.isLoading) || mediaType != this.mediaType
         if (view == PersonFilmographyView.Missing && stale) load(mediaType)
     }
 
@@ -207,6 +217,7 @@ class PersonMissingTitlesController(
         nextCursor = null
         restartedAfterRefusedCursor = afterRefusedCursor
         cursorRefusedForGood = false
+        listStale = false
         val run = ++generation
         loadJob?.cancel()
         _state.update {
