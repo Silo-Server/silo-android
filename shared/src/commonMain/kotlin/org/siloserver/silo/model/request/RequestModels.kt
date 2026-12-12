@@ -10,6 +10,7 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import org.siloserver.silo.network.apiv2.PageInfo
 
@@ -337,7 +338,8 @@ internal object PersonMissingTitleSerializer : KSerializer<PersonMissingTitle> {
         val element = input.decodeJsonElement() as JsonObject
         return PersonMissingTitle(
             result = input.json.decodeFromJsonElement(RequestMediaResult.serializer(), element),
-            roles = element["roles"]?.let { input.json.decodeFromJsonElement(roles, it) }.orEmpty(),
+            // A null list reads as none, as SiloJson's coerceInputValues does for other fields.
+            roles = element["roles"]?.takeUnless { it is JsonNull }?.let { input.json.decodeFromJsonElement(roles, it) }.orEmpty(),
         )
     }
 

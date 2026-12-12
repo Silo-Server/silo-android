@@ -701,5 +701,13 @@ class ApiV2ContractTest {
         )
         assertFalse(unlinked.tmdbLinked)
         assertTrue(unlinked.items.isEmpty())
+
+        // A null roles list reads as none, as SiloJson coerces nulls elsewhere, rather than failing the page.
+        val nullRoles = ApiV2Fixtures.decode<org.siloserver.silo.model.request.PersonMissingTitles>(
+            ApiV2Fixtures.json.parseToJsonElement(
+                """{"tmdb_linked":true,"items":[{"media_type":"movie","tmdb_id":1,"title":"T","roles":null}],"page":{"has_more":false}}""",
+            ).jsonObject,
+        )
+        assertEquals(emptyList(), nullRoles.items.single().roles)
     }
 }
