@@ -27,6 +27,7 @@ import org.siloserver.silo.model.profile.CHOOSE_A_LIBRARY_TEXT
 data class TvCreateProfileUiState(
     val name: String = "",
     val farmAvatarsSupported: Boolean = false,
+    val profileLoadFailed: Boolean = false,
     val selectedAvatar: String? = null,
     val access: ProfileAccessLimits = ProfileAccessLimits(),
     val libraries: AssignableLibraries = AssignableLibraries.Loading,
@@ -50,13 +51,22 @@ class TvCreateProfileViewModel(
     private var existingProfiles: List<Profile> = emptyList()
 
     init {
+        loadProfiles()
+        loadLibraries()
+    }
+
+    fun loadProfiles() {
+        _uiState.update { it.copy(profileLoadFailed = false) }
         viewModelScope.launch {
-            (profileRepository.householdProfiles() as? ApiResult.Success)?.let {
-                existingProfiles = it.data.profiles
-                _uiState.update { state -> state.copy(farmAvatarsSupported = it.data.farmAvatarsSupported) }
+            when (val result = profileRepository.householdProfiles()) {
+                is ApiResult.Success -> {
+                    existingProfiles = result.data.profiles
+                    _uiState.update { it.copy(farmAvatarsSupported = result.data.farmAvatarsSupported) }
+                }
+                is ApiResult.Error, is ApiResult.NetworkError ->
+                    _uiState.update { it.copy(profileLoadFailed = true) }
             }
         }
-        loadLibraries()
     }
 
     fun onNameChanged(value: String) {

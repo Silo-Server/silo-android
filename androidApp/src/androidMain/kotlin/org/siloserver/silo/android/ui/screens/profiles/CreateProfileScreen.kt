@@ -27,6 +27,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -128,6 +129,17 @@ fun CreateProfileScreen(
 
             if (state.farmAvatarsSupported) {
                 FarmAvatarPicker(state.selectedAvatar, viewModel::onAvatarSelected)
+            } else if (state.profileLoadFailed) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = stringResource(CommonR.string.profiles_error_loadFailed),
+                        color = AuthColors.OnBackground,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = viewModel::loadProfiles) {
+                        Text(stringResource(CommonR.string.common_retry), color = AuthColors.Primary)
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(24.dp))

@@ -58,6 +58,7 @@ fun TvCreateProfileScreen(
             onLibraryRestrictionsToggled = viewModel::onLibraryRestrictionsToggled,
             onLibraryToggled = viewModel::onLibraryToggled,
             onRetryLibraries = viewModel::loadLibraries,
+            onRetryProfiles = if (state.profileLoadFailed) viewModel::loadProfiles else null,
             onPinToggled = viewModel::onPinToggled,
             onPinChanged = viewModel::onPinChanged,
             onQualitySelected = {},

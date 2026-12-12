@@ -144,6 +144,7 @@ data class TvProfileFormCallbacks(
     val onSubtitleModeSelected: (String) -> Unit,
     val onSubmit: () -> Unit,
     val onCancel: (() -> Unit)? = null,
+    val onRetryProfiles: (() -> Unit)? = null,
 )
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -251,6 +252,26 @@ fun TvProfileForm(
                         .padding(bottom = ProfileEditorBottomPadding),
                     verticalArrangement = Arrangement.spacedBy(ProfileEditorSectionGap),
                 ) {
+                    callbacks.onRetryProfiles?.let { retry ->
+                        TvProfileFormSection(title = stringResource(CommonR.string.profiles_form_avatar)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = stringResource(CommonR.string.profiles_error_loadFailed),
+                                    color = Color.White,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TvChoiceChip(
+                                    label = stringResource(CommonR.string.common_retry),
+                                    isSelected = false,
+                                    onSelect = {
+                                        // Retry removes this chip. Keep focus in the form.
+                                        nameFocusRequester.claimFocusOrReport(target = "profile_name", action = "retry_profiles")
+                                        retry()
+                                    },
+                                )
+                            }
+                        }
+                    }
                     if (state.farmAvatarsSupported) {
                         var category by remember { mutableStateOf(FarmAvatars.categoryFor(state.selectedAvatar)) }
                         val presets = category.presets
