@@ -119,6 +119,8 @@ class PersonDetailViewModel(
 
     fun requestMissing(item: PersonMissingTitle) { missing?.request(item) }
 
+    fun dismissMissingMessage() { missing?.dismissMessage() }
+
     private var metadataRefreshJob: kotlinx.coroutines.Job? = null
     private var detailJob: kotlinx.coroutines.Job? = null
     private var detailGeneration = 0L

@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.people
 import org.siloserver.silo.viewmodel.DetailSeeds
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.text
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -47,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -98,6 +100,14 @@ fun PersonDetailScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val missing by viewModel.missingState.collectAsState()
+    val context = LocalContext.current
+    // A failed Request says so where the viewer is looking, as My Requests
+    // does, rather than above a grid they may have scrolled far down.
+    LaunchedEffect(missing.actionMessage) {
+        val message = missing.actionMessage ?: return@LaunchedEffect
+        Toast.makeText(context, message.text.text(context), Toast.LENGTH_SHORT).show()
+        viewModel.dismissMissingMessage()
+    }
 
     Box(
         modifier = Modifier

@@ -50,7 +50,6 @@ import org.siloserver.silo.android.ui.theme.SiloSecondaryText
 import org.siloserver.silo.android.ui.theme.SiloSurfaceElevated
 import org.siloserver.silo.android.ui.theme.SiloSurfaceVariant
 import org.siloserver.silo.common.i18n.UiText
-import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.request.PersonMissingTitle
 import org.siloserver.silo.model.request.RequestDisplayState
 import org.siloserver.silo.model.request.RequestProgress
@@ -138,7 +137,6 @@ internal fun LazyGridScope.personMissingTitles(
             if (state.requestsOff) {
                 fullSpan { MissingNote(stringResource(CommonR.string.person_missing_requestsOff)) }
             }
-            state.actionMessage?.let { message -> fullSpan { MissingNote(message.text.text()) } }
             items(state.items, key = { PersonMissingTitlesState.key(it) }) { item ->
                 MissingTitleCard(
                     item = item,

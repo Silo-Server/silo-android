@@ -265,6 +265,11 @@ class PersonMissingTitlesController(
         }
     }
 
+    /** The page has shown [PersonMissingTitlesState.actionMessage]. */
+    fun dismissMessage() {
+        _state.update { it.copy(actionMessage = null) }
+    }
+
     /** These titles with the request events heard after [since], which the read could not include. */
     private fun List<PersonMissingTitle>.withEventsAfter(since: Long): List<PersonMissingTitle> = map { title ->
         val event = heard[PersonMissingTitlesState.key(title)]?.takeIf { it.sequence > since }
