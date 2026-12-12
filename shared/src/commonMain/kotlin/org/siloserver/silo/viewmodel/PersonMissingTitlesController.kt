@@ -153,7 +153,7 @@ class PersonMissingTitlesController(
     /** The capability probe got the server's answer; until then [refresh] asks again. */
     private var capabilityResolved = false
     private var capabilityProbe: Job? = null
-    /** The requests-status collector has seen the status the page opened with. */
+    /** The requests-status collector has seen a known status. */
     private var statusSeen = false
     /** This page's requests-status read still out; asks while one is out share it. */
     private var statusProbe: Job? = null
@@ -173,10 +173,11 @@ class PersonMissingTitlesController(
                         RequestsAccess.Unknown -> null
                     }
                     val switchedOff = access == RequestsAccess.SwitchedOff
-                    // The status as the page opened is no change: the first
+                    // The first known status (as the page opened, or the
+                    // first answer after it) is no change: the first
                     // capability probe is already out for it.
-                    val first = !statusSeen
-                    statusSeen = true
+                    val first = !statusSeen && access != RequestsAccess.Unknown
+                    if (access != RequestsAccess.Unknown) statusSeen = true
                     val previous = _state.value
                     val wasOff = previous.requestsAvailable == false
                     // Off for this profile, not only by the server switch.

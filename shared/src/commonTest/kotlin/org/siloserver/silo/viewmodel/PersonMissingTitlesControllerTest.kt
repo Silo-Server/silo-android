@@ -779,6 +779,20 @@ class PersonMissingTitlesControllerTest {
     }
 
     @Test
+    fun theFirstRequestsStatusAnswerAfterThePageOpensIsNoAccessChange() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        api.allowed = false
+        api.statusGate = CompletableDeferred()
+        controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        runCurrent()
+        assertEquals(1, api.capabilityReads)
+
+        api.statusGate!!.complete(Unit)
+        runCurrent()
+        assertEquals(1, api.capabilityReads)
+    }
+
+    @Test
     fun theRequestsStatusIsAskedOnceWhileAnAskIsOut() = runTest {
         val api = PagedApi(mapOf(null to listOf(listOf(1))))
         api.statusGate = CompletableDeferred()
