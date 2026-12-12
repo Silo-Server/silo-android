@@ -20,6 +20,7 @@ import org.siloserver.silo.model.request.RequestDiscoverySection
 import org.siloserver.silo.model.request.RequestMediaDetail
 import org.siloserver.silo.model.request.RequestMediaPage
 import org.siloserver.silo.model.request.RequestMediaResult
+import org.siloserver.silo.model.request.RequestOutcome
 import org.siloserver.silo.model.request.RequestReason
 import org.siloserver.silo.model.request.RequestState
 import org.siloserver.silo.model.request.RequestStatus
@@ -537,6 +538,46 @@ class PersonMissingTitlesControllerTest {
         assertFalse(held.request.requestable)
         assertEquals(RequestDisplayState.InLibrary, RequestDisplayState.of(held.availability, held.request))
         assertEquals(2, api.detailReads)
+    }
+
+    @Test
+    fun aRefusedRequestStaysBusyUntilItsDetailReadAndYieldsToANewerEvent() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val repository = RequestsRepository(api)
+        val missing = PersonMissingTitlesController(
+            backgroundScope, repository, personId = 7L, requestsFeature = RequestsFeatureStore(RequestsRepository(api)),
+        )
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        api.createAnswer = ApiResult.Error(409, "conflict", "Already requested or available.")
+        api.detailGate = CompletableDeferred()
+        missing.request(missing.state.value.items.single())
+        runCurrent()
+
+        // Still busy while the detail read is out: a second tap sends nothing.
+        val title = missing.state.value.items.single()
+        assertTrue(missing.state.value.isRequesting(title))
+        missing.request(title)
+        runCurrent()
+        assertEquals(1, api.creates)
+
+        // A request lands for the title meanwhile; the older read must not undo it.
+        api.createAnswer = ApiResult.Success(
+            MediaRequest(
+                id = "r2", mediaType = "movie", tmdbId = 1, title = "T1", status = RequestStatus.Pending, outcome = RequestOutcome.Active,
+                createdAt = "2026-12-01T00:00:00Z", updatedAt = "2026-12-01T00:00:00Z",
+            ),
+        )
+        repository.create(CreateMediaRequest(mediaType = "movie", tmdbId = 1, title = "T1"))
+        api.detailAnswer = ApiResult.Success(
+            RequestMediaDetail(mediaType = "movie", tmdbId = 1, title = "T1", request = RequestState(requestable = true)),
+        )
+        api.detailGate!!.complete(Unit)
+        runCurrent()
+        val card = missing.state.value.items.single()
+        assertFalse(missing.state.value.isRequesting(card))
+        assertEquals("r2", card.result.request.requestId)
+        assertEquals(RequestDisplayState.Pending, RequestDisplayState.of(card.result.availability, card.result.request))
     }
 
     @Test

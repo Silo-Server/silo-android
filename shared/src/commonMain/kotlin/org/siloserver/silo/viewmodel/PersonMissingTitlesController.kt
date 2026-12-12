@@ -519,10 +519,12 @@ class PersonMissingTitlesController(
                 ),
             )
             val uncertain = RequestMutationFailure.isUncertain(result)
+            val conflict = result is ApiResult.Error && result.code == 409 && result.error == "conflict"
             // A success patches the card through the repository's broadcast.
+            // A conflict keeps the title busy until its detail read lands.
             _state.update { current ->
                 current.copy(
-                    requesting = current.requesting - key,
+                    requesting = if (conflict) current.requesting else current.requesting - key,
                     unconfirmed = if (uncertain) current.unconfirmed + key else current.unconfirmed,
                     actionMessage = when {
                         result is ApiResult.Success -> null
@@ -535,7 +537,7 @@ class PersonMissingTitlesController(
             // read shows the request or the hold lapses. Held first, so a read
             // that answers at once finds the title to release.
             if (uncertain) hold(key, card.mediaType, card.tmdbId)
-            if (result is ApiResult.Error && result.code == 409 && result.error == "conflict") settleConflict(key, card)
+            if (conflict) settleConflict(key, card)
         }
     }
 
@@ -546,10 +548,16 @@ class PersonMissingTitlesController(
      * library holds under the same TVDB ID but another TMDB ID reads as
      * missing, and every create is refused). Without a detail the card only
      * stops offering Request: the refusal alone doesn't say which it is.
+     * A request event for the title while the read was out is newer than
+     * the read, so the card keeps what the event showed.
      */
     private suspend fun settleConflict(key: String, card: RequestMediaResult) {
+        val since = lastHeardSequence
         val detail = repository.detail(card.mediaType, card.tmdbId)
-        updateReleasingHolds { state ->
+        val superseded = (heard[key]?.sequence ?: 0L) > since
+        updateReleasingHolds { current ->
+            val state = current.copy(requesting = current.requesting - key)
+            if (superseded) return@updateReleasingHolds state
             state.withCard(key) { result ->
                 when {
                     detail !is ApiResult.Success -> result.copy(request = RequestState(requestable = false))
