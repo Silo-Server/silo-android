@@ -169,14 +169,16 @@ internal fun TvPersonMissingStatus(state: PersonMissingTitlesState, onRetry: () 
             linked == false -> StatusText(stringResource(CommonR.string.person_missing_unlinked))
             state.items.isEmpty() -> StatusText(stringResource(CommonR.string.person_missing_empty))
             else -> {
-                if (state.requestsOff) StatusText(stringResource(CommonR.string.person_missing_requestsOff))
                 // The requests status couldn't be read: the cards stay inert
-                // until this retry, above them, gets an answer.
+                // until this retry, above them, gets an answer. It stands in
+                // for the requests-off note, which may be stale.
                 if (state.requestsCheckFailed) {
                     StatusText(stringResource(CommonR.string.requests_error_loadHub))
                     Button(onClick = onRetryRequests, contentPadding = PaddingValues(horizontal = 32.dp, vertical = 12.dp)) {
                         Text(stringResource(CommonR.string.common_retry), style = MaterialTheme.typography.labelLarge)
                     }
+                } else if (state.requestsOff) {
+                    StatusText(stringResource(CommonR.string.person_missing_requestsOff))
                 }
             }
         }

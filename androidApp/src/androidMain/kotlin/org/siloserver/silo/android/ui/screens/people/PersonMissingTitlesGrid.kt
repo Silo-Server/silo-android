@@ -136,11 +136,9 @@ internal fun LazyGridScope.personMissingTitles(
             }
         }
         else -> {
-            if (state.requestsOff) {
-                fullSpan { MissingNote(stringResource(CommonR.string.person_missing_requestsOff)) }
-            }
             // The requests status couldn't be read: the cards stay inert,
             // and the retry sits above them rather than at the list's end.
+            // It stands in for the requests-off note, which may be stale.
             if (state.requestsCheckFailed) {
                 fullSpan {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -148,6 +146,8 @@ internal fun LazyGridScope.personMissingTitles(
                         TextButton(onClick = onRetryRequests) { Text(stringResource(CommonR.string.common_retry)) }
                     }
                 }
+            } else if (state.requestsOff) {
+                fullSpan { MissingNote(stringResource(CommonR.string.person_missing_requestsOff)) }
             }
             items(state.items, key = { PersonMissingTitlesState.key(it) }) { item ->
                 val isRequesting = state.isRequesting(item)
