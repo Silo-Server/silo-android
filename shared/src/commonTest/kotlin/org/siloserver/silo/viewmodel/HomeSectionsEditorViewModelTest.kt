@@ -224,8 +224,25 @@ class HomeSectionsEditorViewModelTest {
         runCurrent()
         assertEquals(2, puts.size)
         val last = puts.last().jsonObject.getValue("overrides").jsonArray.map { it.jsonObject }
+        assertNotNull(vm.state.value.saveError, "the queued hide must not mask the lost move")
         assertTrue(last.none { "position" in it })
         assertEquals(JsonPrimitive(true), last.single { it["section_id"] == JsonPrimitive("recent") }["hidden"])
+    }
+
+    @Test
+    fun queuedHideCannotResubmitAMoveRejectedAfterAnotherRowAppeared() = scenario { vm ->
+        runCurrent()
+        settingsBody = """{"items":[{"id":"recent"},{"id":"new","position":8},{"id":"continue","position":10}]}"""
+        vm.setHidden("recent", true)
+        vm.move("continue", -1)
+        vm.setHidden("continue", true)
+        runCurrent()
+        assertEquals(2, puts.size)
+        val last = puts.last().jsonObject.getValue("overrides").jsonArray.map { it.jsonObject }
+        assertTrue(last.none { "position" in it })
+        assertEquals(listOf("recent", "new", "continue"), vm.state.value.rows.map { it.id })
+        assertTrue(vm.state.value.rows.filterNot { it.id == "new" }.all { it.hidden })
+        assertNotNull(vm.state.value.saveError)
     }
 
     @Test
@@ -272,7 +289,7 @@ class HomeSectionsEditorViewModelTest {
         assertFalse(vm.state.value.rows.first().hidden)
 
         settingsStatus = HttpStatusCode.OK
-        settingsBody = """{"items":[{"id":"continue"},{"id":"recent","hidden":true}]}"""
+        settingsBody = """{"items":[{"id":"continue"},{"id":"recent","position":1,"hidden":true}]}"""
         overrides = """{"items":[{"id":"ov-recent","section_id":"recent","position":1,"hidden":true}]}"""
         vm.setHidden("continue", true)
         runCurrent()

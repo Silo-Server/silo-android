@@ -114,7 +114,7 @@ class ProfileHomeLayoutRepository(
         previous: List<ProfileSectionSetting>,
     ): List<ProfileSectionSetting>? {
         val rows = (api.homeSettings(owner) as? ApiResult.Success)?.data ?: return null
-        if (rows.map { it.id to it.hidden } != previous.map { it.id to it.hidden }) changes.changed()
+        if (!rows.sameHomeLayout(previous)) changes.changed()
         return rows
     }
 

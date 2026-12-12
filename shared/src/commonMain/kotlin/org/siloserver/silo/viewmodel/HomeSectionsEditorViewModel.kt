@@ -19,6 +19,7 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.HomeSectionEdit
 import org.siloserver.silo.repository.ProfileHomeLayout
 import org.siloserver.silo.repository.ProfileHomeLayoutRepository
+import org.siloserver.silo.repository.sameHomeLayout
 
 data class HomeSectionsEditorState(
     val isLoading: Boolean = true,
@@ -132,28 +133,30 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
                     if (result is ApiResult.Success) {
                         pending = HomeSectionEdit()
                         confirmed = result.data
-                        if (edit == rowsGeneration) _state.update { it.copy(rows = confirmed, saveError = null) }
+                        if (edit == rowsGeneration) _state.update { it.copy(rows = confirmed) }
                         return@withLock
                     }
                     // The reply can be lost after the server stored the
                     // change, so read back what it has instead of assuming
                     // the old rows.
                     val serverRows = repository.readBack(layout.owner, previous = confirmed)
-                    val landed = serverRows != null && pending.matches(serverRows)
+                    val conflict = result is ApiResult.Error && result.error == "layout_changed"
+                    val landed = !conflict && serverRows != null && pending.matches(serverRows)
                     // Carry a rejected edit only if the readback still shows
                     // our baseline. A timeout or missing readback could hide a
                     // committed write. Never replay it with a queued edit.
                     val latest = edit == rowsGeneration
-                    val uncertain = result is ApiResult.NetworkError ||
+                    val discarded = conflict || serverRows == null || !serverRows.sameHomeLayout(confirmed) ||
+                        result is ApiResult.NetworkError ||
                         (result is ApiResult.Error && result.code in listOf(408, 502, 503, 504))
-                    if (latest || landed || uncertain || serverRows != confirmed) pending = HomeSectionEdit()
+                    if (latest || landed || discarded) pending = HomeSectionEdit()
                     if (serverRows != null) confirmed = serverRows
                     _state.update { state ->
                         state.copy(
                             rows = if (latest) confirmed else state.rows,
                             saveError = when {
-                                !latest -> state.saveError
-                                landed -> null
+                                landed || state.isLoading -> state.saveError
+                                !latest && !discarded -> state.saveError
                                 else -> result.errorText(SharedString.HomeEditorSaveFailed)
                             },
                         )

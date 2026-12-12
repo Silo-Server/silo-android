@@ -3,6 +3,10 @@ package org.siloserver.silo.repository
 import org.siloserver.silo.model.section.ProfileSectionSetting
 import org.siloserver.silo.model.section.SectionOverride
 
+/** Recomputing display metadata does not change a profile's row choices. */
+internal fun List<ProfileSectionSetting>.sameHomeLayout(other: List<ProfileSectionSetting>): Boolean =
+    map { it.rowKey() to it.hidden } == other.map { it.rowKey() to it.hidden }
+
 /** Only the choices made in this editor since its last confirmed save. */
 internal data class HomeSectionEdit(
     val order: List<String>? = null,
@@ -28,9 +32,9 @@ internal data class HomeSectionEdit(
         if (targetIds.any { byId[it] == null || byId[it]?.isCustom != original[it]?.isCustom }) return null
         if (order != null) {
             val ids = current.map { it.id }
-            if (ids != order && ids != edited.map { it.id }) return null
+            if (ids.size != order.size || (ids != order && ids != edited.map { it.id })) return null
         }
-        val rows = order?.map(byId::getValue) ?: current
+        val rows = order?.mapIndexed { index, id -> byId.getValue(id).copy(position = index) } ?: current
         return rows.map { row -> hidden[row.id]?.let { row.copy(hidden = it) } ?: row }
     }
 }
