@@ -3,6 +3,7 @@ package org.siloserver.silo.viewmodel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.siloserver.silo.model.catalog.Person
@@ -12,12 +13,16 @@ import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.PersonMissingTitle
 import org.siloserver.silo.model.request.PersonMissingTitles
 import org.siloserver.silo.model.request.PersonMissingTitlesCapability
+import org.siloserver.silo.model.request.RequestActionHold
 import org.siloserver.silo.model.request.RequestDiscoverySection
 import org.siloserver.silo.model.request.RequestMediaDetail
 import org.siloserver.silo.model.request.RequestMediaPage
 import org.siloserver.silo.model.request.RequestMediaResult
+import org.siloserver.silo.model.request.RequestOutcome
 import org.siloserver.silo.model.request.RequestReason
 import org.siloserver.silo.model.request.RequestState
+import org.siloserver.silo.model.request.RequestStatus
+import org.siloserver.silo.model.request.RequestUserState
 import org.siloserver.silo.model.request.RequestsDiscoverResponse
 import org.siloserver.silo.model.request.RequestsFeatureStatus
 import org.siloserver.silo.model.request.RequestsListResponse
@@ -44,9 +49,14 @@ class PersonMissingTitlesControllerTest {
     private class PagedApi(
         private val pages: Map<String?, List<List<Int>>>,
         private val capability: PersonMissingTitlesCapability = PersonMissingTitlesCapability(state = "available", allowed = true),
-        private val reason: String = "",
+        var reason: String = "",
     ) : RequestsApi {
         val reads = mutableListOf<Read>()
+        var capabilityFails = false
+        /** The account may use requests (`allowed`); the server switch is [requestsEnabled]. */
+        var allowed = true
+        /** The viewer's own requests, as `GET /api/v2/requests` lists them. */
+        var mineRecords: List<MediaRequest> = emptyList()
         var failNext = false
         var refuseCursors = 0
         var requestsEnabled = true
@@ -96,7 +106,7 @@ class PersonMissingTitlesControllerTest {
         }
 
         override suspend fun personMissingTitlesCapability(): ApiResult<PersonMissingTitlesCapability> =
-            ApiResult.Success(capability)
+            if (capabilityFails) ApiResult.NetworkError(IllegalStateException("offline")) else ApiResult.Success(capability)
 
         override suspend fun status(): ApiResult<RequestsFeatureStatus> = if (statusFails) {
             ApiResult.NetworkError(IllegalStateException("offline"))
@@ -104,8 +114,12 @@ class PersonMissingTitlesControllerTest {
             ApiResult.Success(
                 RequestsFeatureStatus(
                     requestsEnabled = requestsEnabled,
-                    allowed = true,
-                    state = if (requestsEnabled) "available" else "disabled",
+                    allowed = allowed,
+                    state = when {
+                        !requestsEnabled -> "disabled"
+                        !allowed -> "forbidden"
+                        else -> "available"
+                    },
                 ),
             )
         }
@@ -120,7 +134,7 @@ class PersonMissingTitlesControllerTest {
             return createAnswer
         }
         override suspend fun mine(status: String?, outcome: String?, limit: Int?, offset: Int?) =
-            ApiResult.Success(RequestsListResponse())
+            ApiResult.Success(RequestsListResponse(requests = mineRecords))
         override suspend fun get(id: String): ApiResult<MediaRequest> = unused()
         override suspend fun cancel(id: String): ApiResult<MediaRequest> = unused()
 
@@ -346,5 +360,19 @@ class PersonMissingTitlesControllerTest {
         val card = missing.state.value.items.single().result.request
         assertFalse(card.requestable)
         assertEquals("r1", card.requestId)
+    }
+
+    @Test
+    fun anAccountDeniedRequestsGetsInertCardsButNoServerWideNote() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        api.allowed = false
+        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        runCurrent()
+
+        val denied = missing.state.value
+        assertFalse(denied.requestsOn)
+        // Requests are on for the server; only this account can't use them.
+        assertFalse(denied.requestsOff)
     }
 }

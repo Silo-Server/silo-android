@@ -53,6 +53,8 @@ data class PersonMissingTitlesState(
      * ([RequestsFeatureStore]); null until a probe answers.
      */
     val requestsAvailable: Boolean? = null,
+    /** Requests are turned off for the whole server, not only for this account. */
+    val requestsSwitchedOff: Boolean = false,
 ) {
     /**
      * Requests are known to be on: cards offer Request and open the request
@@ -62,11 +64,12 @@ data class PersonMissingTitlesState(
     val requestsOn: Boolean get() = requestsAvailable == true
 
     /**
-     * Requests are known to be off. The page says so once and the titles stay
-     * browsable. The cards can't tell: only those without an active request
-     * read `requests_disabled`.
+     * Requests are turned off on the server. The page says so once and the
+     * titles stay browsable. The cards can't tell: only those without an
+     * active request read `requests_disabled`. An account denied requests on a
+     * server that has them on gets inert cards and no such note.
      */
-    val requestsOff: Boolean get() = requestsAvailable == false
+    val requestsOff: Boolean get() = requestsSwitchedOff
 
     fun showsToggle(person: Person?): Boolean = showsPersonMissingTitles(capability, person)
 
@@ -120,15 +123,20 @@ class PersonMissingTitlesController(
         }
         if (requestsFeature != null) {
             scope.launch {
-                combine(requestsFeature.isEnabled, requestsFeature.isKnownUnavailable) { enabled, unavailable ->
-                    when {
+                combine(
+                    requestsFeature.isEnabled,
+                    requestsFeature.isKnownUnavailable,
+                    requestsFeature.isSwitchedOff,
+                ) { enabled, unavailable, switchedOff ->
+                    val available = when {
                         enabled -> true
                         unavailable -> false
                         else -> null
                     }
-                }.collect { available ->
+                    available to switchedOff
+                }.collect { (available, switchedOff) ->
                     val wasOff = _state.value.requestsAvailable == false
-                    _state.update { it.copy(requestsAvailable = available) }
+                    _state.update { it.copy(requestsAvailable = available, requestsSwitchedOff = switchedOff) }
                     // Titles read while requests were off all say they can't be
                     // requested: read them again now that they can be.
                     if (wasOff && available == true) {

@@ -48,6 +48,13 @@ class RequestsFeatureStore(
      */
     val isKnownUnavailable: StateFlow<Boolean> = _isKnownUnavailable.asStateFlow()
 
+    private val _isSwitchedOff = MutableStateFlow(false)
+    /**
+     * The server answered, since the last [reset], that requests are turned
+     * off server-wide (`requests_enabled: false`), not just for this profile.
+     */
+    val isSwitchedOff: StateFlow<Boolean> = _isSwitchedOff.asStateFlow()
+
     private val _followSupported = MutableStateFlow(false)
     /** The server lets a viewer follow a title someone else requested (`follow_supported`). */
     val followSupported: StateFlow<Boolean> = _followSupported.asStateFlow()
@@ -102,6 +109,7 @@ class RequestsFeatureStore(
             // Follow and remove support first, so nothing that watches isEnabled reads a stale value of them.
             _followSupported.value = enabled && status.data.followSupported
             _removeFailedSupported.value = enabled && status.data.removeFailedSupported
+            _isSwitchedOff.value = !status.data.requestsEnabled
             _isEnabled.value = enabled
             _isKnownUnavailable.value = !enabled
             _isResolved.value = true
@@ -125,6 +133,7 @@ class RequestsFeatureStore(
         repository.reset()
         _isEnabled.value = false
         _isKnownUnavailable.value = false
+        _isSwitchedOff.value = false
         _followSupported.value = false
         _removeFailedSupported.value = false
         _isResolved.value = false
