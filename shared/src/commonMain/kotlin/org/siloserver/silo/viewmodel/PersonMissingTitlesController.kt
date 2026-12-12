@@ -98,6 +98,8 @@ class PersonMissingTitlesController(
     private var generation = 0
     /** The list restarted because the server refused a cursor, and no later page has read since. */
     private var restartedAfterRefusedCursor = false
+    /** The failed page's cursor was refused after that restart: [retry] reads from the top, not with it. */
+    private var cursorRefusedForGood = false
 
     init {
         scope.launch {
@@ -143,9 +145,12 @@ class PersonMissingTitlesController(
         if (_state.value.view == PersonFilmographyView.Missing) load(mediaType)
     }
 
-    /** Retries what failed: the later page when one did, otherwise the whole list. */
+    /**
+     * Retries what failed: the later page when one did, otherwise the whole
+     * list. A page whose cursor the server keeps refusing restarts the list.
+     */
     fun retry() {
-        if (_state.value.pagingFailed) {
+        if (_state.value.pagingFailed && !cursorRefusedForGood) {
             _state.update { it.copy(pagingFailed = false) }
             loadMore()
         } else {
@@ -157,7 +162,8 @@ class PersonMissingTitlesController(
      * Reads the next page as the grid nears its end. A failed page waits for
      * [retry]. A cursor the server refuses (`invalid_cursor`: access or the
      * person's TMDB link changed) restarts the list from the first page once;
-     * refused again before a later page reads, it waits for [retry] too.
+     * refused again before a later page reads, it waits for [retry], which
+     * then reads from the first page.
      */
     fun loadMore() {
         val current = _state.value
@@ -172,9 +178,12 @@ class PersonMissingTitlesController(
         loadJob = scope.launch {
             val result = repository.personMissingTitles(personId, mediaType, cursor, PageSize)
             if (run != generation) return@launch
-            if (result is ApiResult.Error && result.error == "invalid_cursor" && !restartedAfterRefusedCursor) {
-                load(mediaType, afterRefusedCursor = true)
-                return@launch
+            if (result is ApiResult.Error && result.error == "invalid_cursor") {
+                if (!restartedAfterRefusedCursor) {
+                    load(mediaType, afterRefusedCursor = true)
+                    return@launch
+                }
+                cursorRefusedForGood = true
             }
             if (result is ApiResult.Success) {
                 nextCursor = result.data.page.nextCursor
@@ -197,6 +206,7 @@ class PersonMissingTitlesController(
         this.mediaType = mediaType
         nextCursor = null
         restartedAfterRefusedCursor = afterRefusedCursor
+        cursorRefusedForGood = false
         val run = ++generation
         loadJob?.cancel()
         _state.update {

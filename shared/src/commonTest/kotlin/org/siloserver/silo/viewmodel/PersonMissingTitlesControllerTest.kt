@@ -241,6 +241,13 @@ class PersonMissingTitlesControllerTest {
         assertEquals(listOf(Read(null, null), Read(null, "null-1"), Read(null, null), Read(null, "null-1")), again.reads)
         assertTrue(looping.state.value.pagingFailed)
         assertEquals(listOf(1, 2), looping.state.value.ids)
+
+        // That cursor is refused for good: Retry reads from the top instead of resending it.
+        looping.retry()
+        runCurrent()
+        assertEquals(Read(null, null), again.reads.last())
+        assertFalse(looping.state.value.pagingFailed)
+        assertEquals(listOf(1, 2), looping.state.value.ids)
     }
 
     @Test
