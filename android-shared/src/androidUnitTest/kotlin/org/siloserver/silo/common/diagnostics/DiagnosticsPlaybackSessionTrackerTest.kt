@@ -96,7 +96,7 @@ class DiagnosticsPlaybackSessionTrackerTest {
         ownershipGeneration = generation,
     )
 
-    private object EmptyProbe : DiagnosticsDeviceProbe {
+    internal object EmptyProbe : DiagnosticsDeviceProbe {
         override fun identity() = DiagnosticsIdentitySnapshot(
             manufacturer = "Google",
             model = "Streamer",
