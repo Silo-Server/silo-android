@@ -13,8 +13,10 @@ import org.siloserver.silo.model.request.RequestsDiscoverResponse
 import org.siloserver.silo.model.request.RequestsFeatureStatus
 import org.siloserver.silo.model.request.applyingFollow
 import org.siloserver.silo.model.request.applyingFollowUpdate
+import org.siloserver.silo.model.request.applying
 import org.siloserver.silo.model.request.applyingRemoval
 import org.siloserver.silo.model.request.applyingRequestUpdate
+import org.siloserver.silo.model.request.without
 import org.siloserver.silo.model.request.RequestDiscoverySection
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.api.RequestsApi
@@ -42,6 +44,13 @@ data class RequestEvent(val record: MediaRequest, val sequence: Long, val remove
 /** These results after [event]: a removed request leaves its title requestable again. */
 fun List<RequestMediaResult>.applyingRequestEvent(event: RequestEvent): List<RequestMediaResult> =
     if (event.removed) applyingRemoval(event.record) else applyingRequestUpdate(event.record)
+
+/** This result after [event], when the event is for the same title. */
+fun RequestMediaResult.applyingRequestEvent(event: RequestEvent): RequestMediaResult = when {
+    event.record.mediaType != mediaType || event.record.tmdbId != tmdbId -> this
+    event.removed -> copy(request = request.without(event.record))
+    else -> applying(event.record)
+}
 
 /**
  * Profile-scoped request state: the user's own list, the mutation broadcasts,

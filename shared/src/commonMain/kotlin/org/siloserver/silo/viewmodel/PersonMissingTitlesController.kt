@@ -135,7 +135,7 @@ class PersonMissingTitlesController(
         scope.launch {
             repository.lastUpdate.drop(1).filterNotNull().collect { event ->
                 _state.update { state ->
-                    val patched = state.items.map { it.copy(result = listOf(it.result).applyingRequestEvent(event).single()) }
+                    val patched = state.items.map { it.copy(result = it.result.applyingRequestEvent(event)) }
                     state.copy(items = patched)
                 }
             }
