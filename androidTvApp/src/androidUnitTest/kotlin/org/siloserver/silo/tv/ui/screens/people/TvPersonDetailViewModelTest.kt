@@ -3,6 +3,9 @@ package org.siloserver.silo.tv.ui.screens.people
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.api.CatalogApi
 import org.siloserver.silo.repository.CatalogRepository
+import org.siloserver.silo.network.api.DefaultRequestsApi
+import org.siloserver.silo.network.apiv2.ApiV2Gate
+import org.siloserver.silo.repository.RequestsRepository
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
@@ -100,6 +103,42 @@ class TvPersonDetailViewModelTest {
 
         assertFalse(viewModel.uiState.value.availableFilters.contains(TvPersonMediaFilter.Audiobooks))
         assertFalse(viewModel.uiState.value.items.any { it.type == "audiobook" })
+    }
+
+    @Test
+    fun retryAfterAFailedFirstLoadAsksForTheNotInLibraryCapabilityAgain() = runPersonTest {
+        // Offline on open: the person and the capability probe both fail.
+        var capabilityProbes = 0
+        val client = HttpClient(
+            MockEngine { request ->
+                when (request.url.encodedPath) {
+                    "/api/v2/capabilities/person-missing-titles" -> {
+                        val probe = synchronized(this@TvPersonDetailViewModelTest) { ++capabilityProbes }
+                        if (probe == 1) {
+                            respond("", HttpStatusCode.ServiceUnavailable)
+                        } else {
+                            respondJson("""{"revision":"r1","state":"available","allowed":true}""")
+                        }
+                    }
+                    else -> error("Unexpected path ${request.url.encodedPath}")
+                }
+            },
+        ) {
+            install(ContentNegotiation) { json(SiloJson) }
+        }
+        val viewModel = TvPersonDetailViewModel(
+            repositoryFor(mutableListOf()),
+            personId = 7,
+            requestsRepository = RequestsRepository(DefaultRequestsApi(client, ApiV2Gate.Unrestricted)),
+        ).also { createdViewModels += it }
+        awaitState(viewModel) { !it.isLoading }
+        withContext(Dispatchers.IO) { withTimeout(30_000) { while (capabilityProbes < 1) delay(10) } }
+
+        viewModel.reload()
+        withContext(Dispatchers.IO) {
+            withTimeout(30_000) { while (viewModel.missingState.value.capability == null) delay(10) }
+        }
+        assertEquals(2, capabilityProbes)
     }
 
     private val createdViewModels = mutableListOf<androidx.lifecycle.ViewModel>()

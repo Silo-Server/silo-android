@@ -196,6 +196,9 @@ class TvPersonDetailViewModel(
     }
 
     fun reload() {
+        // As on the phone: a Retry after a failed first load also asks again
+        // for the Not in library capability, or the toggle stays hidden.
+        missing?.refresh()
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             when (val result = catalogRepository.getPerson(personId)) {
