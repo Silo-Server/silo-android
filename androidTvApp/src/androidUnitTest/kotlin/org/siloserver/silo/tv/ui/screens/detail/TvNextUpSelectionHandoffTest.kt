@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.HttpHeaders
@@ -14,6 +15,7 @@ import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.decodeFromString
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -302,34 +304,61 @@ class TvNextUpSelectionHandoffTest {
     @Test
     fun aSelectedSeasonThatLeftTheLibraryWhileAwayKeepsNoneOfItsEpisodes() = runDetailTest {
         // Season 5 is shown; while the viewer is on another page its files are
-        // removed. On return its episode read fails before the season list
-        // (which no longer holds it) arrives, and the season stays selected
-        // as a missing one.
-        val scenario = Scenario(suffix = "-season-left-while-away")
-        scenario.seasonFiveInLibrary = true
-        val fixture = createFixture(scenario)
-        val viewModel = fixture.viewModel
-        awaitEpisode(viewModel, scenario.episodeOneId)
-        viewModel.onSeasonSelected(5)
-        awaitCondition { viewModel.uiState.value.nextUpEpisode?.contentId == scenario.seasonFiveEpisodeId }
+        // removed. On return the season list (which no longer holds it) and
+        // the season's failed episode read answer in either order, or the list
+        // answers before the read starts. The season stays selected as a
+        // missing one, with none of its old episodes and nothing to play.
+        for (failure in listOf(HttpStatusCode.NotFound, HttpStatusCode.InternalServerError)) {
+            for (order in WithdrawnSeasonOrder.entries) {
+                val case = "${failure.value} $order"
+                // Answers on this thread, so each completed gate below is
+                // handled in full, one answer at a time, before the next.
+                val scenario = Scenario(
+                    suffix = "-season-left-while-away-${failure.value}-$order",
+                    engineDispatcher = Dispatchers.Unconfined,
+                )
+                scenario.seasonFiveInLibrary = true
+                val viewModel = createFixture(scenario).viewModel
+                awaitEpisode(viewModel, scenario.episodeOneId)
+                viewModel.onSeasonSelected(5)
+                awaitCondition { viewModel.uiState.value.nextUpEpisode?.contentId == scenario.seasonFiveEpisodeId }
 
-        scenario.seasonFiveInLibrary = false
-        val seasonsGate = CompletableDeferred<Unit>()
-        scenario.seasonsGate = seasonsGate
-        viewModel.refreshOnReturn()
-        awaitCondition { scenario.seasonFiveReads.get() > 0 && !viewModel.uiState.value.episodesLoading }
-        seasonsGate.complete(Unit)
-        awaitCondition { viewModel.uiState.value.seasons.none { it.seasonNumber == 5 } }
-        delay(50)
+                scenario.seasonFiveInLibrary = false
+                scenario.seasonFiveFailure = failure
+                val seasonsGate = CompletableDeferred<Unit>()
+                val readGate = CompletableDeferred<Unit>()
+                if (order != WithdrawnSeasonOrder.ListBeforeRead) {
+                    scenario.seasonsGate = seasonsGate
+                    scenario.seasonFiveEpisodesGate = readGate
+                }
+                viewModel.refreshOnReturn()
+                when (order) {
+                    WithdrawnSeasonOrder.ReadFailsFirst -> {
+                        assertEquals(1, scenario.seasonFiveReads.get(), case)
+                        readGate.complete(Unit)
+                        seasonsGate.complete(Unit)
+                    }
+                    WithdrawnSeasonOrder.ListFirst -> {
+                        assertEquals(1, scenario.seasonFiveReads.get(), case)
+                        seasonsGate.complete(Unit)
+                        readGate.complete(Unit)
+                    }
+                    WithdrawnSeasonOrder.ListBeforeRead -> assertEquals(0, scenario.seasonFiveReads.get(), case)
+                }
 
-        viewModel.uiState.value.let { state ->
-            assertEquals(5, state.selectedSeason)
-            assertEquals(emptyList(), state.episodes)
-            assertTrue(state.carouselEpisodes.none { it.seasonNumber == 5 })
-            assertNull(state.nextUpEpisode)
-            assertFalse(state.nextUpTargetReady)
+                viewModel.uiState.value.let { state ->
+                    assertTrue(state.seasons.none { it.seasonNumber == 5 }, case)
+                    assertEquals(5, state.selectedSeason, case)
+                    assertEquals(emptyList(), state.episodes, case)
+                    assertTrue(state.carouselEpisodes.none { it.seasonNumber == 5 }, case)
+                    assertNull(state.nextUpEpisode, case)
+                    assertFalse(state.nextUpTargetReady, case)
+                }
+            }
         }
     }
+
+    private enum class WithdrawnSeasonOrder { ReadFailsFirst, ListFirst, ListBeforeRead }
 
     @Test
     fun aFailedSwitchBackToTheLibraryKeepsASeasonTheLibraryHasNoneOfUnread() = runDetailTest {
@@ -1435,6 +1464,13 @@ class TvNextUpSelectionHandoffTest {
         val oldLastFileId: Int? = null,
         val newLastFileId: Int? = null,
         val preferredQuality: String = "auto",
+        /**
+         * Where the fake server answers. By default its own threads, so view-model
+         * work resumes off the test thread. [Dispatchers.Unconfined] answers on the
+         * caller's thread, so a completed gate is handled in full before
+         * `complete` returns, one answer at a time as on the main thread.
+         */
+        val engineDispatcher: CoroutineDispatcher? = null,
     ) {
         val seriesId = "series$suffix"
         val seasonOnePageId = "season-1-page$suffix"
@@ -1462,6 +1498,10 @@ class TvNextUpSelectionHandoffTest {
         val seasonFiveReads = AtomicInteger()
         @Volatile var seasonFiveInLibrary = false
         val seasonFiveEpisodeId = "season-5-episode-1$suffix"
+        /** Holds season 5's failed episode read once it is out of the library. */
+        var seasonFiveEpisodesGate: CompletableDeferred<Unit>? = null
+        /** How season 5's episode read fails once it is out of the library. */
+        @Volatile var seasonFiveFailure = HttpStatusCode.NotFound
         private val seasonFiveListing: String
             get() = if (seasonFiveInLibrary) """,{"content_id":"season-5$suffix","season_number":5,"title":"Season 5"}""" else ""
         val episodeTwoRequests = AtomicInteger()
@@ -1473,7 +1513,7 @@ class TvNextUpSelectionHandoffTest {
         val episodeOneRequests = AtomicInteger()
 
         fun client(tokenManager: FakeTokenManager): HttpClient = HttpClient(
-            MockEngine { request ->
+            MockEngine(MockEngineConfig().apply { engineDispatcher?.let { dispatcher = it }; addHandler { request ->
                 if (request.url.encodedPath.startsWith("/api/v2/")) {
                     // The engine runs handlers on its own threads, so comparing
                     // against the live scope races any concurrent transition.
@@ -1520,9 +1560,10 @@ class TvNextUpSelectionHandoffTest {
                         )
                     } else {
                         seasonFiveReads.incrementAndGet()
+                        seasonFiveEpisodesGate?.await()
                         respond(
-                            content = """{"error":"not_found","message":"not found"}""",
-                            status = HttpStatusCode.NotFound,
+                            content = """{"error":"unavailable","message":"unavailable"}""",
+                            status = seasonFiveFailure,
                             headers = JSON_HEADERS,
                         )
                     }
@@ -1593,7 +1634,7 @@ class TvNextUpSelectionHandoffTest {
                         headers = JSON_HEADERS,
                     )
                 }
-            },
+            } }),
         ) {
             install(ContentNegotiation) { json(SiloJson) }
         }
