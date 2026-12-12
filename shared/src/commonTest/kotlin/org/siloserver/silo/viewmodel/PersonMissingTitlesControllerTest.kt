@@ -1,5 +1,6 @@
 package org.siloserver.silo.viewmodel
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -51,6 +52,11 @@ class PersonMissingTitlesControllerTest {
         var requestsEnabled = true
         var statusFails = false
         var creates = 0
+        /** Holds every list read until completed. */
+        var listGate: CompletableDeferred<Unit>? = null
+        /** Holds the next create until completed, then answers it with [createAnswer]. */
+        var createGate: CompletableDeferred<Unit>? = null
+        var createAnswer: ApiResult<MediaRequest> = ApiResult.NetworkError(IllegalStateException("unused"))
 
         override suspend fun personMissingTitles(
             personId: Long,
@@ -59,6 +65,7 @@ class PersonMissingTitlesControllerTest {
             limit: Int?,
         ): ApiResult<PersonMissingTitles> {
             reads += Read(mediaType, cursor)
+            listGate?.await()
             if (failNext) {
                 failNext = false
                 return ApiResult.NetworkError(IllegalStateException("offline"))
@@ -109,7 +116,8 @@ class PersonMissingTitlesControllerTest {
         override suspend fun detail(mediaType: String, tmdbId: Int): ApiResult<RequestMediaDetail> = unused()
         override suspend fun create(request: CreateMediaRequest): ApiResult<MediaRequest> {
             creates += 1
-            return unused()
+            createGate?.await()
+            return createAnswer
         }
         override suspend fun mine(status: String?, outcome: String?, limit: Int?, offset: Int?) =
             ApiResult.Success(RequestsListResponse())
@@ -305,5 +313,36 @@ class PersonMissingTitlesControllerTest {
         feature.refresh()
         runCurrent()
         assertEquals(listOf(Read(null, null), Read(null, null)), api.reads)
+    }
+
+    @Test
+    fun aRequestThatLandsDuringAReloadStaysOnItsCard() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1)), "movie" to listOf(listOf(1))))
+        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        runCurrent()
+        val title = missing.state.value.items.single()
+
+        api.createGate = CompletableDeferred()
+        api.createAnswer = ApiResult.Success(
+            MediaRequest(
+                id = "r1", mediaType = "movie", tmdbId = 1, title = "T1",
+                status = "pending", outcome = "active", createdAt = "", updatedAt = "",
+            ),
+        )
+        missing.request(title)
+        runCurrent()
+        // The viewer switches to Movies while the request is out; that read answers late.
+        api.listGate = CompletableDeferred()
+        missing.setMediaType("movie")
+        runCurrent()
+        api.createGate!!.complete(Unit)
+        runCurrent()
+        api.listGate!!.complete(Unit)
+        runCurrent()
+
+        val card = missing.state.value.items.single().result.request
+        assertFalse(card.requestable)
+        assertEquals("r1", card.requestId)
     }
 }

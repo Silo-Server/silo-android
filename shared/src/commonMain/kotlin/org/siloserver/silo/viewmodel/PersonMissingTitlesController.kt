@@ -21,6 +21,7 @@ import org.siloserver.silo.model.request.RequestActionMessage
 import org.siloserver.silo.model.request.RequestMediaType
 import org.siloserver.silo.model.request.RequestMutationFailure
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.repository.RequestEvent
 import org.siloserver.silo.repository.RequestsRepository
 import org.siloserver.silo.repository.applyingRequestEvent
 
@@ -98,6 +99,12 @@ class PersonMissingTitlesController(
     private var generation = 0
     /** The list restarted because the server refused a cursor, and no later page has read since. */
     private var restartedAfterRefusedCursor = false
+    /**
+     * The latest request event heard for each title, by [PersonMissingTitlesState.key].
+     * A read that was out when one landed answers with the state from before it.
+     */
+    private val heard = mutableMapOf<String, RequestEvent>()
+    private var lastHeardSequence = 0L
     /** The list was read while requests were off and they are on now: showing it reads it again. */
     private var listStale = false
     /** The failed page's cursor was refused after that restart: [retry] reads from the top, not with it. */
@@ -134,6 +141,8 @@ class PersonMissingTitlesController(
         }
         scope.launch {
             repository.lastUpdate.drop(1).filterNotNull().collect { event ->
+                heard["${event.record.mediaType}-${event.record.tmdbId}"] = event
+                lastHeardSequence = event.sequence
                 _state.update { state ->
                     val patched = state.items.map { it.copy(result = it.result.applyingRequestEvent(event)) }
                     state.copy(items = patched)
@@ -184,6 +193,7 @@ class PersonMissingTitlesController(
             return
         }
         val run = generation
+        val since = lastHeardSequence
         _state.update { it.copy(isLoadingMore = true) }
         loadJob = scope.launch {
             val result = repository.personMissingTitles(personId, mediaType, cursor, PageSize)
@@ -203,7 +213,7 @@ class PersonMissingTitlesController(
                 when (result) {
                     is ApiResult.Success -> it.copy(
                         isLoadingMore = false,
-                        items = (it.items + result.data.items).distinctBy(PersonMissingTitlesState::key),
+                        items = (it.items + result.data.items.withEventsAfter(since)).distinctBy(PersonMissingTitlesState::key),
                         hasMore = result.data.page.hasMore && nextCursor != null,
                     )
                     else -> it.copy(isLoadingMore = false, pagingFailed = true)
@@ -219,6 +229,7 @@ class PersonMissingTitlesController(
         cursorRefusedForGood = false
         listStale = false
         val run = ++generation
+        val since = lastHeardSequence
         loadJob?.cancel()
         _state.update {
             it.copy(
@@ -240,13 +251,19 @@ class PersonMissingTitlesController(
                     is ApiResult.Success -> it.copy(
                         isLoading = false,
                         tmdbLinked = result.data.tmdbLinked,
-                        items = result.data.items.distinctBy(PersonMissingTitlesState::key),
+                        items = result.data.items.withEventsAfter(since).distinctBy(PersonMissingTitlesState::key),
                         hasMore = result.data.page.hasMore && nextCursor != null,
                     )
                     else -> it.copy(isLoading = false, failed = true)
                 }
             }
         }
+    }
+
+    /** These titles with the request events heard after [since], which the read could not include. */
+    private fun List<PersonMissingTitle>.withEventsAfter(since: Long): List<PersonMissingTitle> = map { title ->
+        val event = heard[PersonMissingTitlesState.key(title)]?.takeIf { it.sequence > since }
+        if (event == null) title else title.copy(result = title.result.applyingRequestEvent(event))
     }
 
     /** One tap, no confirmation, as on the request page. */
