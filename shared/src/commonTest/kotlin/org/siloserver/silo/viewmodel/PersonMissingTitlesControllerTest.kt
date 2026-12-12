@@ -4,6 +4,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.PersonMissingTitle
@@ -32,7 +33,10 @@ class PersonMissingTitlesControllerTest {
     private data class Read(val mediaType: String?, val cursor: String?)
 
     /** Serves [pages] in order, each page's cursor naming the next; [failNext] fails one read. */
-    private class PagedApi(private val pages: Map<String?, List<List<Int>>>) : RequestsApi {
+    private class PagedApi(
+        private val pages: Map<String?, List<List<Int>>>,
+        private val capability: PersonMissingTitlesCapability = PersonMissingTitlesCapability(state = "available", allowed = true),
+    ) : RequestsApi {
         val reads = mutableListOf<Read>()
         var failNext = false
 
@@ -62,7 +66,7 @@ class PersonMissingTitlesControllerTest {
         }
 
         override suspend fun personMissingTitlesCapability(): ApiResult<PersonMissingTitlesCapability> =
-            ApiResult.Success(PersonMissingTitlesCapability(state = "available"))
+            ApiResult.Success(capability)
 
         override suspend fun status() = ApiResult.Success(RequestsFeatureStatus(requestsEnabled = true))
         override suspend fun discover() = ApiResult.Success(RequestsDiscoverResponse())
@@ -152,5 +156,21 @@ class PersonMissingTitlesControllerTest {
         runCurrent()
         assertEquals(listOf(10, 11), missing.state.value.ids)
         assertEquals(listOf(Read(null, null), Read("series", null), Read("series", "series-1")), api.reads)
+    }
+
+    @Test
+    fun aProfileBlockedFromRequestsGetsNoToggle() = runTest {
+        val linked = Person(id = 7, name = "Emilia Clarke", tmdbId = "1223786")
+        val allowed = controller(PagedApi(mapOf(null to listOf(listOf(1)))))
+        val blocked = controller(
+            PagedApi(
+                mapOf(null to listOf(listOf(1))),
+                capability = PersonMissingTitlesCapability(state = "available", allowed = false),
+            ),
+        )
+        runCurrent()
+        assertTrue(allowed.state.value.showsToggle(linked))
+        // The list answers 403 for this profile, so the view is not offered.
+        assertFalse(blocked.state.value.showsToggle(linked))
     }
 }

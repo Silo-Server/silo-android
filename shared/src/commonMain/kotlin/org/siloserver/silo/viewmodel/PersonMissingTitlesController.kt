@@ -14,6 +14,7 @@ import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.showsPersonMissingTitles
 import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.PersonMissingTitle
+import org.siloserver.silo.model.request.PersonMissingTitlesCapability
 import org.siloserver.silo.model.request.RequestActionMessage
 import org.siloserver.silo.model.request.RequestMediaType
 import org.siloserver.silo.model.request.RequestMutationFailure
@@ -26,8 +27,8 @@ import org.siloserver.silo.repository.applyingRequestEvent
 enum class PersonFilmographyView { InLibrary, Missing }
 
 data class PersonMissingTitlesState(
-    /** The server serves the read; the toggle also needs the person's TMDB ID ([showsToggle]). */
-    val capabilityState: String? = null,
+    /** The server's answer for the read; the toggle also needs the person's TMDB ID ([showsToggle]). */
+    val capability: PersonMissingTitlesCapability? = null,
     val view: PersonFilmographyView = PersonFilmographyView.InLibrary,
     /** The first page is loading. */
     val isLoading: Boolean = false,
@@ -53,7 +54,7 @@ data class PersonMissingTitlesState(
     val requestsOff: Boolean
         get() = items.any { it.result.request.reason == RequestReason.RequestsDisabled }
 
-    fun showsToggle(person: Person?): Boolean = showsPersonMissingTitles(capabilityState, person)
+    fun showsToggle(person: Person?): Boolean = showsPersonMissingTitles(capability, person)
 
     companion object {
         fun key(item: PersonMissingTitle): String = "${item.result.mediaType}-${item.result.tmdbId}"
@@ -83,7 +84,7 @@ class PersonMissingTitlesController(
     init {
         scope.launch {
             val capability = repository.personMissingTitlesCapability()
-            _state.update { it.copy(capabilityState = (capability as? ApiResult.Success)?.data?.state) }
+            _state.update { it.copy(capability = (capability as? ApiResult.Success)?.data) }
         }
         scope.launch {
             repository.lastUpdate.drop(1).filterNotNull().collect { event ->
