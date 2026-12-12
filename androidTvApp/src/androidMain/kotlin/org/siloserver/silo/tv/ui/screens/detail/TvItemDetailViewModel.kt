@@ -1932,7 +1932,16 @@ class TvItemDetailViewModel(
      * so focus can't land on them.
      */
     fun onSeasonSelected(seasonNumber: Int, unavailable: Boolean = false) {
-        if (_uiState.value.selectedSeason == seasonNumber && !_uiState.value.awaitsGainedSeasonEpisodes()) return
+        val current = _uiState.value
+        if (current.selectedSeason == seasonNumber && !current.awaitsGainedSeasonEpisodes()) {
+            // A focused gap selects its season but keeps the Play target in
+            // the season it came from; picking the season moves it there.
+            if (current.nextUpEpisode?.seasonNumber.let { it != null && it != seasonNumber }) {
+                activeSeriesEpisodeContentId = null
+                refreshNextUp(current.episodes)
+            }
+            return
+        }
         seasonSelectionGeneration += 1
         pendingCarouselEdge = null
         pendingReturnEpisodeId = null

@@ -118,8 +118,10 @@ internal class TvEpisodeJumpLanding {
     /**
      * Only a landing on the jump's own episode moves for late gaps; a landing
      * already on a gap, stack or fold card stays put, even when unfolding a
-     * stack changes which card is the season's edge.
+     * stack changes which card is the season's edge. A re-landing on a late
+     * gap stays active until focus reaches it, so the rail doesn't cancel its
+     * focus request on the next frame.
      */
     private fun keepsLanding(jump: TvEpisodeCarouselJump, rememberedKey: String?): Boolean =
-        !left && key == jump.contentId && rememberedKey == key
+        !left && rememberedKey == key && (key == jump.contentId || !reached)
 }

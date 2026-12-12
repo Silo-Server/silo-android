@@ -102,8 +102,14 @@ class TvEpisodeWindowTest {
         assertEquals(jump, landing.active(null, rememberedKey = "2-2"))
         // The season's leading gap arrives: re-land there with focus.
         assertEquals(true, landing.land(jump, "gap-2-1", rememberedKey = "2-2", focusedKey = "2-2"))
+        // The rail now remembers the gap, and focus is still on its way: the
+        // landing stays active, so its focus request isn't cancelled.
+        assertEquals(jump, landing.active(null, rememberedKey = "gap-2-1"))
         // Landed there already: nothing more to do.
         assertNull(landing.land(jump, "gap-2-1", rememberedKey = "gap-2-1", focusedKey = "gap-2-1"))
+        // Once focus reaches the gap, the jump is done.
+        landing.focused("gap-2-1")
+        assertNull(landing.active(null, rememberedKey = "gap-2-1"))
     }
 
     @Test
@@ -161,6 +167,8 @@ class TvEpisodeWindowTest {
         val jump = TvEpisodeCarouselJump("2-9", revision = 1, requestFocus = true, direction = -1)
         // The season's gaps were in place: the backward jump lands on its trailing stack.
         val onStack = TvEpisodeJumpLanding().apply { land(jump, "gap-run:2-10", null, "3-1") }
+        // The view model clears the jump once focus reaches the stack.
+        onStack.focused("gap-run:2-10")
         assertNull(onStack.active(null, rememberedKey = "gap-run:2-10"))
         // Unfolding it makes the run's end Fold the season's last entry: focus stays put.
         assertNull(onStack.land(jump, "gap-run:2-10:end", rememberedKey = "gap-run:2-10", focusedKey = "gap-run:2-10"))
@@ -169,6 +177,8 @@ class TvEpisodeWindowTest {
         val relanded = TvEpisodeJumpLanding().apply {
             land(jump, "2-9", null, "3-1")
             land(jump, "gap-run:2-10", rememberedKey = "2-9", focusedKey = "2-9")
+            // Unfolding takes an OK press on the stack, so focus reached it first.
+            focused("gap-run:2-10")
         }
         assertNull(relanded.land(jump, "gap-run:2-10:end", rememberedKey = "gap-run:2-10", focusedKey = "gap-run:2-10"))
     }

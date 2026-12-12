@@ -438,6 +438,22 @@ class TvNextUpSelectionHandoffTest {
     }
 
     @Test
+    fun pickingTheSeasonAGapSelectedPlaysThatSeason() = runDetailTest {
+        val scenario = Scenario(suffix = "-continuous-gap-pick")
+        val fixture = createFixture(scenario)
+        awaitEpisode(fixture.viewModel, scenario.episodeOneId)
+        awaitCondition { fixture.viewModel.uiState.value.carouselEpisodes.size == 3 }
+        fixture.viewModel.onSeriesGapFocused(2)
+        assertEquals(scenario.episodeOneId, fixture.viewModel.uiState.value.nextUpEpisode?.contentId)
+
+        // OK on the Season 2 chip the gap selected: the hero leaves the gap
+        // for Season 2's own episode, not Season 1's.
+        fixture.viewModel.onSeasonSelected(2)
+        awaitEpisode(fixture.viewModel, scenario.seasonTwoEpisodeId)
+        assertEquals(2, fixture.viewModel.uiState.value.selectedSeason)
+    }
+
+    @Test
     fun prefetchedSeasonExtendsRailWithoutChangingPlayTarget() = runDetailTest {
         val scenario = Scenario(suffix = "-continuous-prefetch")
         val fixture = createFixture(scenario)
