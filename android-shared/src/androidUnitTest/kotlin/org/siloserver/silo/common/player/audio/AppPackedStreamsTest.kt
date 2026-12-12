@@ -22,7 +22,7 @@ class AppPackedStreamsTest {
     fun onlyTrueHdAndDtsWithACoreArePacked() {
         assertEquals(AppPackedStreams.Kind.TRUEHD, AppPackedStreams.kindOf(format(MimeTypes.AUDIO_TRUEHD, 48_000)))
         assertEquals(AppPackedStreams.Kind.DTS, AppPackedStreams.kindOf(format(MimeTypes.AUDIO_DTS, 48_000)))
-        assertEquals(AppPackedStreams.Kind.DTS, AppPackedStreams.kindOf(format(MimeTypes.AUDIO_DTS_HD, 48_000)))
+        assertEquals(AppPackedStreams.Kind.DTS_HD, AppPackedStreams.kindOf(format(MimeTypes.AUDIO_DTS_HD, 48_000)))
         // Declared above the core rate: Media3 would time it at that rate and drift.
         assertNull(AppPackedStreams.kindOf(format(MimeTypes.AUDIO_DTS_HD, 96_000)))
         assertNull(AppPackedStreams.kindOf(format(MimeTypes.AUDIO_DTS_HD, 192_000)))
@@ -44,15 +44,15 @@ class AppPackedStreamsTest {
     @Test
     fun theOnlyEightChannelCarrierIs192Kilohertz() {
         val trueHd = AppPackedStreams.Kind.TRUEHD
-        assertEquals(Iec61937Carrier(192_000, 8), AppPackedStreams.initialCarrier(trueHd, MimeTypes.AUDIO_TRUEHD, 48_000))
-        assertEquals(Iec61937Carrier(192_000, 8), AppPackedStreams.initialCarrier(trueHd, MimeTypes.AUDIO_TRUEHD, 96_000))
+        assertEquals(Iec61937Carrier(192_000, 8), AppPackedStreams.initialCarrier(trueHd, 48_000))
+        assertEquals(Iec61937Carrier(192_000, 8), AppPackedStreams.initialCarrier(trueHd, 96_000))
         assertEquals(
             Iec61937Carrier(192_000, 8),
-            AppPackedStreams.initialCarrier(AppPackedStreams.Kind.DTS, MimeTypes.AUDIO_DTS_HD, 48_000),
+            AppPackedStreams.initialCarrier(AppPackedStreams.Kind.DTS_HD, 48_000),
         )
         assertEquals(
             Iec61937Carrier(48_000, 2),
-            AppPackedStreams.initialCarrier(AppPackedStreams.Kind.DTS, MimeTypes.AUDIO_DTS, 48_000),
+            AppPackedStreams.initialCarrier(AppPackedStreams.Kind.DTS, 48_000),
         )
     }
 }

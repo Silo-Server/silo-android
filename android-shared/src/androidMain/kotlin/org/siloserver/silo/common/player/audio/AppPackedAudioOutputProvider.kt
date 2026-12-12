@@ -37,7 +37,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  */
 @UnstableApi
 internal object AppPackedStreams {
-    enum class Kind { TRUEHD, DTS }
+    enum class Kind { TRUEHD, DTS, DTS_HD }
 
     /**
      * The 48 kHz family only. The 44.1 kHz family (44.1, 88.2 and 176.4 kHz)
@@ -71,7 +71,8 @@ internal object AppPackedStreams {
      */
     fun kindOf(format: Format): Kind? = when (format.sampleMimeType) {
         MimeTypes.AUDIO_TRUEHD -> Kind.TRUEHD.takeIf { format.sampleRate in TRUEHD_RATES }
-        MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD -> Kind.DTS.takeIf { format.sampleRate in DTS_RATES }
+        MimeTypes.AUDIO_DTS -> Kind.DTS.takeIf { format.sampleRate in DTS_RATES }
+        MimeTypes.AUDIO_DTS_HD -> Kind.DTS_HD.takeIf { format.sampleRate in DTS_RATES }
         else -> null
     }
 
@@ -81,34 +82,31 @@ internal object AppPackedStreams {
      */
     fun kindOfMimeType(mimeType: String?): Kind? = when (mimeType) {
         MimeTypes.AUDIO_TRUEHD -> Kind.TRUEHD
-        MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD -> Kind.DTS
+        MimeTypes.AUDIO_DTS -> Kind.DTS
+        MimeTypes.AUDIO_DTS_HD -> Kind.DTS_HD
         else -> null
     }
 
     fun kindOf(encoding: Int): Kind? = when (encoding) {
         C.ENCODING_DOLBY_TRUEHD -> Kind.TRUEHD
-        C.ENCODING_DTS, C.ENCODING_DTS_HD -> Kind.DTS
+        C.ENCODING_DTS -> Kind.DTS
+        C.ENCODING_DTS_HD -> Kind.DTS_HD
         else -> null
     }
 
     fun newPacker(kind: Kind, timingSampleRate: Int): Iec61937Packer = when (kind) {
         Kind.TRUEHD -> TrueHdMatPacker()
-        Kind.DTS -> DtsPacker(streamSampleRate = timingSampleRate, hdRates = DTS_HD_RATES)
+        // A core-labelled track can contain extension bytes. Never upgrade
+        // its carrier behind the route check for DTS-HD.
+        Kind.DTS -> DtsPacker(streamSampleRate = timingSampleRate, hdRates = emptyMap())
+        Kind.DTS_HD -> DtsPacker(streamSampleRate = timingSampleRate, hdRates = DTS_HD_RATES)
     }
 
-    /**
-     * The carrier to open before the first frame says which one the stream
-     * needs. TrueHD always needs the high-bit-rate carrier; a DTS track
-     * declared as DTS-HD probably carries an extension substream. A wrong
-     * guess is corrected before anything is written.
-     */
-    fun initialCarrier(kind: Kind, mimeType: String?, timingSampleRate: Int): Iec61937Carrier = when (kind) {
-        Kind.TRUEHD -> Iec61937Carrier.highBitRate(HIGH_BIT_RATE_CARRIER_HZ)
-        Kind.DTS -> if (mimeType == MimeTypes.AUDIO_DTS_HD && timingSampleRate == 48_000) {
+    /** Buffer sizing only for DTS. The first frame selects the actual carrier. */
+    fun initialCarrier(kind: Kind, timingSampleRate: Int): Iec61937Carrier = when {
+        kind == Kind.TRUEHD || (kind == Kind.DTS_HD && timingSampleRate == 48_000) ->
             Iec61937Carrier.highBitRate(HIGH_BIT_RATE_CARRIER_HZ)
-        } else {
-            Iec61937Carrier.stereo(timingSampleRate)
-        }
+        else -> Iec61937Carrier.stereo(timingSampleRate)
     }
 
     fun channelMask(carrier: Iec61937Carrier): Int =
@@ -122,7 +120,7 @@ internal object AppPackedStreams {
  * Plays TrueHD, DTS and DTS-HD by packing them into IEC 61937 bursts in the
  * app and writing the bursts to an `ENCODING_IEC61937` AudioTrack, so the
  * audio HAL passes them through untouched (silo-android#823). Every other
- * format, and every format [allows] refuses, goes to [delegate] unchanged.
+ * format goes to [delegate] unchanged. Unsupported DTS variants decode locally.
  *
  * Deliberately not gated on the platform's capability answer for the IEC
  * 61937 carrier: a Fire TV Cube (3rd gen) says no to eight channels at
@@ -142,6 +140,7 @@ internal class AppPackedAudioOutputProvider(
      * what Silo advertises, so the output packs only what was claimed.
      */
     private val allows: (AppPackedStreams.Kind) -> Boolean,
+    private val generateSessionId: () -> Int,
 ) : ForwardingAudioOutputProvider(delegate) {
     @Volatile private var clock: Clock = Clock.DEFAULT
 
@@ -152,46 +151,38 @@ internal class AppPackedAudioOutputProvider(
     // assigning a session. The copies keep the same AudioAttributes instance.
     // Give each packed config a private copy so an equal platform config
     // can never be mistaken for ours, including after a route change.
-    private val packedAttributes = mutableListOf<WeakReference<AudioAttributes>>()
+    private class PackedSource(val attributes: WeakReference<AudioAttributes>, val format: Format)
+    private val packedSources = mutableListOf<PackedSource>()
 
-    private fun packedCopy(attributes: AudioAttributes): AudioAttributes = synchronized(packedAttributes) {
-        packedAttributes.removeAll { it.get() == null }
-        attributes.buildUpon().build().also { packedAttributes.add(WeakReference(it)) }
+    // An unframeable source says nothing about the receiver. Keep this
+    // decision local to the player and the format that failed.
+    @Volatile private var unpackableFormat: Format? = null
+
+    private fun packedCopy(config: FormatConfig): AudioAttributes = synchronized(packedSources) {
+        packedSources.removeAll { it.attributes.get() == null }
+        config.audioAttributes.buildUpon().build().also {
+            packedSources.add(PackedSource(WeakReference(it), config.format))
+        }
     }
 
-    /** The kind this provider would pack, before any fallback. */
-    private fun claimedKind(formatConfig: FormatConfig): AppPackedStreams.Kind? {
-        // A tunneled track carries hardware A/V sync headers an IEC 61937
-        // stream cannot take; the TV presets turn tunneling off while this is on.
-        if (formatConfig.enableTunneling) return null
-        val kind = AppPackedStreams.kindOf(formatConfig.format) ?: return null
-        return kind.takeIf(allows)
+    private fun packedKind(config: FormatConfig): AppPackedStreams.Kind? {
+        if (config.enableTunneling || config.format == unpackableFormat) return null
+        val kind = AppPackedStreams.kindOf(config.format) ?: return null
+        return kind.takeIf { allows(it) && !AppPackedFallback.isDecodedInstead(it) }
     }
-
-    private fun packedKind(formatConfig: FormatConfig): AppPackedStreams.Kind? =
-        claimedKind(formatConfig)?.takeUnless(AppPackedFallback::isDecodedInstead)
 
     override fun getFormatSupport(formatConfig: FormatConfig): FormatSupport {
         val platform = super.getFormatSupport(formatConfig)
-        // Not the platform's support level: on a forced-surround Fire TV that
-        // would be "supported", and the HAL would convert the stream.
-        // Unsupported makes the player pick the app's own decoder. The
-        // platform's offload flags are kept either way.
-        val kind = claimedKind(formatConfig)
-            ?: return if (isDeclinedRate(formatConfig)) platform.withLevel(AudioOutputProvider.FORMAT_UNSUPPORTED) else platform
-        if (AppPackedFallback.isDecodedInstead(kind)) return platform.withLevel(AudioOutputProvider.FORMAT_UNSUPPORTED)
-        return platform.withLevel(AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY)
-    }
-
-    /**
-     * A TrueHD or DTS stream this provider would pack but for its rate (the
-     * 44.1 kHz family; see [AppPackedStreams]). With packing on it is decoded
-     * in the app, not handed to a platform that may convert it.
-     */
-    private fun isDeclinedRate(formatConfig: FormatConfig): Boolean {
-        if (formatConfig.enableTunneling) return false
-        val kind = AppPackedStreams.kindOfMimeType(formatConfig.format.sampleMimeType) ?: return false
-        return AppPackedStreams.kindOf(formatConfig.format) == null && allows(kind)
+        if (formatConfig.enableTunneling) return platform
+        AppPackedStreams.kindOfMimeType(formatConfig.format.sampleMimeType) ?: return platform
+        // Every eligible packed route accepts TrueHD. On that route a
+        // declined codec or rate must decode locally even if the platform
+        // claims direct support under a forced surround policy.
+        if (!allows(AppPackedStreams.Kind.TRUEHD)) return platform
+        return platform.withLevel(
+            if (packedKind(formatConfig) != null) AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY
+            else AudioOutputProvider.FORMAT_UNSUPPORTED,
+        )
     }
 
     private fun FormatSupport.withLevel(level: Int): FormatSupport =
@@ -225,13 +216,13 @@ internal class AppPackedAudioOutputProvider(
         val kind = packedKind(formatConfig) ?: return super.getOutputConfig(formatConfig)
         val format = formatConfig.format
         val timingRate = format.sampleRate
-        val carrier = AppPackedStreams.initialCarrier(kind, format.sampleMimeType, timingRate)
+        val carrier = AppPackedStreams.initialCarrier(kind, timingRate)
         val config = OutputConfig.Builder()
             .setEncoding(MimeTypes.getEncoding(format.sampleMimeType!!, format.codecs))
             .setSampleRate(timingRate)
             .setChannelMask(AppPackedStreams.channelMask(carrier))
             .setBufferSize(AppPackedAudioOutput.bufferSizeFor(carrier))
-            .setAudioAttributes(packedCopy(formatConfig.audioAttributes))
+            .setAudioAttributes(packedCopy(formatConfig))
             .setAudioSessionId(formatConfig.audioSessionId)
             .setVirtualDeviceId(formatConfig.virtualDeviceId)
             .setIsTunneling(false)
@@ -248,8 +239,9 @@ internal class AppPackedAudioOutputProvider(
 
     override fun getAudioOutput(config: OutputConfig): AudioOutput {
         val kind = AppPackedStreams.kindOf(config.encoding) ?: return super.getAudioOutput(config)
-        val ours = synchronized(packedAttributes) { packedAttributes.any { it.get() === config.audioAttributes } }
-        if (!ours) return super.getAudioOutput(config)
+        val source = synchronized(packedSources) {
+            packedSources.firstOrNull { it.attributes.get() === config.audioAttributes }
+        } ?: return super.getAudioOutput(config)
         val openedOn = AppPackedFallback.generation
         if (!allows(kind)) {
             // The route changed after configuration. Ask the sink to reselect
@@ -259,22 +251,40 @@ internal class AppPackedAudioOutputProvider(
         }
         // Already refused on this device: fail fast rather than open again
         // when the sink retries with a smaller buffer before it reselects.
-        if (AppPackedFallback.isDecodedInstead(kind)) throw AudioOutputProvider.InitializationException()
+        if (source.format == unpackableFormat || AppPackedFallback.isDecodedInstead(kind)) {
+            throw AudioOutputProvider.InitializationException()
+        }
+        // Media3 reads the session before the first write. Allocate it
+        // separately so a guessed DTS carrier can never trigger fallback.
+        val outputConfig = if (kind != AppPackedStreams.Kind.TRUEHD && config.audioSessionId == C.AUDIO_SESSION_ID_UNSET) {
+            val id = generateSessionId()
+            if (id <= 0) {
+                decodeFormat(source.format)
+                throw AudioOutputProvider.InitializationException()
+            }
+            config.buildUpon().setAudioSessionId(id).build()
+        } else config
         val packer = AppPackedStreams.newPacker(kind, config.sampleRate)
         return try {
             AppPackedAudioOutput(
-                config = config,
+                config = outputConfig,
                 packer = packer,
                 initialCarrier = AppPackedStreams.carrierOf(config.channelMask, carrierRateOf(config)),
                 clock = clock,
                 canOpen = { allows(kind) && openedOn == AppPackedFallback.generation },
                 onOpenFailed = { fallBackToDecoding(kind, openedOn) },
+                onUnpackable = { decodeFormat(source.format) },
             )
         } catch (e: AudioOutputProvider.InitializationException) {
             // Opened up front (no session id to keep) and refused.
             fallBackToDecoding(kind, openedOn)
             throw e
         }
+    }
+
+    private fun decodeFormat(format: Format) {
+        unpackableFormat = format
+        listeners.forEach { it.onFormatSupportChanged() }
     }
 
     override fun setClock(clock: Clock) {
@@ -325,6 +335,7 @@ internal class AppPackedAudioOutput(
     private val canOpen: () -> Boolean = { true },
     /** Told once, on the playback thread, when the IEC 61937 track would not open. */
     private val onOpenFailed: () -> Unit = {},
+    private val onUnpackable: () -> Unit = {},
 ) : AudioOutput {
     private var carrier: Iec61937Carrier = initialCarrier
 
@@ -338,8 +349,8 @@ internal class AppPackedAudioOutput(
     /**
      * Opened on the first write that has bursts, once the stream's first
      * frame has chosen the carrier, so a second direct HDMI output is never
-     * opened while a first is still closing. Only without a session id to
-     * keep is it opened up front on a guess, and swapped if the guess is wrong.
+     * opened while a first is still closing. Only TrueHD without a session
+     * opens up front. Its carrier is known before the first write.
      */
     private var inner: AudioTrackAudioOutput? =
         if (config.audioSessionId == C.AUDIO_SESSION_ID_UNSET) buildInner(initialCarrier, config.audioSessionId) else null
@@ -358,7 +369,7 @@ internal class AppPackedAudioOutput(
     private var stopped = false
     private var consecutiveDrops = 0
 
-    /** When the track would not open and the player was asked to decode instead. */
+    /** When the player was asked to switch to local decoding. */
     private var fallbackRequestedAtMs: Long? = null
     private var playing = false
     private var volume = 1f
@@ -372,7 +383,7 @@ internal class AppPackedAudioOutput(
     }
 
     override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
-        if (!canOpen()) {
+        if (!canOpen() || (fallbackRequestedAtMs != null && presentationTimeUs == C.TIME_END_OF_SOURCE)) {
             // handleBuffer checks isStalled after a partial write. During a
             // drain there is no such check, so discard the obsolete tail.
             if (presentationTimeUs != C.TIME_END_OF_SOURCE) return false
@@ -381,9 +392,16 @@ internal class AppPackedAudioOutput(
             buffer.position(buffer.limit())
             return true
         }
+        fallbackRequestedAtMs?.let { since ->
+            if (clock.elapsedRealtime() - since >= FALLBACK_TIMEOUT_MS) {
+                throw AudioOutput.WriteException(ERROR_OPEN_FAILED, /* isRecoverable= */ false)
+            }
+            return false
+        }
         if (buffer !== packedInput) {
             check(!pending.hasRemaining()) { "New input before the previous bursts were written" }
             pack(buffer)
+            if (fallbackRequestedAtMs != null) return false
             packedInput = buffer
         }
         writePending(presentationTimeUs)
@@ -416,10 +434,14 @@ internal class AppPackedAudioOutput(
             bursts.clear()
             consecutiveDrops++
             Log.w(APP_PACKED_PASSTHROUGH_LOG_TAG, "Dropped a $length-byte sample (#$consecutiveDrops): ${e.message}")
-            // A stream the packer can never frame (DTS-HD with no core) would
-            // otherwise sit silent with a stalled clock. Fail the output so
-            // playback reports an error instead.
             if (consecutiveDrops >= MAX_CONSECUTIVE_DROPS) {
+                // A few stray substreams are common. A sustained run before
+                // the first core needs a decoder, not another IEC track.
+                if (config.encoding == C.ENCODING_DTS_HD && inner == null) {
+                    fallbackRequestedAtMs = clock.elapsedRealtime()
+                    onUnpackable()
+                    return
+                }
                 throw AudioOutput.WriteException(ERROR_UNPACKABLE, /* isRecoverable= */ false)
             }
             // The sink counted the frame, so the carrier must still carry its
@@ -441,19 +463,8 @@ internal class AppPackedAudioOutput(
         pending.flip()
     }
 
-    /**
-     * Null while waiting for the player to switch to the app's decoder after
-     * the track would not open: the output takes no data meanwhile, so
-     * nothing is lost and no error is shown. If the switch never comes,
-     * playback fails as it would have without the fallback.
-     */
     private fun openInner(): AudioTrackAudioOutput? {
-        fallbackRequestedAtMs?.let { since ->
-            if (clock.elapsedRealtime() - since >= FALLBACK_TIMEOUT_MS) {
-                throw AudioOutput.WriteException(ERROR_OPEN_FAILED, /* isRecoverable= */ false)
-            }
-            return null
-        }
+        if (fallbackRequestedAtMs != null) return null
         val opened = try {
             buildInner(carrier, sessionId)
         } catch (e: AudioOutputProvider.InitializationException) {

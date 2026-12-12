@@ -16,19 +16,20 @@ class HdmiSinkDtsSupportTest {
     @Test
     fun dolbyOnlySinkDoesNotDecodeDts() {
         val lgC5 = intArrayOf(pcm, AudioFormat.ENCODING_AC3, AudioFormat.ENCODING_E_AC3, AudioFormat.ENCODING_E_AC3_JOC, iec)
-        assertEquals(false, HdmiSinkDtsSupport.reportedDtsSupport(listOf(lgC5)))
+        assertEquals(DtsSupport.NONE, HdmiSinkDtsSupport.reportedDtsSupport(listOf(lgC5)))
     }
 
     @Test
     fun sinkListingDtsDecodesDts() {
+        assertEquals(DtsSupport.CORE, HdmiSinkDtsSupport.reportedDtsSupport(listOf(intArrayOf(pcm, AudioFormat.ENCODING_DTS))))
         val avr = intArrayOf(pcm, AudioFormat.ENCODING_AC3, AudioFormat.ENCODING_DTS, AudioFormat.ENCODING_DTS_HD)
-        assertEquals(true, HdmiSinkDtsSupport.reportedDtsSupport(listOf(avr)))
+        assertEquals(DtsSupport.HD, HdmiSinkDtsSupport.reportedDtsSupport(listOf(avr)))
     }
 
     /** API 34 DTS-HD MA (29) arrives as a literal on older platforms too. */
     @Test
     fun dtsHdMaLiteralCountsAsDts() {
-        assertEquals(true, HdmiSinkDtsSupport.reportedDtsSupport(listOf(intArrayOf(pcm, AudioFormat.ENCODING_AC3, 29))))
+        assertEquals(DtsSupport.HD, HdmiSinkDtsSupport.reportedDtsSupport(listOf(intArrayOf(pcm, AudioFormat.ENCODING_AC3, 29))))
     }
 
     /** PCM and IEC 61937 name no codec, so the platform keeps the decision. */

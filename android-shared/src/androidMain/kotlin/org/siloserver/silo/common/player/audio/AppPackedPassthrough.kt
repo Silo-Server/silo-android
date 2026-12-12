@@ -30,7 +30,7 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
 
     private val listeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
 
-    /** Advances on a toggle or HDMI removal, guarded by `this`. */
+    /** Advances on a toggle or a change in HDMI evidence, guarded by `this`. */
     private var generation = 0L
 
     fun set(value: Boolean) {
@@ -42,7 +42,7 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
             // change while the switch is off, when nothing republishes it):
             // pack nothing until the capability manager maps the route again.
             routeIsHdmi = false
-            routeDecodesDts = false
+            routeDts = DtsSupport.NONE
             AppPackedFallback.clear()
         }
         listeners.forEach { it(value) }
@@ -64,7 +64,7 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
      * was claimed: nothing off HDMI, and DTS only for a sink that decodes it.
      */
     private var routeIsHdmi = false
-    private var routeDecodesDts = false
+    private var routeDts = DtsSupport.NONE
 
     /**
      * The generation to pass to [publishRoute] for a mapping that starts now,
@@ -72,29 +72,33 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
      */
     internal fun generationIfEnabled(): Long? = synchronized(this) { if (enabled) generation else null }
 
-    /** Invalidate the old receiver even if HDMI returns before the route settles. */
+    /** Only a disconnect gives a refused track another try. */
     @Synchronized
-    internal fun hdmiRemoved() {
+    internal fun invalidateHdmi(disconnected: Boolean) {
         if (!enabled) return
         generation++
         routeIsHdmi = false
-        routeDecodesDts = false
-        AppPackedFallback.clear()
+        routeDts = DtsSupport.NONE
+        if (disconnected) AppPackedFallback.clear()
     }
 
     /** False means the caller must discard the matching capability overlay too. */
     @Synchronized
-    internal fun publishRoute(generation: Long, hdmi: Boolean, decodesDts: Boolean): Boolean {
+    internal fun publishRoute(generation: Long, hdmi: Boolean, dts: DtsSupport): Boolean {
         if (generation != this.generation) return false
         if (routeIsHdmi && !hdmi) AppPackedFallback.clear()
         routeIsHdmi = hdmi
-        routeDecodesDts = decodesDts
+        routeDts = dts
         return true
     }
 
-    /** Whether the output may pack a stream now; [dts] for the DTS family. */
+    @androidx.media3.common.util.UnstableApi
     @Synchronized
-    fun allowsPacking(dts: Boolean): Boolean = enabled && routeIsHdmi && (!dts || routeDecodesDts)
+    internal fun allowsPacking(kind: AppPackedStreams.Kind): Boolean = enabled && routeIsHdmi && when (kind) {
+        AppPackedStreams.Kind.TRUEHD -> true
+        AppPackedStreams.Kind.DTS -> routeDts != DtsSupport.NONE
+        AppPackedStreams.Kind.DTS_HD -> routeDts == DtsSupport.HD
+    }
 }
 
 /**
@@ -146,8 +150,13 @@ internal object AppPackedPassthroughCapabilities {
     )
 
     /** Codecs the overlay may add; DTS ones only when the sink decodes DTS. */
-    fun codecs(includeDts: Boolean): List<String> =
-        if (includeDts) listOf(TRUEHD, DTS, DTS_HD) else listOf(TRUEHD)
+    fun codecs(dts: DtsSupport): List<String> = when (dts) {
+        DtsSupport.NONE -> listOf(TRUEHD)
+        DtsSupport.CORE -> listOf(TRUEHD, DTS)
+        DtsSupport.HD -> listOf(TRUEHD, DTS, DTS_HD)
+    }
+
+    private val managedCodecs = codecs(DtsSupport.HD)
 
     /**
      * [base] plus the app-packed codecs. Existing entries for those codecs are
@@ -156,14 +165,14 @@ internal object AppPackedPassthroughCapabilities {
      * [AudioPassthroughCapabilities.maxChannels] is left alone: it also caps
      * decoded and transcoded audio of every other codec.
      */
-    fun overlay(base: AudioPassthroughCapabilities, includeDts: Boolean): AudioPassthroughCapabilities {
-        val packed = codecs(includeDts)
+    fun overlay(base: AudioPassthroughCapabilities, dts: DtsSupport): AudioPassthroughCapabilities {
+        val packed = codecs(dts)
         val packedEntries = packed.map { codec ->
             AudioPassthroughEntry(codec = codec, channelCounts = CHANNEL_COUNTS, layouts = LAYOUTS)
         }
         return base.copy(
-            passthroughCodecs = base.passthroughCodecs.filterNot { it in packed } + packed,
-            entries = base.entries.filterNot { it.codec in packed } + packedEntries,
+            passthroughCodecs = base.passthroughCodecs.filterNot { it in managedCodecs } + packed,
+            entries = base.entries.filterNot { it.codec in managedCodecs } + packedEntries,
         )
     }
 }

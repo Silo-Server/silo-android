@@ -24,6 +24,7 @@ import androidx.media3.exoplayer.audio.AudioCapabilitiesReceiver
 import org.siloserver.silo.common.player.audio.APP_PACKED_PASSTHROUGH_LOG_TAG
 import org.siloserver.silo.common.player.audio.AppPackedPassthroughCapabilities
 import org.siloserver.silo.common.player.audio.AppPackedPassthroughSwitch
+import org.siloserver.silo.common.player.audio.DtsSupport
 import org.siloserver.silo.common.player.audio.HdmiSinkDtsSupport
 import org.siloserver.silo.model.playback.AudioPassthroughCapabilities
 import org.siloserver.silo.model.playback.AudioPassthroughEntry
@@ -346,13 +347,13 @@ class AudioCapabilityManager(
 
     // Media3 can merge different HDMI reports into identical capabilities.
     // Refresh the port evidence even when the device itself did not change.
+    private var hdmiPlug: Intent? = null
     private val hdmiEvidenceReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (isInitialStickyBroadcast) return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !appPackedPassthrough.enabled) return
-            if (intent.getIntExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, -1) == 0) {
-                appPackedPassthrough.hdmiRemoved()
-            }
+            val disconnected = intent.getIntExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, -1) == 0
+            appPackedPassthrough.invalidateHdmi(disconnected)
+            synchronized(stateLock) { hdmiPlug = intent }
             scheduleRouteRefresh(audio = true, probeCapabilities = true)
         }
     }
@@ -372,7 +373,7 @@ class AudioCapabilityManager(
     // replacement can look identical after the route settle delay.
     private fun handleRemovedOutputs(devices: Array<AudioDeviceInfo>) {
         if (devices.any { !it.isSource && sinkCategory(it) in HDMI_SINK_TYPES }) {
-            appPackedPassthrough.hdmiRemoved()
+            appPackedPassthrough.invalidateHdmi(disconnected = true)
         }
     }
 
@@ -429,12 +430,14 @@ class AudioCapabilityManager(
         } else {
             audioManager.registerAudioDeviceCallback(appPackedDeviceCallback, mainHandler)
         }
-        appContext.registerReceiver(
-            hdmiEvidenceReceiver,
-            IntentFilter(AudioManager.ACTION_HDMI_AUDIO_PLUG),
-            /* broadcastPermission = */ null,
-            mainHandler,
-        )
+        synchronized(stateLock) {
+            hdmiPlug = appContext.registerReceiver(
+                hdmiEvidenceReceiver,
+                IntentFilter(AudioManager.ACTION_HDMI_AUDIO_PLUG),
+                /* broadcastPermission = */ null,
+                mainHandler,
+            )
+        }
         // Republish through the settled route path: a changed claim set is a
         // planning route change, so the open session replans against it.
         // Registered before the first publish, which reads the switch: the
@@ -459,7 +462,7 @@ class AudioCapabilityManager(
         // Amlogic box in front of an LG 2025 TV); never claim passthrough there.
         val sinkDtsReport by lazy { HdmiSinkDtsSupport.hdmiSinkDtsReport(appContext) }
         val preQ = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
-        val rawSinkReport = if (preQ) readHdmiAudioSinkReport() else null
+        val rawSinkReport = if (preQ) hdmiAudioSinkReport(hdmiPlug) else null
         // Codec claims and entries use only a trusted report. An untrusted one
         // may still lower the channel ceiling below Media3's, never raise it.
         val sinkReport = rawSinkReport?.takeIf { preQHdmiEvidenceIsTrusted() }
@@ -469,7 +472,7 @@ class AudioCapabilityManager(
                     (preQ && support.codec == "dts" &&
                         sinkReport?.encodings?.contains(AudioFormat.ENCODING_DTS_HD) == true &&
                         caps.supportsEncoding(AudioFormat.ENCODING_DTS_HD))) &&
-                (support.codec !in DTS_CODECS || sinkDtsReport != false)
+                (support.codec !in DTS_CODECS || sinkDtsReport != DtsSupport.NONE)
         }
         val codecs = supportedEncodings.map(EncodingSupport::codec)
 
@@ -501,23 +504,30 @@ class AudioCapabilityManager(
             entries = entries,
         )
         if (switchGeneration == null) return probed
-        val hdmi = appPackedRouteIsHdmi(preQ, rawSinkReport)
-        // A forced surround policy can hide the port description. In that
-        // case require DTS from the platform probe or the HDMI plug report.
-        // A port that explicitly lacks DTS always wins over the platform.
-        val plugReportsDts = rawSinkReport?.encodings?.any {
-            it == AudioFormat.ENCODING_DTS || it == AudioFormat.ENCODING_DTS_HD
-        } == true
-        val packDts = hdmi && (sinkDtsReport ?: (plugReportsDts || codecs.any { it in DTS_CODECS }))
-        if (!appPackedPassthrough.publishRoute(switchGeneration, hdmi = hdmi, decodesDts = packDts)) return probed
+        // Device lists can outlive an explicit unplug. A missing broadcast
+        // is different: Q+ can still establish HDMI from the media route.
+        val hdmi = hdmiPlug?.getIntExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, -1) != 0 &&
+            appPackedRouteIsHdmi(preQ, rawSinkReport)
+        // The port wins. A PCM-only port leaves the decision to the HDMI
+        // report, then the platform. Core alone never authorizes HD bursts.
+        val dts = if (!hdmi) DtsSupport.NONE else sinkDtsReport
+            ?: hdmiPlug?.getIntArrayExtra(AudioManager.EXTRA_ENCODINGS)?.let {
+                HdmiSinkDtsSupport.reportedDtsSupport(listOf(it))
+            }?.takeUnless { it == DtsSupport.NONE }
+            ?: when {
+                "dts_hd" in codecs -> DtsSupport.HD
+                "dts" in codecs -> DtsSupport.CORE
+                else -> DtsSupport.NONE
+            }
+        if (!appPackedPassthrough.publishRoute(switchGeneration, hdmi, dts)) return probed
         if (!hdmi) {
             Log.i(APP_PACKED_PASSTHROUGH_LOG_TAG, "App-packed passthrough on, but HDMI does not own the media route")
             return probed
         }
-        return AppPackedPassthroughCapabilities.overlay(probed, includeDts = packDts).also {
+        return AppPackedPassthroughCapabilities.overlay(probed, dts).also {
             Log.i(
                 APP_PACKED_PASSTHROUGH_LOG_TAG,
-                "App-packed passthrough claims codecs=${AppPackedPassthroughCapabilities.codecs(packDts)} " +
+                "App-packed passthrough claims codecs=${AppPackedPassthroughCapabilities.codecs(dts)} " +
                     "probedCodecs=${probed.passthroughCodecs} probedEntries=${probed.entries.size}",
             )
         }
@@ -646,12 +656,6 @@ class AudioCapabilityManager(
         "built_in" -> 5
         else -> 6
     }
-
-    private fun readHdmiAudioSinkReport(): HdmiAudioSinkReport? = runCatching {
-        hdmiAudioSinkReport(
-            appContext.registerReceiver(null, IntentFilter(AudioManager.ACTION_HDMI_AUDIO_PLUG)),
-        )
-    }.getOrNull()
 
     /**
      * Pre-Q cannot query the selected media route or per-codec HDMI profiles.

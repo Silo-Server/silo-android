@@ -10,6 +10,8 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import org.siloserver.silo.common.player.FfmpegAudioSupport
 
+internal enum class DtsSupport { NONE, CORE, HD }
+
 /**
  * Whether the HDMI sink itself decodes DTS, read from the encodings the sink's
  * output port lists (`AudioDeviceInfo.getEncodings()`) rather than from the
@@ -40,8 +42,7 @@ object HdmiSinkDtsSupport {
         MimeTypes.AUDIO_DTS_HD,
     )
 
-    private val dtsSinkEncodings = setOf(
-        AudioFormat.ENCODING_DTS,
+    private val hdEncodings = setOf(
         AudioFormat.ENCODING_DTS_HD,
         ENCODING_DTS_UHD_P1,
         ENCODING_DTS_HD_MA,
@@ -63,12 +64,13 @@ object HdmiSinkDtsSupport {
 
     // Absence of codec information preserves platform handling, but cannot
     // establish that a receiver can decode an app-packed DTS burst.
-    internal fun reportedDtsSupport(hdmiSinkEncodings: List<IntArray>): Boolean? {
-        if (hdmiSinkEncodings.any { port -> port.any { it in dtsSinkEncodings } }) return true
+    internal fun reportedDtsSupport(hdmiSinkEncodings: List<IntArray>): DtsSupport? {
+        if (hdmiSinkEncodings.any { port -> port.any { it in hdEncodings } }) return DtsSupport.HD
+        if (hdmiSinkEncodings.any { AudioFormat.ENCODING_DTS in it }) return DtsSupport.CORE
         if (hdmiSinkEncodings.isEmpty() || hdmiSinkEncodings.any { port -> port.all { it in nonCodecEncodings } }) {
             return null
         }
-        return false
+        return DtsSupport.NONE
     }
 
     /**
@@ -98,9 +100,9 @@ object HdmiSinkDtsSupport {
      * [reportedDtsSupport] against the HDMI sink on the active media route.
      * Inspection failures answer true, keeping the platform's own handling.
      */
-    fun hdmiSinkDecodesDts(context: Context): Boolean = hdmiSinkDtsReport(context) ?: true
+    fun hdmiSinkDecodesDts(context: Context): Boolean = hdmiSinkDtsReport(context) != DtsSupport.NONE
 
-    internal fun hdmiSinkDtsReport(context: Context): Boolean? = runCatching {
+    internal fun hdmiSinkDtsReport(context: Context): DtsSupport? = runCatching {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val encodings = activeHdmiSinkEncodings(audioManager)
         reportedDtsSupport(encodings).also { decodes ->

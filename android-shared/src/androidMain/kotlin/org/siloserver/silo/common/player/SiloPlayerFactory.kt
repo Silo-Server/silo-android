@@ -2,6 +2,7 @@ package org.siloserver.silo.common.player
 
 import android.app.ActivityManager
 import android.content.Context
+import android.media.AudioManager
 import android.os.Handler
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -46,7 +47,6 @@ import org.siloserver.silo.network.localroute.LocalRouteHeaders
 import org.siloserver.silo.network.localroute.LocalRoutes
 import org.siloserver.silo.common.player.audio.AppPackedAudioOutputProvider
 import org.siloserver.silo.common.player.audio.AppPackedPassthroughSwitch
-import org.siloserver.silo.common.player.audio.AppPackedStreams
 import org.siloserver.silo.common.player.audio.DelayAudioProcessor
 import org.siloserver.silo.common.player.audio.DirectPassthroughAudioOutputProvider
 import org.siloserver.silo.common.player.audio.HdmiSinkDtsSupport
@@ -309,7 +309,10 @@ class SiloPlayerFactory(
             .setAudioOutputProvider(
                 AppPackedAudioOutputProvider(
                     delegate = audioOutputProvider,
-                    allows = { kind -> appPackedPassthrough.allowsPacking(dts = kind == AppPackedStreams.Kind.DTS) },
+                    allows = appPackedPassthrough::allowsPacking,
+                    generateSessionId = {
+                        (context.getSystemService(Context.AUDIO_SERVICE) as AudioManager).generateAudioSessionId()
+                    },
                 ),
             )
             .build()
