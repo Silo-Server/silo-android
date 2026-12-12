@@ -25,7 +25,17 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.siloserver.silo.model.request.RequestActionHold
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -92,23 +102,80 @@ class RequestsRepository(
     /** Each title's latest follow or unfollow this session, for reads that were out when it landed. */
     private val follows = mutableMapOf<RequestDetailCache.Key, RequestFollowEvent>()
 
-    private val _unconfirmedSubmissions = MutableStateFlow<Map<RequestDetailCache.Key, TimeMark>>(emptyMap())
+    private val _unconfirmedSubmissions = MutableStateFlow<Set<RequestDetailCache.Key>>(emptySet())
     /**
-     * Creates sent without a usable answer, by title, with when each was
-     * held: every surface showing the title holds its Request until one of
-     * them confirms or the hold ([org.siloserver.silo.model.request.RequestActionHold.Lifetime])
-     * lapses, so leaving the page that sent it doesn't offer it again.
+     * Titles whose create got no usable answer, from any surface. Each is
+     * held until this repository's one check for it ([holdSubmission]) sees
+     * the request, which it then broadcasts through [lastUpdate] as a create
+     * would, or until the hold ([RequestActionHold.Lifetime]) lapses. Every
+     * surface showing a held title keeps its Request off meanwhile; none
+     * checks on its own.
      */
-    val unconfirmedSubmissions: StateFlow<Map<RequestDetailCache.Key, TimeMark>> = _unconfirmedSubmissions.asStateFlow()
+    val unconfirmedSubmissions: StateFlow<Set<RequestDetailCache.Key>> = _unconfirmedSubmissions.asStateFlow()
 
+    /** The running check of each held title. */
+    private val submissionChecks = mutableMapOf<RequestDetailCache.Key, Job>()
+
+    /**
+     * Requests are known to be off for this profile ([org.siloserver.silo.model.feature.RequestsFeatureStore]
+     * keeps it current): a held title's check reads nothing meanwhile.
+     */
+    var requestsKnownUnavailable: Boolean = false
+
+    /**
+     * Holds [key] after a create without a usable answer, and checks it: the
+     * title's detail 2, 5, 10, 20 and 40 seconds later, within one deadline,
+     * until it shows the viewer's request. A title already held keeps its
+     * one check.
+     */
     fun holdSubmission(key: RequestDetailCache.Key) {
-        val since = timeSource.markNow()
-        _unconfirmedSubmissions.update { it + (key to since) }
+        if (submissionChecks[key]?.isActive == true) return
+        val session = generation
+        _unconfirmedSubmissions.update { it + key }
+        val check = checkScope.launch(start = CoroutineStart.LAZY) {
+            val found = withTimeoutOrNull(RequestActionHold.Lifetime) {
+                var waited = Duration.ZERO
+                for (at in SubmissionCheckTimes) {
+                    delay(at - waited)
+                    waited = at
+                    if (requestsKnownUnavailable) continue
+                    submittedRequest(key)?.let { return@withTimeoutOrNull it }
+                }
+                // Nothing showed the request: the hold lapses at its deadline.
+                awaitCancellation()
+            }
+            if (session != generation) return@launch
+            val record = found?.record
+            // A broadcast updates every surface and releases the hold with it.
+            if (record != null) publish(record) else releaseSubmission(key)
+        }
+        submissionChecks[key] = check
+        check.start()
     }
 
-    fun releaseSubmission(key: RequestDetailCache.Key) {
+    private class SubmittedRequest(val record: MediaRequest?)
+
+    /**
+     * The held title's request if a detail read now shows one: the viewer's
+     * record when it can be read, or none when the request is someone
+     * else's (the server refuses a duplicate either way). Null while the
+     * title still reads as requestable.
+     */
+    private suspend fun submittedRequest(key: RequestDetailCache.Key): SubmittedRequest? {
+        val request = (detail(key.mediaType, key.tmdbId) as? ApiResult.Success)?.data?.request ?: return null
+        if (request.requestable) return null
+        val id = request.requestId?.takeIf { it.isNotBlank() } ?: return null
+        if (!request.requestedByViewer) return SubmittedRequest(null)
+        return (read({ watched { api.get(id) } }) as? ApiResult.Success)?.data?.let(::SubmittedRequest)
+    }
+
+    private fun releaseSubmission(key: RequestDetailCache.Key) {
+        submissionChecks.remove(key)?.cancel()
         _unconfirmedSubmissions.update { it - key }
     }
+
+    /** Runs the checks of held titles; main-thread confined like the rest of this class. */
+    private val checkScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
 
     private val _capabilityRefusals = MutableSharedFlow<Unit>(
         extraBufferCapacity = 1,
@@ -232,7 +299,9 @@ class RequestsRepository(
         _lastUpdate.value = null
         _lastFollow.value = null
         follows.clear()
-        _unconfirmedSubmissions.value = emptyMap()
+        submissionChecks.values.forEach { it.cancel() }
+        submissionChecks.clear()
+        _unconfirmedSubmissions.value = emptySet()
         cache.clear()
     }
 
@@ -266,6 +335,9 @@ class RequestsRepository(
         upsertMine(request)
         cache.storeOwnRecord(request)
         _lastUpdate.value = RequestEvent(request, ++eventSequence)
+        // The request exists: a hold on its title is settled, released after
+        // the broadcast so no surface offers Request in between.
+        if (request.cacheKey() in _unconfirmedSubmissions.value) releaseSubmission(request.cacheKey())
     }
 
     private fun publishRemoval(record: MediaRequest) {
@@ -325,6 +397,9 @@ class RequestsRepository(
     companion object {
         /** How long a complete read of [mine] answers for a page that only needs one title's record. */
         val MineFreshness: Duration = 30.seconds
+
+        /** When, after an uncertain create, a held title's check reads its detail. */
+        private val SubmissionCheckTimes = listOf(2.seconds, 5.seconds, 10.seconds, 20.seconds, 40.seconds)
 
         private val SessionChanged = ApiResult.Error(0, "identity_changed", "The acting account or profile changed.")
 

@@ -278,7 +278,7 @@ class RequestsViewModelTest {
         viewModel.submitRequest()
         assertEquals(1, api.createRequests.size)
         // Other surfaces showing the title hold it too.
-        assertEquals(setOf(RequestDetailCache.Key(RequestMediaType.Movie, 33)), repository.unconfirmedSubmissions.value.keys)
+        assertEquals(setOf(RequestDetailCache.Key(RequestMediaType.Movie, 33)), repository.unconfirmedSubmissions.value)
 
         // The hold lapses on its own.
         dispatcher.scheduler.advanceTimeBy(61_000)

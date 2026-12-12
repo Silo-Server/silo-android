@@ -1,10 +1,7 @@
 package org.siloserver.silo.viewmodel
 
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,7 +9,6 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.showsPersonMissingTitles
@@ -21,9 +17,7 @@ import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.PersonMissingTitle
 import org.siloserver.silo.model.request.PersonMissingTitlesCapability
-import org.siloserver.silo.model.request.RequestActionHold
 import org.siloserver.silo.model.request.RequestActionMessage
-import org.siloserver.silo.model.request.RequestDisplayState
 import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.RequestMediaType
 import org.siloserver.silo.model.request.RequestMutationFailure
@@ -35,9 +29,6 @@ import org.siloserver.silo.repository.RequestDetailCache
 import org.siloserver.silo.repository.RequestEvent
 import org.siloserver.silo.repository.RequestsRepository
 import org.siloserver.silo.repository.applyingRequestEvent
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
-import kotlin.time.TimeMark
 
 /** Which filmography a person page shows. */
 enum class PersonFilmographyView { InLibrary, Missing }
@@ -72,8 +63,9 @@ data class PersonMissingTitlesState(
     /** Titles whose Request is in flight, by [key]. */
     val requesting: Set<String> = emptySet(),
     /**
-     * Titles whose Request got no usable answer, by [key]: held, never resent,
-     * until a read shows the request or the hold lapses.
+     * Titles whose Request got no usable answer, here or on another surface,
+     * by [key]: held, never resent, while [RequestsRepository.unconfirmedSubmissions]
+     * holds them.
      */
     val unconfirmed: Set<String> = emptySet(),
     /** The outcome of the last Request that needs saying (a failure or an unconfirmed send). */
@@ -138,7 +130,6 @@ class PersonMissingTitlesController(
     private val repository: RequestsRepository,
     private val personId: Long,
     private val requestsFeature: RequestsFeatureStore? = null,
-    private val holdLifetime: Duration = RequestActionHold.Lifetime,
 ) {
     private val _state = MutableStateFlow(PersonMissingTitlesState())
     val state: StateFlow<PersonMissingTitlesState> = _state.asStateFlow()
@@ -170,10 +161,6 @@ class PersonMissingTitlesController(
     private var statusSeen = false
     /** This page's requests-status read still out; asks while one is out share it. */
     private var statusProbe: Job? = null
-    /** The lapse timers of [PersonMissingTitlesState.unconfirmed], by key. */
-    private val holds = mutableMapOf<String, Job>()
-    /** Held titles another surface sent ([RequestsRepository.unconfirmedSubmissions]), by key. */
-    private val sharedHolds = mutableMapOf<String, RequestDetailCache.Key>()
 
     init {
         probeCapability()
@@ -237,16 +224,21 @@ class PersonMissingTitlesController(
             // after it failed, asks again rather than staying inert.
             probeRequestsIfUnknown()
         }
-        scope.launch { repository.unconfirmedSubmissions.collect(::followSharedHolds) }
+        scope.launch {
+            // The repository holds unconfirmed sends, this page's or another
+            // surface's, and checks them; a confirmed one arrives below as a
+            // request event before its hold goes.
+            repository.unconfirmedSubmissions.collect { held ->
+                _state.update { it.copy(unconfirmed = held.mapTo(mutableSetOf()) { PersonMissingTitlesState.key(it.mediaType, it.tmdbId) }) }
+            }
+        }
         scope.launch {
             repository.lastUpdate.drop(1).filterNotNull().collect { event ->
                 val key = PersonMissingTitlesState.key(event.record.mediaType, event.record.tmdbId)
                 heard[key] = event
                 lastHeardSequence = event.sequence
-                // A request event for a held title is the evidence its send landed.
-                updateReleasingHolds { state ->
-                    val patched = state.items.map { it.copy(result = it.result.applyingRequestEvent(event)) }
-                    state.copy(items = patched, unconfirmed = state.unconfirmed - key).settlingHolds()
+                _state.update { state ->
+                    state.copy(items = state.items.map { it.copy(result = it.result.applyingRequestEvent(event)) })
                 }
             }
         }
@@ -453,7 +445,7 @@ class PersonMissingTitlesController(
                 nextCursor = result.data.page.nextCursor
                 restartedAfterRefusedCursor = false
             }
-            updateReleasingHolds {
+            _state.update {
                 when (result) {
                     is ApiResult.Success -> {
                         val items = (it.items + result.data.items.withEventsAfter(since)).distinctBy(PersonMissingTitlesState::key)
@@ -469,7 +461,7 @@ class PersonMissingTitlesController(
                             hasMore = hasMore,
                             pagingFailed = stalled,
                             pagesRead = it.pagesRead + 1,
-                        ).settlingHolds()
+                        )
                     }
                     else -> it.copy(isLoadingMore = false, pagingFailed = true)
                 }
@@ -506,7 +498,7 @@ class PersonMissingTitlesController(
                 return@launch
             }
             if (result is ApiResult.Success) nextCursor = result.data.page.nextCursor
-            updateReleasingHolds {
+            _state.update {
                 when (result) {
                     is ApiResult.Success -> it.copy(
                         isLoading = false,
@@ -514,7 +506,7 @@ class PersonMissingTitlesController(
                         items = result.data.items.withEventsAfter(since).distinctBy(PersonMissingTitlesState::key),
                         hasMore = result.data.page.hasMore && nextCursor != null,
                         pagesRead = it.pagesRead + 1,
-                    ).settlingHolds()
+                    )
                     else -> it.copy(isLoading = false, failed = true)
                 }
             }
@@ -557,13 +549,16 @@ class PersonMissingTitlesController(
                 ),
             )
             val uncertain = RequestMutationFailure.isUncertain(result)
+            // Never resend after an uncertain outcome: the repository holds the
+            // title on every surface until its check shows the request or the
+            // hold lapses.
+            if (uncertain) repository.holdSubmission(RequestDetailCache.Key(card.mediaType, card.tmdbId))
             val conflict = result is ApiResult.Error && result.code == 409 && result.error == "conflict"
             // A success patches the card through the repository's broadcast.
             // A conflict keeps the title busy until its detail read lands.
             _state.update { current ->
                 current.copy(
                     requesting = if (conflict) current.requesting else current.requesting - key,
-                    unconfirmed = if (uncertain) current.unconfirmed + key else current.unconfirmed,
                     actionMessage = when {
                         result is ApiResult.Success -> null
                         uncertain -> RequestActionMessage.UnconfirmedSubmit
@@ -571,10 +566,6 @@ class PersonMissingTitlesController(
                     },
                 )
             }
-            // Never resend after an uncertain outcome: hold the title until a
-            // read shows the request or the hold lapses. Held first, so a read
-            // that answers at once finds the title to release.
-            if (uncertain) hold(key, card.mediaType, card.tmdbId)
             if (conflict) settleConflict(key, card)
         }
     }
@@ -593,9 +584,9 @@ class PersonMissingTitlesController(
         val since = lastHeardSequence
         val detail = repository.detail(card.mediaType, card.tmdbId)
         val superseded = (heard[key]?.sequence ?: 0L) > since
-        updateReleasingHolds { current ->
+        _state.update { current ->
             val state = current.copy(requesting = current.requesting - key)
-            if (superseded) return@updateReleasingHolds state
+            if (superseded) return@update state
             state.withCard(key) { result ->
                 when {
                     detail !is ApiResult.Success -> result.copy(request = RequestState(requestable = false))
@@ -616,126 +607,13 @@ class PersonMissingTitlesController(
         }
     }
 
-    /** This state with [key]'s card changed by [change], and the holds that settles released. */
+    /** This state with [key]'s card changed by [change]. */
     private fun PersonMissingTitlesState.withCard(
         key: String,
         change: (RequestMediaResult) -> RequestMediaResult,
     ): PersonMissingTitlesState = copy(
         items = items.map { if (PersonMissingTitlesState.key(it) == key) it.copy(result = change(it.result)) else it },
-    ).settlingHolds()
-
-    /**
-     * Holds [key] after an uncertain send. The cards stay on screen: rather
-     * than reloading the list, it reads the title's request state a few
-     * times, further apart each time ([HoldCheckTimes]) and not while requests
-     * are off (the request page's read, `GET .../requests/detail/{media_type}/{tmdb_id}`,
-     * which shows a new request), until it shows the request, which settles
-     * the hold, or [holdLifetime] passes (reads still out included) and the
-     * title is released as it is.
-     * After that a tap sends again.
-     */
-    private fun hold(key: String, mediaType: String, tmdbId: Int, lifetime: Duration = holdLifetime) {
-        holds.remove(key)?.cancel()
-        // Started once registered, so a read that settles the hold at once finds it.
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            // One deadline for the whole hold: a slow read uses up its time
-            // rather than adding to it.
-            val settled = withTimeoutOrNull(lifetime) {
-                var waited = Duration.ZERO
-                for (at in HoldCheckTimes) {
-                    delay(at - waited)
-                    waited = at
-                    // Requests off: the read would only be refused.
-                    if (_state.value.requestsAvailable == false) continue
-                    val detail = repository.detail(mediaType, tmdbId)
-                    if (detail is ApiResult.Success) {
-                        // The read speaks for the title whether or not its
-                        // card is shown (another filter may be).
-                        val confirmed = showsARequest(detail.data.availability, detail.data.request)
-                        updateReleasingHolds { state ->
-                            val patched = state.withCard(key) { result -> result.copy(request = detail.data.request) }
-                            if (confirmed) patched.copy(unconfirmed = patched.unconfirmed - key) else patched
-                        }
-                        if (key !in _state.value.unconfirmed) return@withTimeoutOrNull true
-                    }
-                }
-                // No read showed the request: the hold lapses at its deadline.
-                awaitCancellation()
-            }
-            holds.remove(key)
-            if (settled == true) return@launch
-            _state.update { it.copy(unconfirmed = it.unconfirmed - key) }
-            releaseShared(listOf(key))
-        }
-        holds[key] = job
-        job.start()
-    }
-
-    /**
-     * This state with the holds a read settled released: only positive
-     * evidence counts, a held title whose card shows its request (an id, or a
-     * pending or on-its-way state). A card that merely can't be requested
-     * (requests off, a quota) says nothing about the send, and a read that
-     * still offers Request may predate the server's transaction: both keep
-     * the hold.
-     */
-    private fun PersonMissingTitlesState.settlingHolds(): PersonMissingTitlesState {
-        if (unconfirmed.isEmpty()) return this
-        val settled = items.filter { it.showsARequest() }.map(PersonMissingTitlesState::key).toSet()
-        val released = unconfirmed intersect settled
-        if (released.isEmpty()) return this
-        return copy(unconfirmed = unconfirmed - released)
-    }
-
-    /**
-     * Updates the state with [transform], then stops the hold timers of the
-     * titles it released. The timers stop only once the update has landed:
-     * [MutableStateFlow.update] may run [transform] more than once.
-     */
-    private fun updateReleasingHolds(transform: (PersonMissingTitlesState) -> PersonMissingTitlesState) {
-        _state.update(transform)
-        val unconfirmed = _state.value.unconfirmed
-        holds.keys.filter { it !in unconfirmed }.forEach { holds.remove(it)?.cancel() }
-        releaseShared(sharedHolds.keys.filter { it !in unconfirmed })
-    }
-
-    /** Tells the other surfaces that these held titles, held for one of them, are settled here. */
-    private fun releaseShared(keys: Collection<String>) {
-        keys.forEach { key -> sharedHolds.remove(key)?.let(repository::releaseSubmission) }
-    }
-
-    /**
-     * Holds the titles another surface (the request page) sent without a
-     * usable answer, for what is left of their hold, and releases those it
-     * settled. The grid's own reads can settle them too.
-     */
-    private fun followSharedHolds(submissions: Map<RequestDetailCache.Key, TimeMark>) {
-        val live = submissions.mapNotNull { (title, since) ->
-            val left = holdLifetime - since.elapsedNow()
-            if (left.isPositive()) PersonMissingTitlesState.key(title.mediaType, title.tmdbId) to Pair(title, left) else null
-        }.toMap()
-        val settledThere = sharedHolds.keys - live.keys
-        if (settledThere.isNotEmpty()) {
-            settledThere.forEach { sharedHolds.remove(it) }
-            updateReleasingHolds { it.copy(unconfirmed = it.unconfirmed - settledThere) }
-        }
-        for ((key, held) in live) {
-            if (key in _state.value.unconfirmed) continue
-            val (title, left) = held
-            sharedHolds[key] = title
-            _state.update { it.copy(unconfirmed = it.unconfirmed + key) }
-            hold(key, title.mediaType, title.tmdbId, left)
-        }
-    }
-
-    private fun PersonMissingTitle.showsARequest(): Boolean = showsARequest(result.availability, result.request)
-
-    private fun showsARequest(availability: String, request: RequestState): Boolean {
-        if (request.requestable) return false
-        if (!request.requestId.isNullOrBlank()) return true
-        val shown = RequestDisplayState.of(availability, request)
-        return shown == RequestDisplayState.Pending || shown == RequestDisplayState.OnTheWay
-    }
+    )
 
     companion object {
         /** Titles per page; the server's default. */
@@ -743,13 +621,6 @@ class PersonMissingTitlesController(
 
         /** Later pages in a row with nothing new before paging stops at the retry. */
         private const val MaxEmptyPages = 3
-
-        /**
-         * When, after an uncertain send, a hold reads the title's request
-         * detail: soon at first, when the server most likely just finished,
-         * then further apart until the hold lapses.
-         */
-        private val HoldCheckTimes = listOf(2.seconds, 5.seconds, 10.seconds, 20.seconds, 40.seconds)
 
         /** The missing list's filter for a filmography filter key; only movies and series exist there. */
         fun mediaTypeFor(filterKey: String): String? = when (filterKey) {

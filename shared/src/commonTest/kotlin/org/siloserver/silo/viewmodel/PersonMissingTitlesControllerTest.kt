@@ -2,12 +2,16 @@ package org.siloserver.silo.viewmodel
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.CreateMediaRequest
@@ -33,15 +37,32 @@ import org.siloserver.silo.network.api.RequestsApi
 import org.siloserver.silo.network.apiv2.PageInfo
 import org.siloserver.silo.repository.RequestDetailCache
 import org.siloserver.silo.repository.RequestsRepository
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 /** The Not in library list pages by cursor as the grid scrolls. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PersonMissingTitlesControllerTest {
+
+    /**
+     * The repository checks held titles and request pages run on the main
+     * thread; tests share its scheduler, so `advanceTimeBy` moves them too.
+     */
+    @BeforeTest
+    fun setUp() {
+        Dispatchers.setMain(StandardTestDispatcher())
+    }
+
+    @AfterTest
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
 
     private data class Read(val mediaType: String?, val cursor: String?)
 
@@ -83,6 +104,8 @@ class PersonMissingTitlesControllerTest {
         /** Holds the next create until completed, then answers it with [createAnswer]. */
         var createGate: CompletableDeferred<Unit>? = null
         var createAnswer: ApiResult<MediaRequest> = ApiResult.NetworkError(IllegalStateException("unused"))
+        /** Answers a read of one request while set; otherwise the read fails. */
+        var getAnswer: ApiResult<MediaRequest>? = null
 
         override suspend fun personMissingTitles(
             personId: Long,
@@ -167,7 +190,7 @@ class PersonMissingTitlesControllerTest {
             mineReads += 1
             return ApiResult.Success(RequestsListResponse())
         }
-        override suspend fun get(id: String): ApiResult<MediaRequest> = unused()
+        override suspend fun get(id: String): ApiResult<MediaRequest> = getAnswer ?: unused()
         override suspend fun cancel(id: String): ApiResult<MediaRequest> = unused()
 
         private fun <T> unused(): ApiResult<T> = ApiResult.NetworkError(IllegalStateException("unused"))
@@ -177,6 +200,11 @@ class PersonMissingTitlesControllerTest {
         PersonMissingTitlesController(backgroundScope, RequestsRepository(api), personId = 7L, requestsFeature = feature)
 
     private val PersonMissingTitlesState.ids get() = items.map { it.result.tmdbId }
+
+    private fun record(id: String, tmdbId: Int) = MediaRequest(
+        id = id, mediaType = "movie", tmdbId = tmdbId, title = "T$tmdbId", status = RequestStatus.Pending,
+        outcome = RequestOutcome.Active, createdAt = "2026-12-01T00:00:00Z", updatedAt = "2026-12-01T00:00:00Z",
+    )
 
     @Test
     fun followsNextCursorAndStopsAtTheLastPage() = runTest {
@@ -597,35 +625,11 @@ class PersonMissingTitlesControllerTest {
     }
 
     @Test
-    fun aHoldSettlesFromItsDetailReadWhileAnotherFilterShows() = runTest {
-        val api = PagedApi(mapOf(null to listOf(listOf(1)), "series" to listOf(listOf(2))))
-        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
-        missing.show(PersonFilmographyView.Missing)
-        runCurrent()
-        api.createAnswer = ApiResult.NetworkError(IllegalStateException("timeout"))
-        api.detailGate = CompletableDeferred()
-        missing.request(missing.state.value.items.single())
-        runCurrent()
-        advanceTimeBy(RequestActionHold.Lifetime / 2)
-        missing.select("series")
-        runCurrent()
-
-        api.detailAnswer = ApiResult.Success(
-            RequestMediaDetail(
-                mediaType = "movie", tmdbId = 1, title = "T1",
-                request = RequestState(status = RequestStatus.Pending, requestable = false, requestId = "r1"),
-            ),
-        )
-        api.detailGate!!.complete(Unit)
-        runCurrent()
-        assertTrue(missing.state.value.unconfirmed.isEmpty())
-    }
-
-    @Test
     fun aHoldChecksAtGrowingIntervalsAndNotWhileRequestsAreOff() = runTest {
         val api = PagedApi(mapOf(null to listOf(listOf(1))))
-        val feature = RequestsFeatureStore(RequestsRepository(api))
-        val missing = controller(api, feature)
+        val repository = RequestsRepository(api)
+        val feature = RequestsFeatureStore(repository)
+        val missing = PersonMissingTitlesController(backgroundScope, repository, personId = 7L, requestsFeature = feature)
         missing.show(PersonFilmographyView.Missing)
         runCurrent()
         api.createAnswer = ApiResult.NetworkError(IllegalStateException("timeout"))
@@ -647,6 +651,87 @@ class PersonMissingTitlesControllerTest {
         advanceTimeBy(40.seconds)
         runCurrent()
         assertEquals(2, api.detailReads)
+    }
+
+    @Test
+    fun aRequestTheRequestPageSentWithoutAnAnswerShowsOnTheGridCardOnceConfirmed() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val repository = RequestsRepository(api)
+        val missing = PersonMissingTitlesController(
+            backgroundScope, repository, personId = 7L, requestsFeature = RequestsFeatureStore(repository),
+        )
+        missing.show(PersonFilmographyView.Missing)
+        api.detailAnswer = ApiResult.Success(
+            RequestMediaDetail(mediaType = "movie", tmdbId = 1, title = "T1", request = RequestState(requestable = true)),
+        )
+        val page = RequestDetailViewModel(repository, "movie", 1)
+        runCurrent()
+
+        // The page's create times out, but the server committed it: the
+        // page's own re-read already shows the request.
+        api.createAnswer = ApiResult.NetworkError(IllegalStateException("timeout"))
+        api.detailAnswer = ApiResult.Success(
+            RequestMediaDetail(
+                mediaType = "movie", tmdbId = 1, title = "T1",
+                request = RequestState(status = RequestStatus.Pending, requestable = false, requestId = "r1", requestedByViewer = true),
+            ),
+        )
+        api.getAnswer = ApiResult.Success(record("r1", tmdbId = 1))
+        page.submitRequest()
+        runCurrent()
+        advanceTimeBy(2.seconds)
+        runCurrent()
+
+        // The grid's card shows the request rather than offering Request again.
+        val card = missing.state.value.items.single()
+        assertEquals("r1", card.result.request.requestId)
+        assertFalse(card.result.request.requestable)
+        assertFalse(missing.state.value.isRequesting(card))
+        assertEquals(1, api.creates)
+    }
+
+    @Test
+    fun aTitleTheGridHoldsIsBusyOnARequestPageOpenedMeanwhile() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val repository = RequestsRepository(api)
+        val missing = PersonMissingTitlesController(
+            backgroundScope, repository, personId = 7L, requestsFeature = RequestsFeatureStore(repository),
+        )
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        api.createAnswer = ApiResult.NetworkError(IllegalStateException("timeout"))
+        missing.request(missing.state.value.items.single())
+        runCurrent()
+
+        // The detail still reads as requestable: the server may not have committed yet.
+        api.detailAnswer = ApiResult.Success(
+            RequestMediaDetail(mediaType = "movie", tmdbId = 1, title = "T1", request = RequestState(requestable = true)),
+        )
+        val page = RequestDetailViewModel(repository, "movie", 1)
+        runCurrent()
+        assertTrue(page.uiState.value.isSubmissionUnconfirmed)
+        assertNotEquals(RequestPrimaryAction.Request, page.uiState.value.primaryAction)
+    }
+
+    @Test
+    fun aHeldTitleIsCheckedOnceWithTwoPersonPagesOpen() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val repository = RequestsRepository(api)
+        val feature = RequestsFeatureStore(repository)
+        val first = PersonMissingTitlesController(backgroundScope, repository, personId = 7L, requestsFeature = feature)
+        val second = PersonMissingTitlesController(backgroundScope, repository, personId = 7L, requestsFeature = feature)
+        first.show(PersonFilmographyView.Missing)
+        second.show(PersonFilmographyView.Missing)
+        runCurrent()
+
+        api.createAnswer = ApiResult.NetworkError(IllegalStateException("timeout"))
+        first.request(first.state.value.items.single())
+        runCurrent()
+        assertTrue(second.state.value.isRequesting(second.state.value.items.single()))
+
+        advanceTimeBy(2.seconds)
+        runCurrent()
+        assertEquals(1, api.detailReads)
     }
 
     @Test
@@ -998,26 +1083,6 @@ class PersonMissingTitlesControllerTest {
         missing.refresh()
         runCurrent()
         assertTrue(missing.state.value.showsToggle(linked))
-    }
-
-    @Test
-    fun aCardThatCannotBeRequestedForAnotherReasonKeepsTheHold() = runTest {
-        val api = PagedApi(mapOf(null to listOf(listOf(1))))
-        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
-        missing.show(PersonFilmographyView.Missing)
-        runCurrent()
-        api.createAnswer = ApiResult.NetworkError(IllegalStateException("timeout"))
-        missing.request(missing.state.value.items.single())
-        runCurrent()
-
-        // A quota or the server switch makes the title unrequestable without
-        // saying a request exists: that is no evidence the send landed.
-        api.reason = RequestReason.RequestsDisabled
-        missing.refresh()
-        runCurrent()
-        val card = missing.state.value.items.single()
-        assertFalse(card.result.request.requestable)
-        assertTrue(missing.state.value.isRequesting(card))
     }
 
     @Test
