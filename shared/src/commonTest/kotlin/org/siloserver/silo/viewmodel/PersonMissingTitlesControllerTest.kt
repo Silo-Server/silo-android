@@ -620,6 +620,24 @@ class PersonMissingTitlesControllerTest {
     }
 
     @Test
+    fun aLastPageWithNothingNewEndsThePagingWithoutARetry() = runTest {
+        // The third page in a row with nothing new is also the last one.
+        val api = PagedApi(mapOf(null to listOf(listOf(1), listOf(1), listOf(1), listOf(1))))
+        val missing = controller(api)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+
+        repeat(3) {
+            missing.loadMore()
+            runCurrent()
+        }
+        val ended = missing.state.value
+        assertEquals(listOf(1), ended.ids)
+        assertFalse(ended.hasMore)
+        assertFalse(ended.pagingFailed)
+    }
+
+    @Test
     fun aPageWithNothingNewStillAdvancesThePaging() = runTest {
         val api = PagedApi(mapOf(null to listOf(listOf(1, 2), listOf(1), listOf(3))))
         val missing = controller(api)

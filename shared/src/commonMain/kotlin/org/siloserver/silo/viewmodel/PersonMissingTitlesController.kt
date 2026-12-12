@@ -355,13 +355,15 @@ class PersonMissingTitlesController(
                     is ApiResult.Success -> {
                         val items = (it.items + result.data.items.withEventsAfter(since)).distinctBy(PersonMissingTitlesState::key)
                         emptyPages = if (items.size == it.items.size) emptyPages + 1 else 0
+                        val hasMore = result.data.page.hasMore && nextCursor != null
                         // A cursor that names itself, or page after page of
-                        // titles already shown, would page forever: stop at the retry.
-                        val stalled = nextCursor == cursor || emptyPages >= MaxEmptyPages
+                        // titles already shown, would page forever: stop at the
+                        // retry. A last page with nothing new just ends the list.
+                        val stalled = hasMore && (nextCursor == cursor || emptyPages >= MaxEmptyPages)
                         it.copy(
                             isLoadingMore = false,
                             items = items,
-                            hasMore = result.data.page.hasMore && nextCursor != null,
+                            hasMore = hasMore,
                             pagingFailed = stalled,
                             pagesRead = it.pagesRead + 1,
                         ).settlingHolds()
