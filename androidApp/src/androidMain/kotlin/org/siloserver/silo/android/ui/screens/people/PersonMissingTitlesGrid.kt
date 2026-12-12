@@ -138,12 +138,15 @@ internal fun LazyGridScope.personMissingTitles(
                 fullSpan { MissingNote(stringResource(CommonR.string.person_missing_requestsOff)) }
             }
             items(state.items, key = { PersonMissingTitlesState.key(it) }) { item ->
+                val isRequesting = state.isRequesting(item)
                 MissingTitleCard(
                     item = item,
-                    isRequesting = state.isRequesting(item),
+                    isRequesting = isRequesting,
                     // The request page answers 409 while requests are off, so a
                     // card opens it, or offers Request, only once they are known on.
-                    onOpen = if (state.requestsOn) ({ onOpen(item) }) else null,
+                    // While a send is out or held the page would offer Request
+                    // again, so the poster waits too.
+                    onOpen = if (state.requestsOn && !isRequesting) ({ onOpen(item) }) else null,
                     onRequest = if (state.requestsOn) ({ onRequest(item) }) else null,
                 )
             }
