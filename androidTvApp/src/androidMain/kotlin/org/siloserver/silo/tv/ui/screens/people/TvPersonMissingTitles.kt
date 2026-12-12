@@ -30,7 +30,6 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.request.PersonMissingTitle
 import androidx.compose.material3.CircularProgressIndicator
 import org.siloserver.silo.tv.ui.screens.requests.TvRequestCard
@@ -39,9 +38,8 @@ import org.siloserver.silo.common.R as CommonR
 
 /**
  * The Not in library filmography: request cards with the person's roles.
- * Pressing a requestable card requests it, as its focused "Request" label
- * says, once requests are known to be on; the others show their request state
- * and do nothing on press.
+ * Pressing a card opens its request page, where the viewer requests it, as
+ * on the phone; while requests are off or not known yet, pressing does nothing.
  * Like [org.siloserver.silo.tv.ui.components.TvCatalogGrid], the next page
  * loads when focus comes within [loadMoreThreshold] cards of the end, and a
  * failed page leaves the cards and offers a focusable retry at the tail.
@@ -53,14 +51,12 @@ internal fun TvPersonMissingGrid(
     contentPadding: PaddingValues,
     horizontalSpacing: Dp,
     verticalSpacing: Dp,
-    onRequest: (PersonMissingTitle) -> Unit,
+    onOpen: (PersonMissingTitle) -> Unit,
     onLoadMore: () -> Unit,
     onRetryMore: () -> Unit,
     header: @Composable () -> Unit,
     loadMoreThreshold: Int = 6,
 ) {
-    val requestLabel = stringResource(CommonR.string.requests_action_request)
-    val requestingLabel = stringResource(CommonR.string.requests_action_requesting)
     val gridState = rememberLazyGridState()
     val showsCards = !state.isLoading && !state.failed && state.tmdbLinked == true
     val canLoadMore = showsCards && state.hasMore && !state.isLoadingMore && !state.pagingFailed
@@ -86,18 +82,15 @@ internal fun TvPersonMissingGrid(
         item(span = { GridItemSpan(maxLineSpan) }, contentType = "header") { header() }
         if (showsCards) {
             items(state.items, key = { PersonMissingTitlesState.key(it) }, contentType = { "missing-title" }) { item ->
-                val requesting = PersonMissingTitlesState.key(item) in state.requesting
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                     TvRequestCard(
                         result = item.result,
-                        onClick = { onRequest(item) },
+                        // The request page answers 409 while requests are off,
+                        // so OK opens it only once they are known on. The card
+                        // stays focusable either way, to read it.
+                        onClick = { if (state.requestsOn) onOpen(item) },
                         width = maxWidth,
                         detail = item.rolesLine,
-                        focusedAction = when {
-                            requesting -> requestingLabel
-                            state.requestsOn && item.result.request.requestable -> requestLabel
-                            else -> null
-                        },
                     )
                 }
             }
@@ -134,7 +127,6 @@ internal fun TvPersonMissingStatus(state: PersonMissingTitlesState, onRetry: () 
             state.items.isEmpty() -> StatusText(stringResource(CommonR.string.person_missing_empty))
             else -> {
                 if (state.requestsOff) StatusText(stringResource(CommonR.string.person_missing_requestsOff))
-                state.actionMessage?.let { StatusText(it.text.text()) }
             }
         }
     }

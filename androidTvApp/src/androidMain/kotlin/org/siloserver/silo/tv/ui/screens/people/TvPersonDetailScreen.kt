@@ -108,6 +108,7 @@ fun TvPersonDetailScreen(
     personId: Long,
     onOpenItemDetail: (contentId: String) -> Unit,
     onBack: () -> Unit,
+    onOpenRequestDetail: (mediaType: String, tmdbId: Int) -> Unit = { _, _ -> },
     viewModel: TvPersonDetailViewModel = koinViewModel(
         key = "person-$personId",
         parameters = { parametersOf(personId) },
@@ -143,7 +144,7 @@ fun TvPersonDetailScreen(
                 onViewSelected = viewModel::showView,
                 onRetryMissing = viewModel::retryMissing,
                 onLoadMoreMissing = viewModel::loadMoreMissing,
-                onRequestMissing = viewModel::requestMissing,
+                onOpenMissing = { onOpenRequestDetail(it.result.mediaType, it.result.tmdbId) },
             )
         }
     }
@@ -161,7 +162,7 @@ private fun TvPersonDetailContent(
     onViewSelected: (PersonFilmographyView) -> Unit = {},
     onRetryMissing: () -> Unit = {},
     onLoadMoreMissing: () -> Unit = {},
-    onRequestMissing: (PersonMissingTitle) -> Unit = {},
+    onOpenMissing: (PersonMissingTitle) -> Unit = {},
 ) {
     val showsToggle = missing.showsToggle(person)
     val showsMissing = showsToggle && missing.view == PersonFilmographyView.Missing
@@ -328,7 +329,7 @@ private fun TvPersonDetailContent(
             ),
             horizontalSpacing = PersonGridItemSpacing,
             verticalSpacing = Spacing.sectionSpacing,
-            onRequest = onRequestMissing,
+            onOpen = onOpenMissing,
             onLoadMore = onLoadMoreMissing,
             onRetryMore = onRetryMissing,
             header = header,

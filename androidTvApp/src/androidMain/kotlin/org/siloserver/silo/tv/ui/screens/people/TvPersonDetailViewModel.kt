@@ -14,7 +14,6 @@ import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.RequestsRepository
 import org.siloserver.silo.model.feature.RequestsFeatureStore
-import org.siloserver.silo.model.request.PersonMissingTitle
 import org.siloserver.silo.viewmodel.PersonFilmographyView
 import org.siloserver.silo.viewmodel.PersonMissingTitlesController
 import org.siloserver.silo.viewmodel.PersonMissingTitlesState
@@ -112,7 +111,6 @@ class TvPersonDetailViewModel(
 
     fun loadMoreMissing() { missing?.loadMore() }
 
-    fun requestMissing(item: PersonMissingTitle) { missing?.request(item) }
 
     // The chip row is the intersection of two independently-loaded gates;
     // either may resolve first, so each stores its result and recomputes.

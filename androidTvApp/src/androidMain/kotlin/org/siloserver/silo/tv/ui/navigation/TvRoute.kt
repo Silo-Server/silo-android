@@ -348,6 +348,18 @@ sealed class TvRoute(val route: String) {
     }
 
     /**
+     * Request page for a title outside the library, opened from a person's
+     * Not in library view (immersive, like the person page it comes from).
+     */
+    data class RequestDetail(val mediaType: String, val tmdbId: Int) : TvRoute("request/$mediaType/$tmdbId") {
+        companion object {
+            const val ROUTE = "request/{mediaType}/{tmdbId}"
+            const val ARG_MEDIA_TYPE = "mediaType"
+            const val ARG_TMDB_ID = "tmdbId"
+        }
+    }
+
+    /**
      * Device pairing (immersive auth surface). A signed-in user approves or
      * denies another device's login by token (from a `silo://device?token=…`
      * deep link) or by manually entering the code shown on that device.

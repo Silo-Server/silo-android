@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PriorityHigh
@@ -84,8 +83,6 @@ fun TvRequestCard(
     width: Dp = tvRequestCardWidth(),
     /** One more caption line under the year, such as a person's roles on the title. */
     detail: String? = null,
-    /** What pressing the card does, shown on the poster while it has focus ("Request"). */
-    focusedAction: String? = null,
 ) {
     TvRequestPosterCard(
         title = result.title,
@@ -100,7 +97,6 @@ fun TvRequestCard(
         cardModifier = cardModifier,
         width = width,
         detail = detail,
-        focusedAction = focusedAction,
     )
 }
 
@@ -143,7 +139,6 @@ private fun TvRequestPosterCard(
     width: Dp,
     cardModifier: Modifier = Modifier,
     detail: String? = null,
-    focusedAction: String? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
@@ -154,7 +149,6 @@ private fun TvRequestPosterCard(
         year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) },
         detail?.takeIf { it.isNotBlank() },
         progress?.shortText?.text(),
-        focusedAction,
     ).joinToString(", ")
     Column(modifier = modifier.width(width)) {
         Card(
@@ -190,26 +184,6 @@ private fun TvRequestPosterCard(
                             .align(Alignment.BottomEnd)
                             .padding(badgePadding),
                     )
-                }
-                if (isFocused && focusedAction != null) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 10.dp)
-                            .background(Color.White, CircleShape)
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(imageVector = Icons.Filled.Add, contentDescription = null, tint = Color.Black, modifier = Modifier.size(14.dp))
-                        Text(
-                            text = focusedAction,
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp, lineHeight = 16.sp),
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.Black,
-                            maxLines = 1,
-                        )
-                    }
                 }
             }
         }

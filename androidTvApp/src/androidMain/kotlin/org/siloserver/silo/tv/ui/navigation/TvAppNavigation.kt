@@ -56,6 +56,7 @@ import org.siloserver.silo.tv.ui.screens.profiles.TvEditProfileScreen
 import org.siloserver.silo.tv.ui.screens.collections.TvCollectionDetailScreen
 import org.siloserver.silo.tv.ui.screens.detail.TvItemDetailScreen
 import org.siloserver.silo.tv.ui.screens.people.TvPersonDetailScreen
+import org.siloserver.silo.tv.ui.screens.requests.TvRequestDetailScreen
 import org.siloserver.silo.tv.ui.screens.library.TvLibraryCollectionDetailScreen
 import org.siloserver.silo.tv.ui.screens.library.TvSectionBrowseScreen
 import org.siloserver.silo.viewmodel.SectionBrowseArgs
@@ -1746,6 +1747,28 @@ fun TvAppNavigation(
                     navController.navigateToTvItemDetail(itemContentId)
                 },
                 onBack = { navController.popBackStack() },
+                onOpenRequestDetail = { mediaType, tmdbId ->
+                    navController.navigate(TvRoute.RequestDetail(mediaType, tmdbId).route)
+                },
+            )
+        }
+
+        composable(
+            route = TvRoute.RequestDetail.ROUTE,
+            arguments = listOf(
+                navArgument(TvRoute.RequestDetail.ARG_MEDIA_TYPE) { type = NavType.StringType },
+                navArgument(TvRoute.RequestDetail.ARG_TMDB_ID) { type = NavType.IntType },
+            ),
+        ) { backStack ->
+            TvRequestDetailScreen(
+                mediaType = backStack.arguments?.getString(TvRoute.RequestDetail.ARG_MEDIA_TYPE).orEmpty(),
+                tmdbId = backStack.arguments?.getInt(TvRoute.RequestDetail.ARG_TMDB_ID) ?: 0,
+                onBack = { navController.popBackStack() },
+                onOpenLibraryItem = { contentId -> navController.navigateToTvItemDetail(contentId) },
+                // "More like this" pushes another request page, each its own entry.
+                onOpenRequestDetail = { mediaType, tmdbId ->
+                    navController.navigate(TvRoute.RequestDetail(mediaType, tmdbId).route)
+                },
             )
         }
 
