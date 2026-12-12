@@ -2003,7 +2003,7 @@ class TvSubtitleTransactionAdapterTest {
         runCurrent()
 
         assertEquals(
-            CommittedSubtitle(sidecar(4), audioTrackIndex = 2, qualityPreference = "720p"),
+            CommittedSubtitle(sidecar(4), audioTrackIndex = 2, qualityPreference = "720p", qualityFromMenu = true),
             harness.persistence.persisted.last(),
         )
     }
