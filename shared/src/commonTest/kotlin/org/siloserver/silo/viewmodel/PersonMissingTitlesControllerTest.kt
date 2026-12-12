@@ -535,6 +535,26 @@ class PersonMissingTitlesControllerTest {
         assertTrue(missing.state.value.requestsOn)
     }
 
+    @Test
+    fun aCardThatCannotBeRequestedForAnotherReasonKeepsTheHold() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        api.createAnswer = ApiResult.NetworkError(IllegalStateException("timeout"))
+        missing.request(missing.state.value.items.single())
+        runCurrent()
+
+        // A quota or the server switch makes the title unrequestable without
+        // saying a request exists: that is no evidence the send landed.
+        api.reason = RequestReason.RequestsDisabled
+        missing.refresh()
+        runCurrent()
+        val card = missing.state.value.items.single()
+        assertFalse(card.result.request.requestable)
+        assertTrue(missing.state.value.isRequesting(card))
+    }
+
     private fun finishedDownload(tmdbId: Int) = MediaRequest(
         id = "r1", mediaType = "movie", tmdbId = tmdbId, title = "T$tmdbId",
         status = RequestStatus.Completed, outcome = RequestOutcome.Active, state = RequestUserState.Processing,

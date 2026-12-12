@@ -22,6 +22,7 @@ import org.siloserver.silo.model.request.PersonMissingTitle
 import org.siloserver.silo.model.request.PersonMissingTitlesCapability
 import org.siloserver.silo.model.request.RequestActionHold
 import org.siloserver.silo.model.request.RequestActionMessage
+import org.siloserver.silo.model.request.RequestDisplayState
 import org.siloserver.silo.model.request.RequestMediaType
 import org.siloserver.silo.model.request.RequestMutationFailure
 import org.siloserver.silo.model.request.applying
@@ -180,11 +181,14 @@ class PersonMissingTitlesController(
         }
         scope.launch {
             repository.lastUpdate.drop(1).filterNotNull().collect { event ->
-                heard[PersonMissingTitlesState.key(event.record.mediaType, event.record.tmdbId)] = event
+                val key = PersonMissingTitlesState.key(event.record.mediaType, event.record.tmdbId)
+                heard[key] = event
                 lastHeardSequence = event.sequence
+                // A request event for a held title is the evidence its send landed.
+                holds.remove(key)?.cancel()
                 _state.update { state ->
                     val patched = state.items.map { it.copy(result = it.result.applyingRequestEvent(event)) }
-                    state.copy(items = patched).settlingHolds()
+                    state.copy(items = patched, unconfirmed = state.unconfirmed - key).settlingHolds()
                 }
             }
         }
@@ -443,17 +447,28 @@ class PersonMissingTitlesController(
     }
 
     /**
-     * This state with the holds a read settled released: a held title whose
-     * card no longer reads requestable has its request. A read that still
-     * offers Request may predate the server's transaction, so it keeps the hold.
+     * This state with the holds a read settled released: only positive
+     * evidence counts, a held title whose card shows its request (an id, or a
+     * pending or on-its-way state). A card that merely can't be requested
+     * (requests off, a quota) says nothing about the send, and a read that
+     * still offers Request may predate the server's transaction: both keep
+     * the hold.
      */
     private fun PersonMissingTitlesState.settlingHolds(): PersonMissingTitlesState {
         if (unconfirmed.isEmpty()) return this
-        val settled = items.filterNot { it.result.request.requestable }.map(PersonMissingTitlesState::key).toSet()
+        val settled = items.filter { it.showsARequest() }.map(PersonMissingTitlesState::key).toSet()
         val released = unconfirmed intersect settled
         if (released.isEmpty()) return this
         released.forEach { holds.remove(it)?.cancel() }
         return copy(unconfirmed = unconfirmed - released)
+    }
+
+    private fun PersonMissingTitle.showsARequest(): Boolean {
+        val request = result.request
+        if (request.requestable) return false
+        if (!request.requestId.isNullOrBlank()) return true
+        val shown = RequestDisplayState.of(result.availability, request)
+        return shown == RequestDisplayState.Pending || shown == RequestDisplayState.OnTheWay
     }
 
     companion object {
