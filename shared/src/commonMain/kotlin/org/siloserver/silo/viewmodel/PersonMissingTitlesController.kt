@@ -110,7 +110,7 @@ class PersonMissingTitlesController(
     private val scope: CoroutineScope,
     private val repository: RequestsRepository,
     private val personId: Long,
-    requestsFeature: RequestsFeatureStore? = null,
+    private val requestsFeature: RequestsFeatureStore? = null,
     private val holdLifetime: Duration = RequestActionHold.Lifetime,
 ) {
     private val _state = MutableStateFlow(PersonMissingTitlesState())
@@ -167,9 +167,7 @@ class PersonMissingTitlesController(
             }
             // The shell probes at start; a page opened before it answered, or
             // after it failed, asks again rather than staying inert.
-            if (!requestsFeature.isEnabled.value && !requestsFeature.isKnownUnavailable.value) {
-                scope.launch { requestsFeature.refresh() }
-            }
+            probeRequestsIfUnknown()
         }
         scope.launch {
             repository.mine.collect { mine ->
@@ -214,13 +212,20 @@ class PersonMissingTitlesController(
         }
     }
 
+    /** Asks for the requests status while no probe has answered it, so cards don't stay inert. */
+    private fun probeRequestsIfUnknown() {
+        val feature = requestsFeature ?: return
+        if (!feature.isEnabled.value && !feature.isKnownUnavailable.value) scope.launch { feature.refresh() }
+    }
+
     /**
      * Pull to refresh: reads the list again now if it shows, otherwise the
-     * next time it does, and asks for the capability again if no probe has
-     * answered.
+     * next time it does, and asks again for the capability and the requests
+     * status if no probe has answered them.
      */
     fun refresh() {
         if (!capabilityResolved) probeCapability()
+        probeRequestsIfUnknown()
         val current = _state.value
         if (current.view == PersonFilmographyView.Missing) load(current.mediaType) else listStale = true
     }

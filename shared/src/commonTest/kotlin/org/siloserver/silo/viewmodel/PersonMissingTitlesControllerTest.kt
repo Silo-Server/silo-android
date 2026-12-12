@@ -487,6 +487,21 @@ class PersonMissingTitlesControllerTest {
         assertTrue(missing.state.value.showsToggle(linked))
     }
 
+    @Test
+    fun refreshAsksForTheRequestsStatusWhileItIsUnknown() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        api.statusFails = true
+        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertFalse(missing.state.value.requestsOn)
+
+        api.statusFails = false
+        missing.refresh()
+        runCurrent()
+        assertTrue(missing.state.value.requestsOn)
+    }
+
     private fun finishedDownload(tmdbId: Int) = MediaRequest(
         id = "r1", mediaType = "movie", tmdbId = tmdbId, title = "T$tmdbId",
         status = RequestStatus.Completed, outcome = RequestOutcome.Active, state = RequestUserState.Processing,
