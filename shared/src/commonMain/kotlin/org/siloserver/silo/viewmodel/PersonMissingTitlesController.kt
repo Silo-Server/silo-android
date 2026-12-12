@@ -550,7 +550,7 @@ class PersonMissingTitlesController(
         /** Later pages in a row with nothing new before paging stops at the retry. */
         private const val MaxEmptyPages = 3
 
-        /** How many times a hold reads the viewer's own requests before it lapses. */
+        /** How many times a hold reads the title's request detail before it lapses. */
         private const val HoldChecks = 6
 
         /** The missing list's filter for a filmography filter key; only movies and series exist there. */
