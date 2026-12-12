@@ -80,6 +80,8 @@ class PersonMissingTitlesController(
     private var nextCursor: String? = null
     private var loadJob: Job? = null
     private var generation = 0
+    /** The list restarted because the server refused a cursor, and no later page has read since. */
+    private var restartedAfterRefusedCursor = false
 
     init {
         scope.launch {
@@ -119,7 +121,12 @@ class PersonMissingTitlesController(
         }
     }
 
-    /** Reads the next page as the grid nears its end. A failed page waits for [retry]. */
+    /**
+     * Reads the next page as the grid nears its end. A failed page waits for
+     * [retry]. A cursor the server refuses (`invalid_cursor`: access or the
+     * person's TMDB link changed) restarts the list from the first page once;
+     * refused again before a later page reads, it waits for [retry] too.
+     */
     fun loadMore() {
         val current = _state.value
         val cursor = nextCursor
@@ -133,7 +140,14 @@ class PersonMissingTitlesController(
         loadJob = scope.launch {
             val result = repository.personMissingTitles(personId, mediaType, cursor, PageSize)
             if (run != generation) return@launch
-            if (result is ApiResult.Success) nextCursor = result.data.page.nextCursor
+            if (result is ApiResult.Error && result.error == "invalid_cursor" && !restartedAfterRefusedCursor) {
+                load(mediaType, afterRefusedCursor = true)
+                return@launch
+            }
+            if (result is ApiResult.Success) {
+                nextCursor = result.data.page.nextCursor
+                restartedAfterRefusedCursor = false
+            }
             _state.update {
                 when (result) {
                     is ApiResult.Success -> it.copy(
@@ -147,9 +161,10 @@ class PersonMissingTitlesController(
         }
     }
 
-    private fun load(mediaType: String?) {
+    private fun load(mediaType: String?, afterRefusedCursor: Boolean = false) {
         this.mediaType = mediaType
         nextCursor = null
+        restartedAfterRefusedCursor = afterRefusedCursor
         val run = ++generation
         loadJob?.cancel()
         _state.update {

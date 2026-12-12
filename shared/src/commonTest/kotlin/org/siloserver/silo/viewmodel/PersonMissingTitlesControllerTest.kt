@@ -32,13 +32,18 @@ class PersonMissingTitlesControllerTest {
 
     private data class Read(val mediaType: String?, val cursor: String?)
 
-    /** Serves [pages] in order, each page's cursor naming the next; [failNext] fails one read. */
+    /**
+     * Serves [pages] in order, each page's cursor naming the next; [failNext]
+     * fails one read, and [refuseCursors] refuses that many cursor reads in a
+     * row with `400 invalid_cursor`.
+     */
     private class PagedApi(
         private val pages: Map<String?, List<List<Int>>>,
         private val capability: PersonMissingTitlesCapability = PersonMissingTitlesCapability(state = "available", allowed = true),
     ) : RequestsApi {
         val reads = mutableListOf<Read>()
         var failNext = false
+        var refuseCursors = 0
 
         override suspend fun personMissingTitles(
             personId: Long,
@@ -50,6 +55,10 @@ class PersonMissingTitlesControllerTest {
             if (failNext) {
                 failNext = false
                 return ApiResult.NetworkError(IllegalStateException("offline"))
+            }
+            if (cursor != null && refuseCursors > 0) {
+                refuseCursors -= 1
+                return ApiResult.Error(400, "invalid_cursor", "The cursor no longer applies.")
             }
             val filterPages = pages.getValue(mediaType)
             val index = cursor?.removePrefix("$mediaType-")?.toInt() ?: 0
@@ -172,5 +181,38 @@ class PersonMissingTitlesControllerTest {
         assertTrue(allowed.state.value.showsToggle(linked))
         // The list answers 403 for this profile, so the view is not offered.
         assertFalse(blocked.state.value.showsToggle(linked))
+    }
+
+    @Test
+    fun anInvalidCursorRestartsTheListOnceThenOffersTheRetry() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1, 2), listOf(3))))
+        val missing = controller(api)
+        missing.show(PersonFilmographyView.Missing, mediaType = null)
+        runCurrent()
+
+        // Access or the TMDB link changed: the server refuses the cursor, so read from the top.
+        api.refuseCursors = 1
+        missing.loadMore()
+        runCurrent()
+        assertEquals(listOf(Read(null, null), Read(null, "null-1"), Read(null, null)), api.reads)
+        assertEquals(listOf(1, 2), missing.state.value.ids)
+        assertFalse(missing.state.value.pagingFailed)
+        missing.loadMore()
+        runCurrent()
+        assertEquals(listOf(1, 2, 3), missing.state.value.ids)
+
+        // Refused again straight after the restart: no loop, the tail offers a retry.
+        val again = PagedApi(mapOf(null to listOf(listOf(1, 2), listOf(3))))
+        val looping = controller(again)
+        looping.show(PersonFilmographyView.Missing, mediaType = null)
+        runCurrent()
+        again.refuseCursors = 2
+        looping.loadMore()
+        runCurrent()
+        looping.loadMore()
+        runCurrent()
+        assertEquals(listOf(Read(null, null), Read(null, "null-1"), Read(null, null), Read(null, "null-1")), again.reads)
+        assertTrue(looping.state.value.pagingFailed)
+        assertEquals(listOf(1, 2), looping.state.value.ids)
     }
 }
