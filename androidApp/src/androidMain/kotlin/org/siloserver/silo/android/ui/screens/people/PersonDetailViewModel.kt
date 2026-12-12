@@ -128,7 +128,8 @@ class PersonDetailViewModel(
     private var detailGeneration = 0L
     private var refreshRequestedForPerson = false
 
-    init { if (personId > 0L) reload() }
+    // The Not in library controller asks its own first questions as it starts.
+    init { if (personId > 0L) reload(refreshMissing = false) }
 
     private suspend fun current(run: Long, owner: AuthScopeSnapshot?): Boolean {
         val now = tokenManager?.snapshotCurrentScope()
@@ -139,9 +140,12 @@ class PersonDetailViewModel(
                 owner.profileToken == now?.profileToken && owner.credentialGenerationId == now?.credentialGenerationId)
     }
 
-    /** Reads the person again, with the filmography and, when it shows, the Not in library list. */
-    fun reload() {
-        missing?.refresh()
+    /**
+     * Reads the person again, with the filmography and, with [refreshMissing]
+     * (pull to refresh, Retry), the Not in library list and its status.
+     */
+    fun reload(refreshMissing: Boolean = true) {
+        if (refreshMissing) missing?.refresh()
         val run = ++detailGeneration
         detailJob?.cancel()
         metadataRefreshJob?.cancel()

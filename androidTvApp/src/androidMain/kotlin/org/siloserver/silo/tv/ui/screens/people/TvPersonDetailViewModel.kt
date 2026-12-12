@@ -192,13 +192,14 @@ class TvPersonDetailViewModel(
     }
 
     init {
-        if (personId > 0L) reload()
+        // The Not in library controller asks its own first questions as it starts.
+        if (personId > 0L) reload(refreshMissing = false)
     }
 
-    fun reload() {
+    fun reload(refreshMissing: Boolean = true) {
         // As on the phone: a Retry after a failed first load also asks again
         // for the Not in library capability, or the toggle stays hidden.
-        missing?.refresh()
+        if (refreshMissing) missing?.refresh()
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             when (val result = catalogRepository.getPerson(personId)) {

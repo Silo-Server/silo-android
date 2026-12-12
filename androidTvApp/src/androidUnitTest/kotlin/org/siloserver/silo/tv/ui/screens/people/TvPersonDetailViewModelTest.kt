@@ -6,6 +6,7 @@ import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.network.api.DefaultRequestsApi
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.repository.RequestsRepository
+import org.siloserver.silo.model.feature.RequestsFeatureStore
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
@@ -103,6 +104,41 @@ class TvPersonDetailViewModelTest {
 
         assertFalse(viewModel.uiState.value.availableFilters.contains(TvPersonMediaFilter.Audiobooks))
         assertFalse(viewModel.uiState.value.items.any { it.type == "audiobook" })
+    }
+
+    @Test
+    fun openingAPageAsksForTheRequestsStatusNoMoreThanTheStoreDid() = runPersonTest {
+        var statusReads = 0
+        val client = HttpClient(
+            MockEngine { request ->
+                when (request.url.encodedPath) {
+                    "/api/v2/requests/status" -> {
+                        synchronized(this@TvPersonDetailViewModelTest) { statusReads++ }
+                        respondJson("""{"requests_enabled":true,"allowed":true,"state":"available"}""")
+                    }
+                    "/api/v2/capabilities/person-missing-titles" ->
+                        respondJson("""{"revision":"r1","state":"available","allowed":true}""")
+                    else -> error("Unexpected path ${request.url.encodedPath}")
+                }
+            },
+        ) {
+            install(ContentNegotiation) { json(SiloJson) }
+        }
+        val requests = RequestsRepository(DefaultRequestsApi(client, ApiV2Gate.Unrestricted))
+        val feature = RequestsFeatureStore(requests)
+        // The shell already knows the status when the page opens.
+        feature.refresh()
+        val viewModel = TvPersonDetailViewModel(
+            repositoryFor(mutableListOf()),
+            personId = 7,
+            requestsRepository = requests,
+            requestsFeature = feature,
+        ).also { createdViewModels += it }
+        awaitState(viewModel) { !it.isLoading && !it.isLoadingItems }
+        withContext(Dispatchers.IO) {
+            withTimeout(30_000) { while (viewModel.missingState.value.capability == null) delay(10) }
+        }
+        assertEquals(1, statusReads)
     }
 
     @Test

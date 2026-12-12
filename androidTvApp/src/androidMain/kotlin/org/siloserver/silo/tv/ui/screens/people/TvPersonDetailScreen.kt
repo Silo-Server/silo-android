@@ -133,7 +133,7 @@ fun TvPersonDetailScreen(
             )
             state.error != null && state.person == null -> TvErrorScreen(
                 message = state.error!!.text(),
-                onRetry = viewModel::reload,
+                onRetry = { viewModel.reload() },
                 modifier = Modifier.background(MaterialTheme.colorScheme.background),
             )
             state.person != null -> TvPersonDetailContent(
