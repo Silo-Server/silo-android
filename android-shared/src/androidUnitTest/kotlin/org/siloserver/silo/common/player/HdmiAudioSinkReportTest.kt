@@ -22,8 +22,10 @@ import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.LAYOUT_AWARE_PASSTHROUGH_FEATURE
 import org.siloserver.silo.model.playback.PlaybackOutputContext
 import org.siloserver.silo.model.playback.playbackClientFeaturesV3
+import java.time.Duration
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -74,10 +76,67 @@ class HdmiAudioSinkReportTest {
         val generationBefore = manager.outputRouteGeneration.value
 
         context.sendStickyBroadcast(pluggedIntent(2))
-        shadowOf(Looper.getMainLooper()).idle()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(AudioCapabilityManager.DEFAULT_ROUTE_SETTLE_DELAY_MS))
         assertEquals(media3Before, AudioCapabilities.getCapabilities(context))
         assertEquals(2, manager.capabilities.value.maxChannels)
         assertTrue(manager.outputRouteGeneration.value > generationBefore)
+    }
+
+    @Test
+    fun transientHdmiFlapWithinSettleWindowDoesNotBumpGeneration() {
+        forceSurround()
+        context.sendStickyBroadcast(pluggedIntent(6))
+        val manager = AudioCapabilityManager(context)
+        shadowOf(Looper.getMainLooper()).idle()
+        val generationBefore = manager.outputRouteGeneration.value
+        assertEquals(6, manager.capabilities.value.maxChannels)
+
+        // Drop to 2ch, wait part of the settle window, then return to 6ch before settling.
+        context.sendStickyBroadcast(pluggedIntent(2))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+        assertEquals(6, manager.capabilities.value.maxChannels)
+        assertEquals(generationBefore, manager.outputRouteGeneration.value)
+
+        context.sendStickyBroadcast(pluggedIntent(6))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(AudioCapabilityManager.DEFAULT_ROUTE_SETTLE_DELAY_MS))
+        assertEquals(6, manager.capabilities.value.maxChannels)
+        assertEquals(generationBefore, manager.outputRouteGeneration.value)
+    }
+
+    @Test
+    fun volatileOutputDeviceChangesWithoutPlanningRouteChangeDoNotBumpGeneration() {
+        context.sendStickyBroadcast(pluggedIntent(6))
+        val shadowAudio = shadowOf(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+        val hdmi = AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_HDMI).build()
+        shadowAudio.setOutputDevices(listOf(hdmi))
+        val manager = AudioCapabilityManager(context)
+        shadowOf(Looper.getMainLooper()).idle()
+        val generationBefore = manager.outputRouteGeneration.value
+        val hashesBefore = manager.diagnosticsSnapshot().routeHashes
+
+        // Adding a non-competing speaker output changes routeHashes without changing sinkType or capabilities.
+        val speaker = AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER).build()
+        shadowAudio.addOutputDevice(speaker, true)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(AudioCapabilityManager.DEFAULT_ROUTE_SETTLE_DELAY_MS))
+
+        assertEquals(generationBefore, manager.outputRouteGeneration.value)
+        assertEquals("hdmi", manager.playbackRouteSnapshot().sinkType)
+        assertNotEquals(hashesBefore, manager.diagnosticsSnapshot().routeHashes)
+    }
+
+    @Test
+    fun spatializerUpdateDoesNotBumpGenerationOrLoseAudioCapabilities() {
+        context.sendStickyBroadcast(pluggedIntent(6))
+        val manager = AudioCapabilityManager(context)
+        shadowOf(Looper.getMainLooper()).idle()
+        val generationBefore = manager.outputRouteGeneration.value
+
+        manager.publishSpatializerEnabled(true)
+
+        assertTrue(manager.capabilities.value.spatializerEnabled)
+        assertTrue(manager.playbackRouteSnapshot().capabilities.spatializerEnabled)
+        assertEquals(6, manager.capabilities.value.maxChannels)
+        assertEquals(generationBefore, manager.outputRouteGeneration.value)
     }
 
     @Test
@@ -105,7 +164,7 @@ class HdmiAudioSinkReportTest {
 
             // No HDMI broadcast follows: the pre-Q device callback must refresh.
             shadowAudio.removeOutputDevice(competing, true)
-            shadowOf(Looper.getMainLooper()).idle()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(AudioCapabilityManager.DEFAULT_ROUTE_SETTLE_DELAY_MS))
             assertEntriesAndFeature(manager, expected = true)
         }
     }
@@ -128,7 +187,7 @@ class HdmiAudioSinkReportTest {
         shadowOf(Looper.getMainLooper()).idle()
         assertEntriesAndFeature(manager, expected = true)
         Settings.Global.putString(context.contentResolver, "encoded_surround_output", "2")
-        shadowOf(Looper.getMainLooper()).idle()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(AudioCapabilityManager.DEFAULT_ROUTE_SETTLE_DELAY_MS))
         assertEntriesAndFeature(manager, expected = false)
     }
 

@@ -23,6 +23,8 @@ import org.siloserver.silo.model.profile.CHOOSE_A_LIBRARY_TEXT
 
 data class CreateProfileUiState(
     val name: String = "",
+    val farmAvatarsSupported: Boolean = false,
+    val profileLoadFailed: Boolean = false,
     val selectedAvatar: String? = null,
     val access: ProfileAccessLimits = ProfileAccessLimits(),
     val libraries: AssignableLibraries = AssignableLibraries.Loading,
@@ -62,16 +64,28 @@ class CreateProfileViewModel(
     private var existingProfiles: List<Profile> = emptyList()
 
     init {
-        viewModelScope.launch { loadHousehold() }
+        loadProfiles()
         loadLibraries()
     }
 
-    /** Reads the household; on success it also records whether the server takes `requests_allowed`. */
+    fun loadProfiles() {
+        _uiState.update { it.copy(profileLoadFailed = false) }
+        viewModelScope.launch { loadHousehold() }
+    }
+
     private suspend fun loadHousehold(): ApiResult<ProfilesResponse> {
-        val result = profileRepository.listHousehold()
+        val result = profileRepository.householdProfiles()
         if (result is ApiResult.Success) {
             existingProfiles = result.data.profiles
-            _uiState.update { it.copy(requestsAllowedSupported = result.data.requestsAllowedSupported) }
+            _uiState.update {
+                it.copy(
+                    profileLoadFailed = false,
+                    farmAvatarsSupported = result.data.farmAvatarsSupported,
+                    requestsAllowedSupported = result.data.requestsAllowedSupported,
+                )
+            }
+        } else {
+            _uiState.update { it.copy(profileLoadFailed = it.requestsAllowedSupported == null) }
         }
         return result
     }

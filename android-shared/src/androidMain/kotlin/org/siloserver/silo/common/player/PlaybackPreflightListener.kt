@@ -19,7 +19,7 @@ import androidx.media3.common.util.UnstableApi
 @UnstableApi
 class PlaybackPreflightListener(
     private val detector: PlaybackCapabilityDetector,
-    private val onUnsupported: (Playability) -> Unit,
+    private val onUnsupported: (Playability) -> Unit = {},
     private val onError: (PlaybackException) -> Unit = {},
     /**
      * The video route the active plan promised. Read on every track change so
@@ -28,15 +28,48 @@ class PlaybackPreflightListener(
      */
     private val plannedRoute: () -> PlannedVideoRoute = { PlannedVideoRoute.Unspecified },
     private val forceHdrPassthrough: () -> Boolean = { false },
+    /**
+     * Guard checked by [onTracksForMount] BEFORE reading [plannedRoute] or
+     * running [detector], so a stale predecessor's tracks are never evaluated
+     * against a successor mount's planned route.
+     */
+    private val isCurrentMount: (Long) -> Boolean = { true },
+    private val onUnsupportedForMount: (Playability, Long) -> Unit = { verdict, _ ->
+        onUnsupported(verdict)
+    },
 ) : Player.Listener {
 
     private var lastSignaled: Playability? = null
+    private var lastSignaledMountToken: Long? = null
 
     override fun onTracksChanged(tracks: Tracks) {
+        evaluateAndSignal(tracks, mountToken = null)
+    }
+
+    /**
+     * Evaluates [tracks] attributed to an immutable [mountToken] from
+     * `ExoPlayer`'s `AnalyticsListener`. Resets verdict deduplication whenever
+     * [mountToken] changes so an identical failure on a successor mount is not
+     * suppressed by the predecessor's verdict.
+     */
+    fun onTracksForMount(mountToken: Long, tracks: Tracks) {
+        if (!isCurrentMount(mountToken)) return
+        if (lastSignaledMountToken != mountToken) {
+            lastSignaledMountToken = mountToken
+            lastSignaled = null
+        }
+        evaluateAndSignal(tracks, mountToken = mountToken)
+    }
+
+    private fun evaluateAndSignal(tracks: Tracks, mountToken: Long?) {
         val verdict = detector.evaluateTracks(tracks, plannedRoute(), forceHdrPassthrough())
         if (verdict != Playability.Supported && verdict != lastSignaled) {
             lastSignaled = verdict
-            onUnsupported(verdict)
+            if (mountToken != null) {
+                onUnsupportedForMount(verdict, mountToken)
+            } else {
+                onUnsupported(verdict)
+            }
         } else if (verdict == Playability.Supported) {
             lastSignaled = null
         }

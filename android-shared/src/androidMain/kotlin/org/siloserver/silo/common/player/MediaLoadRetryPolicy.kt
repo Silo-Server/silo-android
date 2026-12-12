@@ -1,6 +1,7 @@
 package org.siloserver.silo.common.player
 
 import android.net.Uri
+import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.ParserException
 import androidx.media3.common.util.UnstableApi
@@ -18,12 +19,18 @@ import java.net.ProtocolException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.GeneralSecurityException
 import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLKeyException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlin.math.abs
 import okhttp3.internal.http2.ConnectionShutdownException
+import okhttp3.internal.http2.ErrorCode
 import okhttp3.internal.http2.StreamResetException
 
 /**
@@ -31,12 +38,15 @@ import okhttp3.internal.http2.StreamResetException
  * play after mid-body transport failures.
  *
  * Eligibility is classified per load URI because the source factories are
- * shared by HLS, progressive, and sidecar subtitle loads. HLS retains its
- * existing server-restart retries, including zero-progress unexpected-end
- * failures. Original-file progressive loads additionally reopen stream resets
- * and EOF-style transport failures only after real byte progress, allowing
- * Media3 to continue at its current extraction position without surfacing a
- * player error.
+ * shared by HLS, progressive, and local media loads. Recoverable HTTP/2 resets,
+ * connection shutdowns, HTTP premature EOFs, and mid-body TLS read drops are
+ * retried across HTTP media loads (both HLS and progressive) within the outage
+ * window, while TLS handshake/certificate/peer/key errors, open-time TLS errors,
+ * non-recoverable HTTP/2 resets, non-retryable HTTP statuses, parser/container
+ * errors, and local file loads fail fast. Original-file progressive loads
+ * additionally track per-open read progress so later outages after sustained
+ * recovery get a fresh retry window and resume transparently at their extraction
+ * byte offset.
  */
 @UnstableApi
 internal class SiloMediaLoadErrorHandlingPolicy(
@@ -97,13 +107,15 @@ internal class SiloMediaLoadErrorHandlingPolicy(
     }
 
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-        val invalidResponse = loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException
         val event = loadErrorInfo.loadEventInfo
-        val bytesLoaded = attemptBytesTracker.bytesLoadedForAttempt(event.loadTaskId, event.bytesLoaded)
+        if (event.dataSpec.uri.isLocalMediaUri()) return C.TIME_UNSET
+        val invalidResponse = loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException
+        val cumulativeAttemptBytes = attemptBytesTracker.bytesLoadedForAttempt(event.loadTaskId, event.bytesLoaded)
         val resumableDirectPlay = isResumableProgressiveDirectPlay(event.dataSpec.uri)
         // The task total can include reads before an extractor seek. Only bytes from
-        // the DataSpec that failed belong to this request's end offset.
+        // the DataSpec that failed belong to this request's end offset and body progress.
         val read = readsByOpen.remove(event.dataSpec)
+        val bytesLoaded = read?.bytes ?: cumulativeAttemptBytes
         val resumeOffset = event.dataSpec.position + (read?.bytes ?: 0L)
         val now = nowMs()
         val window = checkNotNull(windowsByLoadTask.compute(event.loadTaskId) { _, previous ->
@@ -126,17 +138,19 @@ internal class SiloMediaLoadErrorHandlingPolicy(
         } else {
             loadErrorInfo.errorCount
         }
-        val delayMs = siloMediaLoadRetryDelayMs(
+        val classification = classifyMediaLoadFailure(
             responseCode = invalidResponse?.responseCode,
-            retryAfterHeaders = invalidResponse?.retryAfterHeaders().orEmpty(),
             cause = loadErrorInfo.exception,
-            errorCount = attempt,
-            isResumableProgressiveDirectPlay = resumableDirectPlay,
             bytesLoaded = bytesLoaded,
+        )
+        val delayMs = mediaLoadRetryDelayMs(
+            classification = classification,
+            retryAfterHeaders = invalidResponse?.retryAfterHeaders().orEmpty(),
+            errorCount = attempt,
             observedElapsedMs = (now - window.startedAtMs).coerceAtLeast(0L),
         )
         logProgressiveResumeDecision(
-            loadErrorInfo = loadErrorInfo,
+            transportFailure = (classification as? MediaLoadRetryClassification.Retryable)?.resumableTransport,
             resumableDirectPlay = resumableDirectPlay,
             bytesLoaded = bytesLoaded,
             resumeOffset = resumeOffset,
@@ -156,15 +170,14 @@ internal class SiloMediaLoadErrorHandlingPolicy(
         Int.MAX_VALUE
 
     private fun logProgressiveResumeDecision(
-        loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo,
+        transportFailure: Throwable?,
         resumableDirectPlay: Boolean,
         bytesLoaded: Long,
         resumeOffset: Long,
         attempt: Int,
         delayMs: Long,
     ) {
-        if (!resumableDirectPlay) return
-        val transportFailure = loadErrorInfo.exception.findResumableTransportFailure() ?: return
+        if (!resumableDirectPlay || transportFailure == null) return
         // Byte counts and offsets ride as attributes, not message text: the
         // hosted collector reads any bare 7-10 digit number as a possible
         // integer-encoded IPv4 address and withholds the whole message, so a
@@ -320,14 +333,27 @@ internal class SidecarSubtitleRetryBudget {
     private val failures = AtomicReference(SidecarSubtitleFailures(count = 0))
 
     /** [bytesLoaded] is what this attempt read before it failed. */
+    @OptIn(UnstableApi::class)
     fun record(error: Throwable?, bytesLoaded: Long = 0L): SidecarSubtitleFailures {
         val chain = generateSequence(error) { it.cause }.toList()
         val timedOut = chain.any { it is SocketTimeoutException && !it.isBeforeRequest() }
-        // A response that stopped once its body had started: a short body, or
-        // a connection reset or closed under it. The server was extracting.
-        val cutOff = !timedOut && chain.any {
+        val isHttpFailure = chain.any { it is HttpDataSource.HttpDataSourceException }
+        val isHttpOpenFailure = chain.isHttpOpenFailure()
+        val bodyStarted = !isHttpOpenFailure && (bytesLoaded > 0L || chain.isHttpReadFailure())
+        // A response that stopped after the request was dispatched or its body
+        // had started: a short body, an HTTP EOF while reading headers or body,
+        // a post-dispatch HTTP/2 stream reset (anything other than
+        // REFUSED_STREAM, which RFC 7540 guarantees was never processed), or a
+        // mid-body socket/TLS/GOAWAY cut-off.
+        val cutOff = !timedOut && !chain.any(Throwable::isNonRetryableSecurityFailure) && chain.any {
             (it is ProtocolException && it.isUnexpectedEndOfStream()) ||
-                (bytesLoaded > 0L && (it is SocketException || it.isResumableTransportFailure()))
+                (it is EOFException && isHttpFailure) ||
+                (it is StreamResetException && it.isRetryableHttp2Reset() && it.errorCode != ErrorCode.REFUSED_STREAM) ||
+                (bodyStarted && (
+                    it is SocketException ||
+                        it is ConnectionShutdownException ||
+                        it is SSLException
+                    ))
         }
         return failures.updateAndGet { before ->
             SidecarSubtitleFailures(
@@ -367,9 +393,6 @@ internal fun sidecarSubtitleRetryDelayMs(
         retryAfterHeaders = retryAfterHeaders,
         cause = cause,
         errorCount = failures.count,
-        // A body cut off by a stream reset or a closed connection is retried
-        // like one cut short, within the extraction budget above.
-        isResumableProgressiveDirectPlay = true,
         bytesLoaded = bytesLoaded,
         observedElapsedMs = observedElapsedMs,
     )
@@ -419,21 +442,34 @@ internal fun siloMediaLoadRetryDelayMs(
     retryAfterHeaders: List<String> = emptyList(),
     cause: Throwable? = null,
     errorCount: Int,
-    isResumableProgressiveDirectPlay: Boolean = false,
     bytesLoaded: Long = 0L,
     retryWindowMs: Long = MEDIA_LOAD_RETRY_WINDOW_MS,
     observedElapsedMs: Long = 0L,
+): Long = mediaLoadRetryDelayMs(
+    classification = classifyMediaLoadFailure(
+        responseCode = responseCode,
+        cause = cause,
+        bytesLoaded = bytesLoaded,
+    ),
+    retryAfterHeaders = retryAfterHeaders,
+    errorCount = errorCount,
+    retryWindowMs = retryWindowMs,
+    observedElapsedMs = observedElapsedMs,
+)
+
+private sealed interface MediaLoadRetryClassification {
+    data object Fatal : MediaLoadRetryClassification
+    data class Retryable(val resumableTransport: Throwable? = null) : MediaLoadRetryClassification
+}
+
+private fun mediaLoadRetryDelayMs(
+    classification: MediaLoadRetryClassification,
+    retryAfterHeaders: List<String>,
+    errorCount: Int,
+    retryWindowMs: Long = MEDIA_LOAD_RETRY_WINDOW_MS,
+    observedElapsedMs: Long = 0L,
 ): Long {
-    if (
-        !isRetryableMediaLoadFailure(
-            responseCode = responseCode,
-            cause = cause,
-            isResumableProgressiveDirectPlay = isResumableProgressiveDirectPlay,
-            bytesLoaded = bytesLoaded,
-        )
-    ) {
-        return C.TIME_UNSET
-    }
+    if (classification is MediaLoadRetryClassification.Fatal) return C.TIME_UNSET
 
     val delayMs = retryAfterHeaders.firstNotNullOfOrNull(::parseRetryAfterDelayMs)
         ?: mediaLoadBackoffDelayMs(errorCount)
@@ -445,15 +481,38 @@ internal fun siloMediaLoadRetryDelayMs(
     return if (elapsedBeforeRetry + delayMs <= retryWindowMs) delayMs else C.TIME_UNSET
 }
 
-private fun isRetryableMediaLoadFailure(
+@OptIn(UnstableApi::class)
+private fun classifyMediaLoadFailure(
     responseCode: Int?,
     cause: Throwable?,
-    isResumableProgressiveDirectPlay: Boolean,
     bytesLoaded: Long,
-): Boolean {
+): MediaLoadRetryClassification {
     val chain = generateSequence(cause) { it.cause }.toList()
-    if (chain.any { it is EntityChangedException }) return false
-    if (responseCode != null) return responseCode.isRetryableMediaStatus()
+    if (chain.any { it is EntityChangedException }) return MediaLoadRetryClassification.Fatal
+    if (responseCode != null) {
+        return if (responseCode.isRetryableMediaStatus()) {
+            MediaLoadRetryClassification.Retryable()
+        } else {
+            MediaLoadRetryClassification.Fatal
+        }
+    }
+    if (chain.any(Throwable::isNonRetryableSecurityFailure)) {
+        return MediaLoadRetryClassification.Fatal
+    }
+
+    val isHttpFailure = chain.any { it is HttpDataSource.HttpDataSourceException }
+    val isHttpOpenFailure = chain.isHttpOpenFailure()
+    val isHttpReadFailure = chain.isHttpReadFailure()
+
+    chain.firstOrNull { error ->
+        error is ConnectionShutdownException ||
+            (error is StreamResetException && error.isRetryableHttp2Reset()) ||
+            error.isRetryableMidBodySslFailure(
+                bytesLoaded = bytesLoaded,
+                isHttpOpenFailure = isHttpOpenFailure,
+                isHttpReadFailure = isHttpReadFailure,
+            )
+    }?.let { return MediaLoadRetryClassification.Retryable(resumableTransport = it) }
 
     if (
         chain.any { error ->
@@ -463,51 +522,84 @@ private fun isRetryableMediaLoadFailure(
                 error is UnknownHostException
         }
     ) {
-        return true
+        return MediaLoadRetryClassification.Retryable()
     }
 
-    if (chain.any { it is ParserException }) return false
+    if (chain.any { it is ParserException }) return MediaLoadRetryClassification.Fatal
 
-    return chain.any { error ->
-        error.isRetryablePrematureEnd(
-            isResumableProgressiveDirectPlay = isResumableProgressiveDirectPlay,
-            bytesLoaded = bytesLoaded,
-        )
-    }
+    chain.firstOrNull { error ->
+        error.isRetryablePrematureEnd(isHttpFailure = isHttpFailure)
+    }?.let { return MediaLoadRetryClassification.Retryable(resumableTransport = it) }
+
+    return MediaLoadRetryClassification.Fatal
 }
 
 private fun Throwable.isRetryablePrematureEnd(
-    isResumableProgressiveDirectPlay: Boolean,
-    bytesLoaded: Long,
-): Boolean {
-    val madeProgress = bytesLoaded > 0L
-    return when {
-        this is ProtocolException && isUnexpectedEndOfStream() ->
-            true
-        isResumableTransportFailure() ->
-            isResumableProgressiveDirectPlay && madeProgress
-        else -> false
-    }
+    isHttpFailure: Boolean,
+): Boolean = when {
+    this is ProtocolException && isUnexpectedEndOfStream() -> true
+    this is EOFException -> isHttpFailure
+    else -> false
 }
 
 /**
- * OkHttp reports a response that closes before its declared Content-Length as
- * a ProtocolException wrapped by Media3's HttpDataSourceException. Progressive
- * extractors can safely reopen their current byte range after real byte
- * progress. HTTP/2 stream and connection shutdowns are similarly resumable,
- * but only for original-file progressive delivery.
+ * TLS handshake, peer verification, key, and certificate errors indicate a
+ * permanent security or configuration failure rather than a dropped transport
+ * connection and must never be retried, even mid-stream.
  */
-private fun Throwable.isResumableTransportFailure(): Boolean =
-    this is StreamResetException ||
-        this is ConnectionShutdownException ||
-        this is EOFException ||
-        (this is ProtocolException && isUnexpectedEndOfStream())
+private fun Throwable.isNonRetryableSecurityFailure(): Boolean =
+    this is SSLHandshakeException ||
+        this is SSLPeerUnverifiedException ||
+        this is SSLKeyException ||
+        this is GeneralSecurityException
+
+/**
+ * Android's Conscrypt TLS stack can surface a peer-reset or proxy-terminated
+ * connection during body reads as a bare [SSLException] (`SSL_ERROR_SYSCALL`)
+ * or [javax.net.ssl.SSLProtocolException] (`SSL_ERROR_SSL`) with no
+ * [SocketException] cause. Retry it only once the response body is already
+ * being read (or bytes arrived on this request) and not during `open()`, so
+ * handshake/open-time TLS errors remain fatal.
+ */
+private fun Throwable.isRetryableMidBodySslFailure(
+    bytesLoaded: Long,
+    isHttpOpenFailure: Boolean,
+    isHttpReadFailure: Boolean,
+): Boolean =
+    this is SSLException &&
+        !isNonRetryableSecurityFailure() &&
+        !isHttpOpenFailure &&
+        (bytesLoaded > 0L || isHttpReadFailure)
+
+private fun StreamResetException.isRetryableHttp2Reset(): Boolean =
+    when (errorCode) {
+        ErrorCode.NO_ERROR,
+        ErrorCode.PROTOCOL_ERROR,
+        ErrorCode.INTERNAL_ERROR,
+        ErrorCode.REFUSED_STREAM,
+        ErrorCode.CANCEL,
+        ErrorCode.CONNECT_ERROR,
+        ErrorCode.ENHANCE_YOUR_CALM -> true
+        else -> false
+    }
+
+@OptIn(UnstableApi::class)
+private fun List<Throwable>.isHttpOpenFailure(): Boolean = any {
+    it is HttpDataSource.HttpDataSourceException &&
+        it.type == HttpDataSource.HttpDataSourceException.TYPE_OPEN
+}
+
+@OptIn(UnstableApi::class)
+private fun List<Throwable>.isHttpReadFailure(): Boolean = any {
+    it is HttpDataSource.HttpDataSourceException &&
+        it.type == HttpDataSource.HttpDataSourceException.TYPE_READ
+}
+
+private fun Uri.isLocalMediaUri(): Boolean =
+    scheme.equals("file", ignoreCase = true) || scheme.equals("content", ignoreCase = true)
 
 private fun ProtocolException.isUnexpectedEndOfStream(): Boolean =
     message?.contains("unexpected end of stream", ignoreCase = true) == true
-
-private fun Throwable?.findResumableTransportFailure(): Throwable? =
-    generateSequence(this) { it.cause }.firstOrNull(Throwable::isResumableTransportFailure)
 
 private fun Int.isRetryableMediaStatus(): Boolean =
     this == 404 ||

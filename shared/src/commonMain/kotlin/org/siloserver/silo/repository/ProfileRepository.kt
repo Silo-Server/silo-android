@@ -44,15 +44,9 @@ open class ProfileRepository(
      * profile limit, which arrives with the list (the profile menu's row
      * reads it).
      */
-    open suspend fun listProfiles(): ApiResult<List<Profile>> =
-        listHousehold().map { it.profiles }
+    open suspend fun listProfiles(): ApiResult<List<Profile>> = householdProfiles().map { it.profiles }
 
-    /**
-     * The profiles plus the server's household flags, for the profile
-     * editors: they show and send `requests_allowed` only when
-     * [ProfilesResponse.requestsAllowedSupported].
-     */
-    open suspend fun listHousehold(): ApiResult<ProfilesResponse> {
+    suspend fun householdProfiles(): ApiResult<ProfilesResponse> {
         val accountId = serverRegistry?.activeAccountId?.value
         // A remote-playback handoff identity lists its own profile with no
         // limit; that is not the open account's answer.

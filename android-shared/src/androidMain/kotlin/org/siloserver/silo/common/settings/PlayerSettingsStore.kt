@@ -4,6 +4,7 @@ import org.siloserver.silo.domain.player.BufferingQualityMode
 import org.siloserver.silo.domain.player.IntroSkipMode
 import org.siloserver.silo.model.settings.CellularQuality
 import org.siloserver.silo.model.settings.SubtitleAppearance
+import org.siloserver.silo.model.settings.SubtitleBrightness
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -196,6 +197,34 @@ interface PlayerSettingsStore {
     val subtitleTextOpacitySupportedFlow: Flow<Boolean>
         get() = flowOf(true)
 
+    /**
+     * `playback.subtitle_brightness` as this device resolves it (its own
+     * value, else the profile's, else 100% for every range). The stored value
+     * even while [subtitleMatchesDeviceFlow] is on; see
+     * [effectiveSubtitleBrightness] for what the player draws.
+     *
+     * Defaulted, like the other late additions, so player-test fakes compile.
+     */
+    val subtitleBrightnessFlow: Flow<SubtitleBrightness>
+        get() = flowOf(SubtitleBrightness.DEFAULT)
+
+    /**
+     * Whether this device keeps its own subtitle brightness. Independent of
+     * [subtitleUsesDeviceOverrideFlow]: an OLED TV can dim HDR subtitles for
+     * itself while the profile's font and size still apply, and the reverse.
+     */
+    val subtitleBrightnessDeviceOverrideFlow: Flow<Boolean>
+        get() = flowOf(false)
+
+    /**
+     * False only when the active server is known to run a settings manifest
+     * older than [SubtitleBrightness.MIN_MANIFEST_REVISION], which neither
+     * stores nor serves the setting. Unknown counts as supported: the flusher
+     * holds the write until the revision is known.
+     */
+    val subtitleBrightnessSupportedFlow: Flow<Boolean>
+        get() = flowOf(true)
+
     // Setters
     suspend fun setIntroSkipMode(value: IntroSkipMode)
     suspend fun setBufferingQualityMode(value: BufferingQualityMode)
@@ -269,6 +298,24 @@ interface PlayerSettingsStore {
     }
 
     /**
+     * Applies [transform] to the stored subtitle brightness in one
+     * transaction and queues the result at the scope
+     * [subtitleBrightnessDeviceOverrideFlow] names: this device's own row
+     * while it is on, the profile's otherwise.
+     */
+    suspend fun updateSubtitleBrightness(transform: (SubtitleBrightness) -> SubtitleBrightness) = Unit
+
+    /**
+     * "Only on This Device" for subtitle brightness. On pins the brightness
+     * on screen to this device; off clears this device's row so the
+     * profile's brightness applies again.
+     */
+    suspend fun setSubtitleBrightnessDeviceOverrideEnabled(enabled: Boolean) = Unit
+
+    /** Every range back to 100%, at the scope [updateSubtitleBrightness] would use. */
+    suspend fun resetSubtitleBrightness() = updateSubtitleBrightness { SubtitleBrightness.DEFAULT }
+
+    /**
      * Project the granular, client-local `subtitle.*` fields into the
      * composite `playback.subtitle_appearance` and enqueue it.
      *
@@ -289,6 +336,28 @@ interface PlayerSettingsStore {
      * profile is active or the network is unreachable.
      */
     suspend fun refreshFromServer()
+
+    /**
+     * Refresh from the server only when this scope has not been refreshed
+     * within [maxAgeMs] or has pending local writes to flush. Used on the
+     * playback startup path to avoid blocking every play on settings RTTs.
+     */
+    suspend fun refreshFromServerIfStale(maxAgeMs: Long = 300_000L) {
+        refreshFromServer()
+    }
+
+    /**
+     * Playback startup hook: flushes and refreshes synchronously when local
+     * edits are pending (preserving push-before-pull semantics), otherwise
+     * runs any stale server refresh asynchronously on [backgroundScope] so
+     * playback startup is never blocked on settings network round-trips.
+     */
+    suspend fun refreshBeforePlaybackStart(
+        backgroundScope: kotlinx.coroutines.CoroutineScope,
+        maxAgeMs: Long = 300_000L,
+    ) {
+        refreshFromServerIfStale(maxAgeMs)
+    }
 
     /**
      * Toggle "Only on This Device" for subtitles. When `enabled` is false,
@@ -334,6 +403,21 @@ interface PlayerSettingsStore {
 
     suspend fun flushPendingDeviceSettings()
 }
+
+/**
+ * The brightness the player draws at: the stored value, except while subtitles
+ * follow the system caption settings ("Use Device Settings"), which then stay
+ * in full control and are never dimmed, and except on a server known to
+ * predate the setting ([supported] false). There every brightness control is
+ * hidden, so a value saved before the revision was known must not keep
+ * dimming subtitles with no way to change it.
+ */
+fun effectiveSubtitleBrightness(
+    brightness: SubtitleBrightness,
+    matchesDevice: Boolean,
+    range: org.siloserver.silo.model.settings.SubtitleDynamicRange,
+    supported: Boolean = true,
+): Int = if (matchesDevice || !supported) SubtitleBrightness.MAX else brightness.forRange(range)
 
 /**
  * Current Dolby Vision decision inputs, read once at plan/load time. DV off

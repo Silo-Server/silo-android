@@ -42,6 +42,7 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.common.ui.movieDirectorCredit
 import org.siloserver.silo.model.catalog.EpisodeListItem
+import org.siloserver.silo.model.catalog.EpisodeRange
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.ItemExtra
 import org.siloserver.silo.model.catalog.Season
@@ -327,9 +328,11 @@ fun MovieDetailContent(
                         onEpisodePlayClick = null,
                         onEpisodeDetailClick = onEpisodeDetailClick,
                         onEpisodeWatchedChange = onEpisodeWatchedChange,
-                        highlightContentId = detail.contentId,
+                        // A folded episode has no card; its row is the current one.
+                        highlightContentId = EpisodeRange.rowIdFor(episodes, detail.contentId),
                         showsSeasonSelector = false,
                         allowsSeasonPaging = false,
+                        episodeLabels = detail.episodeLabels,
                     )
                 }
             }

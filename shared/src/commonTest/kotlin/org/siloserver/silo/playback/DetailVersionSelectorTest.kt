@@ -9,11 +9,26 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class DetailVersionSelectorTest {
-    // The issue's example: Theatrical in 4K and 1080p, Extended in 1080p only.
+    // Server-ordered versions (higher resolution first) and server-ordered playback_variants
+    // (Theatrical first, then Extended).
     private val theatrical4k = FileVersion(1, resolution = "2160p", editionRaw = "Theatrical", editionKey = "theatrical")
     private val theatrical1080 = FileVersion(2, resolution = "1080p", editionRaw = "Theatrical", editionKey = "theatrical")
     private val extended1080 = FileVersion(3, resolution = "1080p", editionRaw = "Extended", editionKey = "extended")
-    private val versions = listOf(extended1080, theatrical1080, theatrical4k)
+    private val versions = listOf(theatrical4k, theatrical1080, extended1080)
+    private val defaultVariants = listOf(
+        PlaybackVariant(
+            variantId = "theatrical",
+            editionKey = "theatrical",
+            editionRaw = "Theatrical",
+            parts = listOf(PlaybackVariantPart(partIndex = 1, versions = listOf(theatrical4k, theatrical1080))),
+        ),
+        PlaybackVariant(
+            variantId = "extended",
+            editionKey = "extended",
+            editionRaw = "Extended",
+            parts = listOf(PlaybackVariantPart(partIndex = 1, versions = listOf(extended1080))),
+        ),
+    )
 
     private fun select(
         pinnedFileId: Int? = null,
@@ -23,7 +38,7 @@ class DetailVersionSelectorTest {
         inProgress: Boolean = false,
         preferredQuality: String? = "2160p",
         files: List<FileVersion> = versions,
-        variants: List<PlaybackVariant> = emptyList(),
+        variants: List<PlaybackVariant> = if (files === versions) defaultVariants else emptyList(),
     ) = selectDetailPlaybackVersion(
         files, variants, pinnedFileId, editionId, lastFileId, lastEditionKey, inProgress, preferredQuality,
     )?.fileId
@@ -54,14 +69,14 @@ class DetailVersionSelectorTest {
     }
 
     @Test
-    fun autoBreaksResolutionTiesOnHdrThenFileSizeNotBitrate() {
-        val sdrBig = FileVersion(1, resolution = "1080p", fileSize = 9_000, bitrate = 90_000)
-        val hdrSmall = FileVersion(2, resolution = "1080p", hdr = true, fileSize = 1_000)
-        val sdrSmall = FileVersion(3, resolution = "1080p", fileSize = 1_000, bitrate = 99_000)
-        assertEquals(2, select(files = listOf(sdrBig, sdrSmall, hdrSmall)))
-        assertEquals(1, select(files = listOf(sdrSmall, sdrBig)))
-        // Equal on everything the server sorts by: list order.
-        assertEquals(3, select(files = listOf(sdrSmall, sdrBig.copy(fileSize = 1_000))))
+    fun autoPreservesServerOrderWithinTheEdition() {
+        val first = FileVersion(1, resolution = "1080p", hdr = false, fileSize = 1_000, bitrate = 1_000)
+        val second = FileVersion(2, resolution = "2160p", hdr = true, fileSize = 9_000, bitrate = 90_000)
+        // No cap: trusts the server's list order instead of re-sorting client-side.
+        assertEquals(1, select(files = listOf(first, second), preferredQuality = "auto"))
+        assertEquals(2, select(files = listOf(second, first), preferredQuality = "auto"))
+        // With a cap, filters in server order to the first fitting file.
+        assertEquals(1, select(files = listOf(second, first), preferredQuality = "1080p"))
     }
 
     @Test
@@ -74,22 +89,29 @@ class DetailVersionSelectorTest {
     }
 
     @Test
-    fun withNoHistoryTheCutIsPickedByNameThenQuality() {
+    fun withNoHistoryTheCutFollowsServerPlaybackVariantsOrder() {
         fun cut(id: Int, key: String?, resolution: String, hdr: Boolean = false, size: Long = 1) =
             FileVersion(id, resolution = resolution, hdr = hdr, fileSize = size, editionKey = key, editionRaw = key)
-        // Name first (unnamed or standard, then theatrical, then any other cut), even over better quality.
-        assertEquals(1, select(files = listOf(cut(1, "standard", "1080p"), cut(2, "extended", "2160p", hdr = true))))
-        assertEquals(2, select(files = listOf(cut(1, "theatrical", "1080p"), cut(2, null, "1080p"))))
-        assertEquals(2, select(files = listOf(cut(1, "theatrical", "1080p"), cut(2, "standard edition", "1080p"))))
-        assertEquals(2, select(files = listOf(cut(1, "directors_cut", "1080p", size = 9_000), cut(2, "theatrical", "1080p"))))
-        // Among equally named cuts, a file within the cap beats one only above it.
-        assertEquals(2, select(preferredQuality = "1080p", files = listOf(cut(1, "imax", "2160p"), cut(2, "extended", "720p"))))
-        // Above the cap, the closer one wins.
-        assertEquals(2, select(preferredQuality = "480p", files = listOf(cut(1, "imax", "2160p"), cut(2, "extended", "720p"))))
-        // Same resolution: HDR; never file size.
-        assertEquals(2, select(files = listOf(cut(1, "extended", "1080p", size = 9_000), cut(2, "directors_cut", "1080p", hdr = true))))
-        // A full tie keeps server order.
-        assertEquals(1, select(files = listOf(cut(1, "extended", "1080p"), cut(2, "directors_cut", "1080p", size = 9_000))))
+        val extended4k = cut(2, "extended", "2160p", hdr = true)
+        val standard1080 = cut(1, "standard", "1080p")
+        val variants = listOf(
+            PlaybackVariant(
+                variantId = "standard",
+                editionKey = "standard",
+                editionRaw = "Standard",
+                parts = listOf(PlaybackVariantPart(partIndex = 1, versions = listOf(standard1080))),
+            ),
+            PlaybackVariant(
+                variantId = "extended",
+                editionKey = "extended",
+                editionRaw = "Extended",
+                parts = listOf(PlaybackVariantPart(partIndex = 1, versions = listOf(extended4k))),
+            ),
+        )
+        // Server's playback_variants[0] wins even when a later variant has a higher-res file in versions[0].
+        assertEquals(1, select(files = listOf(extended4k, standard1080), variants = variants))
+        // Without variants, falls back to first edition appearing in versions.
+        assertEquals(2, select(files = listOf(extended4k, standard1080), variants = emptyList()))
     }
 
     @Test
@@ -121,15 +143,15 @@ class DetailVersionSelectorTest {
                     PlaybackVariantPart(partIndex = 2, versions = listOf(cd2)),
                 )),
         )
-        val files = listOf(cd1, cd2, single4k)
-        // Last played the first CD: the cut's best file wins.
+        val files = listOf(single4k, cd1, cd2)
+        // Last played the first CD: the cut's first server-ordered file wins.
         assertEquals(20, select(lastFileId = 11, files = files, variants = variants))
         // Stopped in CD2: Resume keeps that part, and Start Over plays CD1.
         assertEquals(12, select(lastFileId = 12, inProgress = true, files = files, variants = variants))
         assertEquals(11, firstPlaybackPart(files, files.first { it.fileId == 12 }).fileId)
-        // One Edition row for the cut, offering both presentations' first parts.
+        // One Edition row for the cut, offering both presentations' first parts in server order.
         val edition = playbackEditions(files, variants).single()
-        assertEquals(listOf(11, 20), edition.versions.map { it.fileId })
+        assertEquals(listOf(20, 11), edition.versions.map { it.fileId })
         assertEquals(setOf(11, 12, 20), edition.fileIds)
     }
 

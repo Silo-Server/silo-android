@@ -124,6 +124,38 @@ class TvWatchPartyPlayerTest {
     }
 
     @Test
+    fun `solo session renewal preserves pause state and respects viewer intent during load`() {
+        assertTrue(tvPausedWhenReady(inWatchParty = false, preservePaused = true))
+        assertFalse(tvPausedWhenReady(inWatchParty = false, preservePaused = false))
+        assertFalse(
+            tvPausedWhenReady(
+                inWatchParty = false,
+                preservePaused = true,
+                playIntentChangedDuringLoad = true,
+                currentPaused = false,
+            ),
+        )
+        assertTrue(
+            tvPausedWhenReady(
+                inWatchParty = false,
+                preservePaused = false,
+                playIntentChangedDuringLoad = true,
+                currentPaused = true,
+            ),
+        )
+        // Watch Party always prepares paused regardless of prior state or local toggles.
+        assertTrue(tvPausedWhenReady(inWatchParty = true, preservePaused = false))
+        assertTrue(
+            tvPausedWhenReady(
+                inWatchParty = true,
+                preservePaused = false,
+                playIntentChangedDuringLoad = true,
+                currentPaused = false,
+            ),
+        )
+    }
+
+    @Test
     fun `every room load reuses the room context and publishes paused`() {
         val load = viewModelSource
             .substringAfter("private fun loadContent(")
@@ -135,7 +167,8 @@ class TvWatchPartyPlayerTest {
             "a room player must never start without the room's context",
         )
         assertTrue("room = requestRoom," in load, "the start request must carry the room context")
-        assertTrue("isPaused = tvPausedWhenReady(inWatchParty = requestRoom != null)" in load)
+        assertTrue("isPaused = tvPausedWhenReady(" in load)
+        assertTrue("inWatchParty = requestRoom != null," in load)
     }
 
     @Test

@@ -3,8 +3,13 @@ package org.siloserver.silo.common.player
 import androidx.media3.common.MimeTypes
 import org.siloserver.silo.model.playback.PlayMethod
 import org.siloserver.silo.model.playback.PlaybackDelivery
+import org.siloserver.silo.model.playback.PlaybackEffectiveRecipeV3
+import org.siloserver.silo.model.playback.PlaybackExecutionPlan
+import org.siloserver.silo.model.playback.PlaybackRouteFamily
+import org.siloserver.silo.model.playback.PlaybackSourceDescriptorV3
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class VideoPlayerMediaSpecTest {
     @Test
@@ -82,6 +87,34 @@ class VideoPlayerMediaSpecTest {
                 delivery = PlaybackDelivery.SERVER_TRANSCODE_HLS,
             ),
         )
+    }
+
+    @Test
+    fun plannedProgressiveBitrateBpsAppliesOnlyToOriginalHttpPlans() {
+        val originalWithRecipe = PlaybackExecutionPlan(
+            planId = "plan-1",
+            delivery = PlaybackDelivery.ORIGINAL_HTTP,
+            routeFamily = PlaybackRouteFamily.PLATFORM_NATIVE,
+            effectiveRecipe = PlaybackEffectiveRecipeV3(bitrateKbps = 65_000),
+            sourceFile = PlaybackSourceDescriptorV3(bitrateKbps = 60_000),
+        )
+        assertEquals(
+            65_000_000L,
+            plannedProgressiveBitrateBps(originalWithRecipe, PlaybackDelivery.ORIGINAL_HTTP),
+        )
+
+        val originalWithSourceFallback = originalWithRecipe.copy(
+            effectiveRecipe = PlaybackEffectiveRecipeV3(bitrateKbps = null),
+        )
+        assertEquals(
+            60_000_000L,
+            plannedProgressiveBitrateBps(originalWithSourceFallback, PlaybackDelivery.ORIGINAL_HTTP),
+        )
+
+        assertNull(plannedProgressiveBitrateBps(originalWithRecipe, PlaybackDelivery.SERVER_TRANSCODE_HLS))
+        assertNull(plannedProgressiveBitrateBps(originalWithRecipe, PlaybackDelivery.SERVER_REMUX_HLS))
+        assertNull(plannedProgressiveBitrateBps(originalWithRecipe, PlaybackDelivery.SERVER_REMUX_PROGRESSIVE))
+        assertNull(plannedProgressiveBitrateBps(null, PlaybackDelivery.ORIGINAL_HTTP))
     }
 
     private fun baseSpec(

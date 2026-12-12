@@ -236,6 +236,249 @@ class DolbyVisionProfile7TransformerTest {
     }
 
     @Test
+    fun matroskaPreAnnexBSupplementalPrefixSucceedsAcrossAllNalLengthSizes() {
+        val converted = nal(62, payload = byteArrayOf(1, 2, 3, 4, 5))
+        val base = nal(19, payload = byteArrayOf(8, 9, 10))
+        val rpu = nal(62, payload = byteArrayOf(0x33))
+        val el = nal(1, layer = 1, payload = byteArrayOf(0x77, 0x78))
+        val nals = listOf(base, rpu, el)
+        val annexB = accessUnit(base, rpu, el)
+        val transformed = accessUnit(base, converted)
+
+        for (nalLengthFieldLength in 1..4) {
+            val delegate = RecordingTrackOutput()
+            val output = DolbyVisionTransformingTrackOutput(
+                delegate,
+                DolbyVisionTransformMode.PROFILE7_TO_PROFILE81,
+                DolbyVisionRpuConverter { converted },
+            )
+            output.format(
+                Format.Builder()
+                    .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+                    .setCodecs("dvhe.07.06")
+                    .build(),
+            )
+            // MatroskaExtractor writes the pre-Annex-B length (using the track's
+            // L-byte NAL length fields) before expanding each NAL to a 4-byte
+            // Annex-B start code, then invokes a 0-byte trailing supplemental write.
+            val rawPreAnnexBSize = nals.sumOf { nalLengthFieldLength + it.size }
+            output.sampleData(
+                ParsableByteArray(sizePrefix(rawPreAnnexBSize)),
+                4,
+                TrackOutput.SAMPLE_DATA_PART_SUPPLEMENTAL,
+            )
+            // Deliver MAIN split across ParsableByteArray and DataReader writes.
+            val splitAt = 7
+            output.sampleData(
+                ParsableByteArray(annexB.copyOfRange(0, splitAt)),
+                splitAt,
+                TrackOutput.SAMPLE_DATA_PART_MAIN,
+            )
+            val tail = annexB.copyOfRange(splitAt, annexB.size)
+            var offset = 0
+            val reader = DataReader { buffer, targetOffset, readLength ->
+                val toCopy = minOf(readLength, tail.size - offset)
+                if (toCopy <= 0) -1 else {
+                    tail.copyInto(buffer, targetOffset, offset, offset + toCopy)
+                    offset += toCopy
+                    toCopy
+                }
+            }
+            while (offset < tail.size) {
+                output.sampleData(reader, tail.size - offset, false, TrackOutput.SAMPLE_DATA_PART_MAIN)
+            }
+            output.sampleData(
+                ParsableByteArray(0),
+                0,
+                TrackOutput.SAMPLE_DATA_PART_SUPPLEMENTAL,
+            )
+            output.sampleMetadata(
+                1000L * nalLengthFieldLength,
+                C.BUFFER_FLAG_KEY_FRAME or C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA,
+                4 + annexB.size,
+                0,
+                null,
+            )
+
+            assertEquals(
+                TrackOutput.SAMPLE_DATA_PART_SUPPLEMENTAL,
+                delegate.dataParts[0].first,
+                "nalLengthFieldLength=$nalLengthFieldLength",
+            )
+            assertContentEquals(sizePrefix(transformed.size), delegate.dataParts[0].second)
+            assertContentEquals(transformed, delegate.dataParts[1].second)
+            assertContentEquals(sizePrefix(transformed.size) + transformed, delegate.samples.single())
+            assertEquals(listOf(transformed.size + 4), delegate.metadataSizes)
+        }
+    }
+
+    @Test
+    fun matroskaLacedPreAnnexBSupplementalSamplesCompactBothBuffers() {
+        val delegate = RecordingTrackOutput()
+        val converted = nal(62, payload = byteArrayOf(3, 4, 5, 6, 7))
+        val output = DolbyVisionTransformingTrackOutput(
+            delegate,
+            DolbyVisionTransformMode.PROFILE7_TO_PROFILE81,
+            DolbyVisionRpuConverter { converted },
+        )
+        output.format(
+            Format.Builder()
+                .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+                .setCodecs("dvhe.07.06")
+                .build(),
+        )
+        val firstBase = nal(19, payload = byteArrayOf(1))
+        val firstRpu = nal(62, payload = byteArrayOf(2))
+        val firstEl = nal(63, payload = byteArrayOf(3, 4, 5))
+        val secondBase = nal(20, payload = byteArrayOf(6, 7, 8, 9))
+        val secondRpu = nal(62, payload = byteArrayOf(10))
+
+        val firstAnnexB = accessUnit(firstBase, firstRpu, firstEl)
+        val secondAnnexB = accessUnit(secondBase, secondRpu)
+        val firstRawSize = listOf(firstBase, firstRpu, firstEl).sumOf { 2 + it.size } // L = 2
+        val secondRawSize = listOf(secondBase, secondRpu).sumOf { 2 + it.size } // L = 2
+        val transformedFirst = accessUnit(firstBase, converted)
+        val transformedSecond = accessUnit(secondBase, converted)
+
+        output.sampleData(ParsableByteArray(sizePrefix(firstRawSize)), 4, TrackOutput.SAMPLE_DATA_PART_SUPPLEMENTAL)
+        output.sampleData(ParsableByteArray(firstAnnexB), firstAnnexB.size, TrackOutput.SAMPLE_DATA_PART_MAIN)
+        output.sampleData(ParsableByteArray(0), 0, TrackOutput.SAMPLE_DATA_PART_SUPPLEMENTAL)
+        output.sampleData(ParsableByteArray(sizePrefix(secondRawSize)), 4, TrackOutput.SAMPLE_DATA_PART_SUPPLEMENTAL)
+        output.sampleData(ParsableByteArray(secondAnnexB), secondAnnexB.size, TrackOutput.SAMPLE_DATA_PART_MAIN)
+        output.sampleData(ParsableByteArray(0), 0, TrackOutput.SAMPLE_DATA_PART_SUPPLEMENTAL)
+
+        output.sampleMetadata(
+            1,
+            C.BUFFER_FLAG_KEY_FRAME or C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA,
+            4 + firstAnnexB.size,
+            4 + secondAnnexB.size,
+            null,
+        )
+        output.sampleMetadata(
+            2,
+            C.BUFFER_FLAG_KEY_FRAME or C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA,
+            4 + secondAnnexB.size,
+            0,
+            null,
+        )
+
+        assertContentEquals(sizePrefix(transformedFirst.size) + transformedFirst, delegate.samples[0])
+        assertContentEquals(sizePrefix(transformedSecond.size) + transformedSecond, delegate.samples[1])
+        assertEquals(
+            listOf(transformedFirst.size + 4, transformedSecond.size + 4),
+            delegate.metadataSizes,
+        )
+    }
+
+    @Test
+    fun trailingBlockAdditionalPayloadAfterMainIsRejectedAsUnsupported() {
+        val output = DolbyVisionTransformingTrackOutput(
+            RecordingTrackOutput(),
+            DolbyVisionTransformMode.PROFILE7_TO_HDR10,
+            DolbyVisionRpuConverter { it },
+        )
+        output.format(
+            Format.Builder()
+                .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+                .setCodecs("dvhe.07.06")
+                .build(),
+        )
+        val base = nal(19, payload = byteArrayOf(1, 2, 3))
+        val annexB = accessUnit(base)
+        val rawSize = 2 + base.size // L = 2
+        val trailingBlockAdditional = byteArrayOf(0x01, 0x02, 0x03)
+
+        output.sampleData(ParsableByteArray(sizePrefix(rawSize)), 4, TrackOutput.SAMPLE_DATA_PART_SUPPLEMENTAL)
+        output.sampleData(ParsableByteArray(annexB), annexB.size, TrackOutput.SAMPLE_DATA_PART_MAIN)
+        output.sampleData(
+            ParsableByteArray(trailingBlockAdditional),
+            trailingBlockAdditional.size,
+            TrackOutput.SAMPLE_DATA_PART_SUPPLEMENTAL,
+        )
+
+        assertEquals(
+            "dv7_transform_supplemental_unsupported",
+            assertFailsWith<DolbyVisionTransformException> {
+                output.sampleMetadata(
+                    1,
+                    C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA,
+                    4 + annexB.size + trailingBlockAdditional.size,
+                    0,
+                    null,
+                )
+            }.classification,
+        )
+    }
+
+    @Test
+    fun corruptSupplementalSizePrefixFailsAsMalformed() {
+        val sample = accessUnit(nal(19, payload = byteArrayOf(1, 2)))
+        for (badDeclaredSize in listOf(0, -4, sample.size + 1)) {
+            val output = DolbyVisionTransformingTrackOutput(
+                RecordingTrackOutput(),
+                DolbyVisionTransformMode.PROFILE7_TO_HDR10,
+                DolbyVisionRpuConverter { it },
+            )
+            output.format(
+                Format.Builder()
+                    .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+                    .setCodecs("dvhe.07.06")
+                    .build(),
+            )
+            output.sampleData(
+                ParsableByteArray(sizePrefix(badDeclaredSize)),
+                4,
+                TrackOutput.SAMPLE_DATA_PART_SUPPLEMENTAL,
+            )
+            output.sampleData(ParsableByteArray(sample), sample.size, TrackOutput.SAMPLE_DATA_PART_MAIN)
+            assertEquals(
+                "dv7_transform_malformed",
+                assertFailsWith<DolbyVisionTransformException> {
+                    output.sampleMetadata(
+                        1,
+                        C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA,
+                        4 + sample.size,
+                        0,
+                        null,
+                    )
+                }.classification,
+                "badDeclaredSize=$badDeclaredSize",
+            )
+        }
+    }
+
+    @Test
+    fun unflaggedSampleRetainsLookaheadFlaggedSupplementalSample() {
+        val delegate = RecordingTrackOutput()
+        val output = DolbyVisionTransformingTrackOutput(
+            delegate,
+            DolbyVisionTransformMode.PROFILE7_TO_HDR10,
+            DolbyVisionRpuConverter { it },
+        )
+        output.format(
+            Format.Builder()
+                .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+                .setCodecs("dvhe.07.06")
+                .build(),
+        )
+        val first = accessUnit(nal(19, payload = byteArrayOf(1)))
+        val secondBase = nal(20, payload = byteArrayOf(2, 3))
+        val second = accessUnit(secondBase)
+        val secondRawSize = 3 + secondBase.size // L = 3
+
+        output.sampleData(ParsableByteArray(first), first.size, TrackOutput.SAMPLE_DATA_PART_MAIN)
+        output.sampleData(ParsableByteArray(sizePrefix(secondRawSize)), 4, TrackOutput.SAMPLE_DATA_PART_SUPPLEMENTAL)
+        output.sampleData(ParsableByteArray(second), second.size, TrackOutput.SAMPLE_DATA_PART_MAIN)
+
+        output.sampleMetadata(1, C.BUFFER_FLAG_KEY_FRAME, first.size, 4 + second.size, null)
+        output.sampleMetadata(2, C.BUFFER_FLAG_KEY_FRAME or C.BUFFER_FLAG_HAS_SUPPLEMENTAL_DATA, 4 + second.size, 0, null)
+
+        assertContentEquals(first, delegate.samples[0])
+        assertContentEquals(sizePrefix(second.size) + second, delegate.samples[1])
+        assertEquals(listOf(first.size, 4 + second.size), delegate.metadataSizes)
+    }
+
+    @Test
     fun failedTransformCannotForwardRawProfile7AfterReset() {
         val delegate = RecordingTrackOutput()
         val output = DolbyVisionTransformingTrackOutput(

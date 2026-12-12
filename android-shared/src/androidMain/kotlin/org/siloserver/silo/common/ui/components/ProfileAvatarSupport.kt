@@ -1,6 +1,5 @@
 package org.siloserver.silo.common.ui.components
 
-import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -15,9 +14,6 @@ import kotlinx.coroutines.delay
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.network.ServerRegistry
 import org.koin.core.context.GlobalContext
-
-private const val diceBearPresetPrefix = "preset:dicebear:"
-private const val diceBearBaseUrl = "https://api.dicebear.com/9.x"
 
 /**
  * Scheme the server uses for an avatar the user uploaded, e.g.
@@ -61,7 +57,7 @@ private val imageAvatarExtensions = listOf(
  */
 @Immutable
 data class ProfileAvatarRef(
-    /** Stored ref: `upload:…`, `preset:dicebear:…`, a path, an emoji, or null. */
+    /** Stored ref: `upload:…`, `preset:farm-cow`, a path, an emoji, or null. */
     val avatar: String? = null,
     /** Server-supplied fetchable URL (presigned and short-lived for uploads). */
     val avatarUrl: String? = null,
@@ -98,7 +94,7 @@ fun isImageAvatar(avatar: String?): Boolean {
     if (value.isEmpty()) return false
 
     val lowercased = value.lowercase()
-    return isDiceBearPresetAvatar(value)
+    return lowercased.startsWith("preset:")
         || isUploadAvatarRef(value)
         || imageAvatarPrefixes.any(lowercased::startsWith)
         || "/" in lowercased
@@ -120,26 +116,17 @@ fun isUploadAvatarRef(avatar: String?): Boolean =
  *     the server origin used to yield `https://server/upload:profile-avatars/…`,
  *     a guaranteed 404 that rendered as an empty circle; initials are strictly
  *     better than a broken image request.
- *  3. Everything else (DiceBear presets, absolute URLs, server-relative paths)
+ *  3. Everything else (farm presets, absolute URLs, server-relative paths)
  *     keeps its existing behaviour.
  */
 fun resolveProfileAvatar(serverUrl: String, avatar: ProfileAvatarRef): ResolvedProfileAvatar? {
     val trimmedRef = avatar.avatar?.trim().orEmpty()
     val trimmedUrl = avatar.avatarUrl?.trim().orEmpty()
 
+    if (trimmedRef.startsWith("preset:") && trimmedRef !in FarmAvatars.byRef) return null
     if (trimmedUrl.isNotEmpty()) {
         return ResolvedProfileAvatar(
-            url = trimmedUrl,
-            // Key by the server's own avatar ref whenever there is one: it is
-            // the stable identity of the image, while the URL is not. Only
-            // uploads used to get an override, so any other re-signed or
-            // otherwise varying `avatar_url` missed the cache on every fetch
-            // and re-downloaded the same bytes — visible as the avatar
-            // reloading each time a page composed its header.
-            //
-            // This does NOT collapse DiceBear presets onto one entry the way
-            // blindly stripping the query would: each preset carries its own
-            // distinct ref, so each keeps its own key.
+            url = resolveAvatarUrl(serverUrl, trimmedUrl) ?: return null,
             cacheKey = when {
                 isUploadAvatarRef(trimmedRef) -> stableUploadCacheKey(trimmedRef, trimmedUrl)
                 trimmedRef.isNotEmpty() -> trimmedRef
@@ -163,7 +150,12 @@ fun resolveAvatarUrl(serverUrl: String, avatar: String): String? {
     val trimmedAvatar = avatar.trim()
     if (trimmedAvatar.isEmpty()) return null
 
-    resolveDiceBearPresetUrl(trimmedAvatar)?.let { return it }
+    if (trimmedAvatar.startsWith("preset:")) {
+        val preset = FarmAvatars.byRef[trimmedAvatar] ?: return null
+        return resolveAvatarUrl(serverUrl, preset.path)
+    }
+    val path = trimmedAvatar.substringBefore('?').lowercase()
+    if (path.endsWith(".svg") || path.endsWith("/svg")) return null
 
     // An upload ref is not a path. Never fabricate an origin-relative URL from
     // it; the caller wants null so it can fall back to initials.
@@ -260,7 +252,7 @@ class ProfileAvatarImage internal constructor(
  * A fresh URL arrives with the next `GET /profiles` — on screen re-entry, a
  * profile switch, or relaunch — and clears the failure flag automatically.
  *
- * A failure is also not assumed permanent. A DiceBear/CDN blip or a dropped
+ * A failure is also not assumed permanent. A CDN blip or a dropped
  * connection retires a URL that is otherwise perfectly good, and a stable URL
  * on an always-composed surface (the TV shell avatar) would otherwise never be
  * requested again for the life of the process. Failures are therefore retried
@@ -311,20 +303,4 @@ fun String.profileInitials(): String {
         parts.size >= 2 -> "${parts[0].first().uppercaseChar()}${parts[1].first().uppercaseChar()}"
         else -> "${trimmed.first().uppercaseChar()}"
     }
-}
-
-private fun isDiceBearPresetAvatar(avatar: String): Boolean =
-    avatar.trim().lowercase().startsWith(diceBearPresetPrefix)
-
-private fun resolveDiceBearPresetUrl(avatar: String): String? {
-    if (!isDiceBearPresetAvatar(avatar)) return null
-
-    val parts = avatar.trim().split(':', limit = 4)
-    if (parts.size < 4) return null
-
-    val style = parts[2].trim()
-    val seed = parts[3].trim()
-    if (style.isEmpty() || seed.isEmpty()) return null
-
-    return "$diceBearBaseUrl/${Uri.encode(style)}/png?seed=${Uri.encode(seed)}&size=256"
 }

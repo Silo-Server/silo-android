@@ -12,6 +12,7 @@ import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.decodeFromJsonElement
+import org.siloserver.silo.util.parseRfc3339ToEpochMillis
 
 const val PLAYBACK_PROTOCOL_V3 = 3
 const val PLAYBACK_PLAN_V3_FEATURE = "playback_plan_v3"
@@ -60,6 +61,16 @@ const val HLS_SUBTITLE_RENDITIONS_ALL_V1_FEATURE = "hls_subtitle_renditions_all_
 const val PLAN_ACTIVE_QUALITY_V1_FEATURE = "plan_active_quality_v1"
 
 /**
+ * The client leaves the player with its own paused-too-long notice when the
+ * server ends a session that stayed paused past the admin limit: progress and
+ * replans then answer 410 `playback_session_paused_timeout` instead of
+ * `playback_session_ended`. Attempt-sticky on the server. Phone and TV video
+ * starts send it ([playbackClientFeaturesV3]); Cast and audiobook starts,
+ * which the server does not time out, do not.
+ */
+const val PAUSED_TIMEOUT_V1_FEATURE = "paused_timeout_v1"
+
+/**
  * The server keeps learned bandwidth limits and accepts
  * `bandwidth_estimate_source` and `learned_limit` on start and replan. The
  * server advertises it in the `/api/v2` capability `features`; only then does
@@ -74,6 +85,9 @@ const val PLAYBACK_PLAN_SUMMARY_V1_FEATURE = "playback_plan_summary_v1"
 
 /** The server serves a bandwidth probe on the media path and takes probe results. */
 const val CONNECTION_SPEED_V1_FEATURE = "connection_speed_v1"
+
+/** The server supports post-stall playback recovery diagnostics and connection retest_after. */
+const val CONNECTION_RECOVERY_V1_FEATURE = "connection_recovery_v1"
 
 /** `bandwidth_estimate_source` values. Valid only alongside `bandwidth_estimate_kbps`. */
 const val BANDWIDTH_ESTIMATE_SOURCE_PROBE = "probe"
@@ -187,8 +201,13 @@ val PLAYBACK_START_CLIENT_FEATURES_V3 = listOf(
  * advertises the feature and enumerates real per-codec channel layouts, so
  * claiming it with an empty entry list would be a claim we cannot back.
  */
-fun playbackClientFeaturesV3(context: ClientPlaybackContext): List<String> = buildList {
+fun playbackClientFeaturesV3(
+    context: ClientPlaybackContext,
+    /** Whether to send [PAUSED_TIMEOUT_V1_FEATURE]: true only for this device's own video player. */
+    pausedTimeout: Boolean = false,
+): List<String> = buildList {
     addAll(PLAYBACK_START_CLIENT_FEATURES_V3)
+    if (pausedTimeout) add(PAUSED_TIMEOUT_V1_FEATURE)
     if (!context.deliveries[DELIVERY_CLASS_ORIGINAL_HTTP]?.subtitles?.nativeEmbedded.isNullOrEmpty()) {
         add(EMBEDDED_SUBTITLES_V1_FEATURE)
     }
@@ -1069,8 +1088,13 @@ fun PlaybackPlanV3.switchableHlsRendition(row: PlaybackSubtitleInventoryItemV3):
  * differ either way: the selected subtitle is part of the server's plan
  * identity.
  */
-fun PlaybackPlanV3.appliesInPlaceOver(current: PlaybackPlanV3, sessionId: String?, currentSessionId: String?): Boolean =
-    inPlaceMismatch(current, sessionId, currentSessionId) == null
+fun PlaybackPlanV3.appliesInPlaceOver(
+    current: PlaybackPlanV3,
+    sessionId: String?,
+    currentSessionId: String?,
+    nowEpochMillis: Long? = null,
+): Boolean =
+    inPlaceMismatch(current, sessionId, currentSessionId, nowEpochMillis) == null
 
 /**
  * The first reason this plan cannot be applied in place over [current], or
@@ -1078,10 +1102,23 @@ fun PlaybackPlanV3.appliesInPlaceOver(current: PlaybackPlanV3, sessionId: String
  * answer is adopted with a remount, so a device run shows which part of the
  * plan changed.
  */
-fun PlaybackPlanV3.inPlaceMismatch(current: PlaybackPlanV3, sessionId: String?, currentSessionId: String?): String? {
+fun PlaybackPlanV3.inPlaceMismatch(
+    current: PlaybackPlanV3,
+    sessionId: String?,
+    currentSessionId: String?,
+    nowEpochMillis: Long? = null,
+): String? {
     if (sessionId == null || sessionId != currentSessionId) return "session"
     if (delivery != current.delivery) return "delivery"
-    if (stream.url != current.stream.url) return "stream_url"
+    if (!sameInPlaceStreamUrl(
+            candidateUrl = stream.url,
+            currentUrl = current.stream.url,
+            delivery = delivery,
+            sessionId = sessionId,
+            currentExpiresAt = current.expiresAt,
+            nowEpochMillis = nowEpochMillis,
+        )
+    ) return "stream_url"
     if (stream.protocol != current.stream.protocol ||
         stream.container != current.stream.container ||
         stream.mimeType != current.stream.mimeType
@@ -1133,6 +1170,82 @@ fun PlaybackPlanV3.inPlaceMismatch(current: PlaybackPlanV3, sessionId: String?, 
         else -> false
     }
     return if (selectable) null else "subtitle_not_in_media"
+}
+
+/**
+ * Matches `silo-server`'s `reuseExpiryMarginV3` (1 hour). A newer server reuses
+ * the playing `original_http` stream URL unchanged unless the current plan is
+ * within this margin of expiry (or its route/egress changed), so refusing
+ * rotated-`st` tolerance near expiry avoids keeping an expiring transport.
+ */
+private const val IN_PLACE_STREAM_EXPIRY_MARGIN_MS = 3_600_000L
+
+/**
+ * Whether [candidateUrl] addresses the same playing stream as [currentUrl] for
+ * an in-place subtitle switch.
+ *
+ * Current servers return the exact same URL when reusing either HLS or
+ * `original_http` transport. Servers predating direct-play transport reuse
+ * mint a fresh signed `st` query token on the relative API direct-play route
+ * (`/api/v2/stream/{session}` or `/stream/{session}`) on every replan even
+ * though the underlying file stream and existing 24 h `st` remain valid.
+ *
+ * Only that exact case is tolerated: `original_http` on the same relative
+ * session path, with both URLs carrying exactly one non-empty lowercase `st`
+ * query parameter and byte-for-byte identical remaining query parameters in
+ * the same order, while the playing plan is not within
+ * [IN_PLACE_STREAM_EXPIRY_MARGIN_MS] of expiry.
+ */
+private fun sameInPlaceStreamUrl(
+    candidateUrl: String,
+    currentUrl: String,
+    delivery: PlaybackDelivery,
+    sessionId: String,
+    currentExpiresAt: String?,
+    nowEpochMillis: Long?,
+): Boolean {
+    if (candidateUrl == currentUrl) return true
+    if (delivery != PlaybackDelivery.ORIGINAL_HTTP) return false
+    if (nowEpochMillis != null) {
+        val expiresAtMs = currentExpiresAt?.let(::parseRfc3339ToEpochMillis) ?: return false
+        if (expiresAtMs - nowEpochMillis <= IN_PLACE_STREAM_EXPIRY_MARGIN_MS) return false
+    }
+    val candidateHasFragment = '#' in candidateUrl
+    val currentHasFragment = '#' in currentUrl
+    if (candidateHasFragment != currentHasFragment) return false
+    if (candidateHasFragment && candidateUrl.substringAfter('#') != currentUrl.substringAfter('#')) {
+        return false
+    }
+    val candidateWithoutFragment = candidateUrl.substringBefore('#')
+    val currentWithoutFragment = currentUrl.substringBefore('#')
+    val candidatePath = candidateWithoutFragment.substringBefore('?')
+    val currentPath = currentWithoutFragment.substringBefore('?')
+    if (candidatePath != currentPath) return false
+    if (candidatePath != "/api/v2/stream/$sessionId" && candidatePath != "/stream/$sessionId") {
+        return false
+    }
+    if ('?' !in candidateWithoutFragment || '?' !in currentWithoutFragment) return false
+    val candidateRemaining = stripSingleExactStParam(candidateWithoutFragment.substringAfter('?'))
+        ?: return false
+    val currentRemaining = stripSingleExactStParam(currentWithoutFragment.substringAfter('?'))
+        ?: return false
+    return candidateRemaining == currentRemaining
+}
+
+private fun stripSingleExactStParam(query: String): List<String>? {
+    if (query.isEmpty()) return null
+    val parts = query.split('&')
+    var stCount = 0
+    val remaining = ArrayList<String>(parts.size)
+    for (part in parts) {
+        if (part.substringBefore('=') == "st") {
+            if (!part.startsWith("st=") || part.length <= 3) return null
+            stCount += 1
+        } else {
+            remaining.add(part)
+        }
+    }
+    return if (stCount == 1) remaining else null
 }
 
 /**

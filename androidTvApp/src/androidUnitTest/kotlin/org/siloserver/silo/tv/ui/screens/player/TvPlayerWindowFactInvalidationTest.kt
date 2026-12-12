@@ -49,4 +49,39 @@ class TvPlayerWindowFactInvalidationTest {
                 "re-evaluation, which runs at the moment of maximal staleness",
         )
     }
+
+    @Test
+    fun `stale transport mount errors and preflight verdicts are dropped unconditionally`() {
+        val onUnsupported = viewModelSource
+            .substringAfter("fun onUnsupportedPlayback(")
+            .substringBefore("val notice = when (reason)")
+        assertTrue(
+            "if (transportMountNonce != state.transportMountNonce) return" in onUnsupported,
+            "onUnsupportedPlayback must drop stale transportMountNonce outside Next Up too",
+        )
+
+        val onError = viewModelSource
+            .substringAfter("fun onPlayerError(")
+            .substringBefore("val pendingSeekTarget = activeSeekTargetSec")
+        assertTrue(
+            "if (transportMountNonce != null && transportMountNonce != state.transportMountNonce)" in onError,
+            "onPlayerError must drop stale transportMountNonce outside Next Up too",
+        )
+
+        val screenSource = File(
+            "src/androidMain/kotlin/org/siloserver/silo/tv/ui/screens/player/TvPlayerScreen.kt",
+        ).readText()
+        assertTrue(
+            "eventTime.playerErrorMountAttribution(error)" in screenSource,
+            "TvPlayerScreen must attribute player errors via ExoPlayer AnalyticsListener",
+        )
+        assertTrue(
+            "preflight.onTracksForMount(mountToken, tracks)" in screenSource,
+            "TvPlayerScreen must route preflight tracks via mount-scoped AnalyticsListener",
+        )
+        assertTrue(
+            "forceHdrPassthrough = { viewModel.forceHdrPassthrough.value }" in screenSource,
+            "TvPlayerScreen mount-scoped preflight must preserve forceHdrPassthrough",
+        )
+    }
 }

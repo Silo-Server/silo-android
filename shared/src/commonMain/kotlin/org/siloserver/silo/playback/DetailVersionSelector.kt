@@ -16,14 +16,14 @@ import org.siloserver.silo.model.settings.QualityPresets
  *   it, so it is normally inside the current edition.
  * - The edition is [editionId] (the viewer's pick), else the one last played
  *   ([lastEditionKey], where a present "" names the unnamed edition, then the
- *   edition of [lastFileId]), else the preferred cut by name whose Auto file
- *   compares best ([openingEdition]).
- * - Auto is the edition's best first-part file at or below [preferredQuality],
- *   else the closest file above it, else a file of unknown resolution. History
- *   picks only the edition, with one exception: while the item is
- *   [inProgress], a later part of a multi-part item the viewer stopped in, so
- *   Resume continues that part. Without a resume point Auto is part 1, so a
- *   rewatch starts at the beginning.
+ *   edition of [lastFileId]), else the first edition in server order
+ *   (`playback_variants`, falling back to `versions`).
+ * - Auto is the first file in server order within the edition's first-part
+ *   files at or below [preferredQuality], else the closest file above it, else
+ *   a file of unknown resolution. History picks only the edition, with one
+ *   exception: while the item is [inProgress], a later part of a multi-part
+ *   item the viewer stopped in, so Resume continues that part. Without a
+ *   resume point Auto is part 1, so a rewatch starts at the beginning.
  */
 fun selectDetailPlaybackVersion(
     versions: List<FileVersion>,
@@ -42,7 +42,7 @@ fun selectDetailPlaybackVersion(
     if (editions.isEmpty()) return autoFile(versions.firstParts(versions), cap)
     val edition = editionId?.let { id -> editions.firstOrNull { it.id == id } }
         ?: lastPlayedEdition(editions, lastFileId, lastEditionKey)
-        ?: openingEdition(editions, cap)
+        ?: editions.first()
     val lastFile = versions.firstOrNull { it.fileId == lastFileId }
     if (inProgress && lastFile != null && lastFile.fileId in edition.fileIds &&
         firstPlaybackPart(versions, lastFile).fileId != lastFile.fileId
@@ -94,69 +94,20 @@ private fun lastPlayedEdition(
 }
 
 /**
- * The edition a page opens on with no history, chosen by name first: only the
- * cuts in the most preferred [preference] class compete, so a standard cut is
- * never passed over for a longer one in better quality. Among those, each
- * cut's Auto file is compared by fit (within the cap, above it, unknown
- * resolution), then resolution (higher within the cap, lower above it), then
- * HDR, then server order. File size is not compared across cuts.
- */
-private fun openingEdition(editions: List<PlaybackEdition>, cap: Int?): PlaybackEdition {
-    val bestClass = editions.minOf { it.preference }
-    return editions.filter { it.preference == bestClass }
-        .mapIndexed { index, edition -> OpeningCandidate(index, edition, edition.autoFile(cap), cap) }
-        .minWith(
-            compareBy<OpeningCandidate> { it.fit }
-                .thenBy { if (it.fit == 1) it.rank else -it.rank }
-                .thenByDescending { it.auto.hdr }
-                .thenBy { it.index },
-        ).edition
-}
-
-private class OpeningCandidate(val index: Int, val edition: PlaybackEdition, val auto: FileVersion, cap: Int?) {
-    val rank = resolutionRank(auto.resolution)
-    val fit = fitClass(rank, cap)
-}
-
-/** 0 fits the cap (or there is none), 1 is above it, 2 is an unknown resolution. */
-private fun fitClass(rank: Int, cap: Int?): Int = when {
-    rank == 0 -> 2
-    cap == null || rank <= cap -> 0
-    else -> 1
-}
-
-/** 0 for the unnamed or standard edition, 1 for a theatrical one, 2 for any other cut. */
-private val PlaybackEdition.preference: Int
-    get() {
-        val names = listOfNotNull(id, raw).map { it.trim().lowercase() }.filter { it.isNotEmpty() }
-        return when {
-            names.isEmpty() -> 0
-            names.any { it == "standard" || it == "default" || it.startsWith("standard ") || it.endsWith(" standard") } -> 0
-            names.any { "theatrical" in it } -> 1
-            else -> 2
-        }
-    }
-
-/**
- * Version Auto within one edition's first-part [candidates]: the best file at
- * or below [cap] (null is no cap), else the closest file above it. A file of
- * unknown resolution is picked only when no file's resolution is known.
+ * Version Auto within one edition's first-part [candidates]: preserves server
+ * order and applies only [cap] (null is no cap) — first known-resolution file
+ * at or below [cap], else the first file of the closest known resolution above
+ * it. A file of unknown resolution is picked only when no file's resolution is
+ * known.
  */
 private fun autoFile(candidates: List<FileVersion>, cap: Int?): FileVersion {
-    val ordered = candidates.sortedWith(SERVER_ORDER)
-    val known = ordered.filter { resolutionRank(it.resolution) > 0 }
-    if (known.isEmpty()) return ordered.first()
+    val known = candidates.filter { resolutionRank(it.resolution) > 0 }
+    if (known.isEmpty()) return candidates.first()
     if (cap == null) return known.first()
     known.firstOrNull { resolutionRank(it.resolution) <= cap }?.let { return it }
     val closest = known.minOf { resolutionRank(it.resolution) }
     return known.first { resolutionRank(it.resolution) == closest }
 }
-
-/** The server's version order: resolution, then HDR before SDR, then larger file; stable otherwise. */
-private val SERVER_ORDER: Comparator<FileVersion> =
-    compareByDescending<FileVersion> { resolutionRank(it.resolution) }
-        .thenByDescending { it.hdr }
-        .thenByDescending { it.fileSize }
 
 /** The resolution [preferredQuality] caps Auto at, or null for no cap (Auto, Original, or no resolution). */
 private fun qualityCap(preferredQuality: String?): Int? =

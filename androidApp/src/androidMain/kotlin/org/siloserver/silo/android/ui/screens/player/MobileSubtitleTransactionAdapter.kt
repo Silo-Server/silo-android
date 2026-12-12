@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -15,6 +16,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.player.PlaybackQualityPair
+import org.siloserver.silo.common.player.PlaybackServerEnd
+import org.siloserver.silo.common.player.playbackServerEnd
 import org.siloserver.silo.common.player.PlaybackSessionManager
 import org.siloserver.silo.common.player.PlaybackTrackSelectionWriteCoordinator
 import org.siloserver.silo.common.player.StagedVideoReplan
@@ -1224,17 +1227,41 @@ internal class MobileSubtitleTransactionAdapter(
             // the onTracksChanged callback may not arrive inside the window at
             // all, so ask rather than wait to be told. The window starts at the
             // first check that finds tracks (or now, if they are already
-            // there), so tracks published just before a check still get a
-            // whole window for their selection to confirm.
+            // there), so tracks published just before a check — including just
+            // before the overall wait cap — still get a whole window for their
+            // selection to confirm.
             var tracksSeen = hasMountableTracks()
             while (true) {
                 delay(LOCAL_MOUNT_TIMEOUT_MS)
                 waited += LOCAL_MOUNT_TIMEOUT_MS
-                if (tracksSeen || waited >= MAX_LOCAL_MOUNT_WAIT_MS) break
+                if (tracksSeen) break
                 tracksSeen = hasMountableTracks()
+                if (!tracksSeen && waited >= MAX_LOCAL_MOUNT_WAIT_MS) break
             }
+            val selection = pendingLocalSelection?.takeIf { it.generation == generation }
+            val restore = pendingLocalRestore?.takeIf { it.generation == generation }
+            val kind = when {
+                selection != null -> "selection"
+                restore != null -> "restore"
+                else -> "none"
+            }
+            val target = (selection?.identity ?: restore?.identity)?.let(::formatSubtitleIdentityForDiagnostic) ?: "none"
+            val summary = "Subtitle mount deadline expired: gen=$generation kind=$kind target=$target " +
+                "tracksSeen=$tracksSeen hasTracksNow=${hasMountableTracks()} waitedMs=$waited " +
+                "inPlace=${selection?.inPlaceSwitch == true}"
+            runCatching { Log.w("MobileSubtitleTx", summary) }
             failLocalMount(generation)
         }
+    }
+
+    private fun formatSubtitleIdentityForDiagnostic(identity: SubtitleIdentity): String = when (identity) {
+        SubtitleIdentity.Off -> "Off"
+        is SubtitleIdentity.ServerSidecar -> "ServerSidecar(idx=${identity.serverIndex})"
+        is SubtitleIdentity.ServerBurnIn -> "ServerBurnIn(idx=${identity.serverIndex})"
+        is SubtitleIdentity.Embedded ->
+            "Embedded(idx=${identity.serverIndex},cid=${identity.containerTrackId},hls=${identity.hlsRendition != null})"
+        is SubtitleIdentity.Downloaded -> "Downloaded(id=${identity.downloadId})"
+        is SubtitleIdentity.LocalMedia3 -> "LocalMedia3(tid=${identity.media.trackId})"
     }
 
     private fun invalidateLocalMount() {
@@ -1346,6 +1373,13 @@ internal class PlaybackSessionManagerMobileSubtitleStagedReplanPort(
      * the session's quality and cap.
      */
     private val inPlayerQuality: suspend (String?) -> PlaybackQualityPair? = { null },
+    /**
+     * Called with the session a stage or commit was about when the server
+     * answers it 410 `playback_session_paused_timeout`: that session is over,
+     * so the player leaves if it still plays it. The failed transaction still
+     * settles as a failure.
+     */
+    private val onPausedTimeout: (sessionId: String) -> Unit = {},
 ) : MobileSubtitleStagedReplanPort {
     override suspend fun stage(
         request: MobileSubtitleStageRequest,
@@ -1379,8 +1413,12 @@ internal class PlaybackSessionManagerMobileSubtitleStagedReplanPort(
                 ),
             )
         }
-        is ApiResult.Error -> result
+        is ApiResult.Error -> result.alsoLeaveOnPausedTimeout(request.sessionId)
         is ApiResult.NetworkError -> result
+    }
+
+    private fun ApiResult.Error.alsoLeaveOnPausedTimeout(sessionId: String): ApiResult.Error = also {
+        if (playbackServerEnd() == PlaybackServerEnd.PAUSED_TIMEOUT) onPausedTimeout(sessionId)
     }
 
     override suspend fun commit(
@@ -1401,7 +1439,7 @@ internal class PlaybackSessionManagerMobileSubtitleStagedReplanPort(
                         ?: result.data.plan.effectiveMediaFileId,
                 ),
             )
-            is ApiResult.Error -> result
+            is ApiResult.Error -> result.alsoLeaveOnPausedTimeout(candidate.sessionId)
             is ApiResult.NetworkError -> result
         }
     }

@@ -2,8 +2,9 @@ package org.siloserver.silo.common.player
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
@@ -23,8 +24,11 @@ import kotlinx.coroutines.launch
 import org.siloserver.silo.common.BuildConfig
 import org.siloserver.silo.common.player.audio.DelayAudioProcessor
 import org.siloserver.silo.common.player.subtitle.SubtitleOffsetHolder
+import org.siloserver.silo.common.player.subtitle.SubtitleSyncReprepareCoordinator
+import org.siloserver.silo.common.player.subtitle.shouldReprepareForSubtitleSync
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.SeekIntervalStore
+import org.siloserver.silo.libass.LibassBridge
 import org.siloserver.silo.model.settings.SeekIntervalPair
 import org.koin.android.ext.android.inject
 import java.util.concurrent.atomic.AtomicInteger
@@ -127,6 +131,7 @@ class SiloPlaybackService : MediaSessionService() {
     private val playerSettingsStore: PlayerSettingsStore by inject()
     private val delayProcessor: DelayAudioProcessor by inject()
     private val subtitleOffsetHolder: SubtitleOffsetHolder by inject()
+    private val libassBridge: LibassBridge by inject()
     private val seekIntervalStore: SeekIntervalStore by inject()
 
     private var mediaSession: MediaSession? = null
@@ -135,6 +140,8 @@ class SiloPlaybackService : MediaSessionService() {
     private var positionJob: Job? = null
     private var audioSyncJob: Job? = null
     private var subtitleSyncJob: Job? = null
+    private var subtitleSyncCoordinator: SubtitleSyncReprepareCoordinator? = null
+    private var subtitleSyncPlayerListener: Player.Listener? = null
 
     // The sole Media3 player owned by this service.
     @Volatile private var activePlayer: Player? = null
@@ -223,20 +230,68 @@ class SiloPlaybackService : MediaSessionService() {
 
         // Mirror the per-device SubtitleSyncMs preference into the active
         // SubtitleOffsetHolder. The libass renderer reads this value live;
-        // Media3 text sidecars are commonly parsed up front, so changing the
-        // holder alone cannot retime their already-built cue timestamps.
-        // Reprepare at the same position to rebuild those cues while preserving
-        // play/pause intent (the libass clock remains continuous across it).
+        // Media3 cue-based tracks (SRT, VTT, PGS, VobSub, plain-text fallback)
+        // parse cues up front, so changing the holder alone cannot retime
+        // already-buffered cues. Skip reloading while subtitles are Off or
+        // rendered live by libass, debounce rapid stepping, and trigger one
+        // deferred reparse if a cue-based track is later enabled on the same
+        // mounted item.
+        val syncCoordinator = SubtitleSyncReprepareCoordinator(
+            scope = scope,
+            isPlayerActive = {
+                val p = activePlayer
+                p != null &&
+                    p.mediaItemCount > 0 &&
+                    p.playbackState != Player.STATE_IDLE &&
+                    p.playbackState != Player.STATE_ENDED
+            },
+            hasMountedMedia = {
+                val p = activePlayer
+                p != null &&
+                    p.mediaItemCount > 0 &&
+                    p.playbackState != Player.STATE_IDLE
+            },
+            needsCueReparseNow = {
+                val p = activePlayer
+                p != null && shouldReprepareForSubtitleSync(
+                    player = p,
+                    libassRenderingSelectedTrack = libassBridge.isRenderingSelectedTrack(),
+                )
+            },
+            onReprepare = { offsetMs ->
+                activePlayer?.let { p ->
+                    reparseCurrentMediaItemAtCurrentPosition(p, offsetMs)
+                }
+            },
+        ).also {
+            it.initializeOffset(subtitleOffsetHolder.getOffsetMs())
+        }
+        subtitleSyncCoordinator = syncCoordinator
+        // Registered after createPlaybackPlayer() (which attaches AssHandler)
+        // so libassBridge.isRenderingSelectedTrack() already reflects the new
+        // track selection when onTracksChanged runs.
+        val syncListener = object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                syncCoordinator.onMediaItemTransition()
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                syncCoordinator.onTracksChanged()
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                syncCoordinator.onPlaybackStateChanged()
+            }
+        }
+        subtitleSyncPlayerListener = syncListener
+        player.addListener(syncListener)
+
         subtitleSyncJob = scope.launch {
             playerSettingsStore.subtitleSyncMsFlow
                 .distinctUntilChanged()
                 .collect { offsetMs ->
-                    val previous = subtitleOffsetHolder.getOffsetMs()
                     subtitleOffsetHolder.setOffsetMs(offsetMs)
-                    val p = activePlayer
-                    if (previous != offsetMs && p != null) {
-                        reparseCurrentMediaItemAtCurrentPosition(p, offsetMs)
-                    }
+                    syncCoordinator.onOffsetChanged(offsetMs)
                 }
         }
     }
@@ -247,12 +302,6 @@ class SiloPlaybackService : MediaSessionService() {
 
         val currentIndex = player.currentMediaItemIndex
         if (currentIndex !in 0 until player.mediaItemCount) return
-
-        val currentItem = player.getMediaItemAt(currentIndex)
-        val hasConfiguredSubtitles =
-            currentItem.localConfiguration?.subtitleConfigurations?.isNotEmpty() == true
-        val hasTextTracks = player.currentTracks.groups.any { it.type == C.TRACK_TYPE_TEXT }
-        if (!hasConfiguredSubtitles && !hasTextTracks) return
 
         val mediaItems = (0 until player.mediaItemCount).map { index -> player.getMediaItemAt(index) }
         val positionMs = player.currentPosition.coerceAtLeast(0L)
@@ -376,6 +425,12 @@ class SiloPlaybackService : MediaSessionService() {
         positionJob?.cancel()
         audioSyncJob?.cancel()
         subtitleSyncJob?.cancel()
+        subtitleSyncCoordinator?.cancel()
+        subtitleSyncCoordinator = null
+        subtitleSyncPlayerListener?.let { listener ->
+            activePlayer?.removeListener(listener)
+        }
+        subtitleSyncPlayerListener = null
         scope.cancel()
         mediaSession?.run {
             // Release the unwrapped player: the factory's libass teardown

@@ -61,6 +61,15 @@ object PlaybackSettingsKeys {
     // installed build already wrote is still on disk under the old spelling,
     // so [RenamedLocalKeys] copies it forward once.
     const val SubtitleAppearance = "playback.subtitle_appearance"
+
+    /**
+     * Per-dynamic-range subtitle brightness, contract revision 32 — see
+     * [org.siloserver.silo.model.settings.SubtitleBrightness]. Its own key so
+     * a device can override it without also pinning the subtitle appearance,
+     * and the reverse; [DeviceSettingRevisions] keeps it away from older
+     * servers.
+     */
+    const val SubtitleBrightness = "playback.subtitle_brightness"
     const val HdrEnabled = "player.hdr_enabled"
     const val PlaybackSpeed = "player.playback_speed"
     const val AudioSyncMs = "player.audio_sync_ms"
@@ -218,6 +227,7 @@ object PlaybackSettingsKeys {
         AutoSkipCredits,
         AutoPlayNext,
         SubtitleAppearance,
+        SubtitleBrightness,
         HdrEnabled,
         PlaybackSpeed,
         AudioSyncMs,
@@ -263,6 +273,7 @@ object PlaybackSettingsKeys {
         AutoPlayNext,
         NextUpPromptSeconds,
         SubtitleAppearance,
+        SubtitleBrightness,
         ThemeMusicEnabled,
         ThemeMusicLoop,
         // Profile scope from manifest revision 19.

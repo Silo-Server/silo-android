@@ -3,8 +3,10 @@ package org.siloserver.silo.common.player.video
 import android.content.Context
 import android.media.MediaFormat
 import android.os.Handler
+import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.exoplayer.DecoderReuseEvaluation
@@ -13,10 +15,55 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
+import org.siloserver.silo.common.player.BaseLayerDecoderMismatch
+import org.siloserver.silo.common.player.DecodedVideoDynamicRange
+import org.siloserver.silo.common.player.decodedVideoDynamicRange
+import org.siloserver.silo.common.player.SiloMediaTransformTag
 import org.siloserver.silo.model.playback.CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM
 import org.siloserver.silo.model.playback.CLIENT_DV8_HDR10_PLUS_SANITIZER
+
+internal sealed interface TransformTagLookup {
+    data class Found(val tag: SiloMediaTransformTag?) : TransformTagLookup
+    data object PeriodMissing : TransformTagLookup
+}
+
+@UnstableApi
+internal fun resolveSiloMediaTransformTag(
+    timeline: Timeline,
+    periodUid: Any,
+    period: Timeline.Period = Timeline.Period(),
+    window: Timeline.Window = Timeline.Window(),
+): TransformTagLookup {
+    val periodIndex = timeline.getIndexOfPeriod(periodUid)
+    if (periodIndex == C.INDEX_UNSET) return TransformTagLookup.PeriodMissing
+    val windowIndex = timeline.getPeriod(periodIndex, period).windowIndex
+    if (windowIndex < 0 || windowIndex >= timeline.windowCount) return TransformTagLookup.PeriodMissing
+    val tag = timeline.getWindow(windowIndex, window).mediaItem.localConfiguration?.tag as? SiloMediaTransformTag
+    return TransformTagLookup.Found(tag)
+}
+
+/**
+ * Prevents Media3 from reusing an incompatible video decoder across a Dolby
+ * Vision Profile 8 mount boundary (both entering and leaving the forced HEVC
+ * base-layer route).
+ */
+internal fun shouldVetoCodecReuseForDolbyVisionBaseLayerRoute(
+    codecMimeType: String?,
+    codecHardwareAccelerated: Boolean,
+    newFormatIsDolbyVisionProfile8: Boolean,
+    baseLayerRouteActive: Boolean,
+    codecOpenedForBaseLayerRoute: Boolean,
+): Boolean {
+    if (!newFormatIsDolbyVisionProfile8) return false
+    val isHardwareHevc = codecMimeType.equals(MimeTypes.VIDEO_H265, ignoreCase = true) &&
+        codecHardwareAccelerated
+    if (baseLayerRouteActive && !isHardwareHevc) return true
+    if (!baseLayerRouteActive && codecOpenedForBaseLayerRoute && isHardwareHevc) return true
+    return false
+}
 
 /** Media3 video renderer with narrowly gated, independently tested fixes. */
 @UnstableApi
@@ -28,15 +75,26 @@ internal class SiloMediaCodecVideoRenderer(
     enableDecoderFallback: Boolean,
     eventHandler: Handler,
     eventListener: VideoRendererEventListener,
-    runtimeCorrectionEnabled: (String) -> Boolean,
     /**
-     * Invoked with the decoder name when a plan that promised the Profile 8
-     * base-layer route ended up on a decoder that cannot honour it. The
-     * player turns this into a typed `dv8_base_layer_decoder_unavailable`
+     * Invoked with the mount-tagged decoder mismatch when a plan that promised
+     * the Profile 8 base-layer route ended up on a decoder that cannot honour
+     * it. The player turns this into a typed `dv8_base_layer_decoder_unavailable`
      * replan instead of playing with an unverified presentation.
      */
-    private val onBaseLayerDecoderMismatch: (String) -> Unit = {},
+    private val onBaseLayerDecoderMismatch: (BaseLayerDecoderMismatch) -> Unit = {},
+    /**
+     * Invoked whenever the renderer switches to a different mounted period (or
+     * disables/resets), passing the active period's `mountInstanceId` or null.
+     */
+    private val onActiveMountChanged: (Long?) -> Unit = {},
     private val onVideoOutputFormatChanged: (Format, String?) -> Unit = { _, _ -> },
+    /**
+     * Invoked on the playback thread with the active mount's id and the
+     * dynamic range of the decoder's output, each time the output format
+     * changes, and again when a reused decoder crosses into another mount.
+     * Subtitle brightness follows it.
+     */
+    private val onDecodedDynamicRange: (Long?, DecodedVideoDynamicRange) -> Unit = { _, _ -> },
 ) : MediaCodecVideoRenderer(
     MediaCodecVideoRenderer.Builder(context)
         .setCodecAdapterFactory(codecAdapterFactory)
@@ -47,12 +105,122 @@ internal class SiloMediaCodecVideoRenderer(
         .setEventListener(eventListener)
         .setMaxDroppedFramesToNotify(MAX_DROPPED_FRAMES_TO_NOTIFY),
 ) {
-    private val runtimeCorrectionEnabled = runtimeCorrectionEnabled
+    private val timelinePeriod = Timeline.Period()
+    private val timelineWindow = Timeline.Window()
+    private var activeMediaPeriodId: MediaSource.MediaPeriodId? = null
+    private var activeTransformTag: SiloMediaTransformTag? = null
     private var nativeDolbyVisionDecoder = false
     private var profile8Input = false
+    private var codecOpenedForBaseLayerRoute = false
+    private val decodedDynamicRange = DecodedDynamicRangeTracker(onDecodedDynamicRange)
+
+    private fun isRuntimeCorrectionEnabled(correctionId: String): Boolean =
+        activeTransformTag?.runtimeCorrections?.contains(correctionId) == true
 
     private val baseLayerRouteActive: Boolean
-        get() = runtimeCorrectionEnabled(CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM)
+        get() = isRuntimeCorrectionEnabled(CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM)
+
+    override fun onStreamChanged(
+        formats: Array<Format>,
+        startPositionUs: Long,
+        offsetUs: Long,
+        mediaPeriodId: MediaSource.MediaPeriodId,
+    ) {
+        activeMediaPeriodId = mediaPeriodId
+        val previousMountInstanceId = activeTransformTag?.mountInstanceId
+        activeTransformTag = when (
+            val lookup = resolveSiloMediaTransformTag(
+                getTimeline(),
+                mediaPeriodId.periodUid,
+                timelinePeriod,
+                timelineWindow,
+            )
+        ) {
+            is TransformTagLookup.Found -> lookup.tag
+            TransformTagLookup.PeriodMissing -> null
+        }
+        val nextMountInstanceId = activeTransformTag?.mountInstanceId
+        if (nextMountInstanceId != previousMountInstanceId) {
+            notifyActiveMountChanged(nextMountInstanceId)
+        }
+        super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId)
+    }
+
+    override fun onTimelineChanged(timeline: Timeline) {
+        super.onTimelineChanged(timeline)
+        val periodId = activeMediaPeriodId ?: return
+        when (
+            val lookup = resolveSiloMediaTransformTag(
+                timeline,
+                periodId.periodUid,
+                timelinePeriod,
+                timelineWindow,
+            )
+        ) {
+            is TransformTagLookup.Found -> {
+                val previousMountInstanceId = activeTransformTag?.mountInstanceId
+                activeTransformTag = lookup.tag
+                val nextMountInstanceId = activeTransformTag?.mountInstanceId
+                if (nextMountInstanceId != previousMountInstanceId) {
+                    notifyActiveMountChanged(nextMountInstanceId)
+                }
+            }
+            TransformTagLookup.PeriodMissing -> {
+                // Preserve the draining period's tag across playlist transitions
+                // where Media3 publishes the replacement timeline before
+                // replaceStream hands the renderer the next period.
+            }
+        }
+    }
+
+    /**
+     * Tells the listener about the new mount, then repeats the open decoder's
+     * dynamic range for it: a codec reused across the boundary does not put
+     * out another output format.
+     */
+    private fun notifyActiveMountChanged(mountInstanceId: Long?) {
+        onActiveMountChanged(mountInstanceId)
+        decodedDynamicRange.onActiveMountChanged(mountInstanceId)
+    }
+
+    override fun onDisabled() {
+        activeMediaPeriodId = null
+        activeTransformTag = null
+        onActiveMountChanged(null)
+        super.onDisabled()
+    }
+
+    override fun onReset() {
+        activeMediaPeriodId = null
+        activeTransformTag = null
+        onActiveMountChanged(null)
+        super.onReset()
+    }
+
+    override fun canReuseCodec(
+        codecInfo: MediaCodecInfo,
+        oldFormat: Format,
+        newFormat: Format,
+        isAdaptiveFormatChange: Boolean,
+    ): DecoderReuseEvaluation {
+        if (shouldVetoCodecReuseForDolbyVisionBaseLayerRoute(
+                codecMimeType = codecInfo.codecMimeType,
+                codecHardwareAccelerated = codecInfo.hardwareAccelerated,
+                newFormatIsDolbyVisionProfile8 = isDolbyVisionProfile8(newFormat),
+                baseLayerRouteActive = baseLayerRouteActive,
+                codecOpenedForBaseLayerRoute = codecOpenedForBaseLayerRoute,
+            )
+        ) {
+            return DecoderReuseEvaluation(
+                codecInfo.name,
+                oldFormat,
+                newFormat,
+                DecoderReuseEvaluation.REUSE_RESULT_NO,
+                DecoderReuseEvaluation.DISCARD_REASON_APP_OVERRIDE,
+            )
+        }
+        return super.canReuseCodec(codecInfo, oldFormat, newFormat, isAdaptiveFormatChange)
+    }
 
     /**
      * Media3 only swaps a Dolby Vision format onto an ordinary HEVC/AVC
@@ -93,12 +261,21 @@ internal class SiloMediaCodecVideoRenderer(
             ignoreCase = true,
         ) && configuration.codecInfo.hardwareAccelerated
         profile8Input = isDolbyVisionProfile8(configuration.format)
-        if (baseLayerRouteActive && profile8Input) {
-            val honoursBaseLayer = configuration.codecInfo.codecMimeType.equals(
-                MimeTypes.VIDEO_H265,
-                ignoreCase = true,
-            ) && configuration.codecInfo.hardwareAccelerated
-            if (!honoursBaseLayer) onBaseLayerDecoderMismatch(name)
+        val tag = activeTransformTag
+        val routeActive = tag?.runtimeCorrections?.contains(CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM) == true
+        val honoursBaseLayer = configuration.codecInfo.codecMimeType.equals(
+            MimeTypes.VIDEO_H265,
+            ignoreCase = true,
+        ) && configuration.codecInfo.hardwareAccelerated
+        codecOpenedForBaseLayerRoute = routeActive && profile8Input && honoursBaseLayer
+        if (tag != null && routeActive && profile8Input && !honoursBaseLayer) {
+            onBaseLayerDecoderMismatch(
+                BaseLayerDecoderMismatch(
+                    mountInstanceId = tag.mountInstanceId,
+                    mountToken = tag.mountToken,
+                    decoderName = name,
+                ),
+            )
         }
         super.onCodecInitialized(name, configuration, initializedTimestampMs, initializationDurationMs)
     }
@@ -114,11 +291,27 @@ internal class SiloMediaCodecVideoRenderer(
         // The input can remain dvhe.08 even when Media3 opens an HEVC decoder.
         // Report the selected decoder MIME, not the source codec identity.
         onVideoOutputFormatChanged(format, codecInfo?.codecMimeType)
+        decodedDynamicRange.onOutputFormatChanged(
+            activeTransformTag?.mountInstanceId,
+            decodedVideoDynamicRange(
+                decoderMimeType = codecInfo?.codecMimeType,
+                colorTransfer = mediaFormat.colorTransferOrNull() ?: format.colorInfo?.colorTransfer,
+                hasHdr10PlusMetadata = mediaFormat.hasHdr10PlusInfo(),
+            ),
+        )
     }
+
+    private fun MediaFormat?.colorTransferOrNull(): Int? =
+        this?.takeIf { it.containsKey(MediaFormat.KEY_COLOR_TRANSFER) }
+            ?.let { runCatching { it.getInteger(MediaFormat.KEY_COLOR_TRANSFER) }.getOrNull() }
+
+    private fun MediaFormat?.hasHdr10PlusInfo(): Boolean =
+        this != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+            containsKey(MediaFormat.KEY_HDR10_PLUS_INFO)
 
     override fun onQueueInputBuffer(buffer: DecoderInputBuffer) {
         val data = buffer.data
-        if (runtimeCorrectionEnabled(CLIENT_DV8_HDR10_PLUS_SANITIZER) &&
+        if (isRuntimeCorrectionEnabled(CLIENT_DV8_HDR10_PLUS_SANITIZER) &&
             nativeDolbyVisionDecoder && profile8Input && !buffer.isEncrypted && data != null &&
             DolbyVisionHdr10PlusSanitizer.sanitize(data)
         ) {
@@ -130,6 +323,8 @@ internal class SiloMediaCodecVideoRenderer(
     override fun onCodecReleased(name: String) {
         nativeDolbyVisionDecoder = false
         profile8Input = false
+        codecOpenedForBaseLayerRoute = false
+        decodedDynamicRange.onCodecReleased()
         super.onCodecReleased(name)
     }
 

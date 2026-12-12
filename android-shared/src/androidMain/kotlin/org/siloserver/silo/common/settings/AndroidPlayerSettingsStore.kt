@@ -24,8 +24,10 @@ import org.siloserver.silo.model.settings.SettingKeys
 import org.siloserver.silo.model.settings.SettingScope
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleAppearanceProjection
+import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.SettingsRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -36,6 +38,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -69,6 +73,9 @@ class AndroidPlayerSettingsStore(
 
     private val storeCache = mutableMapOf<String, DataStore<Preferences>>()
     private val migrationDone = mutableSetOf<String>()
+    private val refreshMutex = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var lastRefreshScopeKey: String? = null
+    @Volatile private var lastRefreshElapsedMs: Long = 0L
 
     /**
      * Tuple identifying which device-scope settings file applies right now.
@@ -491,6 +498,27 @@ class AndroidPlayerSettingsStore(
             }.distinctUntilChanged()
         }
 
+    override val subtitleBrightnessFlow: Flow<SubtitleBrightness> =
+        profileScopedFlow(SubtitleBrightness.DEFAULT) { p, s ->
+            SubtitleBrightness.decode(p.stringFor(s, PlaybackSettingsKeys.SubtitleBrightness, ""))
+        }
+
+    // Read from the device-override set every write and refresh maintain, not
+    // from the subtitle appearance's flag: the two keys carry their own rows.
+    override val subtitleBrightnessDeviceOverrideFlow: Flow<Boolean> =
+        profileScopedFlow(false) { p, s -> PlaybackSettingsKeys.SubtitleBrightness in p[deviceOverridesKey(s)].orEmpty() }
+
+    override val subtitleBrightnessSupportedFlow: Flow<Boolean> =
+        if (contractRevision == null) {
+            flowOf(true)
+        } else {
+            combine(currentScopeFlow, contractRevision.known) { scope, known ->
+                val revision = known?.takeIf { scope != null && it.serverUrl == scope.serverUrl }
+                    ?.manifestRevision
+                SubtitleBrightness.isSupported(revision)
+            }.distinctUntilChanged()
+        }
+
     // Unknown revision counts as profile, as text opacity does: the flusher
     // holds the write until the revision is known.
     override val subtitleSyncSavedToProfileFlow: Flow<Boolean> =
@@ -825,6 +853,60 @@ class AndroidPlayerSettingsStore(
         }
     }
 
+    /**
+     * Saved to the profile unless this device keeps its own brightness, in
+     * which case it stays on this device. A profile save also clears a stale
+     * device row, as [enqueueSubtitleScoped] does for the appearance, so the
+     * value just saved is the one that resolves here.
+     *
+     * Enqueued inside the transaction so concurrent edits reach the server in
+     * commit order. A server older than revision 32 drops the write and the
+     * value applies locally.
+     */
+    override suspend fun updateSubtitleBrightness(transform: (SubtitleBrightness) -> SubtitleBrightness) {
+        val key = PlaybackSettingsKeys.SubtitleBrightness
+        withScope { scope, store ->
+            store.edit { prefs ->
+                val current = SubtitleBrightness.decode(prefs.stringFor(scope, key, ""))
+                val json = transform(current).sanitized().toJsonString()
+                prefs[stringPreferencesKey(scope.keyPrefix + key)] = json
+                if (key in prefs[deviceOverridesKey(scope)].orEmpty()) {
+                    serverSettingsFlusher.enqueue(scope.profileId, key, json, scope.serverUrl, scope.authority, SettingWriteScope.Device)
+                } else {
+                    serverSettingsFlusher.enqueue(
+                        scope.profileId, key, json, scope.serverUrl, scope.authority,
+                        SettingWriteScope.Profile(clearDevice = false),
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * On pins the brightness on screen to this device's own row. Off deletes
+     * that row and refreshes, so the profile's brightness applies again.
+     * Leaves the subtitle appearance's own toggle alone.
+     */
+    override suspend fun setSubtitleBrightnessDeviceOverrideEnabled(enabled: Boolean) {
+        val key = PlaybackSettingsKeys.SubtitleBrightness
+        if (!enabled) {
+            resetDeviceSetting(key)
+            return
+        }
+        withScope { scope, store ->
+            var changed = false
+            store.edit { prefs ->
+                if (key in prefs[deviceOverridesKey(scope)].orEmpty()) return@edit
+                changed = true
+                val json = SubtitleBrightness.decode(prefs.stringFor(scope, key, "")).toJsonString()
+                prefs[stringPreferencesKey(scope.keyPrefix + key)] = json
+                markDeviceOverride(prefs, scope, key)
+                serverSettingsFlusher.enqueue(scope.profileId, key, json, scope.serverUrl, scope.authority, SettingWriteScope.Device)
+            }
+            if (changed) serverSettingsFlusher.flushNow()
+        }
+    }
+
     private fun writeGranularAppearance(
         prefs: androidx.datastore.preferences.core.MutablePreferences,
         scope: Scope,
@@ -839,6 +921,56 @@ class AndroidPlayerSettingsStore(
 
     override suspend fun refreshFromServer() {
         refreshFromServerConfirmed()
+    }
+
+    override suspend fun refreshFromServerIfStale(maxAgeMs: Long) {
+        val scope = currentScope() ?: return
+        val key = "${scope.storeName}|${scope.keyPrefix}"
+        val now = android.os.SystemClock.elapsedRealtime()
+        val hasPendingWrites = serverSettingsFlusher.pendingKeys(scope.profileId).isNotEmpty()
+        if (!hasPendingWrites && key == lastRefreshScopeKey && now - lastRefreshElapsedMs < maxAgeMs) {
+            return
+        }
+        refreshMutex.withLock {
+            val lockedNow = android.os.SystemClock.elapsedRealtime()
+            val lockedPending = serverSettingsFlusher.pendingKeys(scope.profileId).isNotEmpty()
+            if (!lockedPending && key == lastRefreshScopeKey && lockedNow - lastRefreshElapsedMs < maxAgeMs) {
+                return
+            }
+            refreshFromServerConfirmed()
+        }
+    }
+
+    override suspend fun refreshBeforePlaybackStart(
+        backgroundScope: kotlinx.coroutines.CoroutineScope,
+        maxAgeMs: Long,
+    ) {
+        val scope = currentScope() ?: return
+        val key = "${scope.storeName}|${scope.keyPrefix}"
+        // Waits when local edits are pending (push before pull), and when this
+        // process has not refreshed the scope yet: after a sign-in, a profile
+        // or server switch, or a Play tap that beat the startup warmup, the
+        // file holds defaults or another session's answer, and the start would
+        // read them for the whole playback. Only a copy this process already
+        // refreshed plays while a stale refresh runs in the background.
+        val hasPendingWrites = serverSettingsFlusher.pendingKeys(scope.profileId).isNotEmpty()
+        if (hasPendingWrites || key != lastRefreshScopeKey) {
+            refreshFromServerIfStale(maxAgeMs)
+            return
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastRefreshElapsedMs < maxAgeMs) {
+            return
+        }
+        backgroundScope.launch(Dispatchers.IO) {
+            try {
+                refreshFromServerIfStale(maxAgeMs)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best effort: the next start or foreground refresh tries again.
+            }
+        }
     }
 
     /**
@@ -872,7 +1004,13 @@ class AndroidPlayerSettingsStore(
             return applyServerEffective(repo, pinned, storeFor(pinned), pinned.authority) { isStillCurrent(pinned) }
         }
         var applied = false
-        withScope { scope, store -> applied = applyServerEffective(repo, scope, store, authority = null) { true } }
+        withScope { scope, store ->
+            applied = applyServerEffective(repo, scope, store, authority = null) { true }
+            if (applied) {
+                lastRefreshScopeKey = "${scope.storeName}|${scope.keyPrefix}"
+                lastRefreshElapsedMs = android.os.SystemClock.elapsedRealtime()
+            }
+        }
         return applied
     }
 

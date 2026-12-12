@@ -28,6 +28,7 @@ class VideoTrackSelectionCoordinator(
         playerFactory: SiloPlayerFactory,
         mediaSpec: VideoPlayerMediaSpec?,
         selectedTrack: VideoPlayerTrackEntry?,
+        onRemounted: (Long?) -> Unit = {},
     ): Boolean {
         if (selectedTrack == null) {
             return subtitleManager.selectSubtitle(player, -1)
@@ -36,11 +37,12 @@ class VideoTrackSelectionCoordinator(
         val subtitle = selectedTrack.subtitle
         if (subtitle != null) {
             val mountedMediaSpec = mediaSpec ?: return false
-            refreshMountedVideoMedia(
+            val mountInstanceId = refreshMountedVideoMedia(
                 player = player,
                 playerFactory = playerFactory,
                 spec = mountedMediaSpec.copy(subtitles = listOf(subtitle)),
             )
+            onRemounted(mountInstanceId)
             return subtitleManager.selectSubtitle(player, listOf(subtitle), 0)
         }
 

@@ -92,6 +92,13 @@ internal fun TvDetailHero(
     /** Grows the hero, not the artwork, for a taller summary strip (request
      *  detail's status and stage track) so the actions stay inside its clip. */
     extraHeight: Dp = 0.dp,
+    /** A folded episode's "Part of …" link, in the credit line's place above the actions. */
+    partOfLink: (@Composable () -> Unit)? = null,
+    /**
+     * A multi-episode video's episode tabs, just under the synopsis. On a
+     * Series page they take the synopsis's third line, so the hero keeps its height.
+     */
+    episodeTabs: (@Composable () -> Unit)? = null,
 ) {
     // tvOS 690pt on a 1080pt canvas. Android TV's 1920×1080 emulator reports
     // a 960×540dp layout canvas, so the same fraction produces 345dp.
@@ -183,6 +190,8 @@ internal fun TvDetailHero(
                 translation = translation.takeUnless { compactSeries },
                 machineTranslated = machineTranslated && !compactSeries,
                 playbackSummary = playbackSummary,
+                partOfLink = partOfLink,
+                episodeTabs = episodeTabs,
             )
 
             Box(
@@ -229,6 +238,8 @@ private fun EditorialColumn(
     translation: (@Composable () -> Unit)? = null,
     machineTranslated: Boolean = false,
     playbackSummary: (@Composable () -> Unit)? = null,
+    partOfLink: (@Composable () -> Unit)? = null,
+    episodeTabs: (@Composable () -> Unit)? = null,
 ) {
     val isCombinedSeriesEpisode = compactSeries && !seriesTitle.isNullOrBlank()
     Column(
@@ -272,17 +283,18 @@ private fun EditorialColumn(
 
             // The synopsis opens its full text without resizing the hero.
             if (compactSeries) {
-                // Reserve three lines even when the focused episode has no synopsis.
+                // Reserve three lines even when the focused episode has no
+                // synopsis; episode tabs below take the third.
                 Box(
                     modifier = Modifier
-                        .height(SERIES_EPISODE_SYNOPSIS_HEIGHT)
+                        .height(if (episodeTabs != null) SERIES_EPISODE_SYNOPSIS_TABS_HEIGHT else SERIES_EPISODE_SYNOPSIS_HEIGHT)
                         .clipToBounds(),
                 ) {
                     overview?.takeIf { it.isNotBlank() }?.let { line ->
                         TvExpandableSynopsis(
                             overview = line,
                             tagline = tagline.takeUnless { isCombinedSeriesEpisode },
-                            collapsedMaxLines = 3,
+                            collapsedMaxLines = if (episodeTabs != null) 2 else 3,
                             dialogTitle = title,
                             // The title is isolated whenever any of it reads right to left,
                             // so the overview, not the title, sets the paragraph direction.
@@ -293,6 +305,16 @@ private fun EditorialColumn(
                                 line
                             },
                         )
+                    } ?: run {
+                        // A tab whose episode has no description still names it.
+                        if (episodeTabs != null && isCombinedSeriesEpisode && title.isNotBlank()) {
+                            Text(
+                                text = title,
+                                style = TvSynopsisPreviewStyle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             } else {
@@ -304,9 +326,14 @@ private fun EditorialColumn(
                         dialogTitle = title,
                     )
                 }
+                episodeTabs?.invoke()
             }
             if (machineTranslated && !overview.isNullOrBlank()) TvMachineTranslatedLabel()
             translation?.invoke()
+        }
+        // Outside the clipped slot above, so a focused tab's ring is not cut.
+        if (compactSeries && episodeTabs != null) {
+            Box(Modifier.height(SERIES_EPISODE_TABS_HEIGHT), contentAlignment = Alignment.CenterStart) { episodeTabs() }
         }
         // Bottom-lock the credit and playback readout independently of synopsis length.
         Column(verticalArrangement = Arrangement.spacedBy(if (compactSeries) 4.dp else verticalSpacing)) {
@@ -315,15 +342,21 @@ private fun EditorialColumn(
                 // playback readout and action row remain completely locked.
                 Box(
                     modifier = Modifier
-                        .height(SERIES_CREDIT_SLOT_HEIGHT)
-                        .clipToBounds(),
+                        // The link is a focus stop, so it takes a tab's height.
+                        .height(if (partOfLink != null) SERIES_PART_OF_SLOT_HEIGHT else SERIES_CREDIT_SLOT_HEIGHT)
+                        .then(if (partOfLink != null) Modifier else Modifier.clipToBounds()),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    directorText?.takeIf { it.isNotBlank() }?.let { line ->
-                        HeroCreditLine(line)
+                    if (partOfLink != null) {
+                        partOfLink()
+                    } else {
+                        directorText?.takeIf { it.isNotBlank() }?.let { line ->
+                            HeroCreditLine(line)
+                        }
                     }
                 }
             } else {
+                partOfLink?.invoke()
                 directorText?.takeIf { it.isNotBlank() }?.let { line ->
                     HeroCreditLine(line)
                 }
@@ -563,7 +596,10 @@ private val HERO_CONTENT_SPACING = 9.dp
 private val EDITORIAL_SPACING = 7.dp
 private val SERIES_METADATA_SLOT_HEIGHT = 18.dp
 private val SERIES_EPISODE_SYNOPSIS_HEIGHT = 56.dp
+private val SERIES_EPISODE_SYNOPSIS_TABS_HEIGHT = 38.dp
+private val SERIES_EPISODE_TABS_HEIGHT = 28.dp
 private val SERIES_CREDIT_SLOT_HEIGHT = 14.dp
+private val SERIES_PART_OF_SLOT_HEIGHT = 30.dp
 
 /**
  * Condensed family for the hero display title. tvOS renders the title in SF

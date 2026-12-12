@@ -108,6 +108,7 @@ data class ProfilesResponse(
      * that could not read the limit.
      */
     @SerialName("max_profiles") val maxProfiles: Int? = null,
+    @SerialName("farm_avatars_supported") val farmAvatarsSupported: Boolean = false,
     /**
      * The server stores a per-profile requests switch and accepts
      * `requests_allowed` on create and update. Older servers reject the member.

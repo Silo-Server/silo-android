@@ -33,7 +33,17 @@ sealed class DisplayHdrProbeResult {
     abstract val hdr: HdrCapabilities
     abstract val displayId: Int?
 
-    data class Exact(override val hdr: HdrCapabilities, override val displayId: Int?) : DisplayHdrProbeResult()
+    /**
+     * @property forcedHdrOutput the standard Android's HDR conversion forces
+     * every HDR picture into (Android 14+), or null when each standard
+     * reaches the panel as itself. A forced SDR output is an empty [hdr]
+     * instead. Capability checks and the server plan keep using [hdr].
+     */
+    data class Exact(
+        override val hdr: HdrCapabilities,
+        override val displayId: Int?,
+        val forcedHdrOutput: DecodedVideoDynamicRange? = null,
+    ) : DisplayHdrProbeResult()
 
     data class Unknown(override val displayId: Int?, val reason: String) : DisplayHdrProbeResult() {
         override val hdr: HdrCapabilities get() = HdrCapabilities()
@@ -149,12 +159,18 @@ object DisplayHdrProbe {
         // everything SDR" setting describes what the compositor will
         // actually do, and pretending otherwise would just produce a plan
         // the compositor tone-maps anyway.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && systemForcesSdr(context)) {
+        val forcedOutputType = systemForcedHdrOutputType(context)
+        if (forcedOutputType == Display.HdrCapabilities.HDR_TYPE_INVALID) {
             return DisplayHdrProbeResult.Exact(HdrCapabilities(), displayId)
         }
+        // A conversion forced to an HDR type keeps the panel's capabilities
+        // (the server plan is unchanged), but the compositor converts every
+        // HDR picture to that type, so anything judging the picture on
+        // screen, such as subtitle brightness, reads it from here.
+        val forcedHdrOutput = forcedOutputType?.let(::forcedHdrOutputStandard)
 
         if (forcePassthrough) {
-            return DisplayHdrProbeResult.Exact(forcePassthroughHdr(), displayId)
+            return DisplayHdrProbeResult.Exact(forcePassthroughHdr(), displayId, forcedHdrOutput)
         }
 
         val types: Set<Int>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -204,15 +220,29 @@ object DisplayHdrProbe {
                 dolbyVisionProfiles = if (dv) PANEL_DOLBY_VISION_PROFILES else emptyList(),
             ),
             displayId,
+            forcedHdrOutput,
         )
     }
 
-    private fun systemForcesSdr(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
-        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return false
-        val mode = runCatching { dm.hdrConversionMode }.getOrNull() ?: return false
-        return mode.conversionMode == HdrConversionMode.HDR_CONVERSION_FORCE &&
-            mode.preferredHdrOutputType == Display.HdrCapabilities.HDR_TYPE_INVALID
+    /**
+     * The output type Android 14's HDR conversion forces, or null when it
+     * doesn't force one. [Display.HdrCapabilities.HDR_TYPE_INVALID] means
+     * forced SDR.
+     */
+    private fun systemForcedHdrOutputType(context: Context): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return null
+        val mode = runCatching { dm.hdrConversionMode }.getOrNull() ?: return null
+        return mode.preferredHdrOutputType.takeIf { mode.conversionMode == HdrConversionMode.HDR_CONVERSION_FORCE }
+    }
+
+    /** The standard a forced HDR output type names; null for a type we don't model. */
+    internal fun forcedHdrOutputStandard(hdrType: Int): DecodedVideoDynamicRange? = when (hdrType) {
+        Display.HdrCapabilities.HDR_TYPE_HDR10 -> DecodedVideoDynamicRange.Hdr10
+        Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS -> DecodedVideoDynamicRange.Hdr10Plus
+        Display.HdrCapabilities.HDR_TYPE_HLG -> DecodedVideoDynamicRange.Hlg
+        Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION -> DecodedVideoDynamicRange.DolbyVision
+        else -> null
     }
 
     /**
