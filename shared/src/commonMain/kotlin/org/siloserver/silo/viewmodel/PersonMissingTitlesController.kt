@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.showsPersonMissingTitles
@@ -487,7 +488,8 @@ class PersonMissingTitlesController(
      * than reloading the list, it reads the title's request state now and a
      * few times more (the request page's read, `GET .../requests/detail/{media_type}/{tmdb_id}`,
      * which shows a new request) until it shows the request, which settles
-     * the hold, or [holdLifetime] passes and the title is released as it is.
+     * the hold, or [holdLifetime] passes (reads still out included) and the
+     * title is released as it is.
      * After that a tap sends again.
      */
     private fun hold(key: String, card: RequestMediaResult) {
@@ -495,14 +497,20 @@ class PersonMissingTitlesController(
         // Started once registered, so a read that settles the hold at once finds it.
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val step = holdLifetime / HoldChecks
-            repeat(HoldChecks) {
-                val detail = repository.detail(card.mediaType, card.tmdbId)
-                if (detail is ApiResult.Success) {
-                    _state.update { it.withCard(key) { result -> result.copy(request = detail.data.request) } }
-                    if (key !in _state.value.unconfirmed) return@launch
+            // One deadline for the whole hold: a slow read uses up its time
+            // rather than adding to it.
+            val settled = withTimeoutOrNull(holdLifetime) {
+                repeat(HoldChecks) {
+                    val detail = repository.detail(card.mediaType, card.tmdbId)
+                    if (detail is ApiResult.Success) {
+                        _state.update { it.withCard(key) { result -> result.copy(request = detail.data.request) } }
+                        if (key !in _state.value.unconfirmed) return@withTimeoutOrNull true
+                    }
+                    delay(step)
                 }
-                delay(step)
+                false
             }
+            if (settled == true) return@launch
             holds.remove(key)
             _state.update { it.copy(unconfirmed = it.unconfirmed - key) }
         }
