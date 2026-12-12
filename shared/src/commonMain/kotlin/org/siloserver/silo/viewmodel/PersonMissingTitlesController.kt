@@ -8,7 +8,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
@@ -17,6 +16,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.showsPersonMissingTitles
+import org.siloserver.silo.model.feature.RequestsAccess
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.PersonMissingTitle
@@ -164,18 +164,15 @@ class PersonMissingTitlesController(
         probeCapability()
         if (requestsFeature != null) {
             scope.launch {
-                combine(
-                    requestsFeature.isEnabled,
-                    requestsFeature.isKnownUnavailable,
-                    requestsFeature.isSwitchedOff,
-                ) { enabled, unavailable, switchedOff ->
-                    val available = when {
-                        enabled -> true
-                        unavailable -> false
-                        else -> null
+                // One value, so a change never arrives half-applied (a turn
+                // back on read for a moment as this profile denied).
+                requestsFeature.access.collect { access ->
+                    val available = when (access) {
+                        RequestsAccess.On -> true
+                        RequestsAccess.SwitchedOff, RequestsAccess.Denied -> false
+                        RequestsAccess.Unknown -> null
                     }
-                    available to switchedOff
-                }.collect { (available, switchedOff) ->
+                    val switchedOff = access == RequestsAccess.SwitchedOff
                     // The status as the page opened is no change: the first
                     // capability probe is already out for it.
                     val first = !statusSeen
@@ -310,7 +307,7 @@ class PersonMissingTitlesController(
     /** Asks for the requests status while no probe has answered it, so cards don't stay inert. */
     private fun probeRequestsIfUnknown() {
         val feature = requestsFeature ?: return
-        if (!feature.isEnabled.value && !feature.isKnownUnavailable.value) probeRequests()
+        if (feature.access.value == RequestsAccess.Unknown) probeRequests()
     }
 
     /** Asks for the requests status, unless this page's ask is still out. */

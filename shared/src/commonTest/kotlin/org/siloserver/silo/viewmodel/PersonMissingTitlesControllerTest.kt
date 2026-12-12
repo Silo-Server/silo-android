@@ -1,8 +1,10 @@
 package org.siloserver.silo.viewmodel
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -694,6 +696,29 @@ class PersonMissingTitlesControllerTest {
         missing.refresh()
         runCurrent()
         assertTrue(missing.state.value.showsToggle(linked))
+    }
+
+    @Test
+    fun requestsComingBackOnKeepTheListWhenCollectedEagerly() = runTest {
+        // Collected eagerly (as on the main dispatcher), a status change must
+        // never read for a moment as this profile being denied.
+        val linked = Person(id = 7, name = "Emilia Clarke", tmdbId = "1223786")
+        val eager = CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler))
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        api.requestsEnabled = false
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        feature.refresh()
+        val missing = PersonMissingTitlesController(eager, RequestsRepository(api), personId = 7L, requestsFeature = feature)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertEquals(listOf(1), missing.state.value.ids)
+
+        api.requestsEnabled = true
+        feature.refresh()
+        runCurrent()
+        assertTrue(missing.state.value.showsToggle(linked))
+        assertEquals(PersonFilmographyView.Missing, missing.state.value.view)
+        assertEquals(listOf(1), missing.state.value.ids)
     }
 
     @Test

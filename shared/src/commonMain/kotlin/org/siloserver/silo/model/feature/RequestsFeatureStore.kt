@@ -33,6 +33,14 @@ class RequestsFeatureStore(
     private val repository: RequestsRepository,
     scope: CoroutineScope? = null,
 ) {
+    private val _access = MutableStateFlow(RequestsAccess.Unknown)
+    /**
+     * Whether this profile can use requests, as one value: a collector never
+     * sees half of a change. [isEnabled], [isKnownUnavailable] and
+     * [isSwitchedOff] follow it.
+     */
+    val access: StateFlow<RequestsAccess> = _access.asStateFlow()
+
     private val _isEnabled = MutableStateFlow(false)
     val isEnabled: StateFlow<Boolean> = _isEnabled.asStateFlow()
 
@@ -109,9 +117,13 @@ class RequestsFeatureStore(
             // Follow and remove support first, so nothing that watches isEnabled reads a stale value of them.
             _followSupported.value = enabled && status.data.followSupported
             _removeFailedSupported.value = enabled && status.data.removeFailedSupported
-            _isSwitchedOff.value = !status.data.requestsEnabled
-            _isEnabled.value = enabled
-            _isKnownUnavailable.value = !enabled
+            publish(
+                when {
+                    enabled -> RequestsAccess.On
+                    !status.data.requestsEnabled -> RequestsAccess.SwitchedOff
+                    else -> RequestsAccess.Denied
+                },
+            )
             _isResolved.value = true
         }
     }
@@ -128,14 +140,31 @@ class RequestsFeatureStore(
      */
     suspend fun refreshAfterReturnToForeground() = refresh()
 
+    /** Sets [access], then the flows that follow it. */
+    private fun publish(access: RequestsAccess) {
+        _access.value = access
+        _isSwitchedOff.value = access == RequestsAccess.SwitchedOff
+        _isEnabled.value = access == RequestsAccess.On
+        _isKnownUnavailable.value = access == RequestsAccess.SwitchedOff || access == RequestsAccess.Denied
+    }
+
     fun reset() {
         generation += 1
         repository.reset()
-        _isEnabled.value = false
-        _isKnownUnavailable.value = false
-        _isSwitchedOff.value = false
+        publish(RequestsAccess.Unknown)
         _followSupported.value = false
         _removeFailedSupported.value = false
         _isResolved.value = false
     }
+}
+
+/** Whether this profile can use requests, from the last `/api/v2/requests/status` answer. */
+enum class RequestsAccess {
+    /** No probe has answered since the last reset. */
+    Unknown,
+    On,
+    /** Requests are turned off server-wide (`requests_enabled: false`). */
+    SwitchedOff,
+    /** Requests are on for the server, but not for this profile. */
+    Denied,
 }
