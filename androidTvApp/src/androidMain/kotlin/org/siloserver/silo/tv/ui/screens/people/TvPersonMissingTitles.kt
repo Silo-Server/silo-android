@@ -19,7 +19,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -55,9 +55,10 @@ internal fun TvPersonMissingGrid(
     onLoadMore: () -> Unit,
     onRetryMore: () -> Unit,
     header: @Composable () -> Unit,
+    /** The screen's grid state, so its Up handlers can scroll the header back into view. */
+    gridState: LazyGridState,
     loadMoreThreshold: Int = 6,
 ) {
-    val gridState = rememberLazyGridState()
     val showsCards = !state.isLoading && !state.failed && state.tmdbLinked == true
     val canLoadMore = showsCards && state.hasMore && !state.isLoadingMore && !state.pagingFailed
     val shouldLoadMore by remember(state.items.size, canLoadMore) {

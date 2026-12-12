@@ -258,6 +258,8 @@ private fun TvPersonDetailContent(
     LaunchedEffect(missing.view) {
         if (missing.view == lastRefocusedView) return@LaunchedEffect
         lastRefocusedView = missing.view
+        // Both grids share [gridState]; the new one starts at the header so the chip is there to focus.
+        gridState.scrollToItem(0)
         requestFocusUntilObserved(
             maxAttempts = TvFrameRelocationMaxAttempts,
             awaitAttempt = { withFrameNanos { } },
@@ -333,6 +335,7 @@ private fun TvPersonDetailContent(
             onLoadMore = onLoadMoreMissing,
             onRetryMore = onRetryMissing,
             header = header,
+            gridState = gridState,
         )
         return
     }
