@@ -111,7 +111,7 @@ class CreateProfileViewModel(
     }
 
     fun onChildToggled(checked: Boolean) {
-        _uiState.update { it.copy(access = it.access.withChild(checked), error = null) }
+        _uiState.update { if (it.isLoading) it else it.copy(access = it.access.withChild(checked), error = null) }
     }
 
     fun onContentRatingSelected(rating: String?) {

@@ -72,10 +72,10 @@ class TvEditProfileViewModel(
 
     init {
         loadProfile()
-        loadLibraries()
     }
 
     fun loadProfile() {
+        loadLibraries()
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, requestsAllowedSupported = null, error = null) }
 
@@ -140,7 +140,7 @@ class TvEditProfileViewModel(
     }
 
     fun onChildToggled(checked: Boolean) {
-        _uiState.update { it.copy(access = it.access.withChild(checked), error = null) }
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withChild(checked), error = null) }
     }
 
     fun onContentRatingSelected(rating: String?) {
@@ -148,7 +148,7 @@ class TvEditProfileViewModel(
     }
 
     fun onRequestsAllowedToggled(allowed: Boolean) {
-        _uiState.update { it.copy(access = it.access.withRequestsAllowed(allowed)) }
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withRequestsAllowed(allowed)) }
     }
 
     fun onLibraryRestrictionsToggled(enabled: Boolean) {
@@ -185,6 +185,7 @@ class TvEditProfileViewModel(
 
     fun onSaveClick() {
         val current = _uiState.value
+        if (current.isSaving) return
         val requestsAllowedSupported = current.requestsAllowedSupported ?: return
 
         if (current.name.isBlank()) {

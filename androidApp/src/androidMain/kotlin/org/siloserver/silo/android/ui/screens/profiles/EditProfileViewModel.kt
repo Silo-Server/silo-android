@@ -146,7 +146,7 @@ class EditProfileViewModel(
     }
 
     fun onChildToggled(checked: Boolean) {
-        _uiState.update { it.copy(access = it.access.withChild(checked), error = null) }
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withChild(checked), error = null) }
     }
 
     fun onContentRatingSelected(rating: String?) {
@@ -154,7 +154,7 @@ class EditProfileViewModel(
     }
 
     fun onRequestsAllowedToggled(allowed: Boolean) {
-        _uiState.update { it.copy(access = it.access.withRequestsAllowed(allowed)) }
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withRequestsAllowed(allowed)) }
     }
 
     fun onLibraryRestrictionsToggled(enabled: Boolean) {
@@ -199,6 +199,7 @@ class EditProfileViewModel(
 
     fun onSaveClick() {
         val current = _uiState.value
+        if (current.isSaving) return
         val requestsAllowedSupported = current.requestsAllowedSupported ?: return
 
         if (current.name.isBlank()) {
