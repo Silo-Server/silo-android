@@ -149,6 +149,8 @@ class AppPackedFallbackTest {
         // A DTS core header declaring 512 samples at 48 kHz.
         val frame = ByteBuffer.wrap(byteArrayOf(0x7f, -2, -128, 1, 0, 60, 0, -128, 52))
         assertFalse(output.write(frame, 1, 0L))
+        // DefaultAudioSink flushes and recreates a stalled output on this path.
+        assertTrue(output.isStalled)
         assertFalse(AppPackedFallback.isDecodedInstead(AppPackedStreams.Kind.DTS))
         output.release()
     }
@@ -196,6 +198,7 @@ class AppPackedFallbackTest {
 
         // Asked once to switch to decoding, and the data is still held.
         assertEquals(1, fallbacks)
+        assertFalse(output.isStalled)
         assertTrue(sample.hasRemaining())
     }
 }

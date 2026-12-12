@@ -30,7 +30,7 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
 
     private val listeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
 
-    /** Advances on every change; guarded by `this`. */
+    /** Advances on a toggle or HDMI removal, guarded by `this`. */
     private var generation = 0L
 
     fun set(value: Boolean) {
@@ -72,20 +72,24 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
      */
     internal fun generationIfEnabled(): Long? = synchronized(this) { if (enabled) generation else null }
 
-    /**
-     * Records the verdict of a mapping that began at [generation]. A mapping
-     * that a toggle overtook is dropped: it read the route before the toggle,
-     * and the toggle's own refresh maps it again.
-     */
-    internal fun publishRoute(generation: Long, hdmi: Boolean, decodesDts: Boolean) {
-        synchronized(this) {
-            if (generation != this.generation) return
-            // A later HDMI connection may have a different receiver. Repeated
-            // probes of the current route must keep a refused kind disabled.
-            if (routeIsHdmi && !hdmi) AppPackedFallback.clear()
-            routeIsHdmi = hdmi
-            routeDecodesDts = decodesDts
-        }
+    /** Invalidate the old receiver even if HDMI returns before the route settles. */
+    @Synchronized
+    internal fun hdmiRemoved() {
+        if (!enabled || !routeIsHdmi) return
+        generation++
+        routeIsHdmi = false
+        routeDecodesDts = false
+        AppPackedFallback.clear()
+    }
+
+    /** False means the caller must discard the matching capability overlay too. */
+    @Synchronized
+    internal fun publishRoute(generation: Long, hdmi: Boolean, decodesDts: Boolean): Boolean {
+        if (generation != this.generation) return false
+        if (routeIsHdmi && !hdmi) AppPackedFallback.clear()
+        routeIsHdmi = hdmi
+        routeDecodesDts = decodesDts
+        return true
     }
 
     /** Whether the output may pack a stream now; [dts] for the DTS family. */

@@ -440,6 +440,7 @@ internal class AppPackedAudioOutput(
      */
     private fun openInner(): AudioTrackAudioOutput? {
         fallbackRequestedAtMs?.let { since ->
+            if (!canOpen()) return null // isStalled asks Media3 to recreate this output.
             if (clock.elapsedRealtime() - since >= FALLBACK_TIMEOUT_MS) {
                 throw AudioOutput.WriteException(ERROR_OPEN_FAILED, /* isRecoverable= */ false)
             }
@@ -602,7 +603,10 @@ internal class AppPackedAudioOutput(
 
     override fun getPlaybackParameters(): PlaybackParameters = PlaybackParameters.DEFAULT
 
-    override fun isStalled(): Boolean = inner?.isStalled ?: false
+    // DefaultAudioSink flushes a stalled output after an incomplete write.
+    // A route that returned with identical support may never trigger decoder
+    // reselection, so discard the obsolete output instead of timing out.
+    override fun isStalled(): Boolean = inner?.isStalled ?: (fallbackRequestedAtMs != null && !canOpen())
 
     override fun addListener(listener: AudioOutput.Listener) {
         listeners += listener

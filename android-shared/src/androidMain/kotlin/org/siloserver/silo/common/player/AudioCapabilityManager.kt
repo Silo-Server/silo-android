@@ -349,6 +349,9 @@ class AudioCapabilityManager(
     private val hdmiEvidenceReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (!isInitialStickyBroadcast) {
+                if (intent.getIntExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, -1) == 0) {
+                    appPackedPassthrough.hdmiRemoved()
+                }
                 scheduleRouteRefresh(audio = true, reReadPreQ = true)
             }
         }
@@ -359,17 +362,26 @@ class AudioCapabilityManager(
     private val preQDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) =
             scheduleRouteRefresh(audio = true, reReadPreQ = true)
-        override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) =
+        override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
+            handleRemovedOutputs(removedDevices)
             scheduleRouteRefresh(audio = true, reReadPreQ = true)
+        }
     }
 
-    // Android 10-12L: the app-packed route verdict reads every connected output
-    // (appPackedRouteIsHdmi), but Media3 notifies only when its merged
-    // capabilities change, so a competing output coming or going must refresh
-    // it. Only while packing is on, so nothing changes with the setting off.
+    // Media3 only notifies when merged capabilities change. A receiver
+    // replacement can look identical after the route settle delay.
+    private fun handleRemovedOutputs(devices: Array<AudioDeviceInfo>) {
+        if (devices.any { !it.isSource && sinkCategory(it) in HDMI_SINK_TYPES }) {
+            appPackedPassthrough.hdmiRemoved()
+        }
+    }
+
     private val appPackedDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) = refreshAppPackedRoute()
-        override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) = refreshAppPackedRoute()
+        override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
+            handleRemovedOutputs(removedDevices)
+            refreshAppPackedRoute()
+        }
     }
 
     private fun refreshAppPackedRoute() {
@@ -421,7 +433,7 @@ class AudioCapabilityManager(
                 mainHandler,
             )
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             audioManager.registerAudioDeviceCallback(appPackedDeviceCallback, mainHandler)
         }
         // Republish through the settled route path: a changed claim set is a
@@ -498,7 +510,7 @@ class AudioCapabilityManager(
             it == AudioFormat.ENCODING_DTS || it == AudioFormat.ENCODING_DTS_HD
         } == true
         val packDts = hdmi && (sinkDtsReport ?: (plugReportsDts || codecs.any { it in DTS_CODECS }))
-        appPackedPassthrough.publishRoute(switchGeneration, hdmi = hdmi, decodesDts = packDts)
+        if (!appPackedPassthrough.publishRoute(switchGeneration, hdmi = hdmi, decodesDts = packDts)) return probed
         if (!hdmi) {
             Log.i(APP_PACKED_PASSTHROUGH_LOG_TAG, "App-packed passthrough on, but HDMI does not own the media route")
             return probed

@@ -18,6 +18,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.AudioDeviceInfoBuilder
 import org.robolectric.shadows.ShadowBuild
+import org.siloserver.silo.common.player.audio.AppPackedFallback
+import org.siloserver.silo.common.player.audio.AppPackedStreams
 import org.siloserver.silo.common.player.audio.AppPackedPassthroughSwitch
 import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.LAYOUT_AWARE_PASSTHROUGH_FEATURE
@@ -261,6 +263,30 @@ class HdmiAudioSinkReportTest {
         val caps = capabilitiesForSink(8, AudioFormat.ENCODING_DTS_HD)
         assertFalse("dts" in caps.passthroughCodecs)
         assertTrue(caps.entries.isEmpty())
+    }
+
+    @Test
+    fun fastHdmiReplacementRetriesTheCarrierWithoutChangingThePlanningSnapshot() {
+        val audio = shadowOf(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+        val hdmi = AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_HDMI).build()
+        audio.setOutputDevices(listOf(hdmi))
+        context.sendStickyBroadcast(pluggedIntent(8, AudioFormat.ENCODING_DTS))
+        val manager = AudioCapabilityManager(context, appPackedPassthrough = AppPackedPassthroughSwitch(initial = true))
+        val main = shadowOf(Looper.getMainLooper())
+        val settle = Duration.ofMillis(AudioCapabilityManager.DEFAULT_ROUTE_SETTLE_DELAY_MS)
+        main.idleFor(settle)
+        val before = manager.outputRouteGeneration.value
+        val kind = AppPackedStreams.Kind.DTS
+        try {
+            AppPackedFallback.decodeInstead(kind)
+            audio.removeOutputDevice(hdmi, true)
+            audio.addOutputDevice(hdmi, true)
+            main.idleFor(settle)
+            assertFalse(AppPackedFallback.isDecodedInstead(kind))
+            assertEquals(before, manager.outputRouteGeneration.value)
+        } finally {
+            AppPackedFallback.clear()
+        }
     }
 
     @Test
