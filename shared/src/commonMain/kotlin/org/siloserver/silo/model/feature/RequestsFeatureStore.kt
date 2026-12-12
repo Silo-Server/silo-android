@@ -171,7 +171,6 @@ class RequestsFeatureStore(
         _isSwitchedOff.value = access == RequestsAccess.SwitchedOff
         _isEnabled.value = access == RequestsAccess.On
         _isKnownUnavailable.value = access == RequestsAccess.SwitchedOff || access == RequestsAccess.Denied
-        repository.requestsKnownUnavailable = _isKnownUnavailable.value
     }
 
     fun reset() {

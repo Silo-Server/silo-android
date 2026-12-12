@@ -629,8 +629,9 @@ class PersonMissingTitlesControllerTest {
     @Test
     fun aHoldChecksAtGrowingIntervalsAndNotWhileRequestsAreOff() = runTest {
         val api = PagedApi(mapOf(null to listOf(listOf(1))))
-        val repository = RequestsRepository(api)
-        val feature = RequestsFeatureStore(repository)
+        lateinit var feature: RequestsFeatureStore
+        val repository = RequestsRepository(api, requestsAccess = { feature.access.value })
+        feature = RequestsFeatureStore(repository)
         val missing = PersonMissingTitlesController(backgroundScope, repository, personId = 7L, requestsFeature = feature)
         missing.show(PersonFilmographyView.Missing)
         runCurrent()

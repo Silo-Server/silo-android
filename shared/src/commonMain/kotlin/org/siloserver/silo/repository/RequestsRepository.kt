@@ -1,5 +1,6 @@
 package org.siloserver.silo.repository
 
+import org.siloserver.silo.model.feature.RequestsAccess
 import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.PersonMissingTitles
@@ -89,6 +90,14 @@ class RequestsRepository(
     private val api: RequestsApi,
     val cache: RequestDetailCache = RequestDetailCache(),
     private val timeSource: TimeSource = TimeSource.Monotonic,
+    /** Runs the checks of held titles ([holdSubmission]); null uses a main-thread scope of its own. */
+    submissionScope: CoroutineScope? = null,
+    /**
+     * Whether requests are on for this profile, read from
+     * [org.siloserver.silo.model.feature.RequestsFeatureStore.access] when a
+     * held title's check is due: none reads while they are known to be off.
+     */
+    private val requestsAccess: () -> RequestsAccess = { RequestsAccess.Unknown },
 ) {
 
     private val _mine = MutableStateFlow<List<MediaRequest>>(emptyList())
@@ -133,12 +142,6 @@ class RequestsRepository(
     private val submissionChecks = mutableMapOf<RequestDetailCache.Key, Job>()
 
     /**
-     * Requests are known to be off for this profile ([org.siloserver.silo.model.feature.RequestsFeatureStore]
-     * keeps it current): a held title's check reads nothing meanwhile.
-     */
-    var requestsKnownUnavailable: Boolean = false
-
-    /**
      * Holds [key] after a create without a usable answer, and checks it: the
      * title's detail 2, 5, 10, 20 and 40 seconds later, within one deadline,
      * until it shows an active request, the viewer's or anyone's. A title
@@ -154,7 +157,8 @@ class RequestsRepository(
                 for (at in SubmissionCheckTimes) {
                     delay(at - waited)
                     waited = at
-                    if (requestsKnownUnavailable) continue
+                    val access = requestsAccess()
+                    if (access == RequestsAccess.SwitchedOff || access == RequestsAccess.Denied) continue
                     checkedRequest(key)?.let { return@withTimeoutOrNull it }
                 }
                 // Nothing showed a request: the hold lapses at its deadline.
@@ -195,8 +199,7 @@ class RequestsRepository(
         _submissionHolds.update { it.copy(held = it.held - key, settled = it.settled + (key to settlement)) }
     }
 
-    /** Runs the checks of held titles; main-thread confined like the rest of this class. */
-    private val checkScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+    private val checkScope by lazy { submissionScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
 
     private val _capabilityRefusals = MutableSharedFlow<Unit>(
         extraBufferCapacity = 1,

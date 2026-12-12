@@ -126,6 +126,11 @@ val repositoryModule = module {
                     kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate,
                 ),
             ),
+            // Main, like the cache and the pages that observe the holds.
+            submissionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+            // Read when a check is due, so the store (which takes this
+            // repository) resolves after both exist.
+            requestsAccess = { get<RequestsFeatureStore>().access.value },
         )
     }
     single {
