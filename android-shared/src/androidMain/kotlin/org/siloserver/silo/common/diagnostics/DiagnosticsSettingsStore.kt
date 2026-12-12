@@ -12,6 +12,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.siloserver.silo.model.diagnostics.DiagnosticsAvailabilityStatus
+import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.network.api.HostedDiagnosticsCapabilities
 
 @Serializable
@@ -46,6 +47,7 @@ data class CachedDiagnosticsContext(
     val maxManifestBytes: Long,
     val retentionDays: Int,
     val sourceProfileId: String? = profileId,
+    val isChild: Boolean = false,
     val destinationKind: DiagnosticsDestinationKind = DiagnosticsDestinationKind.SELF_HOSTED,
 )
 
@@ -80,6 +82,7 @@ class DiagnosticsSettingsStore(
     private val historyLimit: Int = DEFAULT_HISTORY_LIMIT,
     private val afterErasureIntentPersisted: suspend (DiagnosticsBinding) -> Unit = {},
     private val allEvidencePurger: DiagnosticsAllEvidencePurger? = null,
+    private val activeAccount: () -> AccountEntry? = { null },
 ) {
     init {
         require(historyLimit > 0) { "historyLimit must be positive" }
@@ -185,11 +188,28 @@ class DiagnosticsSettingsStore(
     suspend fun debugLogging(): Boolean =
         dataStore.data.first()[DEBUG_LOGGING_KEY] ?: false
 
-    /** Hosted collection is the device default; self-hosted remains an explicit compatibility choice. */
-    suspend fun destinationKind(): DiagnosticsDestinationKind =
-        dataStore.data.first()[DESTINATION_KIND_KEY]
+    // A saved account identifies the same login on either destination. The report
+    // binding itself changes when switching between the collector and the server.
+    private fun destinationKey(): Preferences.Key<String>? =
+        activeAccount()?.takeUnless { it.needsSignIn }?.let {
+            stringPreferencesKey("diagnostics.destination.${it.serverId}.${it.localAccountId}")
+        }
+
+    private fun Preferences.explicitDestination(): DiagnosticsDestinationKind? =
+        destinationKey()?.let { get(it) }
+            ?.let { raw -> DiagnosticsDestinationKind.entries.firstOrNull { it.name == raw } }
+
+    // Preserve upgrades for adults. Reading the device preference never authorizes a child.
+    private fun Preferences.destination(): DiagnosticsDestinationKind =
+        explicitDestination() ?: this[DESTINATION_KIND_KEY]
             ?.let { raw -> DiagnosticsDestinationKind.entries.firstOrNull { it.name == raw } }
             ?: DiagnosticsDestinationKind.HOSTED
+
+    suspend fun explicitDestinationKind(): DiagnosticsDestinationKind? =
+        dataStore.data.first().explicitDestination()
+
+    suspend fun destinationKind(): DiagnosticsDestinationKind =
+        dataStore.data.first().destination()
 
     /**
      * Fail-closed send-time policy check. Callers perform this while holding
@@ -201,10 +221,7 @@ class DiagnosticsSettingsStore(
         requireAlwaysConsent: Boolean,
     ): Boolean {
         val preferences = dataStore.data.first()
-        val destination = preferences[DESTINATION_KIND_KEY]
-            ?.let { raw -> DiagnosticsDestinationKind.entries.firstOrNull { it.name == raw } }
-            ?: DiagnosticsDestinationKind.HOSTED
-        if (destination != binding.destinationKind) return false
+        if (preferences.destination() != binding.destinationKind) return false
         val erasures = decodeErasureIndex(preferences[ERASURE_INDEX_KEY]) ?: return false
         if (binding.binding in erasures.bindings) return false
         if (!requireAlwaysConsent) return true
@@ -217,7 +234,8 @@ class DiagnosticsSettingsStore(
     }
 
     suspend fun setDestinationKind(destinationKind: DiagnosticsDestinationKind) {
-        dataStore.edit { preferences -> preferences[DESTINATION_KIND_KEY] = destinationKind.name }
+        val key = destinationKey() ?: return
+        dataStore.edit { preferences -> preferences[key] = destinationKind.name }
     }
 
     suspend fun hostedCapabilities(): HostedDiagnosticsCapabilities? =
@@ -253,6 +271,7 @@ class DiagnosticsSettingsStore(
             credentialFingerprint = context.credentialFingerprint,
             profileId = context.profileId,
             profileEligible = context.profileEligible,
+            isChild = context.isChild,
             noticeVersion = context.noticeVersion,
             status = context.status,
             acceptedSchemaVersions = context.acceptedSchemaVersions,
@@ -263,7 +282,13 @@ class DiagnosticsSettingsStore(
             destinationKind = context.destinationKind,
         )
         dataStore.edit { preferences ->
-            preferences[CACHED_CONTEXT_KEY] = JSON.encodeToString(cached)
+            // Older clients treat every eligible cache entry as an adult. Keep
+            // the erasure index for children without granting offline access.
+            if (context.isChild) {
+                preferences.remove(CACHED_CONTEXT_KEY)
+            } else {
+                preferences[CACHED_CONTEXT_KEY] = JSON.encodeToString(cached)
+            }
             context.localServerId?.takeIf(String::isNotBlank)?.let { localServerId ->
                 val index = decodeBindingIndex(preferences[BINDING_INDEX_KEY])
                 val bindings = (index.byLocalServerId[localServerId].orEmpty() + context.binding).distinct()

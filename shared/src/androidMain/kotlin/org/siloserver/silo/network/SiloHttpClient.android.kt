@@ -14,7 +14,8 @@ import org.siloserver.silo.network.localroute.localRoute
  * traffic from queueing behind each other.
  *
  * Every client can take the active server's local route
- * ([org.siloserver.silo.network.localroute.LocalRouteInterceptor]).
+ * ([org.siloserver.silo.network.localroute.LocalRouteInterceptor]), and
+ * sends the app's [SiloUserAgent] in place of Ktor's `ktor-client`.
  */
 actual fun createPlatformHttpClient(retryOnConnectionFailure: Boolean): HttpClient {
     return HttpClient(OkHttp) {
@@ -26,5 +27,6 @@ actual fun createPlatformHttpClient(retryOnConnectionFailure: Boolean): HttpClie
                 localRoute()
             }
         }
+        install(SiloUserAgentPlugin)
     }
 }

@@ -23,18 +23,17 @@ import org.siloserver.silo.model.profile.CHOOSE_A_LIBRARY_TEXT
 
 /**
  * Mirrors the phone app's `EditProfileViewModel`. Loads an existing profile by
- * id (via [ProfileRepository.listProfiles], since the repo exposes no
+ * id (via [ProfileRepository.householdProfiles], since the repo exposes no
  * getProfile(id)) and saves through [ProfileRepository.updateProfile].
  */
 data class TvEditProfileUiState(
     val profileId: String = "",
     val name: String = "",
+    val farmAvatarsSupported: Boolean = false,
+    val originalAvatar: String? = null,
     val selectedAvatar: String? = null,
     /** Server-supplied URL for the loaded [selectedAvatar]; see TvProfileFormState. */
     val selectedAvatarUrl: String? = null,
-    val avatarStyleId: String = TvProfileAvatarPresets.DefaultStyleId,
-    val selectedAvatarSeed: String? = null,
-    val avatarBatch: Int = 0,
     val access: ProfileAccessLimits = ProfileAccessLimits(),
     val libraries: AssignableLibraries = AssignableLibraries.Loading,
     val pinEnabled: Boolean = false,
@@ -78,22 +77,21 @@ class TvEditProfileViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
 
-            when (val result = profileRepository.listProfiles()) {
+            when (val result = profileRepository.householdProfiles()) {
                 is ApiResult.Success -> {
-                    existingProfiles = result.data
-                    val profile = result.data.find { it.id == profileId }
+                    existingProfiles = result.data.profiles
+                    val profile = result.data.profiles.find { it.id == profileId }
                     if (profile != null) {
                         loadedHasPin = profile.hasPin
                         loadedAccess = ProfileAccessLimits.of(profile)
-                        val preset = TvProfileAvatarPresets.parseRef(profile.avatar)
                         _uiState.update {
                             it.copy(
                                 isLoading = false,
                                 name = profile.name,
+                                farmAvatarsSupported = result.data.farmAvatarsSupported,
+                                originalAvatar = profile.avatar,
                                 selectedAvatar = profile.avatar,
                                 selectedAvatarUrl = profile.avatarUrl,
-                                avatarStyleId = preset?.styleId ?: TvProfileAvatarPresets.DefaultStyleId,
-                                selectedAvatarSeed = preset?.seed,
                                 access = loadedAccess,
                                 pinEnabled = profile.hasPin,
                                 qualityPreference = profile.qualityPreference,
@@ -126,42 +124,8 @@ class TvEditProfileViewModel(
         _uiState.update { it.copy(name = value, error = null) }
     }
 
-    fun onAvatarSelected(emoji: String) {
-        _uiState.update { it.copy(selectedAvatar = emoji, selectedAvatarUrl = null) }
-    }
-
-    fun onAvatarStyleSelected(styleId: String) {
-        _uiState.update {
-            it.copy(
-                avatarStyleId = styleId,
-                selectedAvatar = null,
-                selectedAvatarUrl = null,
-                selectedAvatarSeed = null,
-                avatarBatch = 0,
-            )
-        }
-    }
-
-    fun onAvatarPresetSelected(preset: TvProfileAvatarPresets.Preset) {
-        _uiState.update {
-            it.copy(
-                avatarStyleId = preset.styleId,
-                selectedAvatar = preset.ref,
-                selectedAvatarUrl = null,
-                selectedAvatarSeed = preset.seed,
-            )
-        }
-    }
-
-    fun onAvatarShuffle() {
-        _uiState.update {
-            it.copy(
-                avatarBatch = it.avatarBatch + 1,
-                selectedAvatar = null,
-                selectedAvatarUrl = null,
-                selectedAvatarSeed = null,
-            )
-        }
+    fun onAvatarSelected(avatarRef: String) {
+        _uiState.update { it.copy(selectedAvatar = avatarRef, selectedAvatarUrl = null) }
     }
 
     fun loadLibraries() {
@@ -248,7 +212,7 @@ class TvEditProfileViewModel(
 
             val request = UpdateProfileRequest(
                 name = current.name,
-                avatar = current.effectiveAvatarRef(),
+                avatar = current.selectedAvatar.takeUnless { it == current.originalAvatar },
                 pin = pinValue,
                 qualityPreference = current.qualityPreference,
                 subtitleMode = current.subtitleMode,
@@ -283,12 +247,3 @@ class TvEditProfileViewModel(
         _uiState.update { it.copy(saveSuccess = false) }
     }
 }
-
-private fun TvEditProfileUiState.effectiveAvatarRef(): String? =
-    TvProfileAvatarPresets.effectiveAvatarRef(
-        styleId = avatarStyleId,
-        selectedSeed = selectedAvatarSeed,
-        batch = avatarBatch,
-        name = name,
-        fallbackAvatar = selectedAvatar,
-    )
