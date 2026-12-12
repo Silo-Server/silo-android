@@ -1837,7 +1837,16 @@ class TvItemDetailViewModel(
     }
 
     fun onSeasonSelected(seasonNumber: Int) {
-        if (_uiState.value.selectedSeason == seasonNumber) return
+        val current = _uiState.value
+        if (current.selectedSeason == seasonNumber) {
+            // A focused gap selects its season but keeps the Play target in
+            // the season it came from; picking the season moves it there.
+            if (current.nextUpEpisode?.seasonNumber.let { it != null && it != seasonNumber }) {
+                activeSeriesEpisodeContentId = null
+                refreshNextUp(current.episodes)
+            }
+            return
+        }
         seasonSelectionGeneration += 1
         pendingCarouselEdge = null
         pendingReturnEpisodeId = null
