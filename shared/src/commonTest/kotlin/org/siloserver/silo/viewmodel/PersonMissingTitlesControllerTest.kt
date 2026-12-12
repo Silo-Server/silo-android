@@ -568,6 +568,30 @@ class PersonMissingTitlesControllerTest {
         runCurrent()
         assertFalse(missing.state.value.showsToggle(linked))
         assertTrue(missing.state.value.items.isEmpty())
+
+        // Unblocked: getting requests back asks for the capability again,
+        // and the toggle waits for an answer.
+        api.allowed = true
+        api.capability = PersonMissingTitlesCapability(state = "available", allowed = true)
+        api.capabilityAnswer = ApiResult.Error(503, "", "Unavailable")
+        feature.refresh()
+        runCurrent()
+        assertFalse(missing.state.value.showsToggle(linked))
+        api.capabilityAnswer = null
+        missing.refresh()
+        runCurrent()
+        assertTrue(missing.state.value.showsToggle(linked))
+
+        // Blocked again; pull to refresh asks a refusing capability again.
+        api.allowed = false
+        api.capability = PersonMissingTitlesCapability(state = "available", allowed = false)
+        feature.refresh()
+        runCurrent()
+        assertFalse(missing.state.value.showsToggle(linked))
+        api.capability = PersonMissingTitlesCapability(state = "available", allowed = true)
+        missing.refresh()
+        runCurrent()
+        assertTrue(missing.state.value.showsToggle(linked))
     }
 
     @Test

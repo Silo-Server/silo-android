@@ -176,6 +176,13 @@ class PersonMissingTitlesController(
                     // Titles read while requests were off all say they can't be
                     // requested: read them again now that they can be.
                     if (wasOff && available == true) {
+                        // A capability that refused this profile may allow it
+                        // again: ask, with the toggle hidden until it answers.
+                        if (capabilityRefused()) {
+                            capabilityProbe?.cancel()
+                            capabilityResolved = false
+                            _state.update { it.copy(capability = null) }
+                        }
                         refresh()
                     }
                     // Access changed: the profile may have lost the list too,
@@ -243,6 +250,9 @@ class PersonMissingTitlesController(
         }
     }
 
+    /** The server has the read but refused it to this profile (`allowed: false`, or a list `403`). */
+    private fun capabilityRefused(): Boolean = _state.value.capability?.allowed == false
+
     private fun PersonMissingTitlesCapability?.offersList(): Boolean =
         this != null && state == "available" && allowed == true
 
@@ -287,11 +297,12 @@ class PersonMissingTitlesController(
 
     /**
      * Pull to refresh: reads the list again now if it shows, otherwise the
-     * next time it does, and asks again for the capability and the requests
-     * status if no probe has answered them.
+     * next time it does, and asks again for the capability when no probe has
+     * answered it or it refused this profile, and for the requests status if
+     * no probe has answered it.
      */
     fun refresh() {
-        if (!capabilityResolved) probeCapability()
+        if (!capabilityResolved || capabilityRefused()) probeCapability()
         probeRequestsIfUnknown()
         val current = _state.value
         if (current.view == PersonFilmographyView.Missing) load(current.mediaType) else listStale = true
