@@ -195,6 +195,43 @@ class TvNextUpSelectionHandoffTest {
     }
 
     @Test
+    fun focusingAnotherSeasonsGapSelectsThatSeasonWithoutChangingPlayTarget() = runDetailTest {
+        val scenario = Scenario(suffix = "-continuous-gap-focus")
+        val fixture = createFixture(scenario)
+        awaitEpisode(fixture.viewModel, scenario.episodeOneId)
+        awaitCondition { fixture.viewModel.uiState.value.carouselEpisodes.size == 3 }
+
+        fixture.viewModel.onSeriesGapFocused(2)
+        assertEquals(2, fixture.viewModel.uiState.value.selectedSeason)
+        assertEquals(listOf(scenario.seasonTwoEpisodeId), fixture.viewModel.uiState.value.episodes.map { it.contentId })
+        // A gap has no file to play: the Play target stays where it was.
+        assertEquals(scenario.episodeOneId, fixture.viewModel.uiState.value.nextUpEpisode?.contentId)
+        assertEquals(3, fixture.viewModel.uiState.value.carouselEpisodes.size)
+
+        fixture.viewModel.onSeriesGapFocused(1)
+        assertEquals(1, fixture.viewModel.uiState.value.selectedSeason)
+        // A season outside the loaded window leaves the selection alone.
+        fixture.viewModel.onSeriesGapFocused(9)
+        assertEquals(1, fixture.viewModel.uiState.value.selectedSeason)
+    }
+
+    @Test
+    fun pickingTheSeasonAGapSelectedPlaysThatSeason() = runDetailTest {
+        val scenario = Scenario(suffix = "-continuous-gap-pick")
+        val fixture = createFixture(scenario)
+        awaitEpisode(fixture.viewModel, scenario.episodeOneId)
+        awaitCondition { fixture.viewModel.uiState.value.carouselEpisodes.size == 3 }
+        fixture.viewModel.onSeriesGapFocused(2)
+        assertEquals(scenario.episodeOneId, fixture.viewModel.uiState.value.nextUpEpisode?.contentId)
+
+        // OK on the Season 2 chip the gap selected: the hero leaves the gap
+        // for Season 2's own episode, not Season 1's.
+        fixture.viewModel.onSeasonSelected(2)
+        awaitEpisode(fixture.viewModel, scenario.seasonTwoEpisodeId)
+        assertEquals(2, fixture.viewModel.uiState.value.selectedSeason)
+    }
+
+    @Test
     fun prefetchedSeasonExtendsRailWithoutChangingPlayTarget() = runDetailTest {
         val scenario = Scenario(suffix = "-continuous-prefetch")
         val fixture = createFixture(scenario)
@@ -226,6 +263,9 @@ class TvNextUpSelectionHandoffTest {
         awaitCondition { fixture.viewModel.uiState.value.carouselJump != null }
         assertEquals(scenario.seasonTwoEpisodeId, fixture.viewModel.uiState.value.carouselJump?.contentId)
         assertTrue(fixture.viewModel.uiState.value.carouselJump?.requestFocus == true)
+        // It can land on the season's leading gap card: focusing that clears it, as an episode does.
+        fixture.viewModel.onSeriesGapFocused(2)
+        assertEquals(null, fixture.viewModel.uiState.value.carouselJump)
     }
 
     @Test
@@ -239,6 +279,21 @@ class TvNextUpSelectionHandoffTest {
         scenario.seasonTwoEpisodesGate?.complete(Unit)
         awaitCondition { fixture.viewModel.uiState.value.carouselEpisodes.size == 3 }
         assertEquals(null, fixture.viewModel.uiState.value.carouselJump)
+    }
+
+    @Test
+    fun backingOntoTheSelectedSeasonsGapCancelsPendingEdgeFocus() = runDetailTest {
+        val scenario = Scenario(suffix = "-continuous-gap-cancel")
+        scenario.seasonTwoEpisodesGate = CompletableDeferred()
+        val fixture = createFixture(scenario)
+        awaitEpisode(fixture.viewModel, scenario.episodeOneId)
+        // Right at Season 1's edge while Season 2 loads, then back onto a Season 1 gap card.
+        fixture.viewModel.onCarouselEdgeRequested(scenario.episodeTwoId, 1)
+        fixture.viewModel.onSeriesGapFocused(1)
+        scenario.seasonTwoEpisodesGate?.complete(Unit)
+        awaitCondition { fixture.viewModel.uiState.value.carouselEpisodes.size == 3 }
+        assertEquals(null, fixture.viewModel.uiState.value.carouselJump)
+        assertEquals(1, fixture.viewModel.uiState.value.selectedSeason)
     }
 
     @Test

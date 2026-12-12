@@ -10,6 +10,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Shapes
 import androidx.tv.material3.darkColorScheme
+import org.siloserver.silo.common.episodegaps.LocalGapAccent
 import org.siloserver.silo.common.ui.components.LocalDefaultArtworkMarkMaxSize
 
 private val SiloTvDarkColorScheme = darkColorScheme(
@@ -84,6 +85,7 @@ fun SiloTvTheme(
         CompositionLocalProvider(
             LocalDensity provides tvDensity,
             LocalDefaultArtworkMarkMaxSize provides TvDefaultArtworkMarkMaxSize,
+            LocalGapAccent provides MaterialTheme.colorScheme.primary,
         ) {
             content()
         }

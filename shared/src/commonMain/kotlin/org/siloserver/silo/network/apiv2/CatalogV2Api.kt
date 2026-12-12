@@ -21,6 +21,8 @@ import org.siloserver.silo.model.catalog.SeasonsResponse
 import org.siloserver.silo.model.catalog.EpisodesResponse
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.Person
+import org.siloserver.silo.model.request.CreateMediaRequest
+import org.siloserver.silo.model.request.SeasonRequestOffer
 import org.siloserver.silo.network.*
 
 /** Bounded native browse reads. A refused cursor never falls back to page one. */
@@ -224,6 +226,42 @@ class CatalogV2Api(
             }
         }) { it.requireComplete(); EpisodesResponse(it.items.map { row -> row.toDomain() }) }
 
+    /**
+     * Whether the server lists a season's fileless episodes
+     * (`GET /api/v2/capabilities/unavailable-episodes` answers `available`).
+     */
+    suspend fun unavailableEpisodesAvailable(): ApiResult<Boolean> =
+        read<UnavailableEpisodesCapabilityV2, Boolean>({ scope ->
+            client.get("/api/v2/capabilities/unavailable-episodes") { scope?.let { authScope(it) } }
+        }) { it.state == "available" }
+
+    /**
+     * Every listed, dated episode of season [id] the library has no file for,
+     * aired or not (`listCatalogItemUnavailableEpisodes`), in the episode
+     * list's shape. Only a server whose capability is available has it.
+     */
+    suspend fun itemUnavailableEpisodes(id: String, libraryId: Int? = null, widths: ArtworkWidths? = null): ApiResult<EpisodesResponse> =
+        read<DetailCollectionReadV2<EpisodeListItemReadV2>, EpisodesResponse>({ scope ->
+            client.get("/api/v2/catalog/items/${id.encodeURLPathPart()}/unavailable-episodes") {
+                scope?.let { authScope(it) }
+                libraryId?.let { parameter("library_id", it) }
+                artworkWidths(widths, scope)
+            }
+        }) { it.requireComplete(); EpisodesResponse(it.items.map { row -> row.toDomain() }) }
+
+    /**
+     * Whether the viewer can request season [id] now, has it requested, or
+     * neither (`getCatalogItemRequestState`), read from the server's own data
+     * only. Covered by the unavailable-episodes capability.
+     */
+    suspend fun itemRequestState(id: String, libraryId: Int? = null): ApiResult<SeasonRequestOffer> =
+        read<CatalogItemRequestStateV2, SeasonRequestOffer>({ scope ->
+            client.get("/api/v2/catalog/items/${id.encodeURLPathPart()}/request-state") {
+                scope?.let { authScope(it) }
+                libraryId?.let { parameter("library_id", it) }
+            }
+        }) { it.toDomain() }
+
     /** A box set's movies in [libraryId] that the viewer can see, in collection order. */
     suspend fun boxSet(id: String, libraryId: String, widths: ArtworkWidths? = null): ApiResult<CatalogBoxSetDetail> =
         read<CatalogBoxSetDetailWireV2, CatalogBoxSetDetail>({ scope ->
@@ -317,4 +355,36 @@ class CatalogV2Api(
     private fun invalid(message: String) = ApiResult.Error(0, "invalid_cursor", message)
     private fun ApiResult.Error.restartMessage() = if (error == "invalid_cursor")
         copy(message = "This result expired or changed. Reload from the first page.") else this
+}
+
+@kotlinx.serialization.Serializable
+internal data class UnavailableEpisodesCapabilityV2(val state: String = "")
+
+@kotlinx.serialization.Serializable
+internal data class CatalogItemRequestStateV2(
+    val state: String = "",
+    @kotlinx.serialization.SerialName("season_number") val seasonNumber: Int = 0,
+    val request: CreateMediaRequest? = null,
+    /** Absent on servers before following from a season page: read as the viewer's own request. */
+    @kotlinx.serialization.SerialName("requested_by_viewer") val requestedByViewer: Boolean? = null,
+    val following: Boolean = false,
+    @kotlinx.serialization.SerialName("tmdb_id") val tmdbId: Int? = null,
+) {
+    /**
+     * An unknown state, or a requestable one whose body is not a series
+     * request for exactly this season, offers nothing: sent as given, a
+     * broader body would ask for more than the viewer chose. Someone else's
+     * request can be followed only with the title's TMDB id (a positive one)
+     * to follow it by.
+     */
+    fun toDomain(): SeasonRequestOffer = when {
+        state == "requestable" && request?.mediaType == "series" && request.seasons == listOf(seasonNumber) ->
+            SeasonRequestOffer(seasonNumber, SeasonRequestOffer.State.Requestable, request)
+        state == "requested" -> SeasonRequestOffer(
+            seasonNumber,
+            SeasonRequestOffer.State.Requested,
+            follow = tmdbId?.takeIf { it > 0 && requestedByViewer == false }?.let { SeasonRequestOffer.Follow(it, following) },
+        )
+        else -> SeasonRequestOffer(seasonNumber, SeasonRequestOffer.State.None)
+    }
 }
