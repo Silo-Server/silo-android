@@ -641,6 +641,31 @@ class PersonMissingTitlesControllerTest {
     }
 
     @Test
+    fun aPageOpenedWithRequestsKnownOffAsksForTheCapabilityOnce() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        api.allowed = false
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        feature.refresh()
+        controller(api, feature)
+        runCurrent()
+        assertEquals(1, api.capabilityReads)
+    }
+
+    @Test
+    fun theRequestsStatusIsAskedOnceWhileAnAskIsOut() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        api.statusGate = CompletableDeferred()
+        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        runCurrent()
+        missing.refresh()
+        runCurrent()
+        assertEquals(1, api.statusReads)
+        api.statusGate!!.complete(Unit)
+        runCurrent()
+        assertTrue(missing.state.value.requestsOn)
+    }
+
+    @Test
     fun aRecheckThatFailsAfterLosingRequestAccessHidesTheListUntilItAnswers() = runTest {
         val linked = Person(id = 7, name = "Emilia Clarke", tmdbId = "1223786")
         val api = PagedApi(mapOf(null to listOf(listOf(1))))

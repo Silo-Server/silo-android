@@ -148,6 +148,10 @@ class PersonMissingTitlesController(
     /** The capability probe got the server's answer; until then [refresh] asks again. */
     private var capabilityResolved = false
     private var capabilityProbe: Job? = null
+    /** The requests-status collector has seen the status the page opened with. */
+    private var statusSeen = false
+    /** This page's requests-status read still out; asks while one is out share it. */
+    private var statusProbe: Job? = null
     /** The lapse timers of [PersonMissingTitlesState.unconfirmed], by key. */
     private val holds = mutableMapOf<String, Job>()
 
@@ -167,6 +171,10 @@ class PersonMissingTitlesController(
                     }
                     available to switchedOff
                 }.collect { (available, switchedOff) ->
+                    // The status as the page opened is no change: the first
+                    // capability probe is already out for it.
+                    val first = !statusSeen
+                    statusSeen = true
                     val previous = _state.value
                     val wasOff = previous.requestsAvailable == false
                     // Off for this profile, not only by the server switch.
@@ -191,13 +199,13 @@ class PersonMissingTitlesController(
                     // doesn't take the list away, so browsing stays then;
                     // a profile denied requests, even straight after the
                     // switch, has the list hidden until the answer.
-                    if (denied && !wasDenied) {
+                    if (!first && denied && !wasDenied) {
                         // An answer already out predates the change.
                         capabilityProbe?.cancel()
                         capabilityResolved = false
                         _state.update { it.copy(capability = null) }
                         dropList()
-                    } else if (!wasOff && available == false) {
+                    } else if (!first && !wasOff && available == false) {
                         capabilityProbe?.cancel()
                         capabilityResolved = false
                     }
@@ -301,10 +309,11 @@ class PersonMissingTitlesController(
         if (!feature.isEnabled.value && !feature.isKnownUnavailable.value) probeRequests()
     }
 
-    /** Asks for the requests status. */
+    /** Asks for the requests status, unless this page's ask is still out. */
     private fun probeRequests() {
         val feature = requestsFeature ?: return
-        scope.launch { feature.refresh() }
+        if (statusProbe?.isActive == true) return
+        statusProbe = scope.launch { feature.refresh() }
     }
 
     /**
