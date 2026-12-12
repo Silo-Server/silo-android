@@ -418,10 +418,7 @@ internal enum class TvSettingsCategory(
     ),
 }
 
-/**
- * tvOS `visibleCategories`: Diagnostics is hidden outright for a profile that
- * may not manage diagnostics (a kids profile, or a server that hides it).
- */
+/** Children see the reduced pane only when reporting to their server is enabled. */
 internal fun tvSettingsVisibleCategories(diagnosticsEligible: Boolean): List<TvSettingsCategory> =
     TvSettingsCategory.entries.filter {
         it != TvSettingsCategory.Diagnostics || diagnosticsEligible

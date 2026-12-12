@@ -3,10 +3,14 @@ package org.siloserver.silo.common.diagnostics
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -29,6 +33,7 @@ import org.siloserver.silo.model.diagnostics.DiagnosticsManifest
 import org.siloserver.silo.model.diagnostics.DiagnosticsPlatform
 import org.siloserver.silo.model.diagnostics.DiagnosticsReport
 import org.siloserver.silo.model.diagnostics.DiagnosticsReportType
+import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
 import org.siloserver.silo.network.IdentityTransitionKind
 import org.siloserver.silo.network.IdentityTransitionTarget
@@ -124,6 +129,40 @@ class DiagnosticsCoordinatorTest {
     }
 
     @Test
+    fun timedCaptureRequiresAnAdultAtCaptureTime() = runTest {
+        val identity = MutableIdentityResolver(ADULT_A)
+        val capture = RecordingCaptureController()
+        val fixture = fixture(
+            identity,
+            DefaultIdentityTransitionBarrier(),
+            capture,
+            backgroundScope,
+            UnconfinedTestDispatcher(testScheduler),
+        )
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        val coordinator = fixture.coordinator
+        coordinator.start()
+        coordinator.refresh()
+
+        identity.current = ADULT_A.copy(isChild = true)
+        coordinator.startTimedCapture()
+
+        assertEquals(TimedCaptureStatus.IDLE, coordinator.state.value.timedCapture.status)
+        assertTrue(coordinator.state.value.isChild)
+
+        identity.current = ADULT_A
+        coordinator.refresh()
+        coordinator.startTimedCapture()
+        assertEquals(TimedCaptureStatus.ACTIVE, coordinator.state.value.timedCapture.status)
+
+        identity.current = ADULT_A.copy(isChild = true)
+        coordinator.refresh()
+        assertEquals(TimedCaptureStatus.INVALIDATED, coordinator.state.value.timedCapture.status)
+        assertEquals(1, capture.cancelled.size)
+        assertNull(coordinator.stopTimedCapture())
+    }
+
+    @Test
     fun promptAggregatesAccountReportsAcrossProfilesAndTheyRemainVisibleOffline() = runTest {
         val identity = MutableIdentityResolver(ADULT_A)
         val fixture = fixture(
@@ -198,6 +237,148 @@ class DiagnosticsCoordinatorTest {
         assertEquals(DiagnosticsAvailabilityUi.OFFLINE, fixture.coordinator.state.value.availability)
         assertFalse(fixture.coordinator.state.value.profileEligible)
         assertTrue(fixture.coordinator.state.value.pending.isEmpty())
+    }
+
+    @Test
+    fun aFailedRunCloseCannotKeepAdultReportAccessAfterReclassification() = runTest {
+        val identity = MutableIdentityResolver(ADULT_A)
+        var blockWrites = false
+        var publishedToken = ""
+        val ledger = DiagnosticsRunLedger(
+            temporaryFolder.newFolder(),
+            ProcessStateSummaryPublisher { summary ->
+                check(!blockWrites) { "summary clear refused" }
+                publishedToken = summary.decodeToString()
+            },
+            directorySync = {},
+            atomicRename = { source, target ->
+                check(!blockWrites) { "ledger write failed" }
+                testAtomicRename(source, target)
+            },
+        )
+        val runtime = DefaultDiagnosticsRuntimePublisher(
+            ledger, LogRing(), DeviceSnapshotCollector(DiagnosticsPlaybackSessionTrackerTest.EmptyProbe),
+            DeviceSnapshotCache(), DiagnosticsRedactionTokenProvider { emptyList() },
+        )
+        lateinit var cache: FailingUpdateDataStore
+        val fixture = fixture(
+            identity, DefaultIdentityTransitionBarrier(), RecordingCaptureController(),
+            backgroundScope, UnconfinedTestDispatcher(testScheduler),
+            runtimePublisher = runtime,
+            dataStoreDecorator = { delegate ->
+                FailingUpdateDataStore(delegate).also {
+                    cache = it
+                    it.failUpdates = false
+                }
+            },
+        )
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        val report = fixture.reports.save(reportCapture(ADULT_B, "other-adult"))
+        val coordinator = fixture.coordinator
+        try {
+            coordinator.start()
+            coordinator.refresh()
+            val oldToken = publishedToken
+            assertEquals(report.id, coordinator.state.value.pending.single().id)
+            assertNotNull(fixture.settings.cachedContext())
+
+            blockWrites = true
+            cache.failUpdates = true
+            identity.current = ADULT_A.copy(isChild = true)
+            coordinator.refresh()
+            val afterSwitch = System.currentTimeMillis()
+            assertEquals(DiagnosticsAvailabilityUi.STORAGE_UNAVAILABLE, coordinator.state.value.availability)
+            assertFalse(coordinator.state.value.profileEligible)
+            assertTrue(coordinator.state.value.pending.isEmpty())
+            assertNull(coordinator.state.value.prompt)
+            assertFalse(coordinator.delete(report.id))
+            assertEquals(DiagnosticsUploadDecision.KeptUnavailable, coordinator.upload(report.id))
+            assertNull(CrashCapture.currentSnapshotForTests().binding)
+
+            identity.current = null
+            blockWrites = false
+            coordinator.refresh()
+            assertTrue(coordinator.state.value.pending.isEmpty())
+            assertFalse(coordinator.delete(report.id))
+            assertTrue(requireNotNull(ledger.find(oldToken)?.closedAtEpochMs) <= afterSwitch)
+
+            // The old adult entry survived the failed write. A new process
+            // has only local credentials and no confirmation of the current role.
+            assertNotNull(fixture.settings.cachedContext())
+            val restarted = fixture(
+                identity, DefaultIdentityTransitionBarrier(), RecordingCaptureController(),
+                backgroundScope, UnconfinedTestDispatcher(testScheduler),
+                dataStoreDecorator = { fixture.dataStore },
+                reportsFactory = { fixture.reports },
+            ).coordinator
+            restarted.start()
+            restarted.refresh()
+            assertFalse(restarted.state.value.profileEligible)
+            assertTrue(restarted.state.value.pending.isEmpty())
+            assertFalse(restarted.delete(report.id))
+
+            cache.failUpdates = false
+            identity.current = ADULT_A.copy(isChild = true)
+            coordinator.refresh()
+            assertTrue(coordinator.state.value.isChild)
+            assertTrue(coordinator.state.value.profileEligible)
+            assertFalse(coordinator.delete(report.id))
+            assertNotNull(fixture.reports.load(report.id))
+        } finally {
+            blockWrites = false
+            runtime.closeGate()
+        }
+    }
+
+    @Test
+    fun cancellationDuringFailedRefreshStopsCleanupAndLeavesItPending() = runTest {
+        val identity = MutableIdentityResolver(ADULT_A)
+        val capture = RecordingCaptureController()
+        val coordinator = fixture(
+            identity, DefaultIdentityTransitionBarrier(), capture, backgroundScope,
+            UnconfinedTestDispatcher(testScheduler),
+        ).coordinator
+        coordinator.start()
+        coordinator.refresh()
+        coordinator.startTimedCapture()
+        assertEquals(TimedCaptureStatus.ACTIVE, coordinator.state.value.timedCapture.status)
+
+        capture.reconciliationFailuresRemaining = 1
+        capture.onCancel = { throw CancellationException("cancelled") }
+        assertFailsWith<CancellationException> { coordinator.refresh() }
+        assertEquals(0, capture.currentEvidencePurgeCount)
+        assertTrue(coordinator.state.value.pending.isEmpty())
+        capture.onCancel = null
+        coordinator.refresh()
+        assertEquals(1, capture.currentEvidencePurgeCount)
+        assertEquals(DiagnosticsAvailabilityUi.AVAILABLE, coordinator.state.value.availability)
+    }
+
+    @Test
+    fun offlineDestinationChangeRechecksTheCachedAdultIdentity() = runTest {
+        val identity = MutableIdentityResolver(ADULT_A)
+        val fixture = fixture(
+            identity,
+            DefaultIdentityTransitionBarrier(),
+            RecordingCaptureController(),
+            backgroundScope,
+            UnconfinedTestDispatcher(testScheduler),
+        )
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        val coordinator = fixture.coordinator
+        coordinator.start()
+        coordinator.refresh()
+        identity.current = null
+        coordinator.refresh()
+        assertTrue(coordinator.state.value.profileEligible)
+
+        identity.trustCachedIdentity = false
+        coordinator.setDestination(DiagnosticsDestinationKind.HOSTED)
+        assertEquals(DiagnosticsDestinationKind.SELF_HOSTED, fixture.settings.destinationKind())
+
+        identity.trustCachedIdentity = true
+        coordinator.setDestination(DiagnosticsDestinationKind.HOSTED)
+        assertEquals(DiagnosticsDestinationKind.HOSTED, fixture.settings.destinationKind())
     }
 
     @Test
@@ -794,6 +975,328 @@ class DiagnosticsCoordinatorTest {
         val later = fixture.coordinator.uploadAutomatically(report.id)
         assertEquals(DiagnosticsUploadDecision.KeptInvalid, later)
         assertEquals(1, uploadCalls, "no transport may start after Turn Off returned")
+    }
+
+    @Test
+    fun childNeedsAnAdultDestinationChoiceForThisAccountEvenAfterUpgrade() = runTest {
+        val identity = MutableIdentityResolver(ADULT_A)
+        val runtime = RecordingRuntimePublisher()
+        var account = ACCOUNT_A
+        val fixture = fixture(
+            identity, DefaultIdentityTransitionBarrier(), RecordingCaptureController(),
+            backgroundScope, UnconfinedTestDispatcher(testScheduler),
+            runtimePublisher = runtime,
+            activeAccount = { account },
+        )
+        val selfHosted = DiagnosticsDestinationKind.SELF_HOSTED
+        val child = ADULT_A.copy(profileId = "kid", isChild = true)
+        val retained = fixture.reports.save(reportCapture(child, "retained"))
+        fixture.dataStore.edit {
+            it[stringPreferencesKey("diagnostics.device.destination_kind")] = selfHosted.name
+        }
+        val coordinator = fixture.coordinator
+        coordinator.start()
+        coordinator.refresh()
+        assertEquals(selfHosted, fixture.settings.destinationKind())
+        assertTrue(runtime.live)
+
+        identity.current = child
+        coordinator.refresh()
+        assertFalse(runtime.live)
+        assertFalse(coordinator.state.value.profileEligible)
+        assertTrue(coordinator.state.value.pending.isEmpty())
+        assertNull(coordinator.state.value.prompt)
+        assertEquals(DiagnosticsUploadDecision.KeptUnavailable, coordinator.upload(retained.id))
+
+        identity.current = ADULT_A
+        coordinator.refresh()
+        coordinator.setDestination(selfHosted)
+        identity.current = child
+        coordinator.refresh()
+        assertTrue(runtime.live)
+        assertTrue(coordinator.state.value.profileEligible)
+        assertEquals(retained.id, coordinator.state.value.prompt?.reportId)
+
+        val otherAdult = ADULT_A.copy(binding = DiagnosticsBinding("server-1", "user-2"))
+        account = ACCOUNT_A.copy(localAccountId = "account-b")
+        identity.current = otherAdult.copy(profileId = "kid-b", isChild = true)
+        coordinator.refresh()
+        assertFalse(runtime.live)
+        assertFalse(coordinator.state.value.profileEligible)
+
+        identity.current = otherAdult
+        coordinator.refresh()
+        coordinator.setDestination(DiagnosticsDestinationKind.HOSTED)
+        assertEquals(DiagnosticsDestinationKind.HOSTED, fixture.settings.destinationKind())
+        account = ACCOUNT_A
+        identity.current = child
+        coordinator.refresh()
+        assertEquals(selfHosted, fixture.settings.destinationKind())
+        assertTrue(runtime.live)
+
+        identity.current = ADULT_A
+        coordinator.refresh()
+        coordinator.setDestination(DiagnosticsDestinationKind.HOSTED)
+        assertFalse(fixture.settings.permitsUpload(retained.binding, child.noticeVersion, requireAlwaysConsent = false))
+        identity.current = child
+        coordinator.refresh()
+        assertFalse(runtime.live)
+
+        identity.current = hostedContext()
+        coordinator.refresh()
+        coordinator.setDestination(selfHosted)
+        identity.current = child
+        coordinator.refresh()
+        assertTrue(runtime.live)
+        assertTrue(fixture.settings.permitsUpload(retained.binding, child.noticeVersion, requireAlwaysConsent = false))
+    }
+
+    @Test
+    fun existingAlwaysAppliesToChildOnlyAfterAdultConfirmsTheServer() = runTest {
+        val child = ADULT_A.copy(profileId = "kid", isChild = true)
+        val identity = MutableIdentityResolver(child)
+        val scheduled = mutableListOf<String>()
+        val fixture = fixture(
+            identity, DefaultIdentityTransitionBarrier(), RecordingCaptureController(),
+            backgroundScope, UnconfinedTestDispatcher(testScheduler),
+            uploadScheduler = DiagnosticsUploadScheduler(scheduled::add),
+        )
+        val server = DiagnosticsDestinationKind.SELF_HOSTED
+        fixture.dataStore.edit { it[stringPreferencesKey("diagnostics.device.destination_kind")] = server.name }
+        fixture.settings.setConsent(ADULT_A.binding, DiagnosticsConsentMode.ALWAYS, ADULT_A.noticeVersion)
+        val coordinator = fixture.coordinator
+        coordinator.start()
+        coordinator.refresh()
+        assertFalse(coordinator.state.value.profileEligible)
+        assertTrue(scheduled.isEmpty())
+
+        identity.current = ADULT_A
+        coordinator.refresh()
+        coordinator.setDestination(server)
+        val report = fixture.reports.save(reportCapture(child, "child"))
+        fixture.reports.save(reportCapture(ADULT_A, "adult"))
+        identity.current = child
+        coordinator.refresh()
+        assertEquals(listOf(report.id), scheduled)
+        assertNull(coordinator.state.value.prompt)
+
+        scheduled.clear()
+        identity.current = child.copy(noticeVersion = child.noticeVersion + 1)
+        coordinator.refresh()
+        assertTrue(scheduled.isEmpty())
+        assertEquals(report.id, coordinator.state.value.prompt?.reportId)
+    }
+
+    @Test
+    fun childCanReviewOnlyOwnReportsAndCannotChangeAccountChoices() = runTest {
+        val child = ADULT_A.copy(profileId = "kid", isChild = true)
+        val identity = MutableIdentityResolver(child)
+        val runtime = RecordingRuntimePublisher()
+        var uploads = 0
+        val fixture = fixture(
+            identity, DefaultIdentityTransitionBarrier(), RecordingCaptureController(),
+            backgroundScope, UnconfinedTestDispatcher(testScheduler),
+            runtimePublisher = runtime,
+            uploaderFactory = {
+                DiagnosticsUploader {
+                    uploads++
+                    DiagnosticsUploadDecision.Uploaded("ABC123")
+                }
+            },
+        )
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        val adultReport = fixture.reports.save(reportCapture(ADULT_A, "adult"))
+        val report = fixture.reports.save(reportCapture(child, "child"))
+        val coordinator = fixture.coordinator
+        coordinator.start()
+        coordinator.refresh()
+        assertTrue(runtime.live)
+        assertTrue(coordinator.state.value.isChild)
+        assertNull(fixture.settings.cachedContext(), "older builds cannot distinguish a cached child from an adult")
+        assertEquals(listOf(child.binding), fixture.settings.bindingsForLocalServer("local-server-1"))
+        assertEquals(report.id, coordinator.state.value.prompt?.reportId)
+        assertEquals(listOf(report.id), coordinator.state.value.pending.map { it.id })
+        coordinator.setDestination(DiagnosticsDestinationKind.HOSTED)
+        coordinator.setConsent(DiagnosticsConsentMode.ALWAYS)
+        coordinator.setDebugLogging(true)
+        assertEquals(DiagnosticsDestinationKind.SELF_HOSTED, fixture.settings.destinationKind())
+        assertEquals(DiagnosticsConsentMode.ASK, coordinator.state.value.consent)
+        assertFalse(fixture.settings.debugLogging())
+        assertEquals(DiagnosticsUploadDecision.KeptIdentityChanged, coordinator.upload(adultReport.id))
+        coordinator.upload(report.id)
+        assertEquals(1, uploads)
+
+        identity.current = ADULT_A.copy(destinationKind = DiagnosticsDestinationKind.HOSTED)
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.HOSTED)
+        coordinator.refresh()
+        assertNull(coordinator.state.value.prompt)
+        assertEquals(DiagnosticsUploadDecision.KeptIdentityChanged, coordinator.upload(report.id))
+        assertEquals(DiagnosticsUploadDecision.KeptIdentityChanged, coordinator.uploadAutomatically(report.id))
+        assertEquals(1, uploads)
+
+        identity.current = child
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        fixture.settings.setConsent(child.binding, DiagnosticsConsentMode.NEVER, child.noticeVersion)
+        coordinator.refresh()
+        assertFalse(runtime.live)
+        assertFalse(coordinator.state.value.profileEligible)
+        assertNull(coordinator.state.value.prompt)
+        assertNull(coordinator.captureNow())
+    }
+
+    @Test
+    fun destinationChangeDuringProfileSwitchRequiresCurrentAdult() = runTest {
+        val identity = MutableIdentityResolver(ADULT_A)
+        val transitions = DefaultIdentityTransitionBarrier()
+        val fixture = fixture(
+            identity,
+            transitions,
+            RecordingCaptureController(),
+            backgroundScope,
+            StandardTestDispatcher(testScheduler),
+        )
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        val coordinator = fixture.coordinator
+        coordinator.start()
+        coordinator.refresh()
+
+        val change = async(start = CoroutineStart.UNDISPATCHED) {
+            coordinator.setDestination(DiagnosticsDestinationKind.HOSTED)
+        }
+        transitions.changing(IdentityTransitionKind.PROFILE_SWITCH) {
+            identity.current = ADULT_B
+        }
+        change.await()
+        assertEquals(DiagnosticsDestinationKind.SELF_HOSTED, fixture.settings.destinationKind())
+    }
+
+    @Test
+    fun settingsRequireLiveAdultEvenWhenProfileIdHasNotChanged() = runTest {
+        val identity = MutableIdentityResolver(ADULT_A)
+        val capture = RecordingCaptureController()
+        val fixture = fixture(
+            identity, DefaultIdentityTransitionBarrier(), capture, backgroundScope,
+            UnconfinedTestDispatcher(testScheduler),
+        )
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        val coordinator = fixture.coordinator
+        coordinator.start()
+        coordinator.refresh()
+        identity.current = ADULT_A.copy(isChild = true)
+
+        coordinator.setConsent(DiagnosticsConsentMode.ALWAYS)
+        coordinator.setDebugLogging(true)
+        coordinator.setDestination(DiagnosticsDestinationKind.HOSTED)
+
+        assertEquals(DiagnosticsConsentMode.ASK, fixture.settings.consent(ADULT_A.binding, 2).mode)
+        assertFalse(fixture.settings.debugLogging())
+        assertFalse(capture.debugLoggingEnabled)
+        assertEquals(DiagnosticsDestinationKind.SELF_HOSTED, fixture.settings.destinationKind())
+    }
+
+    @Test
+    fun becomingEligibleForHostedCaptureDropsEarlierLogLines() = runTest {
+        val identity = MutableIdentityResolver(hostedContext().copy(profileEligible = false))
+        val capture = RecordingCaptureController()
+        val runtime = RecordingRuntimePublisher()
+        val fixture = fixture(
+            identity, DefaultIdentityTransitionBarrier(), capture, backgroundScope,
+            UnconfinedTestDispatcher(testScheduler),
+            runtimePublisher = runtime,
+        )
+        fixture.coordinator.start()
+        fixture.coordinator.refresh()
+        assertFalse(runtime.live)
+        capture.gateClosed = false
+        var clearedBeforePublish = false
+        runtime.onPublish = { clearedBeforePublish = capture.gateClosed }
+        identity.current = hostedContext()
+        fixture.coordinator.refresh()
+        assertTrue(runtime.live)
+        assertTrue(clearedBeforePublish)
+    }
+
+    @Test
+    fun cancellingTimedCaptureRestoresDebugLoggingOnlyForAVerifiedAdult() = runTest {
+        val identity = MutableIdentityResolver(ADULT_A)
+        val capture = RecordingCaptureController()
+        val fixture = fixture(
+            identity, DefaultIdentityTransitionBarrier(), capture, backgroundScope,
+            UnconfinedTestDispatcher(testScheduler),
+        )
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        val coordinator = fixture.coordinator
+        coordinator.start()
+        coordinator.refresh()
+        coordinator.setDebugLogging(true)
+
+        coordinator.startTimedCapture()
+        assertEquals(TimedCaptureStatus.ACTIVE, coordinator.state.value.timedCapture.status)
+        identity.current = null
+        coordinator.cancelTimedCapture()
+        assertFalse(capture.debugLoggingEnabled)
+        assertFalse(coordinator.state.value.debugLogging)
+        assertTrue(fixture.settings.debugLogging())
+
+        identity.current = ADULT_A
+        coordinator.refresh()
+        coordinator.startTimedCapture()
+        coordinator.cancelTimedCapture()
+        assertTrue(capture.debugLoggingEnabled)
+        assertTrue(coordinator.state.value.debugLogging)
+    }
+
+    @Test
+    fun childCaptureDisablesVerboseLogsAndPreservesAdultPreference() = runTest {
+        val identity = MutableIdentityResolver(ADULT_A)
+        val capture = RecordingCaptureController()
+        val runtime = RecordingRuntimePublisher()
+        val fixture = fixture(
+            identity, DefaultIdentityTransitionBarrier(), capture, backgroundScope,
+            UnconfinedTestDispatcher(testScheduler),
+            runtimePublisher = runtime,
+        )
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        val coordinator = fixture.coordinator
+        coordinator.start()
+        coordinator.refresh()
+        coordinator.setDebugLogging(true)
+        assertTrue(capture.debugLoggingEnabled)
+
+        val snapshots = mutableListOf<Pair<Boolean, Boolean>>()
+        runtime.onPublish = { snapshots += runtime.live to capture.hasPersistentEvidence }
+        identity.current = ADULT_A.copy(isChild = true)
+        coordinator.refresh()
+        assertTrue(capture.persistentBreadcrumbsEnabled)
+        assertFalse(capture.debugLoggingEnabled)
+        assertFalse(coordinator.state.value.debugLogging)
+        assertTrue(fixture.settings.debugLogging())
+
+        identity.current = ADULT_A
+        coordinator.refresh()
+        assertTrue(capture.debugLoggingEnabled)
+        assertEquals(listOf(false to false, false to false), snapshots, "both role changes must start with a clean run")
+    }
+
+    @Test
+    fun adultCanChangeDestinationWhileCaptureStorageIsUnavailable() = runTest {
+        val identity = MutableIdentityResolver(ADULT_A)
+        val fixture = fixture(
+            identity, DefaultIdentityTransitionBarrier(),
+            RecordingCaptureController().apply { reconciliationFailuresRemaining = 3 },
+            backgroundScope, UnconfinedTestDispatcher(testScheduler),
+        )
+        fixture.settings.setDestinationKind(DiagnosticsDestinationKind.SELF_HOSTED)
+        val coordinator = fixture.coordinator
+        coordinator.start()
+        coordinator.refresh()
+        assertEquals(DiagnosticsAvailabilityUi.STORAGE_UNAVAILABLE, coordinator.state.value.availability)
+        identity.current = ADULT_A.copy(isChild = true)
+        coordinator.setDestination(DiagnosticsDestinationKind.HOSTED)
+        assertEquals(DiagnosticsDestinationKind.SELF_HOSTED, fixture.settings.destinationKind())
+        identity.current = ADULT_A
+        coordinator.setDestination(DiagnosticsDestinationKind.HOSTED)
+        assertEquals(DiagnosticsDestinationKind.HOSTED, fixture.settings.destinationKind())
     }
 
     @Test
@@ -1714,11 +2217,12 @@ class DiagnosticsCoordinatorTest {
         purgeFailure: (() -> Throwable?)? = null,
         dataStoreDecorator: (DataStore<Preferences>) -> DataStore<Preferences> = { it },
         runtimePublisher: DiagnosticsRuntimePublisher = DiagnosticsRuntimePublisher.None,
+        activeAccount: () -> AccountEntry? = { ACCOUNT_A },
         incidentCollectorFactory: (PendingReportStore) -> DiagnosticsIncidentCollector = {
             DiagnosticsIncidentCollector { _, _ -> emptyList() }
         },
         storedEvidenceReconciler: DiagnosticsStoredEvidenceReconciler = DiagnosticsStoredEvidenceReconciler.None,
-        reportsFactory: (File) -> FilePendingReportStore = { files ->
+        reportsFactory: (File) -> PendingReportStore = { files ->
             FilePendingReportStore(
                 files,
                 nowMs = { CAPTURED_AT },
@@ -1738,6 +2242,7 @@ class DiagnosticsCoordinatorTest {
         )
         val settings = DiagnosticsSettingsStore(
             dataStore = dataStore,
+            activeAccount = activeAccount,
             bindingPurger = DiagnosticsBindingPurger { binding, includeLiveCapture ->
                 purgeFailure?.invoke()?.let { throw it }
                 purgedBindings += binding
@@ -1833,6 +2338,7 @@ class DiagnosticsCoordinatorTest {
         var purgeFailuresRemaining = 0
         var reconciliationFailuresRemaining = 0
         var captureNowCalls = 0
+        var onCancel: (() -> Unit)? = null
         var onPersistentBreadcrumbsChanged: ((Boolean) -> Unit)? = null
         var captureNowAction: suspend (DiagnosticsCaptureContext) -> PendingReport? = { null }
         private var nextGeneration = 0L
@@ -1844,6 +2350,7 @@ class DiagnosticsCoordinatorTest {
         override suspend fun start(context: DiagnosticsCaptureContext): ActiveDiagnosticsCapture {
             gateClosed = false
             hasPersistentEvidence = true
+            debugLoggingEnabled = false
             return ActiveDiagnosticsCapture(++nextGeneration, context.identityKey, 10L)
         }
 
@@ -1856,6 +2363,7 @@ class DiagnosticsCoordinatorTest {
         }
 
         override suspend fun cancel(active: ActiveDiagnosticsCapture) {
+            onCancel?.invoke()
             cancelled += active.generation
             hasPersistentEvidence = false
         }
@@ -1896,6 +2404,7 @@ class DiagnosticsCoordinatorTest {
     }
 
     private class RecordingRuntimePublisher : DiagnosticsRuntimePublisher {
+        var onPublish: (() -> Unit)? = null
         var live = false
         var publishCalls = 0
         var closeCalls = 0
@@ -1908,6 +2417,7 @@ class DiagnosticsCoordinatorTest {
         }
 
         override suspend fun publish(context: DiagnosticsCaptureContext) {
+            onPublish?.invoke()
             publishCalls += 1
             publishStarted?.complete(Unit)
             releasePublish?.await()
@@ -1971,6 +2481,7 @@ class DiagnosticsCoordinatorTest {
     )
 
     private companion object {
+        val ACCOUNT_A = AccountEntry("account-a", "local-server-1")
         val ADULT_A = DiagnosticsCaptureContext(
             binding = DiagnosticsBinding("server-1", "user-1"),
             profileId = "adult-a",

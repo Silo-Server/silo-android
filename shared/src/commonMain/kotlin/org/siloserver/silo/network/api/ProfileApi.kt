@@ -80,9 +80,18 @@ class ProfileApi(
         }) { project(it) }
     }
 
+    private suspend inline fun <reified T> profileList(): ApiResult<T> =
+        exchange<T>("/api/v2/profiles", HttpMethod.Get, HttpStatusCode.OK)
+
     suspend fun listProfiles(): ApiResult<ProfilesResponse> =
-        exchange<ProfileCollectionV2>("/api/v2/profiles", HttpMethod.Get, HttpStatusCode.OK)
-            .map { it.toResponse() }
+        profileList<ProfileCollectionV2>().map { it.toResponse() }
+
+    /** Diagnostics requires an explicit answer. The general profile model defaults a missing flag to false. */
+    suspend fun profileChildStatus(profileId: String): ApiResult<Boolean?> =
+        profileList<ProfileChildStatuses>().map { response ->
+            response.items.singleOrNull { it.id == profileId }?.isChild
+                ?.takeUnless { it.isString }?.booleanOrNull
+        }
 
     /**
      * The profiles of the saved account [scope] names, which need not be the
@@ -256,6 +265,15 @@ internal fun ProfileV2.toProfile(): Profile = Profile(
     maxPlaybackQuality = maxPlaybackQuality.wire,
     createdAt = createdAt,
     updatedAt = updatedAt,
+)
+
+@Serializable
+private data class ProfileChildStatuses(val items: List<ProfileChildStatus>)
+
+@Serializable
+private data class ProfileChildStatus(
+    val id: String,
+    @SerialName("is_child") val isChild: JsonPrimitive? = null,
 )
 
 @Serializable
