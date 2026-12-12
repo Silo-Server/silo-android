@@ -536,6 +536,53 @@ class PersonMissingTitlesControllerTest {
     }
 
     @Test
+    fun aForbiddenPageDropsTheListAndHidesTheToggle() = runTest {
+        val linked = Person(id = 7, name = "Emilia Clarke", tmdbId = "1223786")
+        val api = PagedApi(mapOf(null to listOf(listOf(1), listOf(2))))
+        val missing = controller(api)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertTrue(missing.state.value.showsToggle(linked))
+
+        // A household manager blocked requests for this profile meanwhile.
+        api.forbidCursors = true
+        missing.loadMore()
+        runCurrent()
+        val blocked = missing.state.value
+        assertFalse(blocked.showsToggle(linked))
+        assertTrue(blocked.items.isEmpty())
+        assertEquals(PersonFilmographyView.InLibrary, blocked.view)
+    }
+
+    @Test
+    fun losingRequestAccessAsksForTheCapabilityAgain() = runTest {
+        val linked = Person(id = 7, name = "Emilia Clarke", tmdbId = "1223786")
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        val missing = controller(api, feature)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+
+        // The server switch goes off: the list still reads, so browsing stays.
+        api.requestsEnabled = false
+        feature.refresh()
+        runCurrent()
+        assertTrue(missing.state.value.showsToggle(linked))
+        assertEquals(listOf(1), missing.state.value.ids)
+
+        // This profile is blocked: the capability now says so.
+        api.requestsEnabled = true
+        feature.refresh()
+        runCurrent()
+        api.allowed = false
+        api.capability = PersonMissingTitlesCapability(state = "available", allowed = false)
+        feature.refresh()
+        runCurrent()
+        assertFalse(missing.state.value.showsToggle(linked))
+        assertTrue(missing.state.value.items.isEmpty())
+    }
+
+    @Test
     fun aCardThatCannotBeRequestedForAnotherReasonKeepsTheHold() = runTest {
         val api = PagedApi(mapOf(null to listOf(listOf(1))))
         val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))

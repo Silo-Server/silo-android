@@ -174,6 +174,10 @@ class PersonMissingTitlesController(
                     if (wasOff && available == true) {
                         refresh()
                     }
+                    // Access changed: the profile may have lost the list too,
+                    // which its own capability says. The server switch alone
+                    // doesn't take the list away, so browsing stays then.
+                    if (!wasOff && available == false) probeCapability()
                 }
             }
             // The shell probes at start; a page opened before it answered, or
@@ -218,7 +222,44 @@ class PersonMissingTitlesController(
             if (!answered) return@launch
             capabilityResolved = true
             _state.update { it.copy(capability = (result as? ApiResult.Success)?.data) }
+            if (!_state.value.capability.offersList()) dropList()
         }
+    }
+
+    private fun PersonMissingTitlesCapability?.offersList(): Boolean =
+        this != null && state == "available" && allowed == true
+
+    /**
+     * The profile can no longer read the list (a `403`, or a capability that
+     * now says so): drop what was read and go back to the library view, which
+     * hides the toggle with it.
+     */
+    private fun dropList() {
+        generation += 1
+        loadJob?.cancel()
+        nextCursor = null
+        listStale = true
+        _state.update {
+            it.copy(
+                view = PersonFilmographyView.InLibrary,
+                items = emptyList(),
+                tmdbLinked = null,
+                isLoading = false,
+                failed = false,
+                hasMore = false,
+                isLoadingMore = false,
+                pagingFailed = false,
+            )
+        }
+    }
+
+    private fun ApiResult<*>.isForbidden(): Boolean = this is ApiResult.Error && code == 403
+
+    /** A list read answered `403`: this profile lost access to it since the capability said otherwise. */
+    private fun loseAccess() {
+        capabilityResolved = true
+        _state.update { it.copy(capability = it.capability?.copy(allowed = false)) }
+        dropList()
     }
 
     /** Asks for the requests status while no probe has answered it, so cards don't stay inert. */
@@ -284,6 +325,10 @@ class PersonMissingTitlesController(
         loadJob = scope.launch {
             val result = repository.personMissingTitles(personId, mediaType, cursor, PageSize)
             if (run != generation) return@launch
+            if (result.isForbidden()) {
+                loseAccess()
+                return@launch
+            }
             if (result is ApiResult.Error && result.error == "invalid_cursor") {
                 if (!restartedAfterRefusedCursor) {
                     load(mediaType, afterRefusedCursor = true)
@@ -331,6 +376,10 @@ class PersonMissingTitlesController(
         loadJob = scope.launch {
             val result = repository.personMissingTitles(personId, mediaType, cursor = null, limit = PageSize)
             if (run != generation) return@launch
+            if (result.isForbidden()) {
+                loseAccess()
+                return@launch
+            }
             if (result is ApiResult.Success) nextCursor = result.data.page.nextCursor
             _state.update {
                 when (result) {
