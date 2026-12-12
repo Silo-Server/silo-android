@@ -399,24 +399,57 @@ class PersonMissingTitlesControllerTest {
     fun aTitleWhoseOwnRequestFinishedDownloadingCannotBeRequestedAgain() = runTest {
         // The server's per-title state skips a completed request that hasn't
         // reached the library, so the card reads requestable; the viewer's own
-        // record still knows it's on the way.
+        // record, read when they tap, still knows it's on the way.
         val api = PagedApi(mapOf(null to listOf(listOf(1))))
-        api.mineRecords = listOf(
-            MediaRequest(
-                id = "r1", mediaType = "movie", tmdbId = 1, title = "T1",
-                status = RequestStatus.Completed, outcome = RequestOutcome.Active, state = RequestUserState.Processing,
-                createdAt = "2026-12-01T00:00:00Z", updatedAt = "2026-12-01T00:00:00Z",
-            ),
-        )
+        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertTrue(missing.state.value.items.single().result.request.requestable)
+
+        api.mineRecords = listOf(finishedDownload(tmdbId = 1))
+        missing.request(missing.state.value.items.single())
+        runCurrent()
+        assertEquals(0, api.creates)
+        val card = missing.state.value.items.single().result.request
+        assertFalse(card.requestable)
+        assertEquals("r1", card.requestId)
+    }
+
+    @Test
+    fun aTapWaitsForTheOwnRequestCheckBeforeSending() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
         val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
         missing.show(PersonFilmographyView.Missing)
         runCurrent()
 
-        val card = missing.state.value.items.single()
-        assertFalse(card.result.request.requestable)
-        missing.request(card)
+        api.mineGate = CompletableDeferred()
+        missing.request(missing.state.value.items.single())
         runCurrent()
         assertEquals(0, api.creates)
+        assertTrue(missing.state.value.isRequesting(missing.state.value.items.single()))
+
+        api.mineGate!!.complete(Unit)
+        runCurrent()
+        assertEquals(1, api.creates)
+    }
+
+    @Test
+    fun aFailedOwnRequestCheckOpensTheRequestPageInsteadOfSending() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+
+        api.mineFails = true
+        val title = missing.state.value.items.single()
+        missing.request(title)
+        runCurrent()
+        assertEquals(0, api.creates)
+        assertEquals(title, missing.state.value.openRequest)
+        assertFalse(missing.state.value.isRequesting(title))
+
+        missing.dismissOpenRequest()
+        assertEquals(null, missing.state.value.openRequest)
     }
 
     @Test

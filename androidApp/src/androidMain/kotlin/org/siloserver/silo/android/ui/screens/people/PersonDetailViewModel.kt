@@ -123,6 +123,8 @@ class PersonDetailViewModel(
 
     fun dismissMissingMessage() { missing?.dismissMessage() }
 
+    fun dismissMissingOpenRequest() { missing?.dismissOpenRequest() }
+
     private var metadataRefreshJob: kotlinx.coroutines.Job? = null
     private var detailJob: kotlinx.coroutines.Job? = null
     private var detailGeneration = 0L

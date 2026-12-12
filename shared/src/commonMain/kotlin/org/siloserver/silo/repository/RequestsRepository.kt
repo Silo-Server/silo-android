@@ -163,6 +163,23 @@ class RequestsRepository(
         return refreshMine()
     }
 
+    /**
+     * The user's requests for one title, from a read of their list no older
+     * than [maxAge]; null when the read fails. The list has no per-title
+     * filter, so a recent read stands in for a new one. The request page and
+     * the person page's Request decide from this the same way
+     * ([RequestDetailCache.currentRecord], then
+     * [org.siloserver.silo.model.request.inFlightState]).
+     */
+    suspend fun ownRecords(mediaType: String, tmdbId: Int, maxAge: Duration = MineFreshness): List<MediaRequest>? {
+        if (ensureMine(maxAge) !is ApiResult.Success) return null
+        return ownRecordsInMine(mediaType, tmdbId)
+    }
+
+    /** The user's requests for one title in [mine] as it stands, for a caller that just read it. */
+    fun ownRecordsInMine(mediaType: String, tmdbId: Int): List<MediaRequest> =
+        mine.value.filter { it.mediaType == mediaType && it.tmdbId == tmdbId }
+
     suspend fun create(request: CreateMediaRequest): ApiResult<MediaRequest> =
         mutate({ watched { api.create(request) } }, ::publish)
 

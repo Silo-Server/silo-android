@@ -1,7 +1,9 @@
 package org.siloserver.silo.viewmodel
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,7 +18,6 @@ import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.showsPersonMissingTitles
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.CreateMediaRequest
-import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.PersonMissingTitle
 import org.siloserver.silo.model.request.PersonMissingTitlesCapability
 import org.siloserver.silo.model.request.RequestActionHold
@@ -62,6 +63,12 @@ data class PersonMissingTitlesState(
     val unconfirmed: Set<String> = emptySet(),
     /** The outcome of the last Request that needs saying (a failure or an unconfirmed send). */
     val actionMessage: RequestActionMessage? = null,
+    /**
+     * A Request whose check of the viewer's own requests failed: nothing was
+     * sent, and the page opens this title's request page, which decides with
+     * its own reads. Cleared by [PersonMissingTitlesController.dismissOpenRequest].
+     */
+    val openRequest: PersonMissingTitle? = null,
     /**
      * Whether requests are on for this profile, from `/api/v2/requests/status`
      * ([RequestsFeatureStore]); null until a probe answers.
@@ -137,6 +144,8 @@ class PersonMissingTitlesController(
     /** The capability probe got the server's answer; until then [refresh] asks again. */
     private var capabilityResolved = false
     private var capabilityProbe: Job? = null
+    /** The read of the viewer's own requests that taps share while it is out. */
+    private var ownRead: Deferred<Boolean>? = null
     /** The lapse timers of [PersonMissingTitlesState.unconfirmed], by key. */
     private val holds = mutableMapOf<String, Job>()
 
@@ -168,11 +177,6 @@ class PersonMissingTitlesController(
             // The shell probes at start; a page opened before it answered, or
             // after it failed, asks again rather than staying inert.
             probeRequestsIfUnknown()
-        }
-        scope.launch {
-            repository.mine.collect { mine ->
-                _state.update { it.copy(items = it.items.withOwnRequests(mine)).settlingHolds() }
-            }
         }
         scope.launch {
             repository.lastUpdate.drop(1).filterNotNull().collect { event ->
@@ -290,8 +294,7 @@ class PersonMissingTitlesController(
                 when (result) {
                     is ApiResult.Success -> it.copy(
                         isLoadingMore = false,
-                        items = (it.items + result.data.items.withEventsAfter(since).withOwnRequests(repository.mine.value))
-                            .distinctBy(PersonMissingTitlesState::key),
+                        items = (it.items + result.data.items.withEventsAfter(since)).distinctBy(PersonMissingTitlesState::key),
                         hasMore = result.data.page.hasMore && nextCursor != null,
                     ).settlingHolds()
                     else -> it.copy(isLoadingMore = false, pagingFailed = true)
@@ -300,8 +303,7 @@ class PersonMissingTitlesController(
         }
     }
 
-    /** [mineMaxAge]: how old a read of the viewer's own requests may be; zero after an unconfirmed send. */
-    private fun load(mediaType: String?, afterRefusedCursor: Boolean = false, mineMaxAge: Duration = RequestsRepository.MineFreshness) {
+    private fun load(mediaType: String?, afterRefusedCursor: Boolean = false) {
         this.mediaType = mediaType
         nextCursor = null
         restartedAfterRefusedCursor = afterRefusedCursor
@@ -321,8 +323,6 @@ class PersonMissingTitlesController(
                 pagingFailed = false,
             )
         }
-        // The viewer's own requests know what a title's card can't (see withOwnRequests).
-        scope.launch { repository.ensureMine(mineMaxAge) }
         loadJob = scope.launch {
             val result = repository.personMissingTitles(personId, mediaType, cursor = null, limit = PageSize)
             if (run != generation) return@launch
@@ -332,8 +332,7 @@ class PersonMissingTitlesController(
                     is ApiResult.Success -> it.copy(
                         isLoading = false,
                         tmdbLinked = result.data.tmdbLinked,
-                        items = result.data.items.withEventsAfter(since).withOwnRequests(repository.mine.value)
-                            .distinctBy(PersonMissingTitlesState::key),
+                        items = result.data.items.withEventsAfter(since).distinctBy(PersonMissingTitlesState::key),
                         hasMore = result.data.page.hasMore && nextCursor != null,
                     ).settlingHolds()
                     else -> it.copy(isLoading = false, failed = true)
@@ -353,33 +352,54 @@ class PersonMissingTitlesController(
         if (event == null) title else title.copy(result = title.result.applyingRequestEvent(event))
     }
 
-    /**
-     * These titles with the viewer's own request where it still stands but the
-     * card reads requestable: the server leaves a request whose download
-     * finished but hasn't reached the library out of a title's state. The
-     * request page decides the same way ([inFlightState]).
-     */
-    private fun List<PersonMissingTitle>.withOwnRequests(mine: List<MediaRequest>): List<PersonMissingTitle> {
-        if (mine.isEmpty()) return this
-        return map { title ->
-            if (!title.result.request.requestable) return@map title
-            val own = RequestDetailCache.currentRecord(
-                mine.filter { it.mediaType == title.result.mediaType && it.tmdbId == title.result.tmdbId },
-            )
-            if (own?.inFlightState() == null) title else title.copy(result = title.result.applying(own))
-        }
+    /** The page has opened [PersonMissingTitlesState.openRequest]. */
+    fun dismissOpenRequest() {
+        _state.update { it.copy(openRequest = null) }
     }
 
-    /** One tap, no confirmation, as on the request page. */
+    /**
+     * Reads the viewer's own requests now; taps that come while a read is out
+     * share it. False when the read fails.
+     */
+    private suspend fun readOwnRequests(): Boolean {
+        val read = ownRead?.takeIf { it.isActive }
+            ?: scope.async { repository.ensureMine(Duration.ZERO) is ApiResult.Success }.also { ownRead = it }
+        return read.await()
+    }
+
+    /**
+     * One tap, no confirmation, as on the request page. First it reads the
+     * viewer's own requests and decides as the request page does: the
+     * server leaves a request whose download finished but hasn't reached the
+     * library out of a title's state, so a title whose own request is still
+     * pending or on its way ([inFlightState]) shows that and is not sent again.
+     * When that read fails nothing is sent; the page opens the request page
+     * instead ([PersonMissingTitlesState.openRequest]).
+     */
     fun request(item: PersonMissingTitle) {
         val key = PersonMissingTitlesState.key(item)
         val state = _state.value
         // The card as the page has it now, which may know more than the tapped copy.
         val current = state.items.firstOrNull { PersonMissingTitlesState.key(it) == key } ?: item
         if (!state.requestsOn || state.isRequesting(current) || !current.result.request.requestable) return
-        _state.update { it.copy(requesting = it.requesting + key, actionMessage = null) }
+        _state.update { it.copy(requesting = it.requesting + key, actionMessage = null, openRequest = null) }
         scope.launch {
             val card = item.result
+            if (!readOwnRequests()) {
+                _state.update { it.copy(requesting = it.requesting - key, openRequest = current) }
+                return@launch
+            }
+            // The request page's decision on the same records (RequestsRepository.ownRecords).
+            val own = RequestDetailCache.currentRecord(repository.ownRecordsInMine(card.mediaType, card.tmdbId))
+            if (own?.inFlightState() != null) {
+                _state.update { latest ->
+                    latest.copy(
+                        requesting = latest.requesting - key,
+                        items = latest.items.map { if (PersonMissingTitlesState.key(it) == key) it.copy(result = it.result.applying(own)) else it },
+                    )
+                }
+                return@launch
+            }
             val result = repository.create(
                 CreateMediaRequest(
                     mediaType = card.mediaType,
@@ -407,7 +427,7 @@ class PersonMissingTitlesController(
                     },
                 )
             }
-            if (uncertain) load(mediaType, mineMaxAge = Duration.ZERO)
+            if (uncertain) load(mediaType)
         }
     }
 

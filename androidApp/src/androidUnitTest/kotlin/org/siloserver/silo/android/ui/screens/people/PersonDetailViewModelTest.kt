@@ -240,7 +240,6 @@ class PersonDetailViewModelTest {
                         }
                         respondJson(body)
                     }
-                    "/api/v2/requests/mine" -> respondJson("""{"items":[],"page":{"has_more":false}}""")
                     else -> error("Unexpected path ${request.url.encodedPath}")
                 }
             },
@@ -261,7 +260,6 @@ class PersonDetailViewModelTest {
                         synchronized(missingReads) { missingReads += request.url.parameters["media_type"] }
                         respondJson("""{"tmdb_linked":true,"items":[],"page":{"has_more":false}}""")
                     }
-                    "/api/v2/requests/mine" -> respondJson("""{"items":[],"page":{"has_more":false}}""")
                     else -> error("Unexpected path ${request.url.encodedPath}")
                 }
             },
