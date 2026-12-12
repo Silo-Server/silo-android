@@ -825,6 +825,27 @@ class PersonMissingTitlesControllerTest {
     }
 
     @Test
+    fun aReturnThatChangesTheRequestsStatusAsksForTheCapabilityOnce() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        api.requestsEnabled = false
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        feature.refresh()
+        // Collected eagerly, so each check runs as soon as it is asked for.
+        val eager = CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler))
+        val missing = PersonMissingTitlesController(eager, RequestsRepository(api), personId = 7L, requestsFeature = feature)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        val reads = api.capabilityReads
+
+        // Blocked while away, and the status shows it: one check, not two.
+        api.requestsEnabled = true
+        api.allowed = false
+        feature.refreshAfterReturnToForeground()
+        runCurrent()
+        assertEquals(reads + 1, api.capabilityReads)
+    }
+
+    @Test
     fun goingFromRequestsSwitchedOffToBlockedDropsTheList() = runTest {
         val linked = Person(id = 7, name = "Emilia Clarke", tmdbId = "1223786")
         val api = PagedApi(mapOf(null to listOf(listOf(1))))

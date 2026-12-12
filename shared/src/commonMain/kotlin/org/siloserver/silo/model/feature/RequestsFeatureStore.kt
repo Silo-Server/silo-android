@@ -143,11 +143,10 @@ class RequestsFeatureStore(
      * profile switch is discarded.
      */
     suspend fun refreshAfterReturnToForeground() {
-        try {
-            refresh()
-        } finally {
-            _foregroundReturns.tryEmit(Unit)
-        }
+        val before = _access.value
+        refresh()
+        // A changed status already sets off its own checks.
+        if (_access.value == before) _foregroundReturns.tryEmit(Unit)
     }
 
     private val _foregroundReturns = MutableSharedFlow<Unit>(
@@ -155,10 +154,11 @@ class RequestsFeatureStore(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     /**
-     * Emits after each [refreshAfterReturnToForeground], so other access
-     * checks can run again too: a change made while the app was away (a
-     * profile blocked while the server switch stays off) may leave the status
-     * the same.
+     * Emits when a [refreshAfterReturnToForeground] finishes with the status
+     * unchanged, so other access checks can run again: a change made while
+     * the app was away (a profile blocked while the server switch stays off)
+     * may leave the status the same. A changed status sets off its own
+     * checks, and a cancelled refresh emits nothing.
      */
     val foregroundReturns: SharedFlow<Unit> = _foregroundReturns.asSharedFlow()
 
