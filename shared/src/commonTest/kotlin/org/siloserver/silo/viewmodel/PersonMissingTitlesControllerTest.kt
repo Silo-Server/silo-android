@@ -624,6 +624,41 @@ class PersonMissingTitlesControllerTest {
         assertEquals(readsBefore, api.reads.size)
     }
 
+    @Test
+    fun repeatedPagesWithNothingNewStopAtTheRetry() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1), listOf(1), listOf(1), listOf(1), listOf(2))))
+        val missing = controller(api)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+
+        repeat(3) {
+            missing.loadMore()
+            runCurrent()
+        }
+        assertTrue(missing.state.value.pagingFailed)
+        assertEquals(listOf(1), missing.state.value.ids)
+    }
+
+    @Test
+    fun aPageWithNothingNewStillAdvancesThePaging() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1, 2), listOf(1), listOf(3))))
+        val missing = controller(api)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        val before = missing.state.value.pagesRead
+
+        missing.loadMore()
+        runCurrent()
+        // Nothing new to show, but the grid must still see the page land to ask for the next.
+        assertEquals(listOf(1, 2), missing.state.value.ids)
+        assertTrue(missing.state.value.pagesRead > before)
+        assertTrue(missing.state.value.hasMore)
+
+        missing.loadMore()
+        runCurrent()
+        assertEquals(listOf(1, 2, 3), missing.state.value.ids)
+    }
+
     private fun finishedDownload(tmdbId: Int) = MediaRequest(
         id = "r1", mediaType = "movie", tmdbId = tmdbId, title = "T$tmdbId",
         status = RequestStatus.Completed, outcome = RequestOutcome.Active, state = RequestUserState.Processing,

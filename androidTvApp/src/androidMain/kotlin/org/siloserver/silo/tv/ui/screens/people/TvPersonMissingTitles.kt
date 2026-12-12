@@ -87,7 +87,8 @@ internal fun TvPersonMissingGrid(
             lastVisible - 1 >= state.items.size - loadMoreThreshold
         }
     }
-    LaunchedEffect(shouldLoadMore) {
+    // Keyed on pages read too: a page of titles already shown moves the cursor without adding any.
+    LaunchedEffect(shouldLoadMore, state.pagesRead) {
         if (shouldLoadMore) onLoadMore()
     }
     LazyVerticalGrid(

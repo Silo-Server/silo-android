@@ -51,8 +51,17 @@ data class PersonMissingTitlesState(
     /** The server has another page, read as the grid nears its end. */
     val hasMore: Boolean = false,
     val isLoadingMore: Boolean = false,
-    /** A later page failed: the titles so far stay, and the grid's tail offers a retry. */
+    /**
+     * A later page failed, or pages kept adding nothing new: the titles so far
+     * stay, and the grid's tail offers a retry.
+     */
     val pagingFailed: Boolean = false,
+    /**
+     * Bumped by every page that lands, including one whose titles were all
+     * shown already: grids key their next-page request on it, since the
+     * title count alone doesn't change then.
+     */
+    val pagesRead: Int = 0,
     /** Null until a read lands. False: the person has no TMDB ID, so nothing can be listed. */
     val tmdbLinked: Boolean? = null,
     val items: List<PersonMissingTitle> = emptyList(),
@@ -143,6 +152,8 @@ class PersonMissingTitlesController(
     private var listStale = false
     /** The failed page's cursor was refused after that restart: [retry] reads from the top, not with it. */
     private var cursorRefusedForGood = false
+    /** Later pages in a row that added no new title; at [MaxEmptyPages] the grid offers the retry. */
+    private var emptyPages = 0
     /** The capability probe got the server's answer; until then [refresh] asks again. */
     private var capabilityResolved = false
     private var capabilityProbe: Job? = null
@@ -297,6 +308,7 @@ class PersonMissingTitlesController(
      */
     fun retry() {
         if (_state.value.pagingFailed && !cursorRefusedForGood) {
+            emptyPages = 0
             _state.update { it.copy(pagingFailed = false) }
             loadMore()
         } else {
@@ -342,11 +354,20 @@ class PersonMissingTitlesController(
             }
             _state.update {
                 when (result) {
-                    is ApiResult.Success -> it.copy(
-                        isLoadingMore = false,
-                        items = (it.items + result.data.items.withEventsAfter(since)).distinctBy(PersonMissingTitlesState::key),
-                        hasMore = result.data.page.hasMore && nextCursor != null,
-                    ).settlingHolds()
+                    is ApiResult.Success -> {
+                        val items = (it.items + result.data.items.withEventsAfter(since)).distinctBy(PersonMissingTitlesState::key)
+                        emptyPages = if (items.size == it.items.size) emptyPages + 1 else 0
+                        // A cursor that names itself, or page after page of
+                        // titles already shown, would page forever: stop at the retry.
+                        val stalled = nextCursor == cursor || emptyPages >= MaxEmptyPages
+                        it.copy(
+                            isLoadingMore = false,
+                            items = items,
+                            hasMore = result.data.page.hasMore && nextCursor != null,
+                            pagingFailed = stalled,
+                            pagesRead = it.pagesRead + 1,
+                        ).settlingHolds()
+                    }
                     else -> it.copy(isLoadingMore = false, pagingFailed = true)
                 }
             }
@@ -358,6 +379,7 @@ class PersonMissingTitlesController(
         nextCursor = null
         restartedAfterRefusedCursor = afterRefusedCursor
         cursorRefusedForGood = false
+        emptyPages = 0
         listStale = false
         val run = ++generation
         val since = lastHeardSequence
@@ -388,6 +410,7 @@ class PersonMissingTitlesController(
                         tmdbLinked = result.data.tmdbLinked,
                         items = result.data.items.withEventsAfter(since).distinctBy(PersonMissingTitlesState::key),
                         hasMore = result.data.page.hasMore && nextCursor != null,
+                        pagesRead = it.pagesRead + 1,
                     ).settlingHolds()
                     else -> it.copy(isLoading = false, failed = true)
                 }
@@ -541,6 +564,9 @@ class PersonMissingTitlesController(
     companion object {
         /** Titles per page; the server's default. */
         const val PageSize = 50
+
+        /** Later pages in a row with nothing new before paging stops at the retry. */
+        private const val MaxEmptyPages = 3
 
         /** How many times a hold reads the viewer's own requests before it lapses. */
         private const val HoldChecks = 6

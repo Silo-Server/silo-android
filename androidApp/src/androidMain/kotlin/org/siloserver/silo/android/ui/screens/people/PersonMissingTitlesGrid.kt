@@ -149,7 +149,9 @@ internal fun LazyGridScope.personMissingTitles(
             }
             if (state.hasMore || state.isLoadingMore || state.pagingFailed) {
                 fullSpan {
-                    LaunchedEffect(state.items.size, state.hasMore) {
+                    // Keyed on pages read too: a page of titles already shown
+                    // leaves the count alone but still moves the cursor on.
+                    LaunchedEffect(state.items.size, state.hasMore, state.pagesRead) {
                         if (state.hasMore && !state.isLoadingMore) onLoadMore()
                     }
                     PagingFooter(
