@@ -88,6 +88,8 @@ class PersonMissingTitlesControllerTest {
         var detailGate: CompletableDeferred<Unit>? = null
         /** Answers the title's request detail while set; otherwise the read fails. */
         var detailAnswer: ApiResult<RequestMediaDetail>? = null
+        /** Answers the next detail reads, in order, ahead of [detailAnswer]. */
+        val detailQueue = ArrayDeque<ApiResult<RequestMediaDetail>>()
         var detailReads = 0
         var statusReads = 0
         /** Holds every requests-status read until completed. */
@@ -179,7 +181,7 @@ class PersonMissingTitlesControllerTest {
         override suspend fun detail(mediaType: String, tmdbId: Int): ApiResult<RequestMediaDetail> {
             detailReads += 1
             detailGate?.await()
-            return detailAnswer ?: unused()
+            return detailQueue.removeFirstOrNull() ?: detailAnswer ?: unused()
         }
         override suspend fun create(request: CreateMediaRequest): ApiResult<MediaRequest> {
             creates += 1
@@ -490,7 +492,7 @@ class PersonMissingTitlesControllerTest {
         advanceTimeBy(RequestActionHold.Lifetime)
         runCurrent()
         assertFalse(missing.state.value.isRequesting(title))
-        assertTrue(repository.unconfirmedSubmissions.value.isEmpty())
+        assertTrue(repository.submissionHolds.value.held.isEmpty())
     }
 
     @Test
@@ -711,6 +713,60 @@ class PersonMissingTitlesControllerTest {
         runCurrent()
         assertTrue(page.uiState.value.isSubmissionUnconfirmed)
         assertNotEquals(RequestPrimaryAction.Request, page.uiState.value.primaryAction)
+    }
+
+    @Test
+    fun someoneElsesRequestFoundByTheCheckStopsTheCardOfferingRequest() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        api.createAnswer = ApiResult.NetworkError(IllegalStateException("timeout"))
+        missing.request(missing.state.value.items.single())
+        runCurrent()
+
+        // Another account's request landed: the server names no request to this viewer.
+        api.detailAnswer = ApiResult.Success(
+            RequestMediaDetail(
+                mediaType = "movie", tmdbId = 1, title = "T1",
+                request = RequestState(status = RequestStatus.Pending, requestable = false, reason = RequestReason.AlreadyRequested),
+            ),
+        )
+        advanceTimeBy(2.seconds)
+        runCurrent()
+        val card = missing.state.value.items.single()
+        assertFalse(card.result.request.requestable)
+        assertFalse(missing.state.value.isRequesting(card))
+    }
+
+    @Test
+    fun aConfirmedCreateShowsOnAnOpenRequestPageEvenWhenItsRefreshFails() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val repository = RequestsRepository(api)
+        api.detailAnswer = ApiResult.Success(
+            RequestMediaDetail(mediaType = "movie", tmdbId = 1, title = "T1", request = RequestState(requestable = true)),
+        )
+        val page = RequestDetailViewModel(repository, "movie", 1)
+        runCurrent()
+        api.createAnswer = ApiResult.NetworkError(IllegalStateException("timeout"))
+        page.submitRequest()
+        runCurrent()
+
+        // The check reads the viewer's request; every read after it fails.
+        api.detailAnswer = null
+        api.detailQueue += ApiResult.Success(
+            RequestMediaDetail(
+                mediaType = "movie", tmdbId = 1, title = "T1",
+                request = RequestState(status = RequestStatus.Pending, requestable = false, requestId = "r1", requestedByViewer = true),
+            ),
+        )
+        api.getAnswer = ApiResult.Success(record("r1", tmdbId = 1))
+        advanceTimeBy(2.seconds)
+        runCurrent()
+        val state = page.uiState.value
+        assertFalse(state.isSubmissionUnconfirmed)
+        assertEquals("r1", state.record?.id)
+        assertEquals(RequestPrimaryAction.Status(RequestDisplayState.Pending), state.primaryAction)
     }
 
     @Test

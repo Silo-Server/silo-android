@@ -64,7 +64,7 @@ data class PersonMissingTitlesState(
     val requesting: Set<String> = emptySet(),
     /**
      * Titles whose Request got no usable answer, here or on another surface,
-     * by [key]: held, never resent, while [RequestsRepository.unconfirmedSubmissions]
+     * by [key]: held, never resent, while [RequestsRepository.submissionHolds]
      * holds them.
      */
     val unconfirmed: Set<String> = emptySet(),
@@ -159,6 +159,8 @@ class PersonMissingTitlesController(
     private var capabilityProbe: Job? = null
     /** The requests-status collector has seen a known status. */
     private var statusSeen = false
+    /** The newest [org.siloserver.silo.repository.SubmissionSettlement] this page has applied. */
+    private var settlementsSeen = 0L
     /** This page's requests-status read still out; asks while one is out share it. */
     private var statusProbe: Job? = null
 
@@ -226,10 +228,20 @@ class PersonMissingTitlesController(
         }
         scope.launch {
             // The repository holds unconfirmed sends, this page's or another
-            // surface's, and checks them; a confirmed one arrives below as a
-            // request event before its hold goes.
-            repository.unconfirmedSubmissions.collect { held ->
-                _state.update { it.copy(unconfirmed = held.mapTo(mutableSetOf()) { PersonMissingTitlesState.key(it.mediaType, it.tmdbId) }) }
+            // surface's, and checks them. A released hold comes with what its
+            // check read, applied to the card in the same update.
+            repository.submissionHolds.collect { holds ->
+                val fresh = holds.settled.filterValues { it.sequence > settlementsSeen && it.request != null }
+                holds.settled.values.maxOfOrNull { it.sequence }?.let { settlementsSeen = maxOf(settlementsSeen, it) }
+                _state.update { state ->
+                    state.copy(
+                        items = if (fresh.isEmpty()) state.items else state.items.map { item ->
+                            val request = fresh[RequestDetailCache.Key(item.result.mediaType, item.result.tmdbId)]?.request
+                            if (request == null) item else item.copy(result = item.result.copy(request = request))
+                        },
+                        unconfirmed = holds.held.mapTo(mutableSetOf()) { PersonMissingTitlesState.key(it.mediaType, it.tmdbId) },
+                    )
+                }
             }
         }
         scope.launch {

@@ -8,7 +8,9 @@ import org.siloserver.silo.model.request.RequestFollowEvent
 import org.siloserver.silo.model.request.RequestMediaDetail
 import org.siloserver.silo.model.request.RequestMediaPage
 import org.siloserver.silo.model.request.RequestMediaResult
+import org.siloserver.silo.model.request.RequestReason
 import org.siloserver.silo.model.request.RequestState
+import org.siloserver.silo.model.request.toRequestState
 import org.siloserver.silo.model.request.RequestsDiscoverResponse
 import org.siloserver.silo.model.request.RequestsFeatureStatus
 import org.siloserver.silo.model.request.applyingFollow
@@ -63,6 +65,19 @@ fun RequestMediaResult.applyingRequestEvent(event: RequestEvent): RequestMediaRe
 }
 
 /**
+ * How a held title's check ended: [request] is the title's request annotation
+ * as the check read it (the viewer's request, with its [record] when it could
+ * be read, or someone else's), or null when the hold lapsed with nothing read.
+ */
+class SubmissionSettlement(val request: RequestState?, val record: MediaRequest?, val sequence: Long)
+
+/** [RequestsRepository.submissionHolds]: the titles held now, and each settled title's latest settlement this session. */
+data class SubmissionHolds(
+    val held: Set<RequestDetailCache.Key> = emptySet(),
+    val settled: Map<RequestDetailCache.Key, SubmissionSettlement> = emptyMap(),
+)
+
+/**
  * Profile-scoped request state: the user's own list, the mutation broadcasts,
  * and [cache]. [reset] starts a new session; a read or mutation that began
  * before it answers without writing anything back, so the previous profile's
@@ -102,16 +117,17 @@ class RequestsRepository(
     /** Each title's latest follow or unfollow this session, for reads that were out when it landed. */
     private val follows = mutableMapOf<RequestDetailCache.Key, RequestFollowEvent>()
 
-    private val _unconfirmedSubmissions = MutableStateFlow<Set<RequestDetailCache.Key>>(emptySet())
+    private val _submissionHolds = MutableStateFlow(SubmissionHolds())
     /**
-     * Titles whose create got no usable answer, from any surface. Each is
-     * held until this repository's one check for it ([holdSubmission]) sees
-     * the request, which it then broadcasts through [lastUpdate] as a create
-     * would, or until the hold ([RequestActionHold.Lifetime]) lapses. Every
-     * surface showing a held title keeps its Request off meanwhile; none
-     * checks on its own.
+     * Titles whose create got no usable answer, from any surface, and how
+     * their holds ended. Each title is held until this repository's one check
+     * for it ([holdSubmission]) reads a request on it, or until the hold
+     * ([RequestActionHold.Lifetime]) lapses. The same value that releases a
+     * hold carries its [SubmissionSettlement], so a surface applies what the
+     * check read before it offers Request again. Surfaces only observe this;
+     * none checks on its own.
      */
-    val unconfirmedSubmissions: StateFlow<Set<RequestDetailCache.Key>> = _unconfirmedSubmissions.asStateFlow()
+    val submissionHolds: StateFlow<SubmissionHolds> = _submissionHolds.asStateFlow()
 
     /** The running check of each held title. */
     private val submissionChecks = mutableMapOf<RequestDetailCache.Key, Job>()
@@ -125,13 +141,13 @@ class RequestsRepository(
     /**
      * Holds [key] after a create without a usable answer, and checks it: the
      * title's detail 2, 5, 10, 20 and 40 seconds later, within one deadline,
-     * until it shows the viewer's request. A title already held keeps its
-     * one check.
+     * until it shows an active request, the viewer's or anyone's. A title
+     * already held keeps its one check.
      */
     fun holdSubmission(key: RequestDetailCache.Key) {
         if (submissionChecks[key]?.isActive == true) return
         val session = generation
-        _unconfirmedSubmissions.update { it + key }
+        _submissionHolds.update { it.copy(held = it.held + key) }
         val check = checkScope.launch(start = CoroutineStart.LAZY) {
             val found = withTimeoutOrNull(RequestActionHold.Lifetime) {
                 var waited = Duration.ZERO
@@ -139,39 +155,44 @@ class RequestsRepository(
                     delay(at - waited)
                     waited = at
                     if (requestsKnownUnavailable) continue
-                    submittedRequest(key)?.let { return@withTimeoutOrNull it }
+                    checkedRequest(key)?.let { return@withTimeoutOrNull it }
                 }
-                // Nothing showed the request: the hold lapses at its deadline.
+                // Nothing showed a request: the hold lapses at its deadline.
                 awaitCancellation()
             }
             if (session != generation) return@launch
-            val record = found?.record
-            // A broadcast updates every surface and releases the hold with it.
-            if (record != null) publish(record) else releaseSubmission(key)
+            settle(key, found?.first, found?.second)
+            // The viewer's own request reaches the lists and pages that
+            // follow [lastUpdate] as a create would.
+            found?.second?.let(::publish)
         }
         submissionChecks[key] = check
         check.start()
     }
 
-    private class SubmittedRequest(val record: MediaRequest?)
-
     /**
-     * The held title's request if a detail read now shows one: the viewer's
-     * record when it can be read, or none when the request is someone
-     * else's (the server refuses a duplicate either way). Null while the
-     * title still reads as requestable.
+     * The held title's request annotation if a detail read now shows an
+     * active request on it, with the viewer's record when the request is
+     * theirs and can be read. Someone else's request settles it too: the
+     * server refuses a duplicate either way, and it may not name the
+     * request to this viewer. Null while the title still reads as
+     * requestable, or unrequestable for another reason (a quota, requests
+     * off).
      */
-    private suspend fun submittedRequest(key: RequestDetailCache.Key): SubmittedRequest? {
+    private suspend fun checkedRequest(key: RequestDetailCache.Key): Pair<RequestState, MediaRequest?>? {
         val request = (detail(key.mediaType, key.tmdbId) as? ApiResult.Success)?.data?.request ?: return null
-        if (request.requestable) return null
-        val id = request.requestId?.takeIf { it.isNotBlank() } ?: return null
-        if (!request.requestedByViewer) return SubmittedRequest(null)
-        return (read({ watched { api.get(id) } }) as? ApiResult.Success)?.data?.let(::SubmittedRequest)
+        val active = !request.requestable &&
+            (request.requestedByViewer || request.reason == RequestReason.AlreadyRequested || !request.requestId.isNullOrBlank())
+        if (!active) return null
+        val id = request.requestId?.takeIf { request.requestedByViewer && it.isNotBlank() } ?: return request to null
+        return request to (read({ watched { api.get(id) } }) as? ApiResult.Success)?.data
     }
 
-    private fun releaseSubmission(key: RequestDetailCache.Key) {
+    /** Releases [key]'s hold, with what its check read ([request] null when it lapsed). */
+    private fun settle(key: RequestDetailCache.Key, request: RequestState?, record: MediaRequest?) {
         submissionChecks.remove(key)?.cancel()
-        _unconfirmedSubmissions.update { it - key }
+        val settlement = SubmissionSettlement(request, record, ++eventSequence)
+        _submissionHolds.update { it.copy(held = it.held - key, settled = it.settled + (key to settlement)) }
     }
 
     /** Runs the checks of held titles; main-thread confined like the rest of this class. */
@@ -301,7 +322,7 @@ class RequestsRepository(
         follows.clear()
         submissionChecks.values.forEach { it.cancel() }
         submissionChecks.clear()
-        _unconfirmedSubmissions.value = emptySet()
+        _submissionHolds.value = SubmissionHolds()
         cache.clear()
     }
 
@@ -335,9 +356,8 @@ class RequestsRepository(
         upsertMine(request)
         cache.storeOwnRecord(request)
         _lastUpdate.value = RequestEvent(request, ++eventSequence)
-        // The request exists: a hold on its title is settled, released after
-        // the broadcast so no surface offers Request in between.
-        if (request.cacheKey() in _unconfirmedSubmissions.value) releaseSubmission(request.cacheKey())
+        // The request exists: a hold on its title is settled.
+        if (request.cacheKey() in _submissionHolds.value.held) settle(request.cacheKey(), request.toRequestState(), request)
     }
 
     private fun publishRemoval(record: MediaRequest) {

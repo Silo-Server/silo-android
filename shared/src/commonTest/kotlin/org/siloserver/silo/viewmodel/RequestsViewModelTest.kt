@@ -278,12 +278,12 @@ class RequestsViewModelTest {
         viewModel.submitRequest()
         assertEquals(1, api.createRequests.size)
         // Other surfaces showing the title hold it too.
-        assertEquals(setOf(RequestDetailCache.Key(RequestMediaType.Movie, 33)), repository.unconfirmedSubmissions.value)
+        assertEquals(setOf(RequestDetailCache.Key(RequestMediaType.Movie, 33)), repository.submissionHolds.value.held)
 
         // The hold lapses on its own.
         dispatcher.scheduler.advanceTimeBy(61_000)
         assertFalse(viewModel.uiState.value.isSubmissionUnconfirmed)
-        assertTrue(repository.unconfirmedSubmissions.value.isEmpty())
+        assertTrue(repository.submissionHolds.value.held.isEmpty())
     }
 
     @Test

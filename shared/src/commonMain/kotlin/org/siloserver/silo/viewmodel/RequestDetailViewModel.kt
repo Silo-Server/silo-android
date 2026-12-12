@@ -73,7 +73,7 @@ data class RequestDetailUiState(
     val isSubmitting: Boolean = false,
     /**
      * A create for this title, from this page or another surface, got no usable
-     * answer: the action stays held while [RequestsRepository.unconfirmedSubmissions] holds it.
+     * answer: the action stays held while [RequestsRepository.submissionHolds] holds it.
      */
     val isSubmissionUnconfirmed: Boolean = false,
     val isCancelling: Boolean = false,
@@ -277,7 +277,7 @@ class RequestDetailViewModel(
                 record = cache.ownRecord(key),
                 isLoading = detail == null,
                 // Another surface (the person page's grid) may hold the title.
-                isSubmissionUnconfirmed = key in repository.unconfirmedSubmissions.value,
+                isSubmissionUnconfirmed = key in repository.submissionHolds.value.held,
                 followSupported = featureStore?.followSupported?.value == true,
             ),
         )
@@ -306,17 +306,26 @@ class RequestDetailViewModel(
         viewModelScope.launch {
             // The repository holds an unconfirmed create, from this page or
             // another surface, until its check settles it or the hold lapses.
-            repository.unconfirmedSubmissions.collect { held ->
-                val holding = key in held
+            // What the check read applies before Request can show again, so a
+            // failed refresh after it still shows the request.
+            repository.submissionHolds.collect { holds ->
+                val holding = key in holds.held
                 val wasHolding = _uiState.value.isSubmissionUnconfirmed
                 if (holding == wasHolding) return@collect
                 if (holding) {
                     _uiState.update { it.copy(isSubmissionUnconfirmed = true) }
-                } else {
-                    _uiState.update { it.releasingSubmissionHold() }
-                    reloadJob?.cancel()
-                    reloadJob = viewModelScope.launch { fetch(ownMaxAge = Duration.ZERO) }
+                    return@collect
                 }
+                val settlement = holds.settled[key]
+                _uiState.update { state ->
+                    val request = settlement?.request ?: return@update state.releasingSubmissionHold()
+                    state.copy(
+                        detail = state.detail?.copy(request = request),
+                        record = settlement.record ?: state.record,
+                    ).releasingSubmissionHold()
+                }
+                reloadJob?.cancel()
+                reloadJob = viewModelScope.launch { fetch(ownMaxAge = Duration.ZERO) }
             }
         }
         viewModelScope.launch {
@@ -329,8 +338,10 @@ class RequestDetailViewModel(
                 val record = event.record
                 val state = _uiState.value
                 if (record.mediaType != mediaType || record.tmdbId != tmdbId) return@collect
-                // This page's own action re-reads when it finishes.
-                if (state.isSubmitting || state.isCancelling) return@collect
+                // This page's own action re-reads when it finishes; a held
+                // create re-reads once its hold settles, and a record the
+                // page already shows needs no read.
+                if (state.isSubmitting || state.isCancelling || state.isSubmissionUnconfirmed || state.record == record) return@collect
                 reloadJob?.cancel()
                 reloadJob = viewModelScope.launch { fetch() }
             }
@@ -417,7 +428,6 @@ class RequestDetailViewModel(
                     _uiState.update {
                         it.copy(isSubmitting = false, isSubmissionUnconfirmed = true, actionErrorMessage = RequestActionMessage.UnconfirmedSubmit)
                     }
-                    fetch(ownMaxAge = Duration.ZERO)
                 }
                 else -> _uiState.update {
                     it.copy(isSubmitting = false, actionErrorMessage = RequestActionMessage.failure(result, SharedString.RequestSubmitFailed))
