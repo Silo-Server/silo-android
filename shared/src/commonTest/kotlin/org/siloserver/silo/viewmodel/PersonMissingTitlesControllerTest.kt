@@ -528,6 +528,31 @@ class PersonMissingTitlesControllerTest {
     }
 
     @Test
+    fun aHoldSettlesFromItsDetailReadWhileAnotherFilterShows() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1)), "series" to listOf(listOf(2))))
+        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        api.createAnswer = ApiResult.NetworkError(IllegalStateException("timeout"))
+        api.detailGate = CompletableDeferred()
+        missing.request(missing.state.value.items.single())
+        runCurrent()
+        advanceTimeBy(RequestActionHold.Lifetime / 2)
+        missing.select("series")
+        runCurrent()
+
+        api.detailAnswer = ApiResult.Success(
+            RequestMediaDetail(
+                mediaType = "movie", tmdbId = 1, title = "T1",
+                request = RequestState(status = RequestStatus.Pending, requestable = false, requestId = "r1"),
+            ),
+        )
+        api.detailGate!!.complete(Unit)
+        runCurrent()
+        assertTrue(missing.state.value.unconfirmed.isEmpty())
+    }
+
+    @Test
     fun refreshAsksForTheCapabilityAgainAfterAFailedProbe() = runTest {
         val linked = Person(id = 7, name = "Emilia Clarke", tmdbId = "1223786")
         val api = PagedApi(mapOf(null to listOf(listOf(1))))

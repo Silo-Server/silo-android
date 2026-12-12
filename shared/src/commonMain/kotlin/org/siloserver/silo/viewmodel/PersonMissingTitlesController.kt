@@ -581,15 +581,21 @@ class PersonMissingTitlesController(
                 repeat(HoldChecks) {
                     val detail = repository.detail(card.mediaType, card.tmdbId)
                     if (detail is ApiResult.Success) {
-                        _state.update { it.withCard(key) { result -> result.copy(request = detail.data.request) } }
+                        // The read speaks for the title whether or not its
+                        // card is shown (another filter may be).
+                        val confirmed = showsARequest(detail.data.availability, detail.data.request)
+                        _state.update { state ->
+                            val patched = state.withCard(key) { result -> result.copy(request = detail.data.request) }
+                            if (confirmed) patched.copy(unconfirmed = patched.unconfirmed - key) else patched
+                        }
                         if (key !in _state.value.unconfirmed) return@withTimeoutOrNull true
                     }
                     delay(step)
                 }
                 false
             }
-            if (settled == true) return@launch
             holds.remove(key)
+            if (settled == true) return@launch
             _state.update { it.copy(unconfirmed = it.unconfirmed - key) }
         }
         holds[key] = job
@@ -613,11 +619,12 @@ class PersonMissingTitlesController(
         return copy(unconfirmed = unconfirmed - released)
     }
 
-    private fun PersonMissingTitle.showsARequest(): Boolean {
-        val request = result.request
+    private fun PersonMissingTitle.showsARequest(): Boolean = showsARequest(result.availability, result.request)
+
+    private fun showsARequest(availability: String, request: RequestState): Boolean {
         if (request.requestable) return false
         if (!request.requestId.isNullOrBlank()) return true
-        val shown = RequestDisplayState.of(result.availability, request)
+        val shown = RequestDisplayState.of(availability, request)
         return shown == RequestDisplayState.Pending || shown == RequestDisplayState.OnTheWay
     }
 
