@@ -53,7 +53,19 @@ data class SiloCastTarget(
     val transport: SiloCastTransport = SiloCastTransport.TlsPsk,
     /** A sealed Roku's key ID (TXT `kid`): the first 8 hex digits of SHA-256 of its pairing key. */
     val keyId: String? = null,
+    /** Product name when Bonjour supplied a more specific room name. */
+    val deviceLabel: String? = null,
 ) {
+    fun pickerName(targets: List<SiloCastTarget>): String {
+        val others = targets.filter { it.name == name && it.deviceId != deviceId }
+        if (others.isEmpty()) return name
+        var length = 4
+        while (length < deviceId.length && others.any { it.deviceId.takeLast(length) == deviceId.takeLast(length) }) {
+            length++
+        }
+        return "$name · ${deviceId.takeLast(length)}"
+    }
+
     /** A Roku receiver: launched only from the Roku itself, and never dialed over TLS. */
     val isRoku: Boolean get() = transport != SiloCastTransport.TlsPsk
 }
@@ -279,10 +291,17 @@ class SiloCastNsdBrowser(context: Context) {
                 SiloCastTransport.TlsPsk
             }
             val deviceId = string("deviceId") ?: string("id") ?: "$host:$port"
+            val advertised = string("name")?.trim()
+            // Android TV and Roku service names can carry installation IDs.
+            val room = serviceName.trim().takeIf {
+                transport == SiloCastTransport.TlsPsk && advertised == "Apple TV" &&
+                    it.isNotEmpty() && !it.startsWith("SiloCast-")
+            }
             return SiloCastTarget(
                 serviceName = serviceName,
                 deviceId = deviceId,
-                name = string("name") ?: serviceName,
+                name = room ?: advertised ?: serviceName,
+                deviceLabel = advertised?.takeIf { room != null && !room.startsWith(it) },
                 host = host,
                 port = port,
                 // Every v2 receiver advertises `v`; one that doesn't predates it (iOS reads it the same way).

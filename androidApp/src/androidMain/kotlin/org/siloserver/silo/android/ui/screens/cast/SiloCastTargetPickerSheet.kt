@@ -148,6 +148,7 @@ fun SiloCastTargetPickerSheet(
                     displayedTargets.forEach { target ->
                         TargetRow(
                             target = target,
+                            pickerName = target.pickerName(displayedTargets),
                             launchRequest = launchRequest,
                             activeServerId = activeServerId,
                             activeServerIdentity = activeServerIdentity,
@@ -236,6 +237,7 @@ fun SiloCastTargetPickerSheet(
 @Composable
 private fun TargetRow(
     target: SiloCastTarget,
+    pickerName: String,
     launchRequest: SiloCastLaunchRequest?,
     activeServerId: String?,
     activeServerIdentity: String?,
@@ -277,7 +279,7 @@ private fun TargetRow(
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                target.name,
+                pickerName,
                 style = MaterialTheme.typography.titleSmall,
                 color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -294,7 +296,7 @@ private fun TargetRow(
                 target.isPlaying ->
                     stringResource(CommonR.string.cast_picker_playingNow) to MaterialTheme.colorScheme.primary
                 targetsActiveServer && target.serverName != null ->
-                    target.serverName!! to MaterialTheme.colorScheme.onSurfaceVariant
+                    listOfNotNull(target.deviceLabel, target.serverName).joinToString(" · ") to MaterialTheme.colorScheme.onSurfaceVariant
                 target.serverId != null && !targetsActiveServer ->
                     stringResource(CommonR.string.cast_picker_temporaryServer) to MaterialTheme.colorScheme.onSurfaceVariant
                 else -> null
@@ -310,7 +312,7 @@ private fun TargetRow(
             IconButton(onClick = onForget) {
                 Icon(
                     Icons.Outlined.Close,
-                    contentDescription = stringResourceWithNames(CommonR.string.cast_picker_forget, target.name),
+                    contentDescription = stringResourceWithNames(CommonR.string.cast_picker_forget, pickerName),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )
