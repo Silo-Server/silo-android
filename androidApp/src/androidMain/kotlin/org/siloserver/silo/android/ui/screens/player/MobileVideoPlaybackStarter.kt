@@ -363,8 +363,12 @@ internal class MobileVideoPlaybackStarter(
                     MobilePlayerStartErrors.NO_PROFILE,
                     diagnosticsCode = PlaybackDiagnosticsCode.NO_ACTIVE_PROFILE,
                 )
-            val preferredAudioLanguage = configuredAudioLanguage
-                ?: activeProfile?.language.orNullIfBlank()
+            // Original language resolves to null: the phone leaves it to the
+            // server, which knows the item's original language.
+            val preferredAudioLanguage = TrackSelectionPresets.effectivePreferredAudioLanguage(
+                settingsLanguage = configuredAudioLanguage,
+                profileLanguage = activeProfile?.language,
+            )
             val accessToken = playbackSessionManager.getAccessToken()
                 ?: return failure(
                     request.contentId,

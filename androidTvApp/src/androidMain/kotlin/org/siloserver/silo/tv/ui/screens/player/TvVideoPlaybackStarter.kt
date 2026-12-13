@@ -77,6 +77,15 @@ class TvVideoPlaybackStarter(
     private val mediaTransportClient: okhttp3.OkHttpClient? = null,
 ) : VideoPlaybackStarter {
 
+    private suspend fun cachedOriginalLanguage(contentId: String, seriesId: String?): String? = try {
+        catalogRepository.getCachedItemDetail(contentId)?.originalLanguage.orNullIfBlank()
+            ?: seriesId?.let { catalogRepository.getCachedItemDetail(it)?.originalLanguage.orNullIfBlank() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
     override suspend fun start(request: VideoPlaybackStartRequest): VideoPlaybackStartResult {
         // Pre-play gate: don't launch a doomed server session when the origin is
         // unreachable (issue #33). TV is streaming-only (no local downloads), so
@@ -235,9 +244,14 @@ class TvVideoPlaybackStarter(
                     dolbyVision = dolbyVision,
                     capabilities = capabilities,
                 )
+            // With no language set, or Original language, look for the item's
+            // original language (a series' for an episode) before the default
+            // track. Read from the detail cache only; unknown leaves the
+            // file's default-flagged track to decide.
             val effectivePreferredAudioLanguage = TrackSelectionPresets.effectivePreferredAudioLanguage(
                 settingsLanguage = preferredAudioLanguage,
                 profileLanguage = activeProfile?.language,
+                originalLanguage = cachedOriginalLanguage(watchDetail.contentId, watchDetail.seriesId),
             )
             // Explicit and carried choices win, then the server's effective
             // track (the profile's series choice). Otherwise resolve the
@@ -469,7 +483,7 @@ class TvVideoPlaybackStarter(
                     catalogTracks = effectiveVersion?.subtitleTracks.orEmpty(),
                     plannedTracks = resolved.subtitleUrls.orEmpty(),
                 ),
-                preferredAudioLanguage = effectivePreferredAudioLanguage ?: "en",
+                preferredAudioLanguage = effectivePreferredAudioLanguage,
                 // Blank normalizes to null on every rung: a canonical row
                 // holding JSON null ("no preference") arrives here as a
                 // present-but-empty string, and TV auto-selection reads a

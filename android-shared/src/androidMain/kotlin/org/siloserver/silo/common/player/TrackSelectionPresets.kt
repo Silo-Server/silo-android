@@ -11,6 +11,7 @@ import org.siloserver.silo.model.catalog.AudioTrack
 import org.siloserver.silo.model.playback.AudioPassthroughCapabilities
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.HdrCapabilities
+import org.siloserver.silo.model.settings.LanguageOptions
 import org.siloserver.silo.playback.canonicalSubtitleLanguage
 
 /**
@@ -32,11 +33,23 @@ import org.siloserver.silo.playback.canonicalSubtitleLanguage
  */
 @UnstableApi
 object TrackSelectionPresets {
+    /**
+     * The audio language to look for first. A set language wins. With none
+     * set, or with Original language (`x-silo-original`), it is the item's
+     * [originalLanguage] when known, else null so the file's default track
+     * decides, as the server does. The private-use tag never comes back,
+     * so it cannot reach Media3 or the ranking as a language.
+     */
     fun effectivePreferredAudioLanguage(
         settingsLanguage: String?,
         profileLanguage: String?,
-    ): String? = settingsLanguage?.trim()?.takeIf { it.isNotEmpty() }
-        ?: profileLanguage?.trim()?.takeIf { it.isNotEmpty() }
+        originalLanguage: String? = null,
+    ): String? {
+        val chosen = settingsLanguage?.trim()?.takeIf { it.isNotEmpty() }
+            ?: profileLanguage?.trim()?.takeIf { it.isNotEmpty() }
+        if (chosen != null && !LanguageOptions.isOriginalLanguage(chosen)) return chosen
+        return originalLanguage?.trim()?.takeIf { canonicalSubtitleLanguage(it) != null }
+    }
 
     /**
      * TV: prioritize passthrough and let Media3 use the platform's native
@@ -139,7 +152,7 @@ object TrackSelectionPresets {
             )
             .setPreferredAudioMimeTypes(*audioMimes.toTypedArray())
 
-        explicitPreferredAudioLanguages(preferredAudioLanguage).takeIf { it.isNotEmpty() }
+        preferredAudioLanguages(preferredAudioLanguage).takeIf { it.isNotEmpty() }
             ?.let { builder.setPreferredAudioLanguages(*it.toTypedArray()) }
 
         preferredTextLanguage?.takeIf { it.isNotBlank() }
@@ -236,40 +249,26 @@ object TrackSelectionPresets {
     }
 
     /**
-     * Media3 language preference order. The viewer's explicit language wins;
-     * English is the deterministic fallback instead of whatever track happens
-     * to be first in the container. ISO-639 aliases are deduplicated, so
-     * `eng` and `en` do not become two artificial tiers.
+     * Media3 language preference: the resolved language alone. There is no
+     * English tier; with no language, or none of its tracks in the file,
+     * Media3 keeps the default-flagged track, matching the server's order.
+     * Original language aliases are never passed on as a language.
      */
-    internal fun preferredAudioLanguages(preferred: String?): List<String> {
-        val result = mutableListOf<String>()
-        val seen = mutableSetOf<String>()
-        listOfNotNull(preferred?.trim()?.takeIf { it.isNotEmpty() }, "en").forEach { language ->
-            val canonical = canonicalSubtitleLanguage(language) ?: language.lowercase()
-            if (seen.add(canonical)) result += language
-        }
-        return result
-    }
-
-    /**
-     * Phone keeps the container/server default when no preference is set. Once
-     * the viewer explicitly chooses a language, English remains its fallback.
-     * TV intentionally calls [preferredAudioLanguages] directly so its Auto
-     * policy is deterministic even without an explicit setting.
-     */
-    internal fun explicitPreferredAudioLanguages(preferred: String?): List<String> =
-        preferred?.trim()?.takeIf { it.isNotEmpty() }
-            ?.let(::preferredAudioLanguages)
-            .orEmpty()
+    internal fun preferredAudioLanguages(preferred: String?): List<String> =
+        listOfNotNull(
+            preferred?.trim()?.takeIf { it.isNotEmpty() && !LanguageOptions.isOriginalLanguage(it) },
+        )
 
     /**
      * Resolve the catalog audio ordinal before the server creates a playback
      * plan. Explicit per-play choices are handled by the caller; this is the
      * automatic policy used when no override exists.
      *
-     * Selection is language-first (preferred, then English), then quality. A
-     * track only enters the first pass when the current device/output can
-     * decode it or carry it as passthrough at that channel count. If the file
+     * Selection is language-first (the language from
+     * [effectivePreferredAudioLanguage]), then quality, preferring the
+     * default-flagged track when no track has that language. A track only
+     * enters the first pass when the current device/output can decode it or
+     * carry it as passthrough at that channel count. If the file
      * has no directly compatible track, a second pass still chooses the best
      * source track so the server can adapt it rather than failing playback.
      */

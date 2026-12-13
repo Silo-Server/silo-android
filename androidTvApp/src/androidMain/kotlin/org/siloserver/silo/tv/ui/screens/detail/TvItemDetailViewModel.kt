@@ -347,9 +347,16 @@ internal fun TvItemDetailUiState.automaticAudioOrdinal(playbackDetail: ItemDetai
     val key = playbackDetail?.let { org.siloserver.silo.model.playback.seriesTrackChoiceKey(it.seriesId, it.contentId) }
     val served = version.withPendingSeriesAudioChoice(key?.let(audioOverlayFor(playbackDetail)::get))
     served.effectiveAudioTrackIndex?.takeIf { it in served.audioTracks.orEmpty().indices }?.let { return it }
+    // No language set, or Original language: the item's original language
+    // (the page's series for an episode), then the file's default track.
     return resolveTvAutomaticAudioTrackOrdinal(
         version = version,
-        preferredAudioLanguage = preferredAudioLanguage,
+        preferredAudioLanguage = TrackSelectionPresets.effectivePreferredAudioLanguage(
+            settingsLanguage = preferredAudioLanguage,
+            profileLanguage = null,
+            originalLanguage = playbackDetail?.originalLanguage?.takeIf { it.isNotBlank() }
+                ?: detail?.originalLanguage,
+        ),
         capabilities = audioSelectionCapabilities,
     )
 }
