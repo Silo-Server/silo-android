@@ -2,6 +2,7 @@ package org.siloserver.silo.common.player
 
 import android.app.ActivityManager
 import android.content.Context
+import android.media.AudioManager
 import android.os.Handler
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -44,6 +45,8 @@ import androidx.media3.extractor.ts.TsExtractor
 import org.siloserver.silo.network.httpOrigin
 import org.siloserver.silo.network.localroute.LocalRouteHeaders
 import org.siloserver.silo.network.localroute.LocalRoutes
+import org.siloserver.silo.common.player.audio.AppPackedAudioOutputProvider
+import org.siloserver.silo.common.player.audio.AppPackedPassthroughSwitch
 import org.siloserver.silo.common.player.audio.DelayAudioProcessor
 import org.siloserver.silo.common.player.audio.DirectPassthroughAudioOutputProvider
 import org.siloserver.silo.common.player.audio.HdmiSinkDtsSupport
@@ -115,6 +118,8 @@ class SiloPlayerFactory(
      * slow to send its first cue.
      */
     sidecarSubtitleHttpDataSourceFactory: HttpDataSource.Factory = httpDataSourceFactory,
+    /** Opt-in app-packed IEC 61937 passthrough for TrueHD and DTS (#823). */
+    private val appPackedPassthrough: AppPackedPassthroughSwitch = AppPackedPassthroughSwitch(),
 ) {
     val isTv: Boolean = TvModeDetector.isTv(context)
 
@@ -293,12 +298,23 @@ class SiloPlayerFactory(
         // across players because Koin gives us a single DelayAudioProcessor
         // instance; in practice SiloPlaybackService creates exactly
         // one ExoPlayer per process so there's no contention.
+        // Seek-safe direct passthrough output (#1132), behind the app-packed
+        // one: with app packing off (the default) every format reaches it
+        // unchanged.
         val audioOutputProvider = DirectPassthroughAudioOutputProvider(context)
         val defaultAudioSink = DefaultAudioSink.Builder(context)
             .setAudioProcessorChain(
                 DefaultAudioSink.DefaultAudioProcessorChain(delayProcessor),
             )
-            .setAudioOutputProvider(audioOutputProvider)
+            .setAudioOutputProvider(
+                AppPackedAudioOutputProvider(
+                    delegate = audioOutputProvider,
+                    allows = appPackedPassthrough::allowsPacking,
+                    generateSessionId = {
+                        (context.getSystemService(Context.AUDIO_SERVICE) as AudioManager).generateAudioSessionId()
+                    },
+                ),
+            )
             .build()
 
         val audioSink: AudioSink = PassthroughSuppressingAudioSink(
@@ -593,6 +609,7 @@ class SiloPlayerFactory(
                 preferredAudioLanguage = preferredAudioLanguage,
                 allowHdr = hdrEnabled,
                 decodedAudioForSpeed = decodedAudioForSpeed,
+                appPackedPassthrough = appPackedPassthrough.enabled,
             )
         } else {
             TrackSelectionPresets.buildPhoneParameters(
