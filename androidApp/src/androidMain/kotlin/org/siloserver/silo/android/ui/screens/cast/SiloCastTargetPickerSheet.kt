@@ -46,6 +46,7 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.cast.SiloCastLaunchRequest
 import org.siloserver.silo.cast.SiloCastProtocol
 import org.siloserver.silo.common.cast.SiloCastTarget
+import org.siloserver.silo.common.cast.pickerNames
 import org.siloserver.silo.network.AndroidServerRegistry
 import org.siloserver.silo.network.ServerRegistry
 
@@ -145,10 +146,11 @@ fun SiloCastTargetPickerSheet(
 
             when {
                 displayedTargets.isNotEmpty() -> {
+                    val names = displayedTargets.pickerNames()
                     displayedTargets.forEach { target ->
                         TargetRow(
                             target = target,
-                            pickerName = target.pickerName(displayedTargets),
+                            pickerName = names.getValue(target.deviceId),
                             launchRequest = launchRequest,
                             activeServerId = activeServerId,
                             activeServerIdentity = activeServerIdentity,
@@ -296,13 +298,18 @@ private fun TargetRow(
                 target.isPlaying ->
                     stringResource(CommonR.string.cast_picker_playingNow) to MaterialTheme.colorScheme.primary
                 targetsActiveServer && target.serverName != null ->
-                    listOfNotNull(target.deviceLabel, target.serverName).joinToString(" · ") to MaterialTheme.colorScheme.onSurfaceVariant
+                    target.serverName!! to MaterialTheme.colorScheme.onSurfaceVariant
                 target.serverId != null && !targetsActiveServer ->
                     stringResource(CommonR.string.cast_picker_temporaryServer) to MaterialTheme.colorScheme.onSurfaceVariant
                 else -> null
             }
-            subtitle?.let { (text, color) ->
-                Text(text, style = MaterialTheme.typography.bodySmall, color = color)
+            val detail = listOfNotNull(target.deviceLabel, subtitle?.first).joinToString(" · ")
+            if (detail.isNotEmpty()) {
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = subtitle?.second ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 

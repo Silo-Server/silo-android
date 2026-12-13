@@ -33,13 +33,16 @@ class SiloCastRokuTransportTest {
             assertNotNull(SiloCastNsdBrowser.targetFromRecord("192.0.2.1", 5555, instance, txt, type))
 
         val den = resolve("Den")
-        assertEquals("Den", den.name)
+        assertEquals("Apple TV", den.name)
+        assertEquals("Den", den.pickerTitle)
         assertEquals("Apple TV", den.deviceLabel)
-        assertEquals("Apple TV", resolve("SiloCast-12345678").name)
-        assertEquals("Apple TV", resolve("Roku-1234", SiloCastProtocol.rokuServiceType).name)
-        assertEquals("Den", den.pickerName(listOf(den)))
+        assertEquals("Apple TV", resolve("SiloCast-12345678").pickerTitle)
+        assertEquals("Apple TV", resolve("Roku-1234", SiloCastProtocol.rokuServiceType).pickerTitle)
+        assertEquals("Den", listOf(den).pickerNames()[den.deviceId])
         val targets = listOf(den, den.copy(deviceId = "b1234"))
-        assertEquals(listOf("Den · a1234", "Den · b1234"), targets.map { it.pickerName(targets) })
+        assertEquals(listOf("Den · a1234", "Den · b1234"), targets.pickerNames().values.toList())
+        val collision = den.copy(deviceId = "third", name = "Den · a1234")
+        assertEquals(3, (targets + collision).pickerNames().values.toSet().size)
     }
 
     @Test

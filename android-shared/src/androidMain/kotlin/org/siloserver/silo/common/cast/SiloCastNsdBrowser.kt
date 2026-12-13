@@ -53,21 +53,40 @@ data class SiloCastTarget(
     val transport: SiloCastTransport = SiloCastTransport.TlsPsk,
     /** A sealed Roku's key ID (TXT `kid`): the first 8 hex digits of SHA-256 of its pairing key. */
     val keyId: String? = null,
-    /** Product name when Bonjour supplied a more specific room name. */
-    val deviceLabel: String? = null,
 ) {
-    fun pickerName(targets: List<SiloCastTarget>): String {
-        val others = targets.filter { it.name == name && it.deviceId != deviceId }
-        if (others.isEmpty()) return name
-        var length = 4
-        while (length < deviceId.length && others.any { it.deviceId.takeLast(length) == deviceId.takeLast(length) }) {
-            length++
+    /** Keep the Bonjour room name out of saved targets and connection logs. */
+    val pickerTitle: String
+        get() = if (!isRoku && name == "Apple TV" && serviceName.isNotBlank() && !serviceName.startsWith("SiloCast-")) {
+            serviceName.trim()
+        } else {
+            name
         }
-        return "$name · ${deviceId.takeLast(length)}"
-    }
+
+    val deviceLabel: String? get() = name.takeUnless { pickerTitle.startsWith(it) }
 
     /** A Roku receiver: launched only from the Roku itself, and never dialed over TLS. */
     val isRoku: Boolean get() = transport != SiloCastTransport.TlsPsk
+}
+
+/** Reserve actual names first so a generated label cannot hide another TV. */
+fun List<SiloCastTarget>.pickerNames(): Map<String, String> {
+    val groups = groupBy { it.pickerTitle }
+    val used = groups.keys.toMutableSet()
+    return associate { target ->
+        val title = target.pickerTitle
+        val group = groups.getValue(title)
+        val id = target.deviceId
+        if (group.size == 1) return@associate id to title
+        var length = 4
+        while (length < id.length && group.any { it.deviceId != id && it.deviceId.takeLast(length) == id.takeLast(length) }) {
+            length++
+        }
+        val base = "$title · ${id.takeLast(length)}"
+        var label = base
+        var index = 2
+        while (!used.add(label)) label = "$base (${index++})"
+        id to label
+    }
 }
 
 class SiloCastNsdBrowser(context: Context) {
@@ -291,17 +310,10 @@ class SiloCastNsdBrowser(context: Context) {
                 SiloCastTransport.TlsPsk
             }
             val deviceId = string("deviceId") ?: string("id") ?: "$host:$port"
-            val advertised = string("name")?.trim()
-            // Android TV and Roku service names can carry installation IDs.
-            val room = serviceName.trim().takeIf {
-                transport == SiloCastTransport.TlsPsk && advertised == "Apple TV" &&
-                    it.isNotEmpty() && !it.startsWith("SiloCast-")
-            }
             return SiloCastTarget(
                 serviceName = serviceName,
                 deviceId = deviceId,
-                name = room ?: advertised ?: serviceName,
-                deviceLabel = advertised?.takeIf { room != null && !room.startsWith(it) },
+                name = string("name") ?: serviceName,
                 host = host,
                 port = port,
                 // Every v2 receiver advertises `v`; one that doesn't predates it (iOS reads it the same way).
