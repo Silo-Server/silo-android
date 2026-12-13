@@ -17,7 +17,10 @@ import org.siloserver.silo.common.player.supportsBitstreamOutput
 internal enum class DtsSupport { NONE, CORE, HD }
 
 /**
- * Whether the HDMI sink itself decodes DTS, read from the encodings the sink's
+ * HDMI audio fallback for DTS and Dolby. On API 33+, AC-3 and E-AC-3 use
+ * FFmpeg when the active HDMI route offers no bitstream support for the codec.
+ *
+ * DTS support comes from the encodings the sink's
  * output port lists (`AudioDeviceInfo.getEncodings()`) rather than from the
  * platform's passthrough answer (Media3 `AudioCapabilities`).
  *
@@ -65,6 +68,7 @@ object HdmiSinkDtsSupport {
     )
 
     @Volatile private var lastLoggedVerdict: String? = null
+    @Volatile private var lastDolbyVerdict: String? = null
 
     // Absence of codec information preserves platform handling, but cannot
     // establish that a receiver can decode an app-packed DTS burst.
@@ -112,7 +116,16 @@ object HdmiSinkDtsSupport {
             dolbyEncodings.getValue(mime).any { encoding ->
                 PASSTHROUGH_LAYOUT_PROBES.any { supportsBitstreamOutput(encoding, it.channelMask, attrs) }
             }
-        }.getOrDefault(true)
+        }.onSuccess { supported ->
+            val verdict = "$mime bitstream=$supported"
+            if (verdict != lastDolbyVerdict) {
+                lastDolbyVerdict = verdict
+                Log.i(TAG, "HDMI Dolby support: $verdict")
+            }
+        }.getOrElse { error ->
+            Log.w(TAG, "HDMI bitstream probe failed for $mime; keeping platform audio", error)
+            true
+        }
     }
 
     /**
