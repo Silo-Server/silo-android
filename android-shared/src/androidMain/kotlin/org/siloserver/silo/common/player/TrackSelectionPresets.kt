@@ -114,8 +114,8 @@ object TrackSelectionPresets {
             .setPreferredVideoMimeTypes(*videoMimes.toTypedArray())
             .setPreferredAudioMimeTypes(*audioMimes.toTypedArray())
 
-        preferredAudioLanguages(preferredAudioLanguage).takeIf { it.isNotEmpty() }
-            ?.let { builder.setPreferredAudioLanguages(*it.toTypedArray()) }
+        // Always set, so no language clears one copied from the live player.
+        builder.setPreferredAudioLanguages(*preferredAudioLanguages(preferredAudioLanguage).toTypedArray())
 
         return builder.build()
     }
@@ -152,8 +152,8 @@ object TrackSelectionPresets {
             )
             .setPreferredAudioMimeTypes(*audioMimes.toTypedArray())
 
-        preferredAudioLanguages(preferredAudioLanguage).takeIf { it.isNotEmpty() }
-            ?.let { builder.setPreferredAudioLanguages(*it.toTypedArray()) }
+        // Always set, so no language clears one copied from the live player.
+        builder.setPreferredAudioLanguages(*preferredAudioLanguages(preferredAudioLanguage).toTypedArray())
 
         preferredTextLanguage?.takeIf { it.isNotBlank() }
             ?.let { builder.setPreferredTextLanguage(it) }
