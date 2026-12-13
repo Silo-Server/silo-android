@@ -10,6 +10,8 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import org.siloserver.silo.common.player.FfmpegAudioSupport
 
+internal enum class DtsSupport { NONE, CORE, HD }
+
 /**
  * Whether the HDMI sink itself decodes DTS, read from the encodings the sink's
  * output port lists (`AudioDeviceInfo.getEncodings()`) rather than from the
@@ -40,8 +42,7 @@ object HdmiSinkDtsSupport {
         MimeTypes.AUDIO_DTS_HD,
     )
 
-    private val dtsSinkEncodings = setOf(
-        AudioFormat.ENCODING_DTS,
+    private val hdEncodings = setOf(
         AudioFormat.ENCODING_DTS_HD,
         ENCODING_DTS_UHD_P1,
         ENCODING_DTS_HD_MA,
@@ -61,16 +62,15 @@ object HdmiSinkDtsSupport {
 
     @Volatile private var lastLoggedVerdict: String? = null
 
-    /**
-     * Whether the sinks in [hdmiSinkEncodings] (one `AudioDeviceInfo.getEncodings()`
-     * array each) decode DTS. A sink counts as described only when it lists a
-     * compressed codec; with no sink, or any undescribed one, the answer is
-     * true so a HAL that reports nothing keeps today's behavior.
-     */
-    internal fun sinkAdvertisesDts(hdmiSinkEncodings: List<IntArray>): Boolean {
-        val undescribed = { encodings: IntArray -> encodings.all { it in nonCodecEncodings } }
-        if (hdmiSinkEncodings.isEmpty() || hdmiSinkEncodings.any(undescribed)) return true
-        return hdmiSinkEncodings.any { encodings -> encodings.any { it in dtsSinkEncodings } }
+    // Absence of codec information preserves platform handling, but cannot
+    // establish that a receiver can decode an app-packed DTS burst.
+    internal fun reportedDtsSupport(hdmiSinkEncodings: List<IntArray>): DtsSupport? {
+        if (hdmiSinkEncodings.any { port -> port.any { it in hdEncodings } }) return DtsSupport.HD
+        if (hdmiSinkEncodings.any { AudioFormat.ENCODING_DTS in it }) return DtsSupport.CORE
+        if (hdmiSinkEncodings.isEmpty() || hdmiSinkEncodings.any { port -> port.all { it in nonCodecEncodings } }) {
+            return null
+        }
+        return DtsSupport.NONE
     }
 
     /**
@@ -97,13 +97,15 @@ object HdmiSinkDtsSupport {
         )
 
     /**
-     * [sinkAdvertisesDts] against the HDMI sink on the active media route.
+     * [reportedDtsSupport] against the HDMI sink on the active media route.
      * Inspection failures answer true, keeping the platform's own handling.
      */
-    fun hdmiSinkDecodesDts(context: Context): Boolean = runCatching {
+    fun hdmiSinkDecodesDts(context: Context): Boolean = hdmiSinkDtsReport(context) != DtsSupport.NONE
+
+    internal fun hdmiSinkDtsReport(context: Context): DtsSupport? = runCatching {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val encodings = activeHdmiSinkEncodings(audioManager)
-        sinkAdvertisesDts(encodings).also { decodes ->
+        reportedDtsSupport(encodings).also { decodes ->
             val verdict = "$decodes ${encodings.joinToString { it.contentToString() }}"
             if (verdict != lastLoggedVerdict) {
                 lastLoggedVerdict = verdict
@@ -112,13 +114,13 @@ object HdmiSinkDtsSupport {
         }
     }.getOrElse { error ->
         Log.w(TAG, "HDMI sink inspection failed; keeping platform DTS handling", error)
-        true
+        null
     }
 
     /**
      * Encodings of the HDMI outputs a movie plays through. API 33+ reads the
      * active media route; a route with no HDMI device (USB, Bluetooth, the
-     * phone speaker) yields none, which [sinkAdvertisesDts] treats as
+     * phone speaker) yields none, which [reportedDtsSupport] treats as
      * undescribed. Older releases can only list every connected HDMI output.
      */
     private fun activeHdmiSinkEncodings(audioManager: AudioManager): List<IntArray> {

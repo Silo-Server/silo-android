@@ -76,6 +76,7 @@ object TrackSelectionPresets {
         allowHdr: Boolean = true,
         ffmpegAvailable: Boolean = FfmpegAudioSupport.isAvailable(),
         decodedAudioForSpeed: Boolean = false,
+        appPackedPassthrough: Boolean = false,
     ): DefaultTrackSelector.Parameters {
         val audioMimes = buildTvAudioMimePreferences(audioCaps, ffmpegAvailable)
         val videoMimes = buildTvVideoMimePreferences(displayHdr, allowHdr)
@@ -84,6 +85,7 @@ object TrackSelectionPresets {
             model = Build.MODEL,
             device = Build.DEVICE,
             decodedAudioForSpeed = decodedAudioForSpeed,
+            appPackedPassthrough = appPackedPassthrough,
         )
 
         val builder = base.toDefaultBuilder(context)
@@ -477,14 +479,20 @@ internal object TvPlaybackOutputPolicy {
     /**
      * [decodedAudioForSpeed]: tunneled audio plays only at 1x, so a speed
      * other than 1x turns tunneling off (see [PlaybackSpeedAudioPolicy]).
+     *
+     * [appPackedPassthrough]: a tunneled AudioTrack carries hardware A/V sync
+     * headers that an IEC 61937 stream cannot, so with app-packed passthrough
+     * on, tunneling stays off and TrueHD and DTS reach the app-packed output
+     * instead of the platform's converting one (#823).
      */
     fun shouldEnableTunneling(
         manufacturer: String?,
         model: String?,
         device: String?,
         decodedAudioForSpeed: Boolean = false,
+        appPackedPassthrough: Boolean = false,
     ): Boolean {
-        if (decodedAudioForSpeed) return false
+        if (decodedAudioForSpeed || appPackedPassthrough) return false
         val normalizedManufacturer = manufacturer.orEmpty().trim().lowercase()
         val normalizedModel = model.orEmpty().trim().lowercase()
         val normalizedDevice = device.orEmpty().trim().lowercase()
