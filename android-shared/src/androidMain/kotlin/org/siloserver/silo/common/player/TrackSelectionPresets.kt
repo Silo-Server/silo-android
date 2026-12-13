@@ -265,12 +265,11 @@ object TrackSelectionPresets {
      * automatic policy used when no override exists.
      *
      * Selection is language-first (the language from
-     * [effectivePreferredAudioLanguage]), then quality, preferring the
-     * default-flagged track when no track has that language. A track only
-     * enters the first pass when the current device/output can decode it or
-     * carry it as passthrough at that channel count. If the file
-     * has no directly compatible track, a second pass still chooses the best
-     * source track so the server can adapt it rather than failing playback.
+     * [effectivePreferredAudioLanguage]), then the default-flagged track when
+     * no track has that language, then any track. Within each of those, a
+     * track the current device/output can decode or pass through at that
+     * channel count wins; otherwise the best source track, so the server can
+     * adapt it rather than failing playback.
      */
     fun selectBestCompatibleAudioTrackOrdinal(
         tracks: List<AudioTrack>,
@@ -290,14 +289,14 @@ object TrackSelectionPresets {
             }
         }
 
+        // No track in that language: the default-flagged track, as the server
+        // picks it, even when it needs adapting. A directly playable track in
+        // another language must not win on codec alone.
         val mainMixes = withoutCommentaryWhenMainMixExists(candidates)
-        val directlyCompatible = mainMixes.filter {
-            isDirectlyCompatibleAudioTrack(it.track, capabilities)
-        }
-        return bestAudioCandidate(directlyCompatible.filter { it.track.isDefault })?.ordinal
-            ?: bestAudioCandidate(directlyCompatible)?.ordinal
-            ?: bestAudioCandidate(mainMixes.filter { it.track.isDefault })?.ordinal
-            ?: bestAudioCandidate(mainMixes)?.ordinal
+        return bestCompatibleOrAdaptableAudioCandidate(
+            mainMixes.filter { it.track.isDefault },
+            capabilities,
+        )?.ordinal ?: bestCompatibleOrAdaptableAudioCandidate(mainMixes, capabilities)?.ordinal
     }
 
     /**

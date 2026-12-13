@@ -101,6 +101,15 @@ internal data class MobileInitialTrackSelection(
  * Local/downloaded subtitle identities deliberately resolve to null and stay
  * on the Media3-only restore path after the server plan is mounted.
  */
+/**
+ * The language the phone asks for. Original language resolves to null, like
+ * no language: the phone leaves the choice to the server, which knows the
+ * item's original language.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun mobilePreferredAudioLanguage(settingsLanguage: String?, profileLanguage: String?): String? =
+    TrackSelectionPresets.effectivePreferredAudioLanguage(settingsLanguage, profileLanguage)
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun resolveMobileInitialTrackSelection(
     explicitAudioTrackIndex: Int?,
@@ -363,9 +372,7 @@ internal class MobileVideoPlaybackStarter(
                     MobilePlayerStartErrors.NO_PROFILE,
                     diagnosticsCode = PlaybackDiagnosticsCode.NO_ACTIVE_PROFILE,
                 )
-            // Original language resolves to null: the phone leaves it to the
-            // server, which knows the item's original language.
-            val preferredAudioLanguage = TrackSelectionPresets.effectivePreferredAudioLanguage(
+            val preferredAudioLanguage = mobilePreferredAudioLanguage(
                 settingsLanguage = configuredAudioLanguage,
                 profileLanguage = activeProfile?.language,
             )

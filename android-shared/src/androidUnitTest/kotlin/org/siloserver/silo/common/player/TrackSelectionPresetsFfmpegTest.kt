@@ -175,6 +175,23 @@ class TrackSelectionPresetsFfmpegTest {
     }
 
     @Test
+    fun `with no language, a default-flagged track that needs adapting beats a playable track in another language`() {
+        val tracks = listOf(
+            AudioTrack(codec = "truehd", channels = 8, language = "ger", isDefault = true),
+            AudioTrack(codec = "ac3", channels = 6, language = "eng"),
+        )
+
+        assertEquals(
+            0,
+            TrackSelectionPresets.selectBestCompatibleAudioTrackOrdinal(
+                tracks = tracks,
+                preferredAudioLanguage = null,
+                capabilities = ClientCodecCapabilities(codecsAudio = listOf("ac3", "aac")),
+            ),
+        )
+    }
+
+    @Test
     fun `automatic audio keeps available preferred language even when English is directly compatible`() {
         val tracks = listOf(
             AudioTrack(codec = "truehd", channels = 8, language = "fr", title = "Main"),
