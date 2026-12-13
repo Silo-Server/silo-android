@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.siloserver.silo.cast.SiloCastProtocol
 import java.nio.charset.Charset
+import java.text.Normalizer
 import java.util.ArrayDeque
 
 /**
@@ -68,13 +69,20 @@ data class SiloCastTarget(
     val isRoku: Boolean get() = transport != SiloCastTransport.TlsPsk
 }
 
+// Compare labels without invisible formatting. Preserve the original text for
+// display because joiners and direction marks can matter in the user's language.
+private val invisibleFormatting = Regex("""[\p{Cf}\p{Cc}\u034F\uFE00-\uFE0F]""")
+
+private fun String.pickerKey(): String =
+    Normalizer.normalize(replace(invisibleFormatting, "").trim(), Normalizer.Form.NFKC)
+
 /** Reserve actual names first so a generated label cannot hide another TV. */
 fun List<SiloCastTarget>.pickerNames(): Map<String, String> {
-    val groups = groupBy { it.pickerTitle }
+    val groups = groupBy { it.pickerTitle.pickerKey() }
     val used = groups.keys.toMutableSet()
     return associate { target ->
         val title = target.pickerTitle
-        val group = groups.getValue(title)
+        val group = groups.getValue(title.pickerKey())
         val id = target.deviceId
         if (group.size == 1) return@associate id to title
         var length = 4
@@ -84,7 +92,7 @@ fun List<SiloCastTarget>.pickerNames(): Map<String, String> {
         val base = "$title · ${id.takeLast(length)}"
         var label = base
         var index = 2
-        while (!used.add(label)) label = "$base (${index++})"
+        while (!used.add(label.pickerKey())) label = "$base (${index++})"
         id to label
     }
 }

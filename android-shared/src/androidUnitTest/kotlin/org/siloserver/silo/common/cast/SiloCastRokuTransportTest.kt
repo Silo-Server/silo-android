@@ -43,6 +43,10 @@ class SiloCastRokuTransportTest {
         assertEquals(listOf("Den · a1234", "Den · b1234"), targets.pickerNames().values.toList())
         val collision = den.copy(deviceId = "third", name = "Den · a1234")
         assertEquals(3, (targets + collision).pickerNames().values.toSet().size)
+        val invisible = collision.copy(name = "Den · a1234\u200B", transport = SiloCastTransport.Plain)
+        val labels = (targets + invisible).pickerNames()
+        assertEquals(invisible.name, labels[invisible.deviceId])
+        assertEquals(3, labels.values.map { it.replace("\u200B", "") }.distinct().size)
     }
 
     @Test
