@@ -2,6 +2,7 @@ package org.siloserver.silo.common.player.audio
 
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import androidx.media3.exoplayer.audio.AudioSink
 import java.lang.reflect.Proxy
 import kotlin.test.assertEquals
@@ -10,6 +11,27 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class PassthroughSuppressionRegistryTest {
+    @Test
+    fun forcedEac3DecodeRejectsOffloadEvenWhenThePlatformAdvertisesIt() {
+        val supported = AudioOffloadSupport.Builder().setIsFormatSupported(true).build()
+        val delegate = Proxy.newProxyInstance(
+            AudioSink::class.java.classLoader,
+            arrayOf(AudioSink::class.java),
+        ) { _, method, _ ->
+            check(method.name == "getFormatOffloadSupport")
+            supported
+        } as AudioSink
+        val eac3 = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_E_AC3).setChannelCount(6).build()
+        val sink = PassthroughSuppressingAudioSink(delegate) { it == eac3 }
+
+        PassthroughSuppressionRegistry.beginAttempt("offload")
+        assertFalse(sink.getFormatOffloadSupport(eac3).isFormatSupported)
+        assertTrue(sink.getFormatOffloadSupport(trueHdEightChannel).isFormatSupported)
+        assertTrue(PassthroughSuppressionRegistry.suppressForSinglePcmRetry(MimeTypes.AUDIO_TRUEHD, 8))
+        assertFalse(sink.getFormatOffloadSupport(trueHdEightChannel).isFormatSupported)
+        PassthroughSuppressionRegistry.beginAttempt("after-offload")
+    }
+
     private val trueHdEightChannel = Format.Builder()
         .setSampleMimeType(MimeTypes.AUDIO_TRUEHD)
         .setChannelCount(8)

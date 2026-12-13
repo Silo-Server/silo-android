@@ -56,10 +56,18 @@ class HdmiSinkDtsSupportTest {
     }
 
     @Test
-    fun nonDtsCodecsNeverGoToFfmpeg() {
+    fun dolbyUsesFfmpegOnlyWhenBitstreamIsUnavailableAndTheDecoderIsPresent() {
+        for (mime in listOf(MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_E_AC3_JOC, MimeTypes.AUDIO_AC3)) {
+            assertTrue(HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(mime, { true }) { false }, mime)
+            assertFalse(HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(mime, { true }) { true }, mime)
+            assertFalse(HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(mime, { false }) { false }, mime)
+        }
+    }
+
+    @Test
+    fun unrelatedCodecsKeepPlatformHandling() {
         val ffmpegDecodes = { _: String -> true }
         assertFalse(HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(MimeTypes.AUDIO_TRUEHD, ffmpegDecodes) { false })
-        assertFalse(HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(MimeTypes.AUDIO_E_AC3, ffmpegDecodes) { false })
         assertFalse(HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(null, ffmpegDecodes) { false })
     }
 }

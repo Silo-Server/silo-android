@@ -276,8 +276,8 @@ class SiloPlayerFactory(
         // extension renderers (FFmpeg audio) follow the platform renderers and
         // fill codec gaps. This keeps native passthrough/MediaCodec paths
         // preferred while retaining a last-resort local decoder for
-        // forced-original and recovery cases. The one exception is DTS on an
-        // HDMI sink without DTS, which goes to FFmpeg (see [HdmiSinkDtsSupport]).
+        // forced-original and recovery cases. On HDMI, DTS and Dolby tracks can require
+        // FFmpeg even when the platform advertises a decoder.
         //
         // When the flag is off (compile-time bisect), we set _MODE_OFF
         // rather than _MODE_ON so extension renderers are *not even
@@ -321,9 +321,9 @@ class SiloPlayerFactory(
             defaultAudioSink,
             audioCapabilities = { audioOutputProvider.audioCapabilities },
             forceDecode = { format ->
-                val decodeDtsWithFfmpeg = preferFfmpegAudio &&
+                val decodeWithFfmpeg = preferFfmpegAudio &&
                     HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(context, format.sampleMimeType)
-                decodeDtsWithFfmpeg ||
+                decodeWithFfmpeg ||
                     PlaybackSpeedAudioPolicy.shouldDecode(format, decodedAudioForSpeed, ::canDecodeAudioLocally)
             },
         )
@@ -414,8 +414,8 @@ class SiloPlayerFactory(
                 when {
                     mimeType == MimeTypes.VIDEO_H265 ->
                         infos.filter { it.hardwareAccelerated }.ifEmpty { infos }
-                    // Amlogic boxes expose a platform DTS decoder that played
-                    // silent on a sink without DTS (LG 2025 TVs). Hiding it
+                    // Amlogic decoders can play DTS or Dolby silently when
+                    // the HDMI output cannot take the bitstream. Hiding them
                     // hands the track to FFmpeg, which outputs multichannel PCM.
                     // A DTS:X track also queries plain DTS as its alternative
                     // MIME, so on such a sink it is left without a local
