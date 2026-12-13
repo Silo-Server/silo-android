@@ -7,6 +7,7 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.SharedString
+import org.siloserver.silo.common.i18n.english
 
 class LanguageOptionsTest {
 
@@ -34,6 +35,17 @@ class LanguageOptionsTest {
             LanguageOptions.options(SettingKeys.PLAYBACK_AUDIO_LANGUAGE).filter { it.second == unset },
             "the full list has one Original language row, the unset one",
         )
+    }
+
+    @Test
+    fun `the audio unset row reads Original language from the manifest`() {
+        for (stored in listOf(null, "", "x-silo-original", "original")) {
+            assertEquals("Original language", LanguageOptions.label(stored, SettingKeys.PLAYBACK_AUDIO_LANGUAGE).english(), stored)
+        }
+        val labels = LanguageOptions.namedOptions(SettingKeys.PLAYBACK_AUDIO_LANGUAGE).map { it.second.english() }
+        assertEquals("Original language", labels.first())
+        assertFalse("No preference" in labels)
+        assertEquals(1, labels.count { it == "Original language" })
     }
 
     @Test
