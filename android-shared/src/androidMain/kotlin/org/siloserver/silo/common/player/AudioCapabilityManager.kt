@@ -716,34 +716,12 @@ class AudioCapabilityManager(
             encodings = encodings,
             hdmiSinkReport = { sinkReport },
             supportsLayout = { support, candidate ->
-                val format = runCatching {
-                    AudioFormat.Builder()
-                        .setEncoding(support.encoding)
-                        .setSampleRate(48_000)
-                        .setChannelMask(candidate.channelMask)
-                        .build()
-                }.getOrNull()
-                format != null && supportsBitstreamOutput(format, audioAttrs)
+                runCatching {
+                    supportsBitstreamOutput(support.encoding, candidate.channelMask, audioAttrs)
+                }.getOrDefault(false)
             },
         )
     }
-
-    @Suppress("DEPRECATION")
-    private fun supportsBitstreamOutput(
-        format: AudioFormat,
-        attributes: android.media.AudioAttributes,
-    ): Boolean = runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val support = AudioManager.getDirectPlaybackSupport(format, attributes)
-            support and AudioManager.DIRECT_PLAYBACK_BITSTREAM_SUPPORTED != 0
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            AudioTrack.isDirectPlaybackSupported(format, attributes)
-        } else {
-            // Pre-Q cannot query direct playback. Its entries are derived
-            // separately from the HDMI sink report, never from this probe.
-            false
-        }
-    }.getOrDefault(false)
 
     internal data class AudioLayoutProbe(
         val channelCount: Int,
@@ -819,6 +797,28 @@ private class SpatializerBridge(
     }
 
     fun isEnabled(): Boolean = spatializer.isEnabled
+}
+
+// Planning omits failed probes. Playback keeps the platform decoder on failure.
+@Suppress("DEPRECATION")
+internal fun supportsBitstreamOutput(
+    encoding: Int,
+    channelMask: Int,
+    attributes: android.media.AudioAttributes,
+): Boolean {
+    val format = AudioFormat.Builder()
+        .setEncoding(encoding)
+        .setSampleRate(48_000)
+        .setChannelMask(channelMask)
+        .build()
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val support = AudioManager.getDirectPlaybackSupport(format, attributes)
+        support and AudioManager.DIRECT_PLAYBACK_BITSTREAM_SUPPORTED != 0
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        AudioTrack.isDirectPlaybackSupported(format, attributes)
+    } else {
+        false
+    }
 }
 
 /**

@@ -1,19 +1,26 @@
 package org.siloserver.silo.common.player.audio
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.os.Build
 import android.util.Log
+import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import org.siloserver.silo.common.player.FfmpegAudioSupport
+import org.siloserver.silo.common.player.PASSTHROUGH_LAYOUT_PROBES
+import org.siloserver.silo.common.player.supportsBitstreamOutput
 
 internal enum class DtsSupport { NONE, CORE, HD }
 
 /**
- * Whether the HDMI sink itself decodes DTS, read from the encodings the sink's
+ * HDMI audio fallback for DTS and Dolby. On API 33+, AC-3 and E-AC-3 use
+ * FFmpeg when the active HDMI route offers no bitstream support for the codec.
+ *
+ * DTS support comes from the encodings the sink's
  * output port lists (`AudioDeviceInfo.getEncodings()`) rather than from the
  * platform's passthrough answer (Media3 `AudioCapabilities`).
  *
@@ -61,6 +68,7 @@ object HdmiSinkDtsSupport {
     )
 
     @Volatile private var lastLoggedVerdict: String? = null
+    @Volatile private var lastDolbyVerdict: String? = null
 
     // Absence of codec information preserves platform handling, but cannot
     // establish that a receiver can decode an app-packed DTS burst.
@@ -73,28 +81,52 @@ object HdmiSinkDtsSupport {
         return DtsSupport.NONE
     }
 
-    /**
-     * True when a DTS track of [mimeType] must be decoded by FFmpeg: the sink
-     * does not decode DTS and the packaged FFmpeg build decodes this MIME.
-     * Without FFmpeg the platform path stays, since it is then the only
-     * decoder there is.
-     */
+    private val dolbyEncodings = mapOf(
+        MimeTypes.AUDIO_AC3 to intArrayOf(C.ENCODING_AC3),
+        MimeTypes.AUDIO_E_AC3 to intArrayOf(C.ENCODING_E_AC3),
+        // Media3 can pass JOC to an ordinary E-AC-3 receiver.
+        MimeTypes.AUDIO_E_AC3_JOC to intArrayOf(C.ENCODING_E_AC3_JOC, C.ENCODING_E_AC3),
+    )
+
     internal fun shouldDecodeWithFfmpeg(
         mimeType: String?,
         ffmpegSupportsMimeType: (String) -> Boolean,
-        sinkDecodesDts: () -> Boolean,
+        keepPlatform: (String) -> Boolean,
     ): Boolean = mimeType != null &&
-        mimeType in dtsMimeTypes &&
+        (mimeType in dtsMimeTypes || mimeType in dolbyEncodings) &&
         ffmpegSupportsMimeType(mimeType) &&
-        !sinkDecodesDts()
+        !keepPlatform(mimeType)
 
-    /** [shouldDecodeWithFfmpeg] against the HDMI sink on the active media route. */
     fun shouldDecodeWithFfmpeg(context: Context, mimeType: String?): Boolean =
-        shouldDecodeWithFfmpeg(
-            mimeType = mimeType,
-            ffmpegSupportsMimeType = FfmpegAudioSupport::supportsMimeType,
-            sinkDecodesDts = { hdmiSinkDecodesDts(context) },
-        )
+        shouldDecodeWithFfmpeg(mimeType, FfmpegAudioSupport::supportsMimeType) { mime ->
+            if (mime in dtsMimeTypes) hdmiSinkDecodesDts(context) else keepPlatformDolby(context, mime)
+        }
+
+    // Amlogic can advertise offload and a decoder even when its Dolby library is
+    // missing. Only API 33+ distinguishes bitstream from offload on the active route.
+    internal fun keepPlatformDolby(context: Context, mime: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return runCatching {
+            val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val attrs = movieAttributes()
+            val devices = manager.getAudioDevicesForAttributes(attrs)
+            if (devices.isEmpty() || devices.any { !isHdmi(it.type) }) return true
+            // The codec selector has only a MIME type. Keep working receivers
+            // eligible if any layout in the planning probe carries this codec.
+            dolbyEncodings.getValue(mime).any { encoding ->
+                PASSTHROUGH_LAYOUT_PROBES.any { supportsBitstreamOutput(encoding, it.channelMask, attrs) }
+            }
+        }.onSuccess { supported ->
+            val verdict = "$mime bitstream=$supported"
+            if (verdict != lastDolbyVerdict) {
+                lastDolbyVerdict = verdict
+                Log.i(TAG, "HDMI Dolby support: $verdict")
+            }
+        }.getOrElse { error ->
+            Log.w(TAG, "HDMI bitstream probe failed for $mime; keeping platform audio", error)
+            true
+        }
+    }
 
     /**
      * [reportedDtsSupport] against the HDMI sink on the active media route.
@@ -125,16 +157,17 @@ object HdmiSinkDtsSupport {
      */
     private fun activeHdmiSinkEncodings(audioManager: AudioManager): List<IntArray> {
         val devices = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val attrs = android.media.AudioAttributes.Builder()
-                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
-                .build()
-            audioManager.getAudioDevicesForAttributes(attrs)
+            audioManager.getAudioDevicesForAttributes(movieAttributes())
         } else {
             audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
         }
         return devices.filter { isHdmi(it.type) }.map(AudioDeviceInfo::getEncodings)
     }
+
+    private fun movieAttributes() = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+        .build()
 
     private fun isHdmi(type: Int): Boolean = type == AudioDeviceInfo.TYPE_HDMI ||
         type == AudioDeviceInfo.TYPE_HDMI_ARC ||
