@@ -21,15 +21,6 @@ class LocalRouteState {
     /** The route requests should use now, if any. */
     val active: StateFlow<LocalRoute?> = _active.asStateFlow()
 
-    // Saved Sync addresses keep their TLS requirement across controller resets and account switches.
-    private val saved = MutableStateFlow<Map<String, String>>(emptyMap())
-
-    fun pinSavedAddress(host: String, port: Int, pin: String) {
-        saved.update { it + (key(host, port) to pin) }
-    }
-
-    fun savedPin(host: String, port: Int): String? = saved.value[key(host, port)]
-
     private val pins = MutableStateFlow<Map<String, String>>(emptyMap())
 
     private val _events = MutableSharedFlow<LocalRouteEvent>(
@@ -70,12 +61,12 @@ class LocalRouteState {
     }
 
     /** The pin for [host]:[port], or null when it is not a local address. */
-    fun pinFor(host: String, port: Int): String? = savedPin(host, port) ?: pins.value[key(host, port)]
+    fun pinFor(host: String, port: Int): String? = pins.value[key(host, port)]
 
     /** The pins of every pinned port of [host]. */
     fun pinsForHost(host: String): Set<String> {
         val prefix = "${host.lowercase()}:"
-        return (pins.value + saved.value).filterKeys { it.startsWith(prefix) }.values.toSet()
+        return pins.value.filterKeys { it.startsWith(prefix) }.values.toSet()
     }
 
     /** Forget every pinned address, when the active server or its key changes. */

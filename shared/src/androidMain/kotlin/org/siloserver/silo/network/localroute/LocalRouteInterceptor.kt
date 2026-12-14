@@ -51,8 +51,8 @@ class LocalRouteInterceptor(
     override fun intercept(chain: Interceptor.Chain): Response {
         val marked = chain.request()
         val request = marked.withoutMarkers()
-        val route = routeFor(marked, request) ?: return savedAddress(chain, request)
-        val pin = state.pinFor(route.localOrigin.host, route.localOrigin.port) ?: return savedAddress(chain, request)
+        val route = routeFor(marked, request) ?: return chain.proceed(request)
+        val pin = state.pinFor(route.localOrigin.host, route.localOrigin.port) ?: return chain.proceed(request)
         val attempt = LocalRouteAttempt(route, pin)
         val routed = request.newBuilder()
             .url(route.toLocal(request.url))
@@ -77,21 +77,6 @@ class LocalRouteInterceptor(
         }
     }
 
-    private fun savedAddress(chain: Interceptor.Chain, request: Request): Response {
-        // A saved address that answered with its own TLS key must never fall back to cleartext.
-        // Keep the registry URL (and thus the account, download and settings IDs) stable.
-        val url = request.url
-        val savedPin = state.savedPin(url.host, url.port)
-        if (savedPin != null) {
-            val saved = org.siloserver.silo.network.HttpOrigin(url.scheme, url.host, url.port)
-            val route = LocalRoute("", saved, saved.copy(scheme = "https"), Long.MIN_VALUE)
-            val secured = request.newBuilder().url(route.toLocal(url))
-                .tag(LocalRouteAttempt::class.java, LocalRouteAttempt(route, savedPin)).build()
-            return chain.proceed(secured).relabeled(route) {}
-        }
-        return chain.proceed(request)
-    }
-
     /** Drops [route] after a failure it caused, and sends [request] to the saved address when [mayRepeat]. */
     private fun fallBack(
         chain: Interceptor.Chain,
@@ -104,7 +89,7 @@ class LocalRouteInterceptor(
         if (!isRouteFailure(chain, failure, connected)) throw failure
         state.reportFailure(route)
         if (!mayRepeat) throw failure
-        return savedAddress(chain, request)
+        return chain.proceed(request)
     }
 
     /**
@@ -153,9 +138,6 @@ class LocalRouteInterceptor(
 class LocalRouteConnectionCheck(private val state: LocalRouteState) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val attempt = chain.request().tag(LocalRouteAttempt::class.java)
-        val url = chain.request().url
-        val saved = state.savedPin(url.host, url.port)
-        if (saved != null && (!url.isHttps || saved != attempt?.pin)) throw IOException("Saved server requires pinned TLS")
         if (attempt != null && chain.request().url.let { attempt.route.coversLocal(it.scheme, it.host, it.port) }) {
             val session = (chain.connection()?.socket() as? SSLSocket)?.session
             val leaf = runCatching { session?.peerCertificates?.firstOrNull() }.getOrNull()

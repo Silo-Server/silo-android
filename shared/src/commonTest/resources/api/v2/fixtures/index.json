@@ -700,7 +700,7 @@
       "response_headers": {
         "Cache-Control": "private, no-cache",
         "Content-Type": "application/json",
-        "ETag": "W/\"f02d0bc389d7b11796f920283bb52592f5dd2c549318452808ce0f4fe3dfee6e\""
+        "ETag": "\"f02d0bc389d7b11796f920283bb52592f5dd2c549318452808ce0f4fe3dfee6e\""
       },
       "response_media_type": "application/json",
       "schema": "#/components/schemas/ServerConnectionsDocument",
@@ -797,7 +797,7 @@
       "response_headers": {
         "Cache-Control": "private, no-cache",
         "Content-Type": "application/json",
-        "ETag": "W/\"2926f95f749872122ec674143e41c217fc8d24f60d43c3907ac6fa5c567c4204\""
+        "ETag": "\"2926f95f749872122ec674143e41c217fc8d24f60d43c3907ac6fa5c567c4204\""
       },
       "response_media_type": "application/json",
       "schema": "#/components/schemas/ThemeSongsCapability",

@@ -151,42 +151,6 @@ class SiloAuthPluginRefreshFailureTest {
         assertEquals(null, tokenManager.getRefreshToken())
     }
 
-    @Test
-    fun expiredRefreshRecoversOnceButRevocationNeverReopensTheSession() = runTest {
-        for (code in listOf("invalid_token", "session_expired")) {
-            val saved = activeTokenManager()
-            var attempts = 0
-            val recovering = object : TokenManager by saved {
-                override suspend fun recoverExpiredLogin(scope: AuthScopeSnapshot): org.siloserver.silo.model.auth.RefreshResponse {
-                    attempts++
-                    return org.siloserver.silo.model.auth.RefreshResponse("renewed", "new-refresh", 3600)
-                }
-            }
-            val client = HttpClient(MockEngine { request ->
-                when {
-                    request.url.encodedPath.endsWith("/auth/refresh") -> respond(
-                        """{"type":"https://siloserver.org/docs/api/v2/problems/$code","title":"Expired","status":401}""",
-                        HttpStatusCode.Unauthorized, headersOf(HttpHeaders.ContentType, "application/problem+json"),
-                    )
-                    request.headers[HttpHeaders.Authorization] == "Bearer renewed" -> respond("{}", HttpStatusCode.OK)
-                    else -> respond("{}", HttpStatusCode.Unauthorized)
-                }
-            }) {
-                install(ContentNegotiation) { json(SiloJson) }
-                install(SiloAuthPlugin) { tokenManager = recovering }
-            }
-            try {
-                val expired = code == "invalid_token"
-                val result = client.get("/api/v2/account/me")
-                assertEquals(if (expired) HttpStatusCode.OK else HttpStatusCode.Unauthorized, result.status)
-                assertEquals(if (expired) 1 else 0, attempts)
-                assertEquals(if (expired) "new-refresh" else null, saved.getRefreshToken())
-            } finally {
-                client.close()
-            }
-        }
-    }
-
     private suspend fun activeTokenManager(): TokenManagerImpl =
         TokenManagerImpl().apply {
             setServerUrl("https://silo.example")

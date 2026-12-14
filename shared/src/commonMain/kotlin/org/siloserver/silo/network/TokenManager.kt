@@ -78,16 +78,9 @@ data class AccountSignIn(
      * PIN is kept: a PIN proof belongs to the old login session.
      */
     val keepsRememberedProfile: Boolean = false,
-    /** A successful Sync key sign-in may move this verified deployment to an alternate URL. */
-    val verifiedRouteServerId: String? = null,
-    /** Persist a pairing journal before the new login and its credentials become visible. */
-    val beforeLoginCommit: ((serverId: String, loginId: String) -> Unit)? = null,
 )
 
 interface TokenManager {
-    /** Reopen only this saved login when its refresh token has expired. */
-    suspend fun recoverExpiredLogin(scope: AuthScopeSnapshot): org.siloserver.silo.model.auth.RefreshResponse? = null
-
     suspend fun captureAccountSessionExpectation(): AccountSessionExpectation? = null
 
     suspend fun getAccessToken(): String?
@@ -299,12 +292,6 @@ interface TokenManager {
      * on [serverId], or the implementation keeps no accounts.
      */
     suspend fun signOutAccount(serverId: String, accountId: String): Boolean = false
-
-    /** Returns the saved login marker for exactly this account, including an inactive account. */
-    suspend fun savedLoginId(serverId: String, accountId: String): String? = null
-
-    /** A delayed TV removal can only sign out the same login that pairing installed. */
-    suspend fun signOutSavedLogin(serverId: String, accountId: String, loginId: String): Boolean = false
 
     // ----- Scoped auth (Track B outbox replay; see [AuthScopeSnapshot]) -----
 

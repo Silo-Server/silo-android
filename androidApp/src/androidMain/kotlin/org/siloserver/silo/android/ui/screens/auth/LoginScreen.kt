@@ -239,13 +239,6 @@ fun LoginScreen(
             )
         },
     ) {
-        if (state.pairingRequired != false) {
-            if (state.pairingRequired == true) {
-                MarqueeHeadline(title = stringResource(CommonR.string.account_signInAgain))
-                SharedTabletSetup(openInitially = true, onSignedIn = onNavigateToProfiles)
-            }
-            return@MarqueeStage
-        }
         MarqueeHeadline(
             title = stringResource(CommonR.string.signIn_title),
             lead = server.branding?.loginSubtitle ?: stringResourceWithNames(CommonR.string.signIn_lead, server.name),

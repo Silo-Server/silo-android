@@ -123,7 +123,7 @@ class SharedPresentationTextTest {
     fun skipIntervalsCardsAndLanguages() {
         assertEquals(listOf("5 seconds", "10 seconds", "90 seconds"), listOf(5, 10, 90).map { SeekIntervals.label(it) }.en())
         assertEquals(listOf("Compact", "Standard", "Large"), CardPosterSize.entries.map { it.displayName }.en())
-        assertEquals("Original language", LanguageOptions.options(SettingKeys.PLAYBACK_AUDIO_LANGUAGE).first().second.en())
+        assertEquals("No preference", LanguageOptions.options(SettingKeys.PLAYBACK_AUDIO_LANGUAGE).first().second.en())
         assertEquals("None", LanguageOptions.label(null, SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE).en())
         assertEquals("Library default", LanguageOptions.label("", SettingKeys.CATALOG_METADATA_LANGUAGE).en())
         assertEquals("Match device", LanguageOptions.label(null, SettingKeys.UI_APP_LANGUAGE).en())

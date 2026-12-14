@@ -36,8 +36,6 @@ import org.siloserver.silo.common.profiles.profileSelectionPrompt
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.android.ui.components.rememberVideoSeekIntervals
 import org.siloserver.silo.android.cast.GOOGLE_CAST_LEGACY_SEEK_INTERVALS
-import org.siloserver.silo.android.ui.screens.auth.SyncWatchOfferDialog
-import org.siloserver.silo.android.ui.screens.auth.rememberSyncWatchOffer
 import org.siloserver.silo.android.ui.screens.auth.DevicePairingWrongServerScreen
 import org.siloserver.silo.android.ui.screens.auth.DevicePairingUnknownServerScreen
 import androidx.compose.runtime.collectAsState
@@ -61,8 +59,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.navigation.NavBackStackEntry
-import org.siloserver.silo.common.sync.EnrollmentLogin
-import org.siloserver.silo.common.sync.PhoneSync
 import androidx.navigation.NavHostController
 import org.siloserver.silo.common.ui.marquee.MarqueeBackdrop
 import androidx.lifecycle.DEFAULT_ARGS_KEY
@@ -359,17 +355,6 @@ fun AppNavigation(
         onDispose { siloCastController.stopBrowsing() }
     }
     SiloCastLaunchHaptics(siloCastController)
-
-    // A renewal uses the regular password/provider route. Only this visit to Login
-    // can return to Sync, and the saved account must match before asking for consent.
-    val phoneSync: PhoneSync = koinInject()
-    var renewal by remember { mutableStateOf<Pair<String, EnrollmentLogin>?>(null) }
-    LaunchedEffect(phoneSync) {
-        phoneSync.enrollmentRenewals.collect { target ->
-            navController.navigate(Route.Login.route)
-            renewal = navController.currentBackStackEntry?.id?.let { it to target }
-        }
-    }
 
     // Graceful handling of server-side session invalidation (refresh 401'd).
     // The TokenManager has already wiped the active account's tokens (the
@@ -794,14 +779,6 @@ fun AppNavigation(
     // hydration off the authenticated identity instead of a one-shot at app
     // start, where the user is still on Login and the settings calls 401.
     val currentEntry by navController.currentBackStackEntryAsState()
-    val syncOffer = rememberSyncWatchOffer()
-    val currentRoute = currentEntry?.destination?.route
-    val selectionRequired by profileAwayTracker.selectionRequired.collectAsState()
-    if (!profileSwitching && !selectionRequired && currentRoute != null &&
-        currentRoute !in ProfilePromptPickerRoutes && currentRoute !in ProfilePromptDeferredRoutes
-    ) {
-        SyncWatchOfferDialog(syncOffer, phoneSync, activeProfileStore)
-    }
     LaunchedEffect(currentEntry?.destination?.route) {
         DiagnosticsLifecycleLogger.route(currentEntry?.destination?.route)
     }
@@ -900,16 +877,12 @@ fun AppNavigation(
                 },
             )
         }
-        composable(Route.Login.route) { login ->
+        composable(Route.Login.route) {
             LoginScreen(
                 onNavigateToSignup = {
                     navController.navigate(Route.Signup.route)
                 },
                 onNavigateToProfiles = {
-                    renewal?.takeIf { it.first == login.id }?.let { (_, target) ->
-                        renewal = null
-                        navScope.launch { phoneSync.resumeEnrollment(target) }
-                    }
                     // A fresh Who's watching for the account just signed in to:
                     // whatever was below belonged to the account before it.
                     navController.navigate(Route.ProfileSelection.route) {
@@ -2298,11 +2271,6 @@ fun AppNavigation(
             ),
         ) { backStackEntry ->
             val playerViewModel = koinViewModel<PlayerViewModel>()
-            LaunchedEffect(playerViewModel) {
-                // A playback plan can report playing before the decoder presents a frame.
-                playerViewModel.presentationState.first { !it.awaitingFirstFrame && it.isPlaying && !it.isPaused }
-                if (activeProfileStore.activeProfile.value?.isChild != true) syncOffer.watched()
-            }
             DisposableEffect(backStackEntry.id, playerViewModel) {
                 val registration = PlayerTargetProviderRegistration(
                     backStackEntryId = backStackEntry.id,
@@ -2444,6 +2412,7 @@ fun AppNavigation(
         // overlay. Tab routes render it inside MainScreen's Scaffold, stacked
         // above the nav menu (iOS placement); the full remote and the local
         // player own their whole screen.
+        val currentRoute = currentEntry?.destination?.route
         val castBarInlineRoutes = setOf(
             Route.Home.route,
             Route.Libraries.route,

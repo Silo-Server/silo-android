@@ -57,5 +57,4 @@ data class CachedProfile(
     val isPrimary: Boolean = false,
     val hasPin: Boolean = false,
     val isChild: Boolean = false,
-    val syncId: String? = null,
 )

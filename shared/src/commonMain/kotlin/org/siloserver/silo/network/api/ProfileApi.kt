@@ -161,18 +161,6 @@ class ProfileApi(
      * first, and a stale one (its PIN or the account's access policy changed
      * since) turns every correct PIN into 403 `profile_verification_required`.
      */
-    /** One PIN attempt on a saved login. A failed PIN counts against this account's limit. */
-    suspend fun verifyPin(scope: AuthScopeSnapshot, id: String, pin: String): ApiResult<VerifyPinResponse> =
-        safeApiV2Call<VerifyPinResponse>(apiV2Gate.forServer(scope.serverId)) {
-            client.post("/api/v2/profiles/${id.encodeURLPathPart()}/verify-pin") {
-                authScope(scope.copy(profileId = null, profileToken = null))
-                requireSiloAuth()
-                singleAttempt()
-                contentType(ContentType.Application.Json)
-                setBody(VerifyPinRequest(pin))
-            }
-        }
-
     suspend fun verifyPin(id: String, pin: String): ApiResult<VerifyPinResponse> =
         exchange(
             "/api/v2/profiles/${id.encodeURLPathPart()}/verify-pin", HttpMethod.Post, HttpStatusCode.OK,
@@ -277,7 +265,6 @@ internal fun ProfileV2.toProfile(): Profile = Profile(
     maxPlaybackQuality = maxPlaybackQuality.wire,
     createdAt = createdAt,
     updatedAt = updatedAt,
-    syncId = syncId,
 )
 
 @Serializable

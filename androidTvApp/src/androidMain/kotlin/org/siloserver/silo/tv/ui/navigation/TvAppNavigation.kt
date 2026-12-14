@@ -548,18 +548,6 @@ fun TvAppNavigation(
     val profileAwayTracker: ProfileAwayTracker = koinInject()
     val profileLaunchPreferences: ProfileLaunchPreferences = koinInject()
     val activeProfileReset: TvActiveProfileReset = koinInject()
-    val pairedProfiles: org.siloserver.silo.common.sync.TvSharedProfiles = koinInject()
-    LaunchedEffect(pairedProfiles) {
-        pairedProfiles.activeRemoved.collect {
-            if (!tokenManager.hasTemporaryScope() && tokenManager.getProfileId() == null) {
-                activeProfileReset.clearProfileCaches()
-                navController.navigate(TvRoute.ProfileSelection.route) {
-                    popUpTo(0) { inclusive = true }
-                    launchSingleTop = true
-                }
-            }
-        }
-    }
     val authRepository: org.siloserver.silo.repository.AuthRepository = koinInject()
     val remotePlaybackIdentityManager: RemotePlaybackIdentityManager = koinInject()
     val tvSignOut: TvSignOut = koinInject()
@@ -634,11 +622,10 @@ fun TvAppNavigation(
                 profileAwayTracker.onSelectionHandled()
                 return@collect
             }
-            val paired = pairedProfiles.oneHousehold()
             val prompt = profileSelectionPrompt(
                 selectionRequired = true,
-                savedAccounts = if (paired) 1 else serverRegistry.accounts.value.size,
-                onlyProfileNeedsNoChoice = !paired && serverRegistry.onlyOpenTileIsActive(tokenManager),
+                savedAccounts = serverRegistry.accounts.value.size,
+                onlyProfileNeedsNoChoice = serverRegistry.onlyOpenTileIsActive(tokenManager),
             )
             // With one account saved, its only profile, with no PIN, is never
             // asked for (multi-account spec §4.2): it is still the one open.

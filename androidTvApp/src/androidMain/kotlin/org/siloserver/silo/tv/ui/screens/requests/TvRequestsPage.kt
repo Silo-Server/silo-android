@@ -565,7 +565,6 @@ internal data class TvRequestPreview(
                 is TvRequestItem.Record -> {
                     val record = item.record
                     title = record.title
-                    RequestRowCopy.appAttribution(resources, record)?.let { meta += TvHeroFactToken.TextToken(it) }
                     overview = record.overview
                     posterPath = record.posterPath
                     backdropPath = record.backdropPath

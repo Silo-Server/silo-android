@@ -37,8 +37,7 @@ data class Profile(
     @SerialName("allowed_library_ids") val allowedLibraryIds: List<Int>? = null,
     @SerialName("max_playback_quality") val maxPlaybackQuality: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
-    @SerialName("updated_at") val updatedAt: String? = null,
-    @SerialName("sync_id") val syncId: String? = null
+    @SerialName("updated_at") val updatedAt: String? = null
 )
 
 /**

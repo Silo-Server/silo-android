@@ -1,7 +1,7 @@
 repository=https://github.com/Silo-Server/silo-server
 path=contracts/api/v2/fixtures
-commit=d2c55267a4d4fe6e85b34b7453bdaa8344f5e1b2
-ref=sync/integrate-20261213
+commit=93794454b84aa818979bee19b8e192944395635a
+ref=main
 snapshot=committed
 api_major=2
 

@@ -76,8 +76,6 @@ import org.siloserver.silo.common.cards.LocalCardPresentation
 import org.siloserver.silo.common.requests.color
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import org.siloserver.silo.common.ui.components.ThumbhashImage
-import org.siloserver.silo.common.requests.RequestRowCopy
-import org.siloserver.silo.common.requests.requestResources
 import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.RequestDisplayState
 import org.siloserver.silo.model.request.RequestMediaResult
@@ -137,7 +135,6 @@ fun RequestRecordCard(
         year = record.year,
         posterPath = record.posterPath,
         progress = RequestProgress.of(record),
-        attribution = RequestRowCopy.appAttribution(requestResources(), record),
         showsStatusInCaption = true,
         onClick = onClick,
         modifier = modifier,
@@ -152,12 +149,11 @@ private fun RequestPosterCard(
     posterPath: String?,
     progress: RequestProgress?,
     showsStatusInCaption: Boolean,
-    attribution: String? = null,
     onClick: () -> Unit,
     modifier: Modifier,
     width: Dp,
 ) {
-    val label = listOfNotNull(title, year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }, progress?.shortText?.text(), attribution).joinToString(", ")
+    val label = listOfNotNull(title, year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }, progress?.shortText?.text()).joinToString(", ")
     Column(
         modifier = modifier
             .width(width)
@@ -212,9 +208,6 @@ private fun RequestPosterCard(
             minLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        if (attribution != null) {
-            Text(attribution, fontSize = 12.sp, color = SiloSecondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
         when {
             showsStatusInCaption && progress != null -> RequestStatusLabel(progress = progress)
             year != null && year > 0 -> Text(

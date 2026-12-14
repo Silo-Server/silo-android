@@ -125,7 +125,7 @@ class TlsPskPairingTransport private constructor(
             if (read <= 0) break
             val received = plain.copyOf(read)
             for (payload in buffer.append(received)) {
-                messages += PairingMessageCodec.decode(payload.decodeToString(throwOnInvalidSequence = true))
+                messages += PairingMessageCodec.decode(payload.toString(Charsets.UTF_8))
             }
         }
         return messages

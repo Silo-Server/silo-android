@@ -60,5 +60,4 @@ fun Profile.toCached() = CachedProfile(
     isPrimary = isPrimary,
     hasPin = hasPin,
     isChild = isChild,
-    syncId = syncId,
 )
