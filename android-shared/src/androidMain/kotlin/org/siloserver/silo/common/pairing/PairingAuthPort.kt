@@ -150,6 +150,7 @@ class RegistryPairingAuthPort(
         verifiedServerId: String?,
         user: User?,
         savedServerId: String?,
+        beforeLoginCommit: ((serverId: String, loginId: String) -> Unit)? = null,
     ): PairingCommittedAccount? = withContext(NonCancellable) {
         commitMutex.withLock {
             if (cleartextOriginConsent?.requiresApproval(serverUrl) == true) {
@@ -178,7 +179,11 @@ class RegistryPairingAuthPort(
                     account = (
                         authRepository?.accountSignIn(serverId, signedIn)
                             ?: AccountSignIn(serverUserId = signedIn?.id, username = signedIn?.username)
-                        ).copy(keepsRememberedProfile = true, verifiedRouteServerId = verifiedServerId.takeIf { savedServerId != null }),
+                        ).copy(
+                            keepsRememberedProfile = true,
+                            verifiedRouteServerId = verifiedServerId.takeIf { savedServerId != null },
+                            beforeLoginCommit = beforeLoginCommit,
+                        ),
                 )
             } catch (changed: AccountSessionChangedException) {
                 throw changed

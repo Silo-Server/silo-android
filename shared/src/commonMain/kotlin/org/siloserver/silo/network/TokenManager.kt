@@ -80,6 +80,8 @@ data class AccountSignIn(
     val keepsRememberedProfile: Boolean = false,
     /** A successful Sync key sign-in may move this verified deployment to an alternate URL. */
     val verifiedRouteServerId: String? = null,
+    /** Persist a pairing journal before the new login and its credentials become visible. */
+    val beforeLoginCommit: ((serverId: String, loginId: String) -> Unit)? = null,
 )
 
 interface TokenManager {

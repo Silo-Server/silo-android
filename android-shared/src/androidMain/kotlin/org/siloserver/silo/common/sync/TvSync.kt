@@ -393,7 +393,7 @@ class TvSync internal constructor(
                     require(login.user.id == accountId && login.expiresIn > 0)
                     completed = true
                     val pending = scope.set("url", url).set("name", login.user.username.ifBlank { accountId })
-                        .set("binding", binding).set("accessHash", login.accessToken.encodeToByteArray().hash().b64())
+                        .set("binding", binding)
                     val journal = if (offer == null) slot else slot.replaceRow("received",
                         scope.set("id", binding).set("url", url).set("expires", Instant.now().epochSecond + login.expiresIn)
                             .with("tokens" to wireJson.encodeToJsonElement(login)))
@@ -404,9 +404,14 @@ class TvSync internal constructor(
                 if (offer != null) caller.ensureActive()
                 val (login, staged) = collected ?: continue
                 return withContext(NonCancellable) {
+                    var installation = staged
                     val saved = requireNotNull(auth.commitSyncSession(url, serverName, login.accessToken, login.refreshToken,
-                        login.expiresIn, fence, serverId, login.user, replacing?.str("localServer")))
-                    val updated = reconcileLogin(staged)
+                        login.expiresIn, fence, serverId, login.user, replacing?.str("localServer")) { localServer, loginId ->
+                        installation = staged.with("installing" to staged.value("installing")
+                            .set("localServer", localServer).set("login", loginId))
+                        save(installation)
+                    })
+                    val updated = reconcileLogin(installation)
                     check(updated.ownedLogin(scope) != null)
                     updated to saved
                 }
@@ -438,8 +443,16 @@ class TvSync internal constructor(
             val server = user.serverId
             val account = user.localAccountId
             val login = tokens.savedLoginId(server, account) ?: continue
-            val access = tokens.getAccessTokenForScope(scope(server, account)) ?: continue
-            if (access.encodeToByteArray().hash().b64() != pending.str("accessHash")) continue
+            val receipt = pending.optional("login")
+            if (receipt != null) {
+                if (pending.str("localServer") != server || receipt != login) continue
+            } else {
+                // An older journal has only its original token fingerprint.
+                // A new journal without a receipt did not reach credential commit.
+                val original = pending.optional("accessHash") ?: continue
+                val access = tokens.getAccessTokenForScope(scope(server, account)) ?: continue
+                if (access.encodeToByteArray().hash().b64() != original) continue
+            }
             check(tokens.savedLoginId(server, account) == login)
             val owned = JsonObject(pending - "accessHash" - "previous").set("localServer", server)
                 .set("localAccount", account).set("login", login)

@@ -379,6 +379,7 @@ class AndroidServerRegistry(
         lifetimeMs: Long,
         keepRememberedProfile: Boolean = false,
         verifiedRoute: Pair<String, String>? = null,
+        loginId: String = java.util.UUID.randomUUID().toString(),
     ): AccountReplacement = mutex.withLock {
         check(state.entries.any { it.id == serverId }) { "account replacement target is not registered" }
         val onServer = state.accounts.filter { it.serverId == serverId }
@@ -426,7 +427,7 @@ class AndroidServerRegistry(
         )
         val editor = prefs.edit()
             .putString(KEY_REGISTRY_STATE, json.encodeToString(next))
-            .putString(accountScopedKey(serverId, accountId, EncryptedTokenManagerImpl.KEY_LOGIN_ID), java.util.UUID.randomUUID().toString())
+            .putString(accountScopedKey(serverId, accountId, EncryptedTokenManagerImpl.KEY_LOGIN_ID), loginId)
             .putString(accountScopedKey(serverId, accountId, EncryptedTokenManagerImpl.KEY_ACCESS_TOKEN), accessToken)
             .putString(accountScopedKey(serverId, accountId, EncryptedTokenManagerImpl.KEY_REFRESH_TOKEN), refreshToken)
             .putLong(accountScopedKey(serverId, accountId, EncryptedTokenManagerImpl.KEY_TOKEN_EXPIRY), expiryEpochMs)

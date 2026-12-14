@@ -311,6 +311,10 @@ class EncryptedTokenManagerImpl(
                     // synchronously before publishing the cache.
                     // Until the commit lands no account id exists to fence, so
                     // fence the server: its current slot is about to change.
+                    // Ordinary refresh retains this authority. Journal the new ID
+                    // before the registry publishes a replacement, never after.
+                    val loginId = java.util.UUID.randomUUID().toString()
+                    account?.beforeLoginCommit?.invoke(targetServerId, loginId)
                     val fenced = registry.currentAccountOn(targetServerId)?.localAccountId
                     fenced?.let(failedAuthorityWrites::add)
                     val replacement = androidRegistry.commitAccountReplacement(
@@ -326,6 +330,7 @@ class EncryptedTokenManagerImpl(
                         lifetimeMs = lifetimeMs,
                         keepRememberedProfile = account?.keepsRememberedProfile == true,
                         verifiedRoute = account?.verifiedRouteServerId?.let { it to requireNotNull(serverUrl) },
+                        loginId = loginId,
                     )
                     val accountId = replacement.accountId
                     fenced?.let(failedAuthorityWrites::remove)
