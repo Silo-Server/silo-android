@@ -177,7 +177,10 @@ private fun importProfile(source: JsonObject, id: String, excluded: Set<String>,
     val overrides = held.rows("overrides").filter { it.sid() == id }.map { it.str("field") }
     val keys = source.value("settings").keys.map { "settings.$it" }
     val imported = initial.mergeFields(source, (fields.intersect(source.keys) + keys) - overrides.toSet(), excluded, now)
-    return if ("sync_id" in source) imported.stamped("recovered_version", JsonPrimitive(held.version()), now) else imported
+    if ("sync_id" !in source) return imported
+    val stamps = imported.value("changed")
+    return imported.with("changed" to JsonObject(stamps + stamps.mapKeys { "recovered.${it.key}" }))
+        .stamped("recovered_version", JsonPrimitive(held.version()), now)
 }
 
 private fun JsonObject.needsRecovery() = value("pin").yes("keep") && this["pin_recovery_required"] != JsonPrimitive(false)
@@ -190,18 +193,32 @@ private fun JsonObject.recoverFrom(held: JsonObject, participating: Boolean, ver
 }
 
 private fun JsonObject.recoverNewer(member: JsonObject, excluded: Set<String>, held: JsonObject, now: String): JsonObject {
+    val marks = value("changed")
+    val baseline = marks.optional("recovered_version")
+    val keys = (value("settings").keys + member.value("settings").keys).map { "settings.$it" }
+    val tracked = fields + keys + "pin_recovery_required"
+    fun previous(field: String) = marks.optional("recovered.$field") ?: baseline
+    val edited = tracked.filter { field -> previous(field)?.let { change(field) > it } == true }.toSet()
     val overrides = held.rows("overrides").filter { it.sid() == sid() }.map { it.str("field") }
-    val keys = member.value("settings").keys.map { "settings.$it" }
-    val eligible = (fields.intersect(member.keys) + keys) - overrides.toSet() - member.changeFields(held)
+    val incoming = fields.intersect(member.keys) + member.value("settings").keys.map { "settings.$it" }
+    val eligible = incoming - overrides.toSet() - member.changeFields(held) - edited
     var result = mergeFields(member, eligible, excluded, now)
         .stamped("recovered_version", JsonPrimitive(held.version()), now)
-    // GET reports presence only. A newer protected source must replace an
-    // older clear intent with keep until the digits can be verified.
-    if (member.flag("has_pin")) {
+    // GET reports presence only. Keep verified digits and never infer a PIN
+    // removal from an unprotected source.
+    if (member.flag("has_pin") && "pin" !in edited && "pin_recovery_required" !in edited &&
+        "set" !in value("pin") && !needsRecovery()) {
         result = result.stamped("pin", emptyBody.with("keep" to JsonPrimitive(true)), now)
             .stamped("pin_recovery_required", JsonPrimitive(true), now)
     }
-    return result
+    // Retain the original edit time for merging against another device. The
+    // next server must still recognize edits made before this source arrived.
+    val nextMarks = result.value("changed").toMutableMap()
+    for (field in tracked) {
+        val sourceTime = if (field in edited) previous(field) else result.change(field)
+        if (!sourceTime.isNullOrEmpty()) nextMarks["recovered.$field"] = JsonPrimitive(sourceTime)
+    }
+    return result.with("changed" to JsonObject(nextMarks))
 }
 
 private fun JsonObject.wire(excluded: Set<String>): JsonObject = buildJsonObject {
@@ -444,7 +461,8 @@ internal class SyncProfiles(
                     val value = it["value"]
                     ProfileField(p.str("name"), it.str("field"), if (value is JsonPrimitive) value.content else value?.toString())
                 },
-                needsClear = p.value("pin").yes("clear"),
+                needsClear = p.value("pin").yes("clear") &&
+                    (active == null || !row.enabled() || held.version() > doc.profiles().version()),
                 needsRecovery = p.needsRecovery(),
                 awaitingLibraries = active?.yes("awaiting_libraries") == true)
         }
@@ -519,7 +537,8 @@ internal class SyncProfiles(
                     else -> choice.pins[key]
                 }
                 val clear = !declined && key in choice.clearPins
-                if ((localRow != null || !old.enabled()) && source?.yes("has_pin") == true && item.value("pin").yes("clear")) {
+                val matching = localRow != null || !old.enabled() || held.version() > doc.profiles().version()
+                if (matching && source?.yes("has_pin") == true && item.value("pin").yes("clear")) {
                     require(clear || pin != null)
                 }
                 if ("pin" in edits && choice.acceptChanges == true) {

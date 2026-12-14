@@ -248,7 +248,16 @@ private fun ReviewProfiles(
     var adopt by remember { mutableStateOf(emptyMap<String, Set<String>>()) }
     var names by remember { mutableStateOf(emptyMap<String, String>()) }
     var accept by remember { mutableStateOf<Boolean?>(null) }
+    fun match(id: String, localId: String?) {
+        if (matches[id] == localId) return
+        matches = if (localId == null) matches - id else matches + (id to localId)
+        clear = clear - id
+        pins = pins - id
+        if (localId != null) bring = bring - localId
+    }
     val active = matches.filterKeys { it in selected }
+    fun needsPinChoice(p: SyncProfile) = p.needsClear &&
+        (if (p.fixed) p.hasPin else review.local.any { it.id == active[p.id] && it.hasPin })
     val additions = order.count { it.id in selected && it.id !in active && !it.owner }
     val fits = review.maximum == 0 || additions <= (review.maximum - review.occupied).coerceAtLeast(0)
     if (review.maximum > 0) Text(stringResource(CommonR.string.sync_profilePlaces, review.occupied, review.maximum))
@@ -274,12 +283,11 @@ private fun ReviewProfiles(
                 if (value.codePointCount(0, value.length) <= 64) names = names + (p.id to value)
             }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(CommonR.string.profiles_form_name)) })
             if (!p.fixed) {
-                ProfileOption(stringResource(CommonR.string.sync_profileCreate), p.id !in active, true) { matches = matches - p.id }
+                ProfileOption(stringResource(CommonR.string.sync_profileCreate), p.id !in active, true) { match(p.id, null) }
                 for (item in review.local) {
                     if (item.id in active.values && active[p.id] != item.id) continue
                     ProfileOption(stringResource(CommonR.string.sync_profileMatch, item.name), active[p.id] == item.id, true) {
-                        matches = matches + (p.id to item.id)
-                        bring = bring - item.id
+                        match(p.id, item.id)
                     }
                 }
             }
@@ -294,8 +302,8 @@ private fun ReviewProfiles(
                     adopt = adopt + (p.id to fields.toggle(override.field))
                 }
             }
-            val protectedMatch = review.local.any { it.id == active[p.id] && it.hasPin } || p.main && review.mainPin
-            if (p.needsClear && protectedMatch && !p.member) {
+            val protectedMatch = needsPinChoice(p)
+            if (protectedMatch) {
                 Text(stringResource(CommonR.string.sync_profileProtectedMatch))
             }
             if (p.needsRecovery) Text(stringResource(CommonR.string.sync_profileVerifyPin))
@@ -329,8 +337,7 @@ private fun ReviewProfiles(
     }
     val values = pins.filterKeys { it in selected || it in bring }
     val clearsConfirmed = order.none { p ->
-        p.id in selected && p.needsClear && !p.member && p.id !in clear && p.id !in values &&
-            (review.local.any { it.id == active[p.id] && it.hasPin } || p.main && review.mainPin)
+        p.id in selected && needsPinChoice(p) && p.id !in clear && p.id !in values
     }
     val valid = fits && clearsConfirmed && (!review.mainPin || pin.length == 4) && values.values.all { it.length == 4 } &&
         (accept != null || (review.sensitive.isEmpty() && review.shared.none { it.deleted })) && bring.none { it in active.values }

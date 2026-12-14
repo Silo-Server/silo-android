@@ -33,7 +33,7 @@ class SyncProfilesTest {
 
     private fun state(choice: JsonObject = enabled, items: List<JsonObject> = listOf(shared, child), version: Long = 2): JsonObject {
         val doc = initialList("device", "test", stamp()).with(
-            "servers" to json("""{"rows":[{"server_id":"server","name":"Home","addresses":[{"url":"https://home.test"}],
+            "servers" to json("""{"rows":[{"server_id":"server","name":"Home","addresses":[{"url":"https://home.test","seen_at":"2026-01-01T00:00:00.000Z"}],
               "accounts":[${choice.set("account_id","1").set("name","Sam")},{"account_id":"2","uses_profiles":false}]}]}""").getValue("rows"),
             "profiles" to emptyBody.set("version", version).set("main", main).with("items" to JsonArray(items)),
         )
@@ -386,6 +386,58 @@ class SyncProfilesTest {
         assertEquals(9L, saved.number("recovered_version"))
         assertEquals(JsonPrimitive(true), saved.value("pin")["keep"])
         assertEquals(JsonPrimitive(true), saved["pin_recovery_required"])
+    }
+
+    @Test
+    fun aThirdRecoverySourcePreservesIndependentRatingAndSettingEdits() = runBlocking {
+        val baseline = "2026-01-01T00:00:00.000Z"
+        val edited = "2026-01-01T00:00:03.000Z"
+        val key = random()
+        val record = random(16)
+        var recovered = child.stamped("recovered_version", JsonPrimitive(3), baseline)
+            .stamped("max_content_rating", JsonPrimitive("PG"), edited)
+            .stamped("pin", json("""{"set":"4321"}"""), edited)
+        recovered = recovered.with(
+            "settings" to emptyBody.set("theme", ""),
+            "changed" to recovered.value("changed").set("settings.theme", edited),
+        )
+        for (version in listOf(9L, 12L)) {
+            val member = both.objects("items").last().set("name", "Alex $version").set("max_content_rating", "R")
+                .with("settings" to json("""{"theme":4,"quality":$version}"""), "has_pin" to JsonPrimitive(true))
+            val fake = Fake(both.set("version", version).with("items" to JsonArray(listOf(both.objects("items").first(), member))))
+            val initial = state(emptyBody, listOf(shared, recovered), 15)
+            val review = fake.sync.review(initial, target)
+            fake.sync.apply(initial, review, ProfileChoice(setOf(main, kid), emptyMap(), emptySet()))
+            val sent = fake.writes.single().value("set").objects("selected").last()
+            assertEquals("PG", sent.str("max_content_rating"))
+            assertEquals("4321", sent.value("pin").str("set"))
+            assertEquals("Alex $version", sent.str("name"))
+            assertEquals("""["theme"]""", sent["settings_reset"].toString())
+            assertFalse("theme" in sent.value("settings"))
+            assertEquals(JsonPrimitive(version), sent.value("settings")["quality"])
+            val sealed = SyncRecord.seal(fake.saved.book(), key, record, 1)
+            val reopened = SyncRecord.open(sealed, key, record, 1)
+            recovered = reopened.value("profiles").objects("items").single { it.str("sync_id") == kid }
+            assertEquals(edited, recovered.change("settings.theme"))
+            assertEquals(edited, recovered.change("max_content_rating"))
+            assertEquals(baseline, recovered.change("recovered.max_content_rating"))
+        }
+    }
+
+    @Test
+    fun aDeliberateClearNeedsNewApprovalWhenRecoveringAnotherProtectedMember() = runBlocking {
+        val protected = both.objects("items").last().with("has_pin" to JsonPrimitive(true))
+        val fake = Fake(both.set("version", 9).with("items" to JsonArray(listOf(both.objects("items").first(), protected))))
+        val previous = child.stamped("recovered_version", JsonPrimitive(3), "2026-01-01T00:00:00.000Z")
+            .stamped("pin", json("""{"clear":true}"""), "2026-01-01T00:00:03.000Z")
+        val initial = state(emptyBody, listOf(shared, previous), 4)
+        val review = fake.sync.review(initial, target)
+        assertTrue(review.shared.last().needsClear)
+        val selected = setOf(main, kid)
+        assertFails { fake.sync.apply(initial, review, ProfileChoice(selected, emptyMap(), emptySet())) }
+        assertTrue(fake.writes.isEmpty())
+        fake.sync.apply(initial, review, ProfileChoice(selected, emptyMap(), emptySet(), clearPins = setOf(kid)))
+        assertEquals(JsonPrimitive(true), fake.writes.single().value("set").objects("selected").last().value("pin")["clear"])
     }
 
     @Test
