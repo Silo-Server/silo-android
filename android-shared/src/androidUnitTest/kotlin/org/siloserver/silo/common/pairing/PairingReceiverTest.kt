@@ -449,6 +449,32 @@ class PairingReceiverTest {
     private suspend fun kotlinx.coroutines.test.TestScope.settle() = repeat(20) { yield() }
 
     @Test
+    fun terminalFailureSurvivesEarlierSuccessOnDoneCancelAndDisconnect() = runTest {
+        for (end in listOf(PairingMessage.Done, PairingMessage.Cancel("cancelled"), null)) {
+            val transport = FakeTransport(closeFails = end == null)
+            val auth = FakeAuthPort()
+            val login = FakeDeviceLogin()
+            val recv = receiver(auth, login)
+            val job = launch { recv.run(transport) }
+            settle()
+            transport.deliver(PairingMessage.PushServer("https://one.test", "One"))
+            settle()
+            recv.allowPendingServer()
+            settle()
+            login.approve()
+            settle()
+            transport.deliver(PairingMessage.PushServer("https://two.test", "Two"))
+            settle()
+            login.fail("denied-by-user")
+            settle()
+            if (end == null) transport.close() else transport.deliver(end)
+            job.join()
+            assertEquals(listOf("https://one.test"), auth.committedSessions.map { it.serverUrl })
+            assertEquals(PairingReceiverStatus.Failed("Two", PairingFailureCode.Denied), recv.status.value)
+        }
+    }
+
+    @Test
     fun newerPushSupersedesTheOneInFlight() = runTest {
         val transport = FakeTransport()
         val auth = FakeAuthPort()
@@ -784,9 +810,11 @@ class PairingReceiverTest {
         auth.persistGate!!.complete(Unit)
         settle()
         assertEquals(emptyList(), login.withdrawn, "the newer request stays pending")
+        assertIs<PairingReceiverStatus.AwaitingApproval>(recv.status.value)
         assertIs<DeviceLoginRepository.DeviceLoginState.Awaiting>(login.state.value)
         second.deliver(PairingMessage.Done)
         secondRun.join()
         firstRun.join()
+        assertEquals(PairingReceiverStatus.Idle, recv.status.value)
     }
 }
