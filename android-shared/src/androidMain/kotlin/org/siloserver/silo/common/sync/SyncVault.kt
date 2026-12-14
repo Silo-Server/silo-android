@@ -85,7 +85,7 @@ internal class SyncVault(context: Context, purpose: String) : RecordVault {
     override fun lockAppKey(item: String) = lock("$name.app", item.encodeToByteArray(), true).b64()
     override fun unlockAppKey(sealed: String) = unlock("$name.app", sealed.raw(), true).decodeToString(throwOnInvalidSequence = true)
 
-    fun signingKey(id: String, create: Boolean = false): SyncKey = deviceKey("sign", id, create)
+    override fun signingKey(id: String, create: Boolean): SyncKey = deviceKey("sign", id, create)
 
     override fun newWrapKey(): JsonObject = buildJsonObject {
         if (Build.VERSION.SDK_INT >= 31) {
@@ -135,6 +135,7 @@ internal class SyncVault(context: Context, purpose: String) : RecordVault {
 }
 
 internal interface RecordVault {
+    fun signingKey(id: String, create: Boolean = false): SyncKey = error("No device signing key")
     fun read(): JsonObject = error("No saved state")
     fun write(doc: JsonObject)
     fun lockAppKey(item: String): String

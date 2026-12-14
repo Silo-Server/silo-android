@@ -2,6 +2,11 @@ package org.siloserver.silo.common.sync
 
 import android.content.Context
 import android.os.Build
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
@@ -77,7 +82,7 @@ class SyncPanelRequest internal constructor(
     }
 }
 
-class PhoneSync(
+class PhoneSync internal constructor(
     context: Context,
     private val registry: ServerRegistry,
     internal val tokens: TokenManager,
@@ -89,16 +94,59 @@ class PhoneSync(
     platform: SyncPlatform? = null,
     private val tablet: TvSync? = null,
     private val accountAuth: org.siloserver.silo.repository.AuthRepository? = null,
-
+    internal val vault: RecordVault,
+    internal val http: SyncTransport,
 ) {
+    constructor(
+        context: Context, registry: ServerRegistry, tokens: TokenManager, auth: RegistryPairingAuthPort,
+        pairingServers: CompanionPairingServerStore, approver: CompanionDeviceLoginApprover,
+        identities: org.siloserver.silo.network.IdentityTransitionBarrier,
+        consent: org.siloserver.silo.network.CleartextOriginConsent, platform: SyncPlatform? = null,
+        tablet: TvSync? = null, accountAuth: org.siloserver.silo.repository.AuthRepository? = null,
+    ) : this(context, registry, tokens, auth, pairingServers, approver, identities, consent, platform, tablet,
+        accountAuth, SyncVault(context, "phone"), SyncHttp())
+
     private val lock = Mutex()
+
+    private class VaultOperation : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<VaultOperation>
+        val after = mutableListOf<suspend () -> Unit>()
+    }
+
+    private class Renewal(val scope: AuthScopeSnapshot, val login: String, val owner: JsonObject) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<Renewal>
+    }
+
+    private suspend fun <T> serialized(block: suspend () -> T): T {
+        val owner = VaultOperation()
+        return lock.withLock(owner) {
+            withContext(owner) {
+                val outcome = runCatching { block() }
+                val failure = outcome.exceptionOrNull()
+                // A nested key recovery must not replace the snapshot that
+                // the enclosing Sync operation is still editing.
+                if (owner.after.isNotEmpty() && isActive && failure !is CancellationException) {
+                    try {
+                        for (update in owner.after) {
+                            coroutineContext.ensureActive()
+                            update()
+                        }
+                        show(load())
+                    } catch (problem: Throwable) {
+                        if (failure == null) throw problem
+                        failure.addSuppressed(problem)
+                    }
+                }
+                outcome.getOrThrow()
+            }
+        }
+    }
+
     private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cleanup = Channel<Unit>(Channel.CONFLATED)
     private var shared = emptySet<String>()
     private val name = Build.MODEL.orEmpty().ifBlank { "Android" }
     val services = SyncServices(context)
-    internal val vault = SyncVault(context, "phone")
-    internal val http = SyncHttp()
     internal val store = SyncStore(vault, http, name, platform = platform, capture = ::captureDeparture)
     internal val profiles = SyncProfiles(http, store, consent, ::session)
     private val result = MutableStateFlow(PhoneSyncState())
@@ -113,7 +161,7 @@ class PhoneSync(
         background.launch {
             for (signal in cleanup) {
                 try {
-                    lock.withLock {
+                    serialized {
                         val state = load()
                         if (state.rows("edits").isEmpty()) finishRemovals(state) else drainDepartures(state)
                         show(load())
@@ -208,7 +256,7 @@ class PhoneSync(
     }
 
     internal suspend fun <T> run(block: suspend (JsonObject) -> T): T = withContext(Dispatchers.IO) {
-        lock.withLock {
+        serialized {
             shared = tablet?.profileOwners()?.keys.orEmpty()
             val local = load()
             try {
@@ -318,7 +366,9 @@ class PhoneSync(
         if (tokens.accessTokenExpiresWithin(scope, 60_000L)) {
             // Sync's raw requests bypass the app interceptor. This pinned account
             // read lets the normal refresh path rotate just this saved login.
-            val me = accountAuth?.getCurrentUser(scope) as? ApiResult.Success ?: return null
+            val result = withContext(Renewal(scope, login, owner)) { accountAuth?.getCurrentUser(scope) }
+            currentCoroutineContext().ensureActive()
+            val me = result as? ApiResult.Success ?: return null
             if (me.data.id != account.accountId || me.data.impersonation != null ||
                 tokens.accessTokenExpiresWithin(scope, 0L)) return null
             if (vault.read().value("accounts").value(account.key()) != owner) return null
@@ -602,35 +652,63 @@ class PhoneSync(
         val sid = registry.entries.value.singleOrNull { it.id == scope.serverId }?.verifiedServerId ?: return@withContext null
         val uid = registry.accounts.value.singleOrNull { it.serverId == scope.serverId && it.localAccountId == accountId }
             ?.serverUserId ?: return@withContext null
-        // The registry can itself trigger a network refresh during an account transition.
-        if (!lock.tryLock()) throw java.io.IOException()
+        // Only our own pinned request may borrow this operation's vault lock.
+        // Other callers can hold the interceptor's refresh mutex, so never wait here.
+        val renewal = coroutineContext[Renewal]?.takeIf { it.scope === scope }
+        val operation = coroutineContext[VaultOperation]?.takeIf { renewal != null && lock.holdsLock(it) }
+        if (operation == null && !lock.tryLock()) throw java.io.IOException()
         try {
             val initial = vault.read()
             val saved = initial.value("accounts").value("$sid/$uid")
+            if (renewal != null && (saved != renewal.owner || saved.optional("login") != renewal.login ||
+                    identities.generation.value != scope.identityGeneration)) return@withContext null
             if ("unverified" in saved || "device_failed" in saved || saved.optional("server") != scope.serverId || saved.optional("account") != accountId ||
                 "alias" !in saved || saved.optional("login") == null || saved.optional("login") != tokens.savedLoginId(scope.serverId, accountId)
             ) return@withContext null
-            val local = beforeJoin(initial)
+            val local = if (operation == null) beforeJoin(initial) else initial
+            if (local.value("accounts").value("$sid/$uid") != saved) return@withContext null
             if (local != initial && (local.book().pendingCleanup() || local.rows("departures").isNotEmpty())) cleanup.trySend(Unit)
             val doc = local.book()
             val server = doc.server(sid) ?: return@withContext null
-            server.account(uid) ?: return@withContext null
+            val member = server.account(uid) ?: return@withContext null
+            if (saved.optional("join")?.let { it != member.joinAt() } == true) return@withContext null
             val device = vault.signingKey(saved.str("alias"), false)
             if (doc.publicDevice(local.str("id")).rows("keys").none { it.accountKey() == "$sid/$uid" && it.str("kid") == device.kid })
                 return@withContext null
             val route = http.selectRoute(server, scope.serverUrl.savedSyncAddress(), false, consent)
-            route.pinSighting(server)?.let { vault.write(local.queue(it)) }
+            route.pinSighting(server)?.let { edit ->
+                if (operation == null) vault.write(local.queue(edit))
+                else operation.after += {
+                    val latest = vault.read()
+                    if (latest.book().server(sid) == server) vault.write(latest.queue(edit))
+                }
+            }
             val session = SyncSignIn(route, name).authenticate(route.base, sid, device, null,
                 expectedAccount = uid, expectedPin = server.optional("tls_pin"))
             val login = session.login ?: return@withContext null
-            if (saved.str("login") != tokens.savedLoginId(scope.serverId, accountId)) return@withContext null
+            currentCoroutineContext().ensureActive()
+            if (saved.str("login") != tokens.savedLoginId(scope.serverId, accountId) || tokens.hasTemporaryScope() ||
+                identities.generation.value != scope.identityGeneration ||
+                registry.entries.value.none { it.id == scope.serverId && it.verifiedServerId == sid && it.url == scope.serverUrl } ||
+                registry.accounts.value.none { it.serverId == scope.serverId && it.localAccountId == accountId &&
+                    it.serverUserId == uid && !it.needsSignIn }) return@withContext null
             org.siloserver.silo.model.auth.RefreshResponse(login.accessToken, login.refreshToken, login.expiresIn)
         } catch (e: SyncProblem) {
-            if (e.problem == "signature_invalid") failedKey(vault.read(), sid, uid, device = true)
+            if (e.problem == "signature_invalid") {
+                if (operation == null) failedKey(vault.read(), sid, uid, device = true)
+                else operation.after += {
+                    val latest = vault.read()
+                    if (renewal != null && latest.value("accounts").value("$sid/$uid") == renewal.owner &&
+                        identities.generation.value == scope.identityGeneration &&
+                        tokens.savedLoginId(scope.serverId, accountId) == renewal.login) {
+                        failedKey(latest, sid, uid, device = true)
+                    }
+                }
+            }
             if (e.status >= 500 || e.status == 429) throw e
             null
         } finally {
-            lock.unlock()
+            if (operation == null) lock.unlock()
         }
     }
 
