@@ -132,7 +132,10 @@ class PhoneSync internal constructor(
                             update()
                         }
                         show(load())
+                    } catch (cancel: CancellationException) {
+                        throw cancel
                     } catch (problem: Throwable) {
+                        coroutineContext.ensureActive()
                         if (failure == null) throw problem
                         failure.addSuppressed(problem)
                     }

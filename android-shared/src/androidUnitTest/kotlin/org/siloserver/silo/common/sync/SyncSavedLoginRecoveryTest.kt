@@ -18,6 +18,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -52,7 +53,7 @@ class SyncSavedLoginRecoveryTest {
     private val challenge = random()
     private val target = SyncAccount("deployment", "saved", "Media", "Saved")
 
-    private fun enrolled(server: String, account: String, login: String): RecordVault {
+    private fun enrolled(server: String, account: String, login: String, cancelWrite: Boolean): RecordVault {
         val id = random(16).b64()
         val now = stamp()
         val edit = emptyBody.set("server_id", target.serverId).set("account_id", target.accountId)
@@ -62,7 +63,10 @@ class SyncSavedLoginRecoveryTest {
         val state = emptyBody.set("id", id).with("doc" to doc, "accounts" to emptyBody.with(target.key() to owner))
         return object : RecordVault {
             override fun read() = state
-            override fun write(doc: JsonObject) = error("Unexpected vault replacement")
+            override fun write(doc: JsonObject) {
+                if (cancelWrite) throw CancellationException("deferred write cancelled")
+                error("Unexpected vault replacement")
+            }
             override fun signingKey(id: String, create: Boolean): SyncKey {
                 check(!create && id == "device")
                 return device
@@ -94,8 +98,10 @@ class SyncSavedLoginRecoveryTest {
     @Test fun interveningSwitchDropsTheLateRecovery() = exercise("switch")
     @Test fun cancellationReleasesTheOriginalVaultLock() = exercise("cancel")
     @Test fun aDeferredVaultFailurePreservesTheOriginalError() = exercise("failure")
+    @Test fun aCancelledDeferredWritePropagatesEvenAfterAnEarlierFailure() = exercise("cancelWrite")
 
     private fun exercise(scenario: String) = runBlocking {
+        val failSignIn = scenario == "failure" || scenario == "cancelWrite"
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = context.getSharedPreferences("sync-key-recovery", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
@@ -135,7 +141,7 @@ class SyncSavedLoginRecoveryTest {
                 "sign-in" -> {
                     started.complete(Unit)
                     finish.await()
-                    if (scenario == "failure") throw SyncProblem(401, "signature_invalid", null)
+                    if (failSignIn) throw SyncProblem(401, "signature_invalid", null)
                     reply(Buffer().also { request.body!!.writeTo(it) }.readByteArray().json())
                 }
                 else -> error("Unexpected key request")
@@ -150,22 +156,26 @@ class SyncSavedLoginRecoveryTest {
             }, barrier, object : CleartextOriginConsent {
                 override suspend fun isApproved(origin: String) = false
             }, accountAuth = AuthRepository(AuthApi(client, ApiV2Gate(registry)), tokens, registry),
-            vault = enrolled(server, account, login), http = transport)
+            vault = enrolled(server, account, login, cancelWrite = scenario == "cancelWrite"), http = transport)
         tokens.recoverWithKey = phone::recoverExpiredLogin
         try {
             withTimeout(10_000) {
                 val lookup = async {
-                    if (scenario == "failure") {
+                    if (failSignIn) {
                         val original = IOException("original")
-                        val failure = assertFailsWith<IOException> {
-                            phone.run {
-                                assertNull(phone.session(target))
-                                throw original
-                            }
+                        suspend fun failOperation(): Nothing = phone.run {
+                            assertNull(phone.session(target))
+                            throw original
                         }
-                        assertEquals("original", failure.message)
-                        // Coroutine stack recovery can wrap the original exception.
-                        assertEquals("Unexpected vault replacement", original.suppressed.single().message)
+                        if (scenario == "cancelWrite") {
+                            val cancel = assertFailsWith<CancellationException> { failOperation() }
+                            assertEquals("deferred write cancelled", cancel.message)
+                        } else {
+                            val failure = assertFailsWith<IOException> { failOperation() }
+                            assertEquals("original", failure.message)
+                            // Coroutine stack recovery can wrap the original exception.
+                            assertEquals("Unexpected vault replacement", original.suppressed.single().message)
+                        }
                         null
                     } else phone.run { phone.session(target) }
                 }
@@ -180,7 +190,7 @@ class SyncSavedLoginRecoveryTest {
                 finish.complete(Unit)
                 when (scenario) {
                     "cancel" -> assertTrue(lookup.isCancelled)
-                    "switch", "failure" -> assertNull(lookup.await())
+                    "switch", "failure", "cancelWrite" -> assertNull(lookup.await())
                     else -> assertEquals("Bearer fresh", lookup.await()?.second?.get("Authorization"))
                 }
                 assertEquals(if (scenario == "recover") "rotated" else "spent", tokens.getRefreshTokenForScope(scope()))
