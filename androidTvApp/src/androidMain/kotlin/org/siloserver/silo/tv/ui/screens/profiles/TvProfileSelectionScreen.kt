@@ -620,9 +620,8 @@ private fun TvProfileTile(
             Text(text = servers, fontSize = 12.sp, color = MarqueeColors.InkSecondary,
                 maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
         }
-        // The server never deletes the primary profile (409
-        // primary_profile_protected), so don't offer it.
-        if (manageMode && !profile.isPrimary) {
+        // Shared profile deletion requires the personal app's account review.
+        if (manageMode && !profile.isPrimary && profile.syncId == null) {
             TvMarqueeButton(
                 text = stringResource(CommonR.string.profiles_delete_action),
                 onClick = onDelete,

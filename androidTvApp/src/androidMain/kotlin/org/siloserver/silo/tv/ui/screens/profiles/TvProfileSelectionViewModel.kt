@@ -736,7 +736,7 @@ class TvProfileSelectionViewModel(
 
     /** Opens the delete confirmation for [profile] (manage mode). */
     fun requestDelete(profile: Profile) {
-        if (!_uiState.value.canManageProfiles) return
+        if (!_uiState.value.canManageProfiles || profile.isPrimary || profile.syncId != null) return
         _uiState.update { it.copy(deleteCandidate = profile) }
     }
 
@@ -747,6 +747,7 @@ class TvProfileSelectionViewModel(
     /** Confirms deletion of the pending candidate and reloads on success. */
     fun confirmDelete() {
         val profile = _uiState.value.deleteCandidate ?: return
+        if (profile.isPrimary || profile.syncId != null) return
         _uiState.update { it.copy(isDeleting = true) }
         viewModelScope.launch {
             when (val result = profileRepository.deleteProfile(profile.id)) {

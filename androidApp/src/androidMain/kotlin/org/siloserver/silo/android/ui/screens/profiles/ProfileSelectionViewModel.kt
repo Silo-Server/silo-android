@@ -521,7 +521,7 @@ class ProfileSelectionViewModel(
 
     /** Manage-mode delete tap — opens the confirmation dialog. */
     fun requestDeleteProfile(profile: Profile) {
-        if (!_uiState.value.canManageProfiles) return
+        if (!_uiState.value.canManageProfiles || profile.isPrimary || profile.syncId != null) return
         _uiState.update { it.copy(deleteDialogProfile = profile) }
     }
 
@@ -531,6 +531,7 @@ class ProfileSelectionViewModel(
 
     fun confirmDeleteProfile() {
         val profile = _uiState.value.deleteDialogProfile ?: return
+        if (profile.isPrimary || profile.syncId != null) return
         _uiState.update { it.copy(deleteDialogProfile = null) }
         viewModelScope.launch {
             // Order matters: the DELETE is authorized by the household

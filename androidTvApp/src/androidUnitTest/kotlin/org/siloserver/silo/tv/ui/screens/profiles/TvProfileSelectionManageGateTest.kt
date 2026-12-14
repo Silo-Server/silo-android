@@ -63,6 +63,11 @@ class TvProfileSelectionManageGateTest {
         assertTrue(loaded.canManageProfiles)
         viewModel.toggleManageMode()
         assertTrue(viewModel.uiState.value.isManageMode)
+        val local = loaded.profiles.single { it.id == "p2" }
+        viewModel.requestDelete(local.copy(syncId = "67ff1ad0-eba8-477d-8610-b76612b2beb3"))
+        assertTrue(viewModel.uiState.value.deleteCandidate == null)
+        viewModel.requestDelete(local)
+        assertTrue(viewModel.uiState.value.deleteCandidate == local)
     }
 
     @Test

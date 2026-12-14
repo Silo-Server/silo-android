@@ -362,7 +362,11 @@ fun ProfileSelectionScreen(
                     val face = faces.singleOrNull { it.id == profile.syncId && it.members.any { (account, localId) ->
                         account.serverId == serverId && account.accountId == userId && localId == profile.id
                     } }
-                    if (face != null) removing = face else viewModel.requestDeleteProfile(profile)
+                    when {
+                        face != null -> ({ removing = face })
+                        profile.syncId == null -> ({ viewModel.requestDeleteProfile(profile) })
+                        else -> null
+                    }
                 },
                 onChangeAccount = onChangeAccount,
                 onSignOut = { confirmSignOut = true },
@@ -512,7 +516,7 @@ private fun Picker(
     enabled: Boolean,
     onPressChange: (Profile, Boolean) -> Unit,
     onItemTap: (PickerItem) -> Unit,
-    onProfileDelete: (Profile) -> Unit,
+    onProfileDelete: (Profile) -> (() -> Unit)?,
     onChangeAccount: () -> Unit,
     onSignOut: () -> Unit,
     onToggleManage: () -> Unit,
@@ -636,7 +640,7 @@ private fun TileRows(
     enabled: Boolean,
     onPressChange: (Profile, Boolean) -> Unit,
     onItemTap: (PickerItem) -> Unit,
-    onProfileDelete: (Profile) -> Unit,
+    onProfileDelete: (Profile) -> (() -> Unit)?,
 ) {
     val perRow = layout?.perRow ?: 3
     val avatar = (layout?.avatarSize ?: 0f).dp
@@ -660,7 +664,7 @@ private fun TileRows(
                                 enabled = enabled,
                                 onPressChange = { onPressChange(item.profile, it) },
                                 onTap = { onItemTap(item) },
-                                onDelete = { onProfileDelete(item.profile) },
+                                onDelete = onProfileDelete(item.profile),
                             )
                             PickerItem.Add -> AddProfileTile(
                                 size = addSize,
@@ -694,7 +698,7 @@ private fun ProfileTile(
     enabled: Boolean,
     onPressChange: (Boolean) -> Unit,
     onTap: () -> Unit,
-    onDelete: () -> Unit,
+    onDelete: (() -> Unit)?,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -714,7 +718,7 @@ private fun ProfileTile(
                 contentDescription = profile.name
                 // The tile merges its children, so the delete badge is
                 // reached as an action rather than its own node.
-                if (isManageMode && !profile.isPrimary) {
+                if (isManageMode && !profile.isPrimary && onDelete != null) {
                     customActions = listOf(CustomAccessibilityAction(deleteLabel) { onDelete(); true })
                 }
                 stateDescription = listOfNotNull(
@@ -732,9 +736,8 @@ private fun ProfileTile(
                 Box(Modifier.size(size), contentAlignment = Alignment.Center) {
                     Icon(Icons.Filled.Edit, contentDescription = null, tint = Color.White, modifier = Modifier.size(size * 0.28f))
                 }
-                // The server never deletes the primary profile (409
-                // primary_profile_protected), so don't offer it.
-                if (!profile.isPrimary) {
+                // Shared profile removal belongs in the Sync review.
+                if (!profile.isPrimary && onDelete != null) {
                     Box(
                         Modifier
                             .align(Alignment.TopStart)
