@@ -17,6 +17,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -110,6 +113,8 @@ internal class SyncLanListener(address: InetAddress) : Closeable {
     override fun close() = server.close()
 }
 
+internal const val MAX_PAIR_CANDIDATES = 8
+
 private data class Selected(val channel: SyncRelay, val message: JsonObject)
 
 internal suspend fun <T : Any> receivePair(
@@ -138,9 +143,14 @@ internal suspend fun <T : Any> receivePair(
             }
         }
         if (listener != null) launch(attempts + Dispatchers.IO) {
+            val candidates = Semaphore(MAX_PAIR_CANDIDATES)
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val socket = try { listener.accept() } catch (_: IOException) { break }
+                if (!candidates.tryAcquire()) {
+                    socket.close()
+                    continue
+                }
                 launch(start = CoroutineStart.UNDISPATCHED) candidate@{
                     var won = false
                     try {
@@ -152,6 +162,7 @@ internal suspend fun <T : Any> receivePair(
                     } catch (_: Exception) {
                         // A bad first frame disqualifies only this socket.
                     } finally {
+                        candidates.release()
                         if (!won) socket.close()
                     }
                 }
@@ -170,10 +181,17 @@ internal suspend fun <T : Any> receivePair(
         } ?: throw PairExpired()
     } finally {
         attempts.cancel()
-        listener?.close()
+        // Cancel an undecided race before collecting the winner. A failed
+        // selection has no socket, and must not replace the original error.
         selected.cancel()
-        if (!selected.isCancelled) selected.await().channel.disconnect()
-        advertise(null)
+        try {
+            withContext(NonCancellable) {
+                val winner = runCatching { selected.await() }.getOrNull()
+                try { winner?.channel?.disconnect() } finally { listener?.close() }
+            }
+        } finally {
+            advertise(null)
+        }
     }
 }
 

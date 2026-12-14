@@ -162,20 +162,19 @@ internal class SyncRelay(
                 if (withTimeoutOrNull(3000) { socket.connect(endpoint) } != null) {
                     direct = socket
                     val hello = withTimeoutOrNull(5000) { handshake(intent, "qr") }
-                    if (hello != null) {
-                        accepted = true
-                        return hello
-                    }
+                    if (hello == null) throw PairExpired()
+                    accepted = true
+                    return hello
                 }
             } catch (_: IOException) {
                 currentCoroutineContext().ensureActive()
+                // Once select may have reached the receiver, it can already
+                // have committed to QR and stopped listening on the relay.
+                if (sent != 0L) throw PairExpired()
             } finally {
                 if (!accepted) {
                     socket.close()
                     direct = null
-                    sent = 0
-                    received = 0
-                    acknowledged = 0
                 }
             }
         }

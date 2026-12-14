@@ -9,10 +9,11 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
-import kotlin.test.assertNotEquals
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
@@ -120,26 +121,82 @@ class SyncLanTest {
     }
 
     @Test
-    fun newNonceWhenDirectSelectGetsNoReply() = runBlocking {
+    fun lostHelloAfterLanSelectionRequiresFreshCode() = runBlocking {
         withTimeout(5_000) {
-            val http = Mailboxes()
+            val http = SyncTransport { error("Receiver has already stopped polling the relay") }
             SyncLanListener(loopback).use { listener ->
                 val key = PairCode(endpoint = listener.endpoint)
-                val receiver = SyncRelay(http, key, receiver = true)
-                receiver.open()
                 val server = async {
-                    val first = listener.accept().use { socket ->
-                        SyncRelay(http, key, receiver = true, direct = socket).receive()
+                    listener.accept().use { socket ->
+                        val first = SyncRelay(http, key, receiver = true, direct = socket).receive()
+                        assertEquals("qr", first.str("route"))
                     }
-                    val second = receiver.receive()
-                    assertEquals("qr", first.str("route"))
-                    assertEquals("relay", second.str("route"))
-                    assertNotEquals(first.str("nonce"), second.str("nonce"))
-                    receiver.send("hello", emptyBody.set("intent", "tv").set("selectNonce", second.str("nonce")))
                 }
-                val sender = SyncRelay(http, key, receiver = false)
-                sender.select("tv")
+                assertFailsWith<PairExpired> { SyncRelay(http, key, receiver = false).select("tv") }
                 server.await()
+            }
+        }
+    }
+
+    @Test
+    fun failedSelectionClearsAdvertisementAndPreservesError() = runBlocking {
+        val links = mutableListOf<String?>()
+        val failure = IOException("offline")
+        val cause = assertFailsWith<IOException> {
+            receivePair(SyncTransport { throw failure }, { links.add(it) }, null) { _, _ -> error("No winner") }
+        }
+        assertEquals(failure.message, cause.message)
+        assertNull(links.last())
+    }
+
+    @Test
+    fun cancellingSelectedPairClosesWinnerAndWithdrawsCode() = runBlocking {
+        withTimeout(5000) {
+            val code = CompletableDeferred<PairCode>()
+            val selected = CompletableDeferred<Unit>()
+            val receiver = async(Dispatchers.IO) {
+                receivePair(offline, { if (it != null) code.complete(PairCode.parse(it)) }, SyncLanListener(loopback)) { _, _ ->
+                    selected.complete(Unit)
+                    awaitCancellation()
+                }
+            }
+            val key = code.await()
+            val socket = SyncLanSocket(Socket())
+            socket.use {
+                socket.connect(requireNotNull(key.endpoint))
+                val phone = SyncRelay(offline, key, receiver = false, direct = socket)
+                phone.send("select", emptyBody.set("version", 2).set("route", "qr").set("nonce", random(16).b64()))
+                selected.await()
+                receiver.cancelAndJoin()
+                assertFailsWith<IOException> { socket.read() }
+            }
+            Unit
+        }
+    }
+
+    @Test
+    fun excessIdleCandidatesAreClosedBeforeReading() = runBlocking {
+        withTimeout(5000) {
+            val code = CompletableDeferred<PairCode>()
+            val receiver = async(Dispatchers.IO) {
+                receivePair(offline, { if (it != null) code.complete(PairCode.parse(it)) }, SyncLanListener(loopback)) { _, _ ->
+                    error("No authenticated candidate")
+                }
+            }
+            val port = requireNotNull(code.await().endpoint).port
+            val clients = List(MAX_PAIR_CANDIDATES) { Socket(loopback, port) }
+            try {
+                Socket(loopback, port).use { extra ->
+                    extra.soTimeout = 2000
+                    assertEquals(-1, extra.getInputStream().read())
+                }
+                receiver.cancelAndJoin()
+                clients.forEach {
+                    it.soTimeout = 2000
+                    assertEquals(-1, it.getInputStream().read())
+                }
+            } finally {
+                clients.forEach { it.close() }
             }
         }
     }
