@@ -593,12 +593,13 @@ class TvSync internal constructor(
         val current = refreshSlot(original)
         val offer = current.rows("offers").singleOrNull { it == choice.offer } ?: return@withLock
         if (!offer.validOffer(Instant.now())) return@withLock
-        val updated = if (!accept) {
+        val endpoint = offer.savedInvitationEndpoint()
+        val updated = if (!accept || endpoint == null) {
             current.retireOffer(offer, declined = true).also(::save)
         } else {
             try {
                 withTimeoutOrNull(45_000) {
-                    signIn(current, offer.checkedScope(), httpsAddress(offer.str("url")),
+                    signIn(current, offer.checkedScope(), endpoint,
                         offer.optional("serverName"), null, offer).first
                 } ?: return@withLock
             } catch (_: EndedOffer) {
@@ -713,7 +714,8 @@ class TvSync internal constructor(
 internal enum class OfferDecision { Accept, Decline, Dismissed, Timeout }
 
 internal suspend fun MutableStateFlow<TvSyncApproval?>.awaitOffer(offer: JsonObject): OfferDecision {
-    val request = TvSyncApproval(offer.str("url"), offer.optional("accountName") ?: offer.str("accountId"), invitation = true)
+    val endpoint = offer.savedInvitationEndpoint() ?: return OfferDecision.Decline
+    val request = TvSyncApproval(endpoint, offer.optional("accountName") ?: offer.str("accountId"), invitation = true)
     value = request
     return try {
         withTimeoutOrNull(60_000) {

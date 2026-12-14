@@ -23,6 +23,15 @@ internal fun JsonObject.validOffer(now: Instant): Boolean = runCatching {
     expires.isAfter(issued) && expires <= issued.plus(30, ChronoUnit.DAYS) && now.isBefore(expires)
 }.getOrDefault(false)
 
+// A preapproved device code belongs to one route. Unlike an interactive
+// push, this invitation cannot start a new approval on an alternative.
+private fun JsonObject.invitationEndpoint(): String? = runCatching {
+    httpsAddress(objects("endpoints").single().str("url"))
+}.getOrNull()
+
+internal fun JsonObject.savedInvitationEndpoint(): String? =
+    invitationEndpoint()?.takeIf { this["url"] == JsonPrimitive(it) }
+
 internal fun JsonObject.checkedScope(): JsonObject {
     val server = str("serverId")
     val account = str("accountId")
@@ -68,12 +77,12 @@ internal fun JsonObject.mail(item: JsonObject, counter: Long, position: Long, no
             if (!item.validOffer(now) || ownedLogin(scope) != null || rows("withdrawn").any { it.sameJoin(scope) }) return moved
             val fingerprint = item.optional("fingerprint") ?: return moved
             if (item.optional("deviceCode").isNullOrBlank() || offerSecret(fingerprint) == null) return moved
-            val url = item.rows("endpoints").firstNotNullOfOrNull { runCatching { httpsAddress(it.str("url")) }.getOrNull() } ?: return moved
+            if (rows("offers").any { it.str("fingerprint") == fingerprint }) return moved
+            val url = item.invitationEndpoint() ?: return moved.retireFingerprint(fingerprint, declined = true)
             val accountName = item.optional("accountName")?.takeIf { it.isNotBlank() } ?: scope.str("accountId")
             item.optional("serverName") // Validate the optional display field before saving this offer.
             val offer = item.set("url", url).set("position", position).set("accountName", accountName)
             val previous = rows("offers").firstOrNull { it.sameJoin(scope) }
-            if (rows("offers").any { it.str("fingerprint") == fingerprint }) return moved
             val next = if (previous == null) moved else moved.retireOffer(previous)
             next.with("offers" to JsonArray(next.rows("offers") + offer))
         }
@@ -88,8 +97,11 @@ internal fun JsonObject.mail(item: JsonObject, counter: Long, position: Long, no
 }
 
 internal fun JsonObject.retireOffer(offer: JsonObject, declined: Boolean = false): JsonObject {
-    val fingerprint = offer.str("fingerprint")
-    val next = discardUninstalled(offer).withoutOffer(offer).dropRow("secrets", fingerprint).dropRow("retiredSecrets", fingerprint)
+    return discardUninstalled(offer).withoutOffer(offer).retireFingerprint(offer.str("fingerprint"), declined)
+}
+
+private fun JsonObject.retireFingerprint(fingerprint: String, declined: Boolean): JsonObject {
+    val next = dropRow("secrets", fingerprint).dropRow("retiredSecrets", fingerprint)
     if (!declined) return next
     val history = (stringList("declined") - fingerprint + fingerprint).takeLast(16)
     return next.with("declined" to JsonArray(history.map(::JsonPrimitive))).set("publish", 1)
@@ -101,7 +113,7 @@ private fun JsonObject.discardUninstalled(offer: JsonObject): JsonObject {
     val id = offer.str("fingerprint")
     val received = member("received", id) ?: return this
     val login = received.value("tokens")
-    val logout = emptyBody.set("id", id).set("serverId", offer.str("serverId")).set("url", offer.str("url"))
+    val logout = emptyBody.set("id", id).set("serverId", received.str("serverId")).set("url", received.str("url"))
         .set("access", login.str("access_token")).set("refresh", login.str("refresh_token"))
     return dropRow("received", id).replaceRow("logouts", logout)
 }
@@ -137,10 +149,16 @@ internal class TvInbox(private val http: SyncTransport, private val clock: () ->
         save: (JsonObject) -> Unit,
         applyRemovals: suspend (JsonObject) -> JsonObject,
     ): JsonObject {
-        if ("inbox" !in original) return original
         var current = original
+        // Earlier readers saved the first usable address alongside the original
+        // endpoints. Retire ambiguous choices before processing newer entries.
+        for (offer in original.rows("offers")) {
+            if (offer.savedInvitationEndpoint() == null) current = current.retireOffer(offer, declined = true)
+        }
+        if (current != original) save(current)
+        if ("inbox" !in current) return current
         try {
-            current = applyRemovals(read(original, save))
+            current = applyRemovals(read(current, save))
             ack(current) { current = it; save(it) }
         } catch (problem: SyncProblem) {
             if (problem.status != 404) throw problem

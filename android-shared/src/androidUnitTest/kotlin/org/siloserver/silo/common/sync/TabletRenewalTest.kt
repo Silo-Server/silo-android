@@ -111,6 +111,56 @@ class TabletRenewalTest {
     }
 
     @Test
+    fun restoredInvitationsDeclineAmbiguousRoutesAndPollOnlyTheLaterSingleEndpoint() = runTest {
+        prefs.edit().clear().commit()
+        val app = App()
+        val pending = pendingSlot()
+        val prints = pending.rows("secrets").map { it.str("id") }
+        val original = pending.rows("offers").single()
+        val extra = emptyBody.set("url", "https://other.example.com")
+        val ambiguous = original.with("endpoints" to JsonArray(original.rows("endpoints") + extra))
+        val mismatch = original.set("accountId", "wrong").set("url", extra.str("url"))
+            .set("fingerprint", prints[1]).set("position", 2)
+        // The first Android reader saved the original endpoints and URL without an account name.
+        val legacy = JsonObject(original - "accountName").set("accountId", "later")
+            .set("fingerprint", prints[2]).set("position", 3)
+        state = state.replaceRow("slots", pending.set("cursor", 3).set("entry", 3)
+            .with("offers" to JsonArray(listOf(ambiguous, mismatch, legacy))))
+        val finished = CompletableDeferred<Unit>()
+        val polls = mutableListOf<String>()
+        val receiver = TvSync(context, app.registry, app.tokens, app.auth, vault) { request ->
+            when (request.url.pathSegments.last()) {
+                "identity" -> SyncResponse(emptyBody.set("server_id", "verified"), 200, null)
+                "capability" -> SyncResponse(emptyBody.set("state", "available").with("session_binding" to JsonPrimitive(true)), 200, null)
+                "poll" -> {
+                    polls.add(request.url.host)
+                    SyncResponse(emptyBody.set("status", "denied"), 200, null)
+                }
+                "ack" -> {
+                    if (polls.isNotEmpty()) finished.complete(Unit)
+                    SyncResponse(emptyBody, 204, null)
+                }
+                else -> SyncResponse(emptyBody.with("entries" to noItems), 200, null)
+            }
+        }
+        val reader = launch { receiver.readForeground() }
+        try {
+            val prompt = withTimeout(5_000) { receiver.offerPrompt.filterNotNull().first() }
+            assertEquals("later", prompt.account)
+            assertEquals("https://media.example.com", prompt.server)
+            assertEquals(prints.take(2), slot.stringList("declined"))
+            assertEquals(2L, slot.number("acked"))
+            prompt.answer(true)
+            withTimeout(5_000) { finished.await() }
+            assertEquals(listOf("media.example.com"), polls)
+            assertEquals(3L, slot.number("acked"))
+            assertTrue(slot.rows("offers").isEmpty())
+        } finally {
+            reader.cancelAndJoin()
+        }
+    }
+
+    @Test
     fun unansweredNoticeYieldsToAnOfferAndSurvivesUntilDismissal() = runTest {
         val app = App()
         val notice = emptyBody.set("id", "old").set("label", "Removed")

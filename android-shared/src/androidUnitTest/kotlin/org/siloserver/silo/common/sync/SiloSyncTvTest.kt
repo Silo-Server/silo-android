@@ -49,6 +49,36 @@ class SiloSyncTvTest {
     }
 
     @Test
+    fun ambiguousInboxRoutesDeclineOnlyTheirOwnFingerprintAndAllowLaterEntries() {
+        val initial = tvSlot("one").addSecrets()
+        val prints = initial.rows("secrets").map { it.str("id") }
+        val approved = emptyBody.set("url", "https://media.example.com")
+        val other = emptyBody.set("url", "https://other.example.com")
+        val cleartext = emptyBody.set("url", "http://local.example.com")
+        val offer = scoped.set("type", "addServer").set("expiresAt", "2026-12-31T00:00:00.000Z")
+            .set("deviceCode", "synthetic")
+        var current = initial
+        val invalid = listOf(noItems, JsonArray(listOf(cleartext)), JsonArray(listOf(approved, other)),
+            JsonArray(listOf(cleartext, approved)), JsonArray(listOf(approved, emptyBody)))
+        for ((i, endpoints) in invalid.withIndex()) {
+            val position = i + 1L
+            current = current.mail(offer.set("fingerprint", prints[i]).with("endpoints" to endpoints), position, position, now)
+            assertTrue(current.rows("offers").isEmpty())
+            assertEquals(null, current.offerSecret(prints[i]))
+            assertEquals(position, current.ackThrough())
+        }
+        assertEquals(prints.take(invalid.size), current.stringList("declined"))
+        val next = invalid.size + 1L
+        val valid = offer.set("fingerprint", prints[invalid.size]).with("endpoints" to JsonArray(listOf(approved)))
+        val pending = current.mail(valid, next, next, now)
+        val held = pending.rows("offers").single()
+        assertEquals(approved.str("url"), held.savedInvitationEndpoint())
+        assertEquals(next - 1, pending.ackThrough())
+        val ambiguous = offer.set("fingerprint", prints.last()).with("endpoints" to JsonArray(listOf(approved, other)))
+        assertEquals(held, pending.mail(ambiguous, next + 1, next + 1, now).rows("offers").single())
+    }
+
+    @Test
     fun accountRemovalRecordsEveryInboxAndLeavesOtherMembersIntact() {
         val id = random(16).b64()
         val now = stamp()
