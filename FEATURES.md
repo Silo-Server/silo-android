@@ -59,6 +59,9 @@ Shown only while Settings → Experimental → Watch Party is on (default on in 
 | Hub: host, join by code, Return to Party, Rejoin | 🧪 | 🧪 | Profile menu; detail page party action |
 | Lobby: staged title, Host Picks or voting, lobby Ready, suggestions | 🧪 | 🧪 | Only the room's phase opens the player |
 | Invitations | 🧪 | 🧪 | Phone: share/copy link, `silo://watch-party`; TV: code and QR |
+| Episode choice and shared resume | 🧪 | 🧪 | Continue Together, personal Continue Watching, Hide for me and Undo |
+| Next episode | 🧪 | 🧪 | Ten second countdown with paused preparation, Play now, Cancel, Change title and Wait for host |
+| Guest playback controls and activity | 🧪 | 🧪 | Everyone permits seeking and manual skips. A previous play and pause grant stays limited. |
 | Synced playback (server clock, rate convergence, catch-up) | 🧪 | 🧪 | Shared `RoomPlaybackBinding` |
 | Party panel on Back: Leave, Return everyone to lobby, End | 🧪 | 🧪 | Host-only actions per role |
 | Reconnect, socket rotation, same-profile replacement | 🧪 | 🧪 | Room socket owned by `RoomSession` |
