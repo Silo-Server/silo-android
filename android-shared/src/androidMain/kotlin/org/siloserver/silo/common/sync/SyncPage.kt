@@ -317,7 +317,8 @@ internal fun JsonObject.pageChange(change: JsonObject, current: String): PagePro
         }
         "removeApp" -> {
             val app = requireNotNull(member("apps", change.str("appId")))
-            val details = app.pageStrings("servers").flatMap { id ->
+            val servers = if ("servers" in app) app.pageStrings("servers") else emptyList()
+            val details = servers.flatMap { id ->
                 val s = server(id)
                 val account = app.optional("account_id")
                 listOfNotNull(s?.label("server_id") ?: id, account?.let { s?.account(it)?.label("account_id") ?: it })
@@ -382,15 +383,69 @@ private suspend fun PhoneSync.applyPageChange(state: JsonObject, change: JsonObj
     prompt.action == PageAction.Delete
 }
 
-private suspend fun PhoneSync.issue(state: JsonObject, player: PagePlayer, targets: List<PageTarget>) =
+/** The encrypted phone vault keeps the original signed reply through its
+ * redemption window. Reapproval can resend it after a lost PUT response,
+ * relay interruption or callback failure. The shared list only holds apps. */
+internal suspend fun JsonObject.issueGrants(
+    player: PagePlayer,
+    targets: List<PageTarget>,
+    destination: String,
+    now: Long,
+    journal: (JsonObject) -> Unit,
+    commit: suspend (JsonObject, JsonObject) -> Unit,
+): JsonObject {
+    val doc = book()
+    val available = doc.pageTargets(unverifiedMemberships())
+    require(targets.isNotEmpty() && targets.distinct().size == targets.size && available.containsAll(targets))
+    val ids = player.keys.take(targets.count { it.accountId != null }).map { it.raw(65).kid() }
+    if (ids.isEmpty()) return doc.prepareGrants(player, targets, now).reply
+    val scope = buildJsonObject {
+        put("list", doc.str("wrap_secret"))
+        put("destination", destination)
+        put("name", player.name)
+        put("keys", player.keys.strings())
+        put("targets", JsonArray(targets.map { target ->
+            val server = requireNotNull(doc.server(target.serverId))
+            buildJsonObject {
+                put("server", target.serverId)
+                put("name", target.server)
+                put("addresses", target.addresses.strings())
+                target.accountId?.let { uid ->
+                    val member = requireNotNull(server.account(uid))
+                    put("account", uid)
+                    put("join", member.joinAt())
+                    put("signer", member.str("person_public_key"))
+                }
+            }
+        }))
+    }.fingerprint()
+    val saved = rows("grant_replies").filter { now >= it.number("issued") && now < it.number("expires") }
+    val prior = saved.singleOrNull { it.str("id") == scope }
+    if (prior != null) {
+        val apps = prior.objects("apps")
+        require(apps.map { it.str("id") } == ids)
+        require(ids.none { doc.value("removed").member("apps", it) != null })
+        if (apps.all { doc.member("apps", it.str("id")) == it }) return prior.value("reply")
+        // The conditional write may never have reached the store. Retry
+        // exactly those rows only if none has appeared in the meantime.
+        require(ids.none { doc.member("apps", it) != null })
+        commit(this, apps.fold(doc) { next, app -> next.replaceRow("apps", app) })
+        return prior.value("reply")
+    }
+    val result = doc.prepareGrants(player, targets, now)
+    val entry = emptyBody.set("id", scope).set("issued", now).set("expires", (now / 1000 + 300) * 1000)
+        .with("apps" to JsonArray(ids.map { requireNotNull(result.doc.member("apps", it)) }), "reply" to result.reply)
+    val prepared = with("grant_replies" to JsonArray(saved.takeLast(31) + entry))
+    journal(prepared)
+    commit(prepared, result.doc)
+    return result.reply
+}
+
+private suspend fun PhoneSync.issue(state: JsonObject, player: PagePlayer, targets: List<PageTarget>, destination: String) =
     approved(state) { local ->
-        for (target in targets) {
-            val uid = target.accountId ?: continue
-            require("unverified" !in local.value("accounts").value("${target.serverId}/$uid"))
+        local.issueGrants(player, targets, destination, System.currentTimeMillis(), vault::write) { prepared, doc ->
+            store.commitList(prepared, doc)
         }
-        val result = local.book().prepareGrants(player, targets, System.currentTimeMillis())
-        store.commitList(local, result.doc)
-        result.reply
     }
 
 private suspend fun SyncRelay.sendView(view: JsonObject): Int {
@@ -459,7 +514,7 @@ private suspend fun PhoneSync.browser(relay: SyncRelay, review: PageReview, orig
                     require(requested.count { it.accountId != null } <= player.keys.size)
                     val prompt = PagePrompt.Access(player.name, requested, player.keys.size, true, null)
                     if (relay.whileConnected { review.choose(prompt) } == requested) {
-                        grants = issue(state, player, requested)
+                        grants = issue(state, player, requested, "browser")
                         "done"
                     } else "declined"
                 }
@@ -539,11 +594,11 @@ suspend fun PhoneSync.openPage(link: String, review: PageReview): String? {
     val selected = review.choose(PagePrompt.Access(player.name, options, player.keys.size, false, request.callback))
     if (selected.isEmpty()) return null
     if (request.callback != null) {
-        val reply = issue(state, player, selected)
+        val reply = issue(state, player, selected, request.callback)
         return request.callback + "#grants=" + reply.toString().encodeToByteArray().b64()
     }
     conversation(requireNotNull(request.relay), "app") { relay ->
-        relay.send("grants", issue(state, player, selected))
+        relay.send("grants", issue(state, player, selected, "relay"))
         relay.finish()
     }
     return null

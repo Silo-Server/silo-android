@@ -61,6 +61,58 @@ class SyncPageTest {
     }
 
     @Test
+    fun legacyAppWithoutServersCanBeReviewedAndRemoved() {
+        val app = emptyBody.set("id", "old").set("name", "Viewer")
+        val doc = doc().replaceRow("apps", app)
+        val prompt = doc.pageChange(emptyBody.set("kind", "removeApp").set("appId", "old"), "phone")
+        assertEquals(listOf("Viewer", "old"), prompt.details)
+        val record = doc.withoutApp(app, stamp()).value("removed").member("apps", "old")
+        assertTrue(requireNotNull(record).rows("revocations").isEmpty())
+    }
+
+    @Test
+    fun interruptedGrantResendsOnlyTheApprovedReplyAfterRestart() = runTest {
+        val original = doc()
+        val targets = original.pageTargets()
+        var saved = emptyBody.set("id", "phone").with("doc" to original)
+        var writes = 0
+        suspend fun issue(now: Long, selected: List<PageTarget> = targets, destination: String = "relay"): JsonObject =
+            saved.issueGrants(player, selected, destination, now, { saved = it }) { prepared, updated ->
+                writes++
+                assertEquals(saved, prepared)
+                assertFalse(updated.toString().contains("grant_replies"))
+                if (writes == 1) error("lost write")
+                saved = prepared.with("doc" to updated)
+            }
+        assertFails { issue(123000) }
+        val first = saved.objects("grant_replies").single().value("reply")
+        saved = json(saved.toString())
+        assertEquals(first, issue(124000))
+        saved = json(saved.toString())
+        assertEquals(first, issue(125000))
+        assertEquals(2, writes)
+        assertEquals(2, saved.book().objects("apps").size)
+        val payload = first.objects("servers").first().value("grant").str("payload")
+        assertFalse(saved.book().pageView("phone").toString().contains(payload))
+        assertFalse(saved.book().toString().contains(payload))
+        val approved = saved
+        val server = requireNotNull(saved.book().server("first"))
+        val rejoined = server.mapRows("accounts", { it.str("account_id") }) { it.set("added_at", stamp(125000)) }
+        saved = approved.with("doc" to saved.book().replaceRow("servers", rejoined) { it.str("server_id") })
+        assertFails { issue(126000) }
+        saved = approved.with("accounts" to emptyBody.with("first/1" to emptyBody.set("unverified", stamp())))
+        assertFails { issue(126000) }
+        saved = approved
+        assertFails { issue(126000, targets.reversed()) }
+        assertFails { issue(126000, destination = "player://callback") }
+        assertFails { issue(423000) }
+        val app = saved.book().objects("apps").first()
+        saved = saved.with("doc" to saved.book().withoutApp(app, stamp(127000)))
+        assertFails { issue(128000) }
+        assertEquals(2, writes)
+    }
+
+    @Test
     fun revocationWaitsForLateGrantAndChecksServerResult() = runTest {
         val issued = 1_700_000_000_000L
         val job = emptyBody.set("issued_at", stamp(issued)).set("id", "app")
