@@ -164,8 +164,9 @@ private fun List<JsonObject>.profiles(removed: JsonObject): JsonObject {
     val main = filter { it.optional("main") in ids }.minWithOrNull(compareBy<JsonObject> { it.change("main") }
         .thenBy(listOrder) { it.str("main") })
     if (main != null) {
-        profile = profile.set("main", main.str("main"))
-        main.value("changed").optional("main")?.let { profile = profile.stamped("main", JsonPrimitive(main.str("main")), it) }
+        // An unstamped winner must stay unstamped when another copy joins the merge.
+        val changed = profile.value("changed").putField("main", main.value("changed")["main"])
+        profile = profile.set("main", main.str("main")).marks("changed", changed)
     }
     return profile.ordered().versioned(this)
 }

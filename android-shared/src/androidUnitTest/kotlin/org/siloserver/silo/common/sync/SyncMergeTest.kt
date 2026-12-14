@@ -8,6 +8,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -20,6 +21,25 @@ class SyncMergeTest {
         .set("address", "https://example.org").set("server_name", "Test").set("at", stamp(at))
 
     private fun JsonObject.local() = emptyBody.set("id", id).with("doc" to this)
+
+    @Test
+    fun unstampedMainDoesNotInheritTheLosingSelectionTime() {
+        val ids = listOf("p", "q", "r")
+        val items = JsonArray(ids.map { emptyBody.set("sync_id", it).set("name", it) })
+        val base = initial.value("profiles").with("items" to items)
+        val first = initial.with("profiles" to base.set("main", "p"))
+        val later = initial.with("profiles" to base.stamped("main", JsonPrimitive("q"), stamp(2_000)))
+        val earlier = initial.with("profiles" to base.stamped("main", JsonPrimitive("r"), stamp(1_000))
+            .stamped("order", ids.asStrings(), stamp(3_000)))
+        val pair = mergeOffline(first, later)
+        val left = mergeOffline(pair, earlier)
+        val right = mergeOffline(first, mergeOffline(later, earlier))
+        assertEquals(listOf("p", "p"), listOf(left, right).map { it.value("profiles").str("main") })
+        assertNull(pair.value("profiles")["changed"])
+        for (merged in listOf(left, right)) {
+            assertEquals(emptyBody.set("order", stamp(3_000)), merged.value("profiles")["changed"])
+        }
+    }
 
     @Test
     fun threeIndependentJoinsConvergePreservingChoicesAndUnknownFields() {
