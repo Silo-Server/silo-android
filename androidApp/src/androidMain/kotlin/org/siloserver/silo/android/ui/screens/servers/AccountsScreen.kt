@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.servers
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,9 +17,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -30,6 +33,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.common.R as CommonR
@@ -43,6 +47,7 @@ import org.siloserver.silo.android.ui.components.SiloDialogAction
 import org.siloserver.silo.android.ui.components.SiloDialogActionStyle
 import org.siloserver.silo.android.ui.components.boldFormat
 import org.siloserver.silo.android.ui.components.downloadsSentence
+import org.siloserver.silo.android.ui.screens.auth.TabletInboxReview
 import org.siloserver.silo.android.ui.screens.settings.SettingsButtonRow
 import org.siloserver.silo.android.ui.screens.settings.SettingsNavigationRow
 import org.siloserver.silo.android.ui.screens.settings.SettingsPageScaffold
@@ -56,6 +61,7 @@ import org.siloserver.silo.common.downloads.DownloadSummary
 import org.siloserver.silo.common.ui.marquee.ServerBranding
 import org.siloserver.silo.common.sync.PhoneSync
 import org.siloserver.silo.common.sync.SyncEntry
+import org.siloserver.silo.common.sync.TvSync
 import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.model.server.ServerEntry
 
@@ -76,6 +82,13 @@ fun AccountsScreen(
     viewModel: ServerListViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val receiver = koinInject<TvSync>()
+    val inbox by receiver.accountInbox.collectAsState()
+    LaunchedEffect(receiver) { receiver.requestInboxRefresh() }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var reviewKey by remember { mutableStateOf<String?>(null) }
+    var pendingKey by remember { mutableStateOf<String?>(null) }
     var renameTarget by remember { mutableStateOf<ServerEntry?>(null) }
     var removeTarget by remember { mutableStateOf<ServerEntry?>(null) }
 
@@ -127,6 +140,39 @@ fun AccountsScreen(
                     showChevron = false,
                     enabled = !state.isWorking,
                 )
+            }
+        }
+        inbox.forEach { entry ->
+            item(key = "tablet-${entry.key}") {
+                SettingsSectionCard {
+                    SettingsNavigationRow(
+                        label = stringResource(if (entry.invitation) CommonR.string.sync_tabletInvitations else CommonR.string.sync_tabletRemoved),
+                        description = if (pendingKey == entry.key) stringResource(CommonR.string.common_loading) else entry.label.replace('\n', ' '),
+                        enabled = !state.isWorking && pendingKey == null,
+                        onClick = { reviewKey = entry.key },
+                    )
+                }
+            }
+        }
+    }
+
+    val review = inbox.firstOrNull { it.key == reviewKey }
+    LaunchedEffect(reviewKey, review) {
+        if (review == null) reviewKey = null
+    }
+    if (review != null) {
+        TabletInboxReview(review, dismiss = { reviewKey = null }) { accept ->
+            if (pendingKey != null) return@TabletInboxReview
+            pendingKey = review.key
+            reviewKey = null
+            scope.launch {
+                try {
+                    if (!receiver.respond(review, accept)) {
+                        Toast.makeText(context, CommonR.string.sync_retry, Toast.LENGTH_LONG).show()
+                    }
+                } finally {
+                    pendingKey = null
+                }
             }
         }
     }

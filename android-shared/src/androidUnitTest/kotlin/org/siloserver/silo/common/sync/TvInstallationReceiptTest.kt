@@ -12,6 +12,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -138,6 +139,16 @@ class TvInstallationReceiptTest {
             approve.complete(Unit)
             assertEquals("signedIn", sender.receive().str("status"))
             assertNull(receiver.comparisonCode.value)
+
+            sender.send("pushServer", emptyBody.set("serverURL", url).set("serverIdentity", "verified")
+                .set("accountId", "alex").set("joinId", stamp()).set("accountName", "Alex"))
+            val second = receiver.prompt.filterNotNull().first()
+            assertEquals("Alex", second.account)
+            assertNull(receiver.comparisonCode.value)
+            second.answer(false)
+            assertEquals("denied", sender.receive().str("error"))
+            assertNull(receiver.comparisonCode.value)
+            assertEquals("sam", app.active.serverUserId)
             sender.finish()
             assertEquals(1, result.await().size)
             assertFalse("inbox" in journal)
@@ -154,6 +165,26 @@ class TvInstallationReceiptTest {
         assertTrue(recovered.rows("accounts").isEmpty())
         assertEquals(1, recovered.rows("received").size)
         assertEquals(1, recovered.rows("offers").size)
+    }
+
+    @Test
+    fun quietTabletReaderAppliesWithdrawalBeforeAccountsOpens() = runBlocking {
+        interruptedInstall()
+        val restarted = App()
+        val withdrawal = journal.value("installing").set("id", "withdrawal")
+        saved = saved.replaceRow("slots", journal.replaceRow("withdrawn", withdrawal))
+        val reader = launch { restarted.tv.foregroundTv() }
+        try {
+            val entries = withTimeout(5_000) { restarted.tv.accountInbox.first { it.isNotEmpty() } }
+            assertTrue(entries.none { it.invitation })
+            assertNull(restarted.tokens.getAccessToken())
+            assertNull(restarted.tv.removal.value)
+            assertNull(restarted.tv.offerPrompt.value)
+            assertTrue(restarted.tv.respond(entries.single(), false))
+            assertTrue(journal.rows("notices").isEmpty())
+        } finally {
+            reader.cancelAndJoin()
+        }
     }
 
     @Test
