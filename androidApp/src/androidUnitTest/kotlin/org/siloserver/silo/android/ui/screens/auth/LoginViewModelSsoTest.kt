@@ -43,6 +43,7 @@ import org.siloserver.silo.model.auth.OAuthHandshakeCapabilities
 import org.siloserver.silo.model.auth.SignInProvider
 import org.siloserver.silo.model.auth.SignInProviders
 import org.siloserver.silo.model.auth.User
+import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -147,7 +148,10 @@ class LoginViewModelSsoTest {
             override suspend fun connections(scope: AuthScopeSnapshot): ServerConnections? = null
         }
 
-        suspend fun viewModel(): LoginViewModel {
+        suspend fun viewModel(
+            requiresPairing: suspend (AccountEntry) -> Boolean = { false },
+            manualSignIn: suspend (AccountEntry, String) -> Boolean = { _, _ -> true },
+        ): LoginViewModel {
             tokens.setServerUrl(registry.activeEntry.value!!.url)
             return LoginViewModel(
                 authRepository = authRepository,
@@ -156,6 +160,8 @@ class LoginViewModelSsoTest {
                 serverIdentities = ServerIdentityRepository(registry, identityApi),
                 nativeSignIn = coordinator,
                 tokenManager = tokens,
+                requiresPairing = requiresPairing,
+                manualSignIn = manualSignIn,
             )
         }
 
@@ -501,6 +507,59 @@ class LoginViewModelSsoTest {
     }
 
     @Test
+    fun pairedTabletRenewalBlocksPasswordNetworkAndBrowserEvenDuringLookup() = runTest(dispatcher) {
+        val f = fixture(providers = listOf(keycloak, tailscale))
+        val expired = AccountEntry("saved", "a", "1", "alice", needsSignIn = true)
+        f.registry.activeAccount.value = expired
+        val lookup = CompletableDeferred<Boolean>()
+        val vm = f.viewModel(requiresPairing = { assertEquals(expired, it); lookup.await() })
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.pairingRequired)
+        vm.onUsernameChanged("alice")
+        vm.onPasswordChanged("secret")
+        repeat(2) {
+            vm.loadOptions()
+            vm.onLoginClick()
+            vm.onNetworkSignIn()
+            vm.onProviderClick(keycloak)
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.options)
+            assertNull(vm.uiState.value.error)
+            assertNull(f.store.load())
+            assertTrue(f.networkCalls.isEmpty())
+            assertNull(f.tokens.getAccessToken())
+            lookup.complete(true)
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.pairingRequired == true)
+        }
+        vm.close()
+        assertEquals(expired, f.registry.activeAccount.value)
+        f.close()
+    }
+
+    @Test
+    fun separateNetworkSignInReportsOnlyTheInstalledAccount() = runTest(dispatcher) {
+        val f = fixture(providers = listOf(tailscale))
+        f.networkAnswer = ApiResult.Success(LoginResponse("access", "refresh", 3600, User("1", "alice", "a@example.test", "user")))
+        val active = AccountEntry("saved", "a", "1", "alice", needsSignIn = false)
+        val calls = mutableListOf<Pair<AccountEntry, String>>()
+        val vm = f.viewModel(requiresPairing = { error("no expired login") }) { installed, token ->
+            calls += installed to token
+            true
+        }
+        advanceUntilIdle()
+        vm.onNetworkSignIn()
+        f.registry.activeAccount.value = active
+        f.registry.activeAccountId.value = active.localAccountId
+        f.registry.accounts.value = listOf(active)
+        advanceUntilIdle()
+        assertEquals(listOf(active to "access"), calls)
+        assertTrue(vm.uiState.value.loginSuccess)
+        vm.close()
+        f.close()
+    }
+
+    @Test
     fun aRefusedNetworkSignInSaysWhyAndSavesNothing() = runTest(dispatcher) {
         val f = fixture(providers = listOf(tailscale))
         f.networkAnswer = ApiResult.Error(403, "network_identity_required", "raw detail")
@@ -623,6 +682,9 @@ class LoginViewModelSsoTest {
     }
 
     private class OneServerRegistry(entry: ServerEntry) : ServerRegistry {
+        override val activeAccount = MutableStateFlow<AccountEntry?>(null)
+        override val activeAccountId = MutableStateFlow<String?>(null)
+        override val accounts = MutableStateFlow<List<AccountEntry>>(emptyList())
         private val active = MutableStateFlow<ServerEntry?>(entry)
         override val entries: StateFlow<List<ServerEntry>> = MutableStateFlow(listOf(entry))
         override val activeServerId = MutableStateFlow<String?>(entry.id)

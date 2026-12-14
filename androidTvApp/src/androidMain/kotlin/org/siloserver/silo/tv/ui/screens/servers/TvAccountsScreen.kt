@@ -31,9 +31,11 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.sync.TvSync
 import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.tv.ui.components.TvDialog
@@ -83,6 +85,8 @@ fun TvAccountsScreen(
     onBack: () -> Unit,
     viewModel: TvAccountsViewModel = koinViewModel(),
 ) {
+    val receiver = koinInject<TvSync>()
+    LaunchedEffect(receiver) { receiver.requestInboxRefresh() }
     val state by viewModel.uiState.collectAsState()
     var openAccount by remember { mutableStateOf<AccountEntry?>(null) }
     var confirmSignOut by remember { mutableStateOf<AccountEntry?>(null) }

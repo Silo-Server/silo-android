@@ -64,6 +64,11 @@ class ProfileSelectionManageGateTest {
         assertTrue(loaded.canManageProfiles)
         viewModel.toggleManageMode()
         assertTrue(viewModel.uiState.value.isManageMode)
+        val local = loaded.profiles.single { it.id == "p2" }
+        viewModel.requestDeleteProfile(local.copy(syncId = "67ff1ad0-eba8-477d-8610-b76612b2beb3"))
+        assertTrue(viewModel.uiState.value.deleteDialogProfile == null)
+        viewModel.requestDeleteProfile(local)
+        assertTrue(viewModel.uiState.value.deleteDialogProfile == local)
     }
 
     @Test

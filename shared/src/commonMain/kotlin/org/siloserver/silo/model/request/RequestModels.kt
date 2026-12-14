@@ -244,6 +244,7 @@ data class MediaRequest(
     @SerialName("updated_at") val updatedAt: String,
     @SerialName("approved_at") val approvedAt: String? = null,
     @SerialName("completed_at") val completedAt: String? = null,
+    @SerialName("requested_by_app") val requestedByApp: String? = null,
 ) {
     val isActive: Boolean get() = outcome == RequestOutcome.Active
 

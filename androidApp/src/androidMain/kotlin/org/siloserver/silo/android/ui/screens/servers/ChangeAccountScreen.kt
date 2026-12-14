@@ -71,6 +71,8 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
+import org.siloserver.silo.android.ui.components.SiloDialog
+import org.siloserver.silo.android.ui.components.SiloDialogAction
 import org.siloserver.silo.android.ui.components.marquee.MarqueeHeadline
 import org.siloserver.silo.android.ui.components.marquee.MarqueeIconButton
 import org.siloserver.silo.android.ui.components.marquee.MarqueeTopBarSpacer
@@ -130,6 +132,17 @@ fun ChangeAccountScreen(
         }
     }
     BackHandler(enabled = onBack != null && !state.isWorking) { onBack?.invoke() }
+
+    if (state.failedSwitch != null) {
+        SiloDialog(
+            title = stringResource(CommonR.string.accounts_error_change),
+            onDismissRequest = viewModel::dismissSwitchFailure,
+            actions = listOf(
+                SiloDialogAction(stringResource(CommonR.string.common_retry), viewModel::retrySwitch),
+                SiloDialogAction(stringResource(CommonR.string.common_cancel), viewModel::dismissSwitchFailure),
+            ),
+        )
+    }
 
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()

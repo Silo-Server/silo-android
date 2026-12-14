@@ -2,6 +2,7 @@ package org.siloserver.silo.tv.ui.screens.auth
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.common.pairing.NearbySignInCodeSource
 import org.siloserver.silo.common.pairing.NearbySignInOutcome
 import org.siloserver.silo.common.pairing.PairingAdvertisement
@@ -134,6 +135,7 @@ sealed interface TvLoginError {
 }
 
 data class TvLoginUiState(
+    val pairingRequired: Boolean? = false,
     val username: String = "",
     val password: String = "",
     val isLoading: Boolean = false,
@@ -274,9 +276,15 @@ class TvLoginViewModel(
     private val advertisesSignIn: Boolean = false,
     /** The name this TV starts a sign-in code with; the browser and phone approvals show it. */
     private val deviceName: () -> String = { TvDeviceName.FALLBACK },
+    private val requiresPairing: suspend (AccountEntry) -> Boolean = { false },
+    private val manualSignIn: suspend (AccountEntry, String) -> Boolean = { _, _ -> true },
 ) : ViewModel(), NearbySignInCodeSource {
 
-    private val _uiState = MutableStateFlow(TvLoginUiState(sessionExpired = sessionExpired))
+    private val expiredAccount = serverRegistry?.activeAccount?.value?.takeIf { it.needsSignIn }
+
+    private val _uiState = MutableStateFlow(
+        TvLoginUiState(pairingRequired = if (expiredAccount == null) false else null, sessionExpired = sessionExpired),
+    )
     val uiState: StateFlow<TvLoginUiState> = _uiState.asStateFlow()
 
     private val _deviceSignIn = MutableStateFlow(TvDeviceSignInUi())
@@ -317,6 +325,15 @@ class TvLoginViewModel(
     private val liveCode = MutableStateFlow<DeviceLoginStartResponse?>(null)
 
     init {
+        if (expiredAccount == null) startLogin()
+        else viewModelScope.launch {
+            val paired = requiresPairing(expiredAccount)
+            _uiState.update { it.copy(pairingRequired = paired) }
+            if (!paired) startLogin()
+        }
+    }
+
+    private fun startLogin() {
         loadServerContext()
         startDeviceLogin()
     }
@@ -325,6 +342,7 @@ class TvLoginViewModel(
     fun onPasswordChanged(v: String) = _uiState.update { it.copy(password = v, error = null) }
 
     fun onLoginClick() {
+        if (_uiState.value.pairingRequired != false) return
         if (_uiState.value.signingIn) return
         val s = _uiState.value
         if (s.username.isBlank()) {
@@ -347,6 +365,7 @@ class TvLoginViewModel(
      * screen is withdrawn once it is.
      */
     fun onNetworkSignInClick() {
+        if (_uiState.value.pairingRequired != false) return
         val s = _uiState.value
         val discovery = externalSignIn ?: return
         val path = s.networkProvider?.networkSignInPath ?: return
@@ -432,7 +451,9 @@ class TvLoginViewModel(
                     // Tokens are committed outside persistSession here, so refresh the
                     // server's v2 contract verdict the same way every other sign-in does.
                     authRepository.onSessionCommitted()
-                    if (tokenManager.captureAccountSessionExpectation()?.generation != expected.generation + 1) {
+                    if (!recordManualLogin(result.data.accessToken) ||
+                        tokenManager.captureAccountSessionExpectation()?.generation != expected.generation + 1
+                    ) {
                         handleIdentityChanged(attempt)
                         resumeDeviceSignIn()
                         return@launch
@@ -481,6 +502,7 @@ class TvLoginViewModel(
      * turned password sign-in off while the TV sat in the background).
      */
     fun onStart() {
+        if (_uiState.value.pairingRequired != false) return
         if (!visible && !authCompleted) refreshSignInOptions()
         if (visible && deviceLoginJob?.isActive == true) return
         visible = true
@@ -507,6 +529,7 @@ class TvLoginViewModel(
      * new code is the only way on (#422).
      */
     fun restartDeviceLogin() {
+        if (_uiState.value.pairingRequired != false) return
         if (authCompleted) return
         // Also "Use your phone instead" from the password form: the options
         // may have changed while the person was typing.
@@ -730,7 +753,9 @@ class TvLoginViewModel(
         // Tokens are committed outside persistSession here, so refresh the
         // server's v2 contract verdict the same way every other sign-in does.
         authRepository.onSessionCommitted()
-        if (tokenManager.captureAccountSessionExpectation()?.generation != expected.generation + 1) {
+        if (!recordManualLogin(accessToken) ||
+            tokenManager.captureAccountSessionExpectation()?.generation != expected.generation + 1
+        ) {
             handleIdentityChanged()
             _deviceSignIn.value = TvDeviceSignInUi(status = TvSignInStatus.CouldntFinish)
             return
@@ -742,6 +767,17 @@ class TvLoginViewModel(
         // Let "Signed in as …" register before the profile picker replaces it.
         delay(SIGNED_IN_DWELL_MS)
         _uiState.update { it.settled(null).copy(loginSuccess = true) }
+    }
+
+    private suspend fun recordManualLogin(access: String): Boolean {
+        val active = serverRegistry?.activeAccount?.value ?: return true
+        return try {
+            manualSignIn(active, access)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            false
+        }
     }
 
     /** [attempt] null: the device code's approval, see [settled]. */

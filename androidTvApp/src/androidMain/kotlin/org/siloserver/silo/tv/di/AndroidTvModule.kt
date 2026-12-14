@@ -369,11 +369,19 @@ val androidTvModule = module {
     single<MutableStateFlow<Uri?>>(named("pendingDeepLink")) { MutableStateFlow(null) }
 
     // LAN companion-pairing receiver engine (TV). The advertiser owns the NSD +
+    single {
+        org.siloserver.silo.common.sync.TvSync(
+            androidContext(), get(), get(),
+            org.siloserver.silo.common.pairing.RegistryPairingAuthPort(get(), get(), get(), get()),
+        )
+    }
+    single { org.siloserver.silo.common.sync.TvSharedProfiles(get(), get(), get(), get()) }
     // TLS-PSK socket lifecycle; the receiver is the transport-agnostic state
     // machine. A later step wires the UI to PairingReceiver.status.
     single {
         val identityApi = get<org.siloserver.silo.network.api.ServerIdentityApi>()
         org.siloserver.silo.common.pairing.PairingReceiver(
+            sync = get(),
             authPort = org.siloserver.silo.common.pairing.RegistryPairingAuthPort(
                 get(),
                 get(),
@@ -468,6 +476,8 @@ val androidTvModule = module {
     viewModel { org.siloserver.silo.tv.ui.screens.auth.TvSignupViewModel(get()) }
     viewModel { params ->
         TvLoginViewModel(
+            requiresPairing = get<org.siloserver.silo.common.sync.TvSync>()::requiresPairing,
+            manualSignIn = get<org.siloserver.silo.common.sync.TvSync>()::manualSignIn,
             authRepository = get(),
             tokenManager = get(),
             // Per-screen device-login state; see the PairingReceiver above.
@@ -490,6 +500,8 @@ val androidTvModule = module {
             launchPreferences = get(),
             serverRegistry = get(),
             profilesRefresher = get(),
+            shared = get<org.siloserver.silo.common.sync.TvSharedProfiles>(),
+            reset = get(),
         )
     }
     viewModel { org.siloserver.silo.tv.ui.screens.profiles.TvCreateProfileViewModel(get()) }

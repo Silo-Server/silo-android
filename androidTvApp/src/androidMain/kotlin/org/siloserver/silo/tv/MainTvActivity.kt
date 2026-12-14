@@ -64,6 +64,7 @@ import org.siloserver.silo.repository.port.HomeCachePort
 import org.siloserver.silo.tv.cast.TvSiloCastReceiver
 import org.siloserver.silo.common.profiles.ProfileLaunchBehavior
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
+import org.siloserver.silo.common.sync.TvSharedProfiles
 import org.siloserver.silo.common.profiles.ProfileSelectionPrompt
 import org.siloserver.silo.common.profiles.profileSelectionPrompt
 import org.siloserver.silo.tv.profiles.TvActiveProfileReset
@@ -157,6 +158,14 @@ class MainTvActivity : ComponentActivity() {
             }
         }
 
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                get<org.siloserver.silo.common.sync.TvSync>(org.siloserver.silo.common.sync.TvSync::class.java).foreground {
+                    get<TvSharedProfiles>(TvSharedProfiles::class.java).refresh()
+                }
+            }
+        }
+
         // Run the SiloCast receiver while the app is started AND signed in,
         // following sign-in, profile selection and sign-out without needing a
         // background/foreground cycle. start()/stop() run here on the main
@@ -226,6 +235,9 @@ class MainTvActivity : ComponentActivity() {
                             startDestination = resolvedRoute,
                             modifier = Modifier.fillMaxSize(),
                         )
+                    }
+                    if (!profileCoverVisible && !splashVisible) {
+                        org.siloserver.silo.tv.ui.screens.auth.TvSyncPrompt()
                     }
                     if (profileCoverVisible && !splashVisible) {
                         Box(modifier = Modifier.fillMaxSize().background(Color.Black))
@@ -507,7 +519,8 @@ class MainTvActivity : ComponentActivity() {
             }
         }
 
-        val savedAccounts = registry.accounts.value.size
+        val paired = get<TvSharedProfiles>(TvSharedProfiles::class.java).oneHousehold()
+        val savedAccounts = if (paired) 1 else registry.accounts.value.size
         val profileId = tokenManager.getProfileId()
         if (profileId.isNullOrBlank()) {
             // No profile is open. When Profile Selection asks and several
@@ -535,7 +548,7 @@ class MainTvActivity : ComponentActivity() {
         val prompt = profileSelectionPrompt(
             selectionRequired = requiresSelection,
             savedAccounts = savedAccounts,
-            onlyProfileNeedsNoChoice = registry.onlyOpenTileIsActive(tokenManager),
+            onlyProfileNeedsNoChoice = !paired && registry.onlyOpenTileIsActive(tokenManager),
         )
         if (prompt != ProfileSelectionPrompt.None) {
             get<TvActiveProfileReset>(TvActiveProfileReset::class.java).clearActiveProfile()

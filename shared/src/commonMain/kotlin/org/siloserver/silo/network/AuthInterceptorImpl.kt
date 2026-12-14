@@ -232,9 +232,10 @@ val SiloAuthPlugin = createClientPlugin("SiloAuthPlugin", ::SiloAuthConfig) {
                 return@withLock RefreshOutcome.NotAttempted
             }
 
-            if (refreshResponse.status == HttpStatusCode.OK) {
+            val recovered = tokenManager.recoverRefresh(refreshScope, refreshToken, refreshResponse)
+            if (refreshResponse.status == HttpStatusCode.OK || recovered != null) {
                 diagnosticsObserver.safeAuthRefresh("succeeded")
-                val tokens = refreshResponse.body<RefreshResponse>()
+                val tokens = recovered ?: refreshResponse.body<RefreshResponse>()
                 tokenManager.saveTokensForScope(
                     scope = refreshScope,
                     accessToken = tokens.accessToken,
@@ -335,9 +336,10 @@ val SiloAuthPlugin = createClientPlugin("SiloAuthPlugin", ::SiloAuthConfig) {
                     contentType(ContentType.Application.Json)
                     setBody(RefreshRequest(refreshToken))
                 }
-                if (refreshResponse.status == HttpStatusCode.OK) {
+                val recovered = tokenManager.recoverRefresh(pinnedScope, refreshToken, refreshResponse)
+                if (refreshResponse.status == HttpStatusCode.OK || recovered != null) {
                     diagnosticsObserver.safeAuthRefresh("succeeded")
-                    val tokens = refreshResponse.body<RefreshResponse>()
+                    val tokens = recovered ?: refreshResponse.body<RefreshResponse>()
                     tokenManager.saveTokensForScope(
                         scope = pinnedScope,
                         accessToken = tokens.accessToken,
@@ -985,4 +987,20 @@ private fun String.replaceSchemeForOriginCheck(scheme: String): String =
 private fun URLBuilder.restoreWebSocketProtocol(originalProtocol: URLProtocol) {
     if (originalProtocol != URLProtocol.WS && originalProtocol != URLProtocol.WSS) return
     protocol = if (protocol.isSecure()) URLProtocol.WSS else URLProtocol.WS
+}
+
+// refreshSession uses invalid_token for an expired refresh token. session_expired
+// denotes explicit revocation and must take the existing sign-out path.
+internal suspend fun TokenManager.recoverRefresh(
+    scope: AuthScopeSnapshot,
+    submitted: String,
+    response: io.ktor.client.statement.HttpResponse,
+): RefreshResponse? {
+    if (scope.credentialGenerationId != null || response.status != HttpStatusCode.Unauthorized) return null
+    val text = response.bodyAsText()
+    val problem = runCatching { SiloJson.decodeFromString(Problem.serializer(), text) }.getOrNull()
+    if (problem?.code != "invalid_token" || problem.status != 401) return null
+    if (hasTemporaryScope() || getRefreshTokenForScope(scope) != submitted) return null
+    val renewed = recoverExpiredLogin(scope) ?: return null
+    return renewed.takeIf { !hasTemporaryScope() && getRefreshTokenForScope(scope) == submitted }
 }

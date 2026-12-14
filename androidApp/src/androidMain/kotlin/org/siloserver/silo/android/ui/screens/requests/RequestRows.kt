@@ -147,6 +147,9 @@ internal fun MyRequestRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(top = 2.dp),
                         )
+                        RequestRowCopy.appAttribution(requestResources(), record)?.let {
+                            Text(it, fontSize = 12.sp, color = SiloSecondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
                         RequestStageTrack(progress = progress, modifier = Modifier.padding(top = 9.dp))
                         RequestStatusLabel(
                             progress = progress,

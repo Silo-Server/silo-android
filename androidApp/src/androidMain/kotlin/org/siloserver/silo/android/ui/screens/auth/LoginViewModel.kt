@@ -16,6 +16,7 @@ import org.siloserver.silo.model.auth.NetworkSignInFailure
 import org.siloserver.silo.model.auth.PasswordLoginFailure
 import org.siloserver.silo.model.auth.SignInOptions
 import org.siloserver.silo.model.auth.SignInProvider
+import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
@@ -33,6 +34,7 @@ import kotlinx.coroutines.launch
 import org.siloserver.silo.common.i18n.errorText
 
 data class LoginUiState(
+    val pairingRequired: Boolean? = false,
     val username: String = "",
     val password: String = "",
     val serverHostLabel: String? = null,
@@ -100,13 +102,12 @@ class LoginViewModel(
     private val serverIdentities: ServerIdentityRepository,
     private val nativeSignIn: NativeSignInCoordinator,
     private val tokenManager: TokenManager,
+    private val requiresPairing: suspend (AccountEntry) -> Boolean = { false },
+    private val manualSignIn: suspend (AccountEntry, String) -> Boolean = { _, _ -> true },
     /** Signs out of the expired account when the person replaces it. */
     private val signOutAccount: suspend (serverId: String, accountId: String) -> Boolean = { _, _ -> false },
     private val downloadSummary: suspend (serverId: String, accountId: String) -> DownloadSummary? = { _, _ -> null },
 ) : ViewModel() {
-
-    private val _uiState = MutableStateFlow(LoginUiState())
-    val uiState: StateFlow<LoginUiState> = _uiState.asStateFlow()
 
     /** The saved server this screen signs in to; results of flows started for another saved server are ignored. */
     private val screenServerId: String? = serverRegistry.activeServerId.value
@@ -120,6 +121,9 @@ class LoginViewModel(
     private val expiredAccount = serverRegistry.activeAccount.value
         ?.takeIf { it.needsSignIn && it.serverId == screenServerId }
 
+    private val _uiState = MutableStateFlow(LoginUiState(pairingRequired = if (expiredAccount == null) false else null))
+    val uiState: StateFlow<LoginUiState> = _uiState.asStateFlow()
+
     /**
      * This screen took the auto-start "Not you? Switch account" asked for and
      * the browser hasn't opened yet; handed back if the screen goes away first.
@@ -127,6 +131,15 @@ class LoginViewModel(
     private var autoStartInFlight = false
 
     init {
+        if (expiredAccount == null) startLogin()
+        else viewModelScope.launch {
+            val paired = requiresPairing(expiredAccount)
+            _uiState.update { it.copy(pairingRequired = paired) }
+            if (!paired) startLogin()
+        }
+    }
+
+    private fun startLogin() {
         expiredAccount?.username?.takeIf { it.isNotBlank() }?.let { name ->
             _uiState.update { it.copy(username = name) }
         }
@@ -138,6 +151,7 @@ class LoginViewModel(
 
     /** Reads the server's sign-in options; also the retry after they couldn't be read. */
     fun loadOptions() {
+        if (_uiState.value.pairingRequired != false) return
         _uiState.update { it.copy(options = null, optionsUnavailable = false) }
         viewModelScope.launch {
             val serverUrl = authRepository.getServerUrl()
@@ -179,6 +193,7 @@ class LoginViewModel(
     }
 
     fun onLoginClick() {
+        if (_uiState.value.pairingRequired != false) return
         if (_uiState.value.signInBusy) return
         val current = _uiState.value
         if (current.username.isBlank()) {
@@ -196,7 +211,7 @@ class LoginViewModel(
             when (val result = authRepository.login(current.username, current.password)) {
                 is ApiResult.Success -> {
                     onSignedIn()
-                    finishSignIn { it.copy(isLoading = false) }
+                    finishSignIn(result.data.id) { it.copy(isLoading = false) }
                 }
 
                 is ApiResult.Error -> {
@@ -235,6 +250,7 @@ class LoginViewModel(
      * lands exactly like a password sign-in's.
      */
     fun onNetworkSignIn() {
+        if (_uiState.value.pairingRequired != false) return
         val state = _uiState.value
         val provider = state.networkProvider ?: return
         val path = provider.networkSignInPath ?: return
@@ -245,7 +261,7 @@ class LoginViewModel(
             when (result) {
                 is ApiResult.Success -> {
                     onSignedIn()
-                    finishSignIn { it.copy(networkSignInBusy = false) }
+                    finishSignIn(result.data.id) { it.copy(networkSignInBusy = false) }
                 }
                 is ApiResult.Error -> _uiState.update {
                     it.copy(networkSignInBusy = false, error = networkSignInMessage(result, provider.displayName))
@@ -266,6 +282,7 @@ class LoginViewModel(
      * account, when the server passes that on.
      */
     fun onProviderClick(provider: SignInProvider, chooseAccount: Boolean = false) {
+        if (_uiState.value.pairingRequired != false) return
         val startPath = provider.nativeStartPath ?: return
         if (_uiState.value.signInBusy) return
         _uiState.update { it.copy(providerBusy = provider.id, error = null, choosingAccountProvider = false) }
@@ -352,7 +369,7 @@ class LoginViewModel(
                 val signedIn = tokenManager.getAccessToken()?.isNotBlank() == true &&
                     (screenServerId == null || serverRegistry.activeServerId.value == screenServerId)
                 if (signedIn) {
-                    finishSignIn { it.copy(isLoading = false) }
+                    finishSignIn(result.user.id) { it.copy(isLoading = false) }
                 } else {
                     _uiState.update { it.copy(isLoading = false, loginSuccess = false) }
                 }
@@ -372,9 +389,24 @@ class LoginViewModel(
      * server user was never known, as a new account), the expired one is still saved
      * with its downloads: ask whether to replace it before going on.
      */
-    private suspend fun finishSignIn(settle: (LoginUiState) -> LoginUiState) {
+    private suspend fun finishSignIn(userId: String, settle: (LoginUiState) -> LoginUiState) {
         val expired = expiredAccount
         val serverId = screenServerId
+        val active = serverRegistry.activeAccount.value
+        if (active != null && active.serverId == serverId && active.serverUserId == userId && !active.needsSignIn) {
+            val access = tokenManager.getAccessToken()
+            val accepted = try {
+                access != null && manualSignIn(active, access)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (!accepted) {
+                _uiState.update { settle(it).copy(loginSuccess = false, error = uiText(CommonR.string.tvSignIn_error_loginFailed)) }
+                return
+            }
+        }
         val stillSaved = expired != null && serverRegistry.accounts.value.any { it.localAccountId == expired.localAccountId }
         if (expired == null || serverId == null || !stillSaved ||
             serverRegistry.activeAccountId.value == expired.localAccountId

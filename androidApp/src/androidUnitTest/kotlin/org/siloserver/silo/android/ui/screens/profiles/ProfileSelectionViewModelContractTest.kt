@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.profiles
 
+import androidx.lifecycle.viewModelScope
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -10,7 +11,9 @@ import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -24,6 +27,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.server.ServerContract
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.ServerRegistry
@@ -53,6 +57,22 @@ class ProfileSelectionViewModelContractTest {
 
     @AfterTest
     fun tearDown() = Dispatchers.resetMain()
+
+    @Test
+    fun ordinaryDeletionUsesTheRefreshedGridAndOfflineOpeningUsesTheCurrentProfile() {
+        val local = Profile("mine", "Sam")
+        val shared = local.copy(syncId = "shared")
+        val grid = ProfileSelectionUiState(profiles = listOf(local), canManageProfiles = true, deleteDialogProfile = local)
+        assertEquals(local, grid.ordinaryDeleteTarget(local.id))
+        for (current in listOf(emptyList(), listOf(local.copy(isPrimary = true)), listOf(shared))) {
+            assertEquals(null, grid.copy(profiles = current).ordinaryDeleteTarget(local.id))
+        }
+        val offline = grid.copy(profiles = listOf(shared), profileListOffline = true)
+        assertEquals(true, offline.canOpenOffline(local.id))
+        assertEquals(false, offline.canOpenOffline("sync/shared"))
+        assertEquals(false, offline.copy(profiles = listOf(shared.copy(hasPin = true))).canOpenOffline(local.id))
+        assertEquals(false, offline.copy(profileListOffline = false).canOpenOffline(local.id))
+    }
 
     @Test
     fun v2VerdictArrivingAfterUpdateRequiredRetriggersTheGatedLoad() = runTest(dispatcher) {
@@ -86,7 +106,7 @@ class ProfileSelectionViewModelContractTest {
         )
         val profileRepository = ProfileRepository(ProfileApi(client, ApiV2Gate.Unrestricted), tokens, registry)
 
-        ProfileSelectionViewModel(profileRepository, authRepository)
+        val picker = ProfileSelectionViewModel(profileRepository, authRepository)
         runCurrent()
 
         // First load: the gate rejects the v2 call without a request, so the
@@ -102,6 +122,9 @@ class ProfileSelectionViewModelContractTest {
         // the v2 admin lookup through to the network, followed by the list.
         assertEquals("/api/v2/account/me", requests.awaitNext())
         assertEquals("/api/v2/profiles", requests.awaitNext())
+        // The mock reports the request before Ktor has delivered the body to Main.
+        picker.viewModelScope.coroutineContext.job.cancelAndJoin()
+        client.close()
     }
 
     /** Real-clock wait: under the test scheduler a virtual-time timeout would fire at once. */

@@ -199,6 +199,7 @@ class TvPairingAdvertiser(
             serviceType = PairingProtocol.SERVICE_TYPE
             this.port = port
             setAttribute("v", PairingProtocol.VERSION.toString())
+            setAttribute("vmax", "2")
             setAttribute("name", identity.name)
             setAttribute("id", identity.deviceId)
             setAttribute("sid", sid)

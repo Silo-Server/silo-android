@@ -51,6 +51,7 @@ import org.siloserver.silo.repository.ExternalSignInRepository
 import org.siloserver.silo.model.auth.OAuthHandshakeCapabilities
 import org.siloserver.silo.model.auth.SignInProvider
 import org.siloserver.silo.model.auth.SignInProviders
+import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.ServerRegistry
@@ -724,6 +725,36 @@ class TvLoginViewModelDeviceSignInTest {
         assertEquals(TvLoginError.Server(UiText.Raw("raw")), error(500, "internal"))
     }
 
+    @Test
+    fun pairedTvRequiresSetupBeforePasswordNetworkOrDeviceApproval() = runTest(dispatcher) {
+        val expired = AccountEntry("saved", "entry-1", "1", "alice", needsSignIn = true)
+        val registry = FakeRegistry().apply { activeAccount.value = expired }
+        val api = FakeDeviceApi(approveAfterPolls = 1)
+        val tokens = FakeTokens()
+        val signIn = FakeSignInApi(SignInProviders(listOf(LOCAL, TAILSCALE), passwordLogin = true))
+        val bodies = mutableListOf<String>()
+        val vm = viewModel(tokens, api, registry = registry, loginBodies = bodies,
+            externalSignIn = signIn, advertisesSignIn = true, identityApi = FakeIdentityApi(),
+            requiresPairing = { it == expired })
+        vm.onStart()
+        runCurrent()
+        assertTrue(vm.uiState.value.pairingRequired == true)
+        vm.onUsernameChanged("alice")
+        vm.onPasswordChanged("secret")
+        vm.onLoginClick()
+        vm.onNetworkSignInClick()
+        vm.onStop()
+        vm.onStart()
+        vm.restartDeviceLogin()
+        advanceUntilIdle()
+        assertEquals(0, api.starts)
+        assertTrue(bodies.isEmpty())
+        assertTrue(signIn.networkCalls.isEmpty())
+        assertNull(vm.pairingAdvertisement.value)
+        assertNull(tokens.getAccessToken())
+        assertEquals(expired, registry.activeAccount.value)
+    }
+
     private fun TestScope.viewModel(
         tokens: FakeTokens,
         api: FakeDeviceApi,
@@ -735,6 +766,7 @@ class TvLoginViewModelDeviceSignInTest {
         loginBody: String? = null,
         identityApi: ServerIdentityApi? = null,
         advertisesSignIn: Boolean = false,
+        requiresPairing: suspend (AccountEntry) -> Boolean = { false },
     ): TvLoginViewModel {
         val client = HttpClient(MockEngine) {
             engine {
@@ -761,6 +793,7 @@ class TvLoginViewModelDeviceSignInTest {
             backgroundScope = this,
             clock = DeviceLoginClock { testScheduler.currentTime },
             serverRegistry = registry,
+            requiresPairing = requiresPairing,
             serverIdentities = identityApi?.let { api -> registry?.let { ServerIdentityRepository(it, api) } },
             externalSignIn = externalSignIn?.let(::ExternalSignInRepository),
             advertisesSignIn = advertisesSignIn,
@@ -842,6 +875,7 @@ class TvLoginViewModelDeviceSignInTest {
 
     private class FakeRegistry : ServerRegistry {
         private val entry = ServerEntry(id = "entry-1", url = "https://silo.test", fetchedName = "Silo")
+        override val activeAccount = MutableStateFlow<AccountEntry?>(null)
         override val entries = MutableStateFlow(listOf(entry))
         override val activeServerId = MutableStateFlow<String?>(entry.id)
         override val activeEntry = MutableStateFlow<ServerEntry?>(entry)

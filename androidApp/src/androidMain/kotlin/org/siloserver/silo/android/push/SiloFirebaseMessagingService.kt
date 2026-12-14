@@ -10,6 +10,7 @@ import org.koin.java.KoinJavaComponent.get
 
 class PushMessageHandler(
     private val presenter: PushNotificationPresenter,
+    private val profileWake: suspend (String) -> Unit = {},
 ) {
     suspend fun handle(
         data: Map<String, String>,
@@ -17,10 +18,14 @@ class PushMessageHandler(
         fallbackBody: String? = null,
     ): Boolean {
         val deliveryId = deliveryIdFrom(data) ?: return false
-        // The relay's background_wake mode is a silent sync signal: refresh the
-        // inbox so content is ready, but never surface a visible notification.
+        // A profile set wake names the server alone. Keep it silent and scoped to that deployment.
         if (data[MODE_KEY]?.trim() == MODE_BACKGROUND_WAKE) {
-            presenter.sync()
+            val server = data[SERVER_ID_KEY]?.trim().orEmpty()
+            if (server.isNotEmpty() && data[PROFILE_ID_KEY].isNullOrBlank()) {
+                withinPushBudget { profileWake(server) }
+            } else {
+                presenter.sync()
+            }
             return true
         }
         presenter.present(
