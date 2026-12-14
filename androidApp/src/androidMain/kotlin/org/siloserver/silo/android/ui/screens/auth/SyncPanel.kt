@@ -282,7 +282,10 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                 }
                 Step.Tv -> {
                     choices = sync.tvAccounts()
-                    require(choices.isNotEmpty())
+                    if (choices.isEmpty()) {
+                        failure = CommonR.string.servers_accountPage_needsSignIn
+                        return@work
+                    }
                     request = sync.prepareTv(input.trim())
                     selected = emptySet()
                     step = Step.Choose

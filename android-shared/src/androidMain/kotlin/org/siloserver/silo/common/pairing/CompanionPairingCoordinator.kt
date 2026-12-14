@@ -133,8 +133,11 @@ data class CompanionPairingAccount(
     val isCurrent: Boolean = false,
     /** Its session expired here: shown, but it can't approve until it signs in again. */
     val needsSignIn: Boolean = false,
+    /** A v2 push must name the saved login's account on the server. */
+    val hasServerUserId: Boolean = false,
 ) {
     val canApprove: Boolean get() = !needsSignIn
+    internal val canApproveV2: Boolean get() = canApprove && !id.isNullOrBlank() && hasServerUserId
 }
 
 data class CompanionPairingServer(
@@ -151,6 +154,10 @@ data class CompanionPairingServer(
         get() = accounts.ifEmpty { listOf(CompanionPairingAccount(id = null, username = null, isCurrent = true)) }
 
     val approvableAccounts: List<CompanionPairingAccount> get() = offeredAccounts.filter { it.canApprove }
+
+    internal fun forV2() = copy(accounts = offeredAccounts.map {
+        if (it.canApproveV2) it else it.copy(needsSignIn = true)
+    })
 }
 
 /** One thing the phone sends: [account] on [server], approved with that account's credentials. */
@@ -426,6 +433,7 @@ class RegistryCompanionPairingServerStore(
                             username = account.username,
                             isCurrent = account.localAccountId == current,
                             needsSignIn = !hasToken,
+                            hasServerUserId = !account.serverUserId.isNullOrBlank(),
                         )
                     }
                 // A server whose session predates saved accounts: its one session.
@@ -590,13 +598,6 @@ class CompanionPairingCoordinator(
         if (orderedServers.none { it.approvableAccounts.isNotEmpty() }) {
             return fail(target, CompanionPairingText.Message(R.string.pairing_error_noServers))
         }
-        val choice = CompanionAccountChoice(
-            targetName = target.name,
-            servers = orderedServers,
-            mode = target.selectionMode,
-            limit = target.signInLimit,
-        )
-
         val outcomes = mutableListOf<CompanionTargetOutcome>()
         var inFlight: TargetStep? = null
         var transport: PairingTransport? = null
@@ -631,6 +632,19 @@ class CompanionPairingCoordinator(
                 }
                 try {
                     val hello = awaitCompatibleHello(inbox)
+                    val supportsV2 = 2 in hello.supportedVersions && sync != null
+                    val servers = if (supportsV2) orderedServers.map { server ->
+                        // Local HTTP setup may still take the consented v1 route.
+                        if (hello.state == PairingReceiverState.Setup && PairingProtocol.VERSION in hello.supportedVersions &&
+                            server.url.startsWith("http://", ignoreCase = true)) server else server.forV2()
+                    } else orderedServers
+                    if (supportsV2 && signInDestination != null && !signInDestination.account.canApproveV2) {
+                        throw SessionEndedException(signInAgain(signInDestination.server))
+                    }
+                    if (servers.none { it.approvableAccounts.isNotEmpty() }) {
+                        throw SessionEndedException(signInAgain(orderedServers.first { it.approvableAccounts.isNotEmpty() }))
+                    }
+                    val choice = CompanionAccountChoice(target.name, servers, target.selectionMode, target.signInLimit)
                     _status.value = CompanionPairingStatus.PickServers(target.name)
                     val selected = signInDestination?.let(::listOf) ?: coroutineScope {
                         // The collector owns the socket. A TV can time out while the
@@ -659,6 +673,9 @@ class CompanionPairingCoordinator(
                     } else null
 
                     if (found != null) {
+                        selected.firstOrNull { !it.account.canApproveV2 }?.let {
+                            throw SessionEndedException(signInAgain(it.server))
+                        }
                         val request = TvPairingRequest(found, PairingMessageCodec.encode(hello).encodeToByteArray().json())
                         withTimeout(300_000) {
                             requireNotNull(sync).pairTv(request, selected, confirm = { choice, started ->

@@ -841,6 +841,6 @@ class PhoneSync(
     }
 
     suspend fun tvAccounts(): List<CompanionPairingDestination> = pairingServers.snapshot().servers.flatMap { server ->
-        server.approvableAccounts.map { CompanionPairingDestination(server, it) }
+        server.approvableAccounts.filter { it.canApproveV2 }.map { CompanionPairingDestination(server, it) }
     }
 }
