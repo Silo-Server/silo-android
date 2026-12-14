@@ -72,6 +72,17 @@ data class TvProfileSelectionUiState(
     }
 }
 
+// The ordinary list arrives after the shared refresh. A detached or replaced
+// member must not leave its old face in the grid under the same focus key.
+private fun List<TvProfileFace>.currentFaces(activeAccount: String?, profiles: List<Profile>) = filter { face ->
+    val active = face.members.firstOrNull { it.account.accountId == activeAccount }
+    if (active == null) profiles.none { it.id == face.tile.id || it.syncId == face.tile.syncId }
+    else profiles.any { it.id == active.profile.id && it.syncId == face.tile.syncId }
+}
+
+private fun List<Profile>.deletable(id: String?) =
+    singleOrNull { it.id == id }?.takeUnless { it.isPrimary || it.syncId != null }
+
 /** Screens the picker hands off to. */
 sealed interface TvPickerNavigation {
     /** Change Account; [addAccountOn] starts on that server's "Add an account" card. */
@@ -355,7 +366,8 @@ class TvProfileSelectionViewModel(
                     gridScope = scope
                     // A household with one profile and no PIN doesn't need a
                     // picker after signing in: open it, once.
-                    val only = result.data.singleOrNull()?.takeIf { skipSingle && !it.hasPin && faces.isEmpty() }
+                    val currentFaces = faces.currentFaces(loadAccountId ?: scope?.accountId, result.data)
+                    val only = result.data.singleOrNull()?.takeIf { skipSingle && !it.hasPin && currentFaces.isEmpty() }
                     skipsSingleProfile = false
                     // The server lets the household's verified primary profile
                     // manage it, whatever the account role, so any household
@@ -368,10 +380,10 @@ class TvProfileSelectionViewModel(
                             openingOnlyProfile = only != null,
                             accountName = user?.username ?: it.accountName,
                             profiles = result.data,
-                            faces = faces,
+                            faces = currentFaces,
                             canManageProfiles = canManage,
                             isManageMode = if (canManage) it.isManageMode else false,
-                            deleteCandidate = if (canManage) it.deleteCandidate else null,
+                            deleteCandidate = if (canManage) result.data.deletable(it.deleteCandidate?.id) else null,
                         )
                     }
                     if (only != null) onProfileSelected(only)
@@ -751,7 +763,7 @@ class TvProfileSelectionViewModel(
     /** Opens the delete confirmation for [profile] (manage mode). */
     fun requestDelete(profile: Profile) {
         if (!_uiState.value.canManageProfiles || profile.isPrimary || profile.syncId != null) return
-        _uiState.update { it.copy(deleteCandidate = profile) }
+        _uiState.update { it.copy(deleteCandidate = it.profiles.deletable(profile.id)) }
     }
 
     fun dismissDelete() {
@@ -760,8 +772,13 @@ class TvProfileSelectionViewModel(
 
     /** Confirms deletion of the pending candidate and reloads on success. */
     fun confirmDelete() {
-        val profile = _uiState.value.deleteCandidate ?: return
-        if (profile.isPrimary || profile.syncId != null) return
+        val state = _uiState.value
+        if (state.isDeleting) return
+        val profile = state.profiles.deletable(state.deleteCandidate?.id)
+        if (!state.canManageProfiles || profile == null) {
+            dismissDelete()
+            return
+        }
         _uiState.update { it.copy(isDeleting = true) }
         viewModelScope.launch {
             when (val result = profileRepository.deleteProfile(profile.id)) {

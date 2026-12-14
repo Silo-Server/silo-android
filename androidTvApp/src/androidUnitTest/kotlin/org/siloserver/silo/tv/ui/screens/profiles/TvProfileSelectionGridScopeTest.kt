@@ -7,10 +7,13 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.sync.TvProfileFace
 import org.siloserver.silo.common.sync.TvProfileList
 import org.siloserver.silo.common.sync.TvProfileMember
@@ -47,6 +50,7 @@ class TvProfileSelectionGridScopeTest {
 
     private class Picker(val onRefresh: suspend () -> Unit = {}) : TvProfilePicker {
         val tile = Profile(id = "shared", name = "Shared", syncId = "shared-id")
+        val destinations = mutableListOf<String>()
         var calls = 0
         override suspend fun refresh(): List<TvProfileFace> {
             if (++calls > 1) return emptyList()
@@ -57,7 +61,10 @@ class TvProfileSelectionGridScopeTest {
 
         override suspend fun select(
             expected: AuthScopeSnapshot, face: TvProfileFace, destination: String, pin: String?, current: () -> Boolean,
-        ) = TvProfileResult.Offline
+        ): TvProfileResult {
+            destinations += destination
+            return TvProfileResult.Offline
+        }
     }
 
     @Test
@@ -77,7 +84,7 @@ class TvProfileSelectionGridScopeTest {
     fun `offline shared selection leaves ordinary PIN verification available`() = runTest {
         Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
         val barrier = DefaultIdentityTransitionBarrier()
-        val tokens = TvScopeTokenManager(barrier)
+        val tokens = TvScopeTokenManager(barrier).apply { accountId = "account" }
         val picker = Picker()
         val ordinary = Profile(id = "ordinary", name = "Local", hasPin = true)
         val requests = mutableListOf<String>()
@@ -86,18 +93,78 @@ class TvProfileSelectionGridScopeTest {
             respond("""{"valid":false}""", headers = headersOf(HttpHeaders.ContentType, "application/json"))
         }) { install(ContentNegotiation) { json(SiloJson) } }
         try {
-            val repository = TvQueueProfileRepository(tokens, barrier, ArrayDeque(listOf(ApiResult.Success(listOf(ordinary)))),
+            val repository = TvQueueProfileRepository(tokens, barrier, ArrayDeque(listOf(ApiResult.Success(listOf(picker.tile, ordinary)))),
                 client = client)
             val model = TvProfileSelectionViewModel(repository, shared = picker)
             advanceUntilIdle()
             model.onProfileSelected(picker.tile)
             advanceUntilIdle()
+            assertEquals(listOf("account"), picker.destinations)
+            assertEquals(UiText.Res(CommonR.string.pin_error_network), model.uiState.value.error)
             model.onProfileSelected(ordinary)
             model.onPinEntered("1234")
             val state = model.uiState.first { !it.isVerifyingPin }
             assertEquals(listOf("/api/v2/profiles/ordinary/verify-pin"), requests)
             assertEquals(ordinary, state.pinProfile)
             assertNull(state.selectedProfileId)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun `a detached local profile replaces the shared face and its focus key`() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val barrier = DefaultIdentityTransitionBarrier()
+        val tokens = TvScopeTokenManager(barrier).apply { accountId = "account" }
+        val picker = Picker()
+        val local = picker.tile.copy(name = "Local", syncId = null)
+        val repository = TvQueueProfileRepository(tokens, barrier, ArrayDeque(listOf(ApiResult.Success(listOf(local)))))
+        val model = TvProfileSelectionViewModel(repository, shared = picker, consumeSkipsSingleProfile = { false })
+        advanceUntilIdle()
+        assertEquals(listOf(local), model.uiState.value.tiles)
+        assertEquals(emptyList(), model.uiState.value.faces)
+        model.onProfileSelected(picker.tile)
+        assertEquals(emptyList(), picker.destinations)
+    }
+
+    @Test
+    fun `a pending deletion follows the latest local profile and stops for missing primary or shared profiles`() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val primary = Profile(id = "main", name = "Sam", isPrimary = true)
+        val local = Profile(id = "guest", name = "Guest")
+        val initial = listOf(primary, local)
+        val requests = mutableListOf<String>()
+        val client = HttpClient(MockEngine { request ->
+            requests += "${request.method.value} ${request.url.encodedPath}"
+            respond("", HttpStatusCode.NoContent)
+        })
+        try {
+            val renamed = local.copy(name = "Renamed")
+            val cases = listOf(
+                listOf(primary) to null,
+                listOf(local.copy(isPrimary = true)) to null,
+                listOf(primary, local.copy(syncId = "new-pairing")) to null,
+                listOf(primary, renamed) to renamed,
+            )
+            for ((latest, eligible) in cases) {
+                val barrier = DefaultIdentityTransitionBarrier()
+                val repo = TvQueueProfileRepository(TvScopeTokenManager(barrier), barrier,
+                    ArrayDeque(listOf(ApiResult.Success(initial), ApiResult.Success(latest), ApiResult.Success(listOf(primary)))),
+                    client = client)
+                val model = TvProfileSelectionViewModel(repo, consumeSkipsSingleProfile = { false })
+                advanceUntilIdle()
+                model.toggleManageMode()
+                model.requestDelete(local)
+                assertEquals(local, model.uiState.value.deleteCandidate)
+                model.loadProfiles()
+                advanceUntilIdle()
+                assertEquals(eligible, model.uiState.value.deleteCandidate)
+                model.confirmDelete()
+                model.uiState.first { !it.isDeleting }
+                if (eligible == null) assertEquals(emptyList(), requests)
+            }
+            assertEquals(listOf("DELETE /api/v2/profiles/guest"), requests)
         } finally {
             client.close()
         }
@@ -188,7 +255,7 @@ private class TvQueueProfileRepository(
     private val beforeResult: suspend (Int) -> Unit = {},
     client: HttpClient = HttpClient(MockEngine { respond("{}") }),
 ) : ProfileRepository(
-    profileApi = ProfileApi(client, ApiV2Gate.Unrestricted),
+    profileApi = ProfileApi(client, ApiV2Gate.Unrestricted, tokenManager),
     tokenManager = tokenManager,
     identityTransitions = barrier,
 ) {
@@ -204,11 +271,13 @@ private class TvScopeTokenManager(
     private val barrier: DefaultIdentityTransitionBarrier,
 ) : TokenManager by TokenManagerImpl(barrier) {
     var serverId: String = "server-a"
+    var accountId: String? = null
     var proof: String? = null
     val committedProfiles = mutableListOf<ProfileIdentity>()
 
     override suspend fun snapshotCurrentScope(): AuthScopeSnapshot = AuthScopeSnapshot(
         serverId = serverId,
+        accountId = accountId,
         profileId = null,
         serverUrl = "https://$serverId",
         profileToken = proof,
