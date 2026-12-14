@@ -53,14 +53,17 @@ class TvSyncApproval internal constructor(
 }
 
 /** A TV reads only its own inboxes. A pairing owns the local login marker it installed, never a server. */
-class TvSync(
+class TvSync internal constructor(
     context: Context,
     private val registry: ServerRegistry,
     private val tokens: TokenManager,
     private val auth: RegistryPairingAuthPort,
+    private val vault: RecordVault,
 ) {
+    constructor(context: Context, registry: ServerRegistry, tokens: TokenManager, auth: RegistryPairingAuthPort) :
+        this(context, registry, tokens, auth, SyncVault(context, "tv"))
+
     val services = SyncServices(context)
-    private val vault = SyncVault(context, "tv")
     private val http = SyncHttp()
     private val name = Build.MODEL.orEmpty().ifBlank { "Android TV" }.take(128)
     private val inbox = TvInbox(http)
@@ -413,13 +416,17 @@ class TvSync(
             .set("url", httpsAddress(snapshot.serverUrl.removeSuffix("/"))).set("access", access).set("refresh", refresh)
     }
 
-    private suspend fun applyRemovals(original: JsonObject): JsonObject {
+    internal suspend fun applyRemovals(original: JsonObject): JsonObject {
         var slot = original
         for (account in original.rows("accounts")) {
             if (original.rows("withdrawn").none { it.sameJoin(account) }) continue
             val server = account.str("localServer")
             val user = account.str("localAccount")
             val login = account.str("login")
+            // Expiry clears credentials before Sign in again installs the new login.
+            // Keep the pending join until renewal or a separate login resolves it.
+            if (registry.accounts.value.any { it.serverId == server && it.localAccountId == user &&
+                    it.serverUserId == account.str("accountId") && it.needsSignIn }) continue
             if (tokens.savedLoginId(server, user) == login) {
                 if (slot.member("logouts", login) == null) {
                     val job = logoutJob(account)
@@ -457,26 +464,46 @@ class TvSync(
     }
 
     /** Only an explicit renewal of the expired saved account can carry its pairing forward. */
-    suspend fun renew(expired: AccountEntry, serverUserId: String?, accessToken: String) = withContext(Dispatchers.IO) {
-        if (!expired.needsSignIn || serverUserId == null || expired.serverUserId != serverUserId) return@withContext
-        lock.withLock {
-            val server = expired.serverId
-            val id = expired.localAccountId
-            val verified = registry.entries.value.singleOrNull { it.id == server }?.verifiedServerId ?: return@withLock
-            val login = tokens.savedLoginId(server, id) ?: return@withLock
-            if (tokens.getAccessTokenForScope(scope(server, id)) != accessToken) return@withLock
-            val matches = vault.read().rows("slots").flatMap { slot ->
-                slot.rows("accounts").filter { row ->
-                    row.str("localServer") == server && row.str("localAccount") == id &&
-                        row.str("serverId") == verified && row.str("accountId") == serverUserId &&
-                        slot.rows("withdrawn").none { it.sameJoin(row) }
-                }.map { slot to it }
-            }
-            val (slot, row) = matches.singleOrNull() ?: return@withLock
-            val renewed = row.set("login", login)
-            save(slot.with("accounts" to JsonArray(slot.rows("accounts").map { if (it == row) renewed else it })))
-        }
+    suspend fun renew(expired: AccountEntry, serverUserId: String?, accessToken: String) {
+        if (!expired.needsSignIn || serverUserId == null || expired.serverUserId != serverUserId) return
+        val active = registry.activeAccount.value ?: return
+        if (active.localAccountId == expired.localAccountId) tabletSignIn(expired, active, accessToken)
     }
+
+    /** A manual login can reuse a local account. Retire its old claim so a later
+     * expiry of the manual login cannot resurrect the pairing. */
+    suspend fun tabletSignIn(expired: AccountEntry?, active: AccountEntry, accessToken: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val server = active.serverId
+            val id = active.localAccountId
+            val user = active.serverUserId ?: return@withContext true
+            if (active.needsSignIn || expired != null && (!expired.needsSignIn || expired.serverId != server ||
+                    expired.localAccountId != id || expired.serverUserId != user)) return@withContext true
+            lock.withLock {
+                val verified = registry.entries.value.singleOrNull { it.id == server }?.verifiedServerId ?: return@withLock true
+                val matches = vault.read().rows("slots").flatMap { slot ->
+                    slot.rows("accounts").filter { row ->
+                        row.str("localServer") == server && row.str("localAccount") == id &&
+                            row.str("serverId") == verified && row.str("accountId") == user
+                    }.map { slot to it }
+                }
+                val (slot, row) = matches.singleOrNull() ?: return@withLock true
+                val login = tokens.savedLoginId(server, id) ?: return@withLock false
+                if (tokens.getAccessTokenForScope(scope(server, id)) != accessToken) return@withLock false
+                if (expired == null) {
+                    if (row.str("login") != login) save(slot.dropRowByLogin(row.str("login")))
+                    return@withLock true
+                }
+                val renewed = row.set("login", login)
+                val next = slot.with("accounts" to JsonArray(slot.rows("accounts").map { if (it == row) renewed else it }))
+                save(next)
+                if (next.rows("withdrawn").any { it.sameJoin(renewed) }) {
+                    applyRemovals(next)
+                    return@withLock false
+                }
+                true
+            }
+        }
 
     /** A pairing owns exactly the saved login it installed, even if a local account ID is reused. */
     internal suspend fun profileOwners(): Map<String, TvProfileOwner> = withContext(Dispatchers.IO) {

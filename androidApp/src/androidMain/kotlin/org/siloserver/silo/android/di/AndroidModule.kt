@@ -664,6 +664,7 @@ val androidModule = module {
         val downloads = get<org.siloserver.silo.common.downloads.DownloadMetadataStore>()
         LoginViewModel(
             get(), get(), get(), get(), get(), get(),
+            tabletSignIn = get<org.siloserver.silo.common.sync.TvSync>()::tabletSignIn,
             signOutAccount = { serverId, accountId -> signOut.signOutAccount(serverId, accountId) },
             downloadSummary = { serverId, accountId -> downloads.downloadSummary(serverId, accountId) },
         )

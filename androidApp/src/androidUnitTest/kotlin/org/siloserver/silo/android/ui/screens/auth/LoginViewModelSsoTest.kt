@@ -43,6 +43,7 @@ import org.siloserver.silo.model.auth.OAuthHandshakeCapabilities
 import org.siloserver.silo.model.auth.SignInProvider
 import org.siloserver.silo.model.auth.SignInProviders
 import org.siloserver.silo.model.auth.User
+import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -147,7 +148,9 @@ class LoginViewModelSsoTest {
             override suspend fun connections(scope: AuthScopeSnapshot): ServerConnections? = null
         }
 
-        suspend fun viewModel(): LoginViewModel {
+        suspend fun viewModel(
+            tabletSignIn: suspend (AccountEntry?, AccountEntry, String) -> Boolean = { _, _, _ -> true },
+        ): LoginViewModel {
             tokens.setServerUrl(registry.activeEntry.value!!.url)
             return LoginViewModel(
                 authRepository = authRepository,
@@ -156,6 +159,7 @@ class LoginViewModelSsoTest {
                 serverIdentities = ServerIdentityRepository(registry, identityApi),
                 nativeSignIn = coordinator,
                 tokenManager = tokens,
+                tabletSignIn = tabletSignIn,
             )
         }
 
@@ -501,6 +505,34 @@ class LoginViewModelSsoTest {
     }
 
     @Test
+    fun onlySignInAgainForTheSameSavedAccountCarriesTabletOwnership() = runTest(dispatcher) {
+        val expired = AccountEntry("saved", "a", "1", "alice", needsSignIn = true)
+        for (start in listOf(expired, null, expired.copy(localAccountId = "other", serverUserId = "2"))) {
+            val f = fixture(providers = listOf(tailscale))
+            f.registry.activeAccount.value = start
+            f.networkAnswer = ApiResult.Success(LoginResponse("access", "refresh", 3600, User("1", "alice", "a@example.test", "user")))
+            val active = expired.copy(needsSignIn = false)
+            val calls = mutableListOf<AccountEntry?>()
+            val vm = f.viewModel { renewal, installed, token ->
+                assertEquals(active, installed)
+                assertEquals("access", token)
+                calls += renewal
+                true
+            }
+            advanceUntilIdle()
+            vm.onNetworkSignIn()
+            f.registry.activeAccount.value = active
+            f.registry.activeAccountId.value = active.localAccountId
+            f.registry.accounts.value = listOf(active)
+            advanceUntilIdle()
+            assertEquals(start?.takeIf { it == expired }, calls.single())
+            assertTrue(vm.uiState.value.loginSuccess)
+            vm.close()
+            f.close()
+        }
+    }
+
+    @Test
     fun aRefusedNetworkSignInSaysWhyAndSavesNothing() = runTest(dispatcher) {
         val f = fixture(providers = listOf(tailscale))
         f.networkAnswer = ApiResult.Error(403, "network_identity_required", "raw detail")
@@ -623,6 +655,9 @@ class LoginViewModelSsoTest {
     }
 
     private class OneServerRegistry(entry: ServerEntry) : ServerRegistry {
+        override val activeAccount = MutableStateFlow<AccountEntry?>(null)
+        override val activeAccountId = MutableStateFlow<String?>(null)
+        override val accounts = MutableStateFlow<List<AccountEntry>>(emptyList())
         private val active = MutableStateFlow<ServerEntry?>(entry)
         override val entries: StateFlow<List<ServerEntry>> = MutableStateFlow(listOf(entry))
         override val activeServerId = MutableStateFlow<String?>(entry.id)

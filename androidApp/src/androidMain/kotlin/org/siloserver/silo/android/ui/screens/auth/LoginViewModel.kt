@@ -16,6 +16,7 @@ import org.siloserver.silo.model.auth.NetworkSignInFailure
 import org.siloserver.silo.model.auth.PasswordLoginFailure
 import org.siloserver.silo.model.auth.SignInOptions
 import org.siloserver.silo.model.auth.SignInProvider
+import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
@@ -100,6 +101,7 @@ class LoginViewModel(
     private val serverIdentities: ServerIdentityRepository,
     private val nativeSignIn: NativeSignInCoordinator,
     private val tokenManager: TokenManager,
+    private val tabletSignIn: suspend (AccountEntry?, AccountEntry, String) -> Boolean = { _, _, _ -> true },
     /** Signs out of the expired account when the person replaces it. */
     private val signOutAccount: suspend (serverId: String, accountId: String) -> Boolean = { _, _ -> false },
     private val downloadSummary: suspend (serverId: String, accountId: String) -> DownloadSummary? = { _, _ -> null },
@@ -196,7 +198,7 @@ class LoginViewModel(
             when (val result = authRepository.login(current.username, current.password)) {
                 is ApiResult.Success -> {
                     onSignedIn()
-                    finishSignIn { it.copy(isLoading = false) }
+                    finishSignIn(result.data.id) { it.copy(isLoading = false) }
                 }
 
                 is ApiResult.Error -> {
@@ -245,7 +247,7 @@ class LoginViewModel(
             when (result) {
                 is ApiResult.Success -> {
                     onSignedIn()
-                    finishSignIn { it.copy(networkSignInBusy = false) }
+                    finishSignIn(result.data.id) { it.copy(networkSignInBusy = false) }
                 }
                 is ApiResult.Error -> _uiState.update {
                     it.copy(networkSignInBusy = false, error = networkSignInMessage(result, provider.displayName))
@@ -352,7 +354,7 @@ class LoginViewModel(
                 val signedIn = tokenManager.getAccessToken()?.isNotBlank() == true &&
                     (screenServerId == null || serverRegistry.activeServerId.value == screenServerId)
                 if (signedIn) {
-                    finishSignIn { it.copy(isLoading = false) }
+                    finishSignIn(result.user.id) { it.copy(isLoading = false) }
                 } else {
                     _uiState.update { it.copy(isLoading = false, loginSuccess = false) }
                 }
@@ -372,9 +374,25 @@ class LoginViewModel(
      * server user was never known, as a new account), the expired one is still saved
      * with its downloads: ask whether to replace it before going on.
      */
-    private suspend fun finishSignIn(settle: (LoginUiState) -> LoginUiState) {
+    private suspend fun finishSignIn(userId: String, settle: (LoginUiState) -> LoginUiState) {
         val expired = expiredAccount
         val serverId = screenServerId
+        val active = serverRegistry.activeAccount.value
+        if (active != null && active.serverId == serverId && active.serverUserId == userId && !active.needsSignIn) {
+            val renewal = expired?.takeIf { it.localAccountId == active.localAccountId && it.serverUserId == userId }
+            val access = tokenManager.getAccessToken()
+            val accepted = try {
+                access != null && tabletSignIn(renewal, active, access)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (!accepted) {
+                _uiState.update { settle(it).copy(loginSuccess = false, error = uiText(CommonR.string.tvSignIn_error_loginFailed)) }
+                return
+            }
+        }
         val stillSaved = expired != null && serverRegistry.accounts.value.any { it.localAccountId == expired.localAccountId }
         if (expired == null || serverId == null || !stillSaved ||
             serverRegistry.activeAccountId.value == expired.localAccountId
