@@ -40,6 +40,7 @@ sealed interface PagePrompt {
 interface PageReview {
     suspend fun confirm(change: PagePrompt.Change): Boolean
     suspend fun choose(access: PagePrompt.Access): List<PageTarget>
+    fun changeDelivered() {}
 }
 
 private fun List<String>.strings() = JsonArray(map(::JsonPrimitive))
@@ -484,6 +485,7 @@ private suspend fun PhoneSync.browser(relay: SyncRelay, review: PageReview, orig
             })
         } else relay.send("grants", grants.set("id", id))
         sent++
+        if (grants == null && !deleted) review.changeDelivered()
         if (grants != null || deleted) {
             val last = relay.receive()
             require(last.str("type") == "done" && last.number("ack") == sent)
@@ -504,7 +506,13 @@ private suspend fun PhoneSync.conversation(code: PairCode, intent: String, actio
         withContext(NonCancellable) {
             withTimeoutOrNull(2_000) {
                 val reason = if (error is CancellationException) "cancelled" else "protocol_error"
-                runCatching { relay.send("cancel", emptyBody.set("reason", reason)) }
+                try {
+                    relay.send("cancel", emptyBody.set("reason", reason))
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    // Cleanup is best effort. The original failure still reaches the caller.
+                }
             }
         }
         throw error
