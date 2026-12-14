@@ -48,6 +48,14 @@ import org.siloserver.silo.pairing.PairingEndpoint
 import org.siloserver.silo.pairing.PairingFailureCode
 import org.siloserver.silo.pairing.PairingMessage
 import org.siloserver.silo.pairing.PairingMessageCodec
+import kotlinx.serialization.json.JsonObject
+import org.siloserver.silo.network.CleartextOriginConsent
+import org.siloserver.silo.network.httpOrigin
+import org.siloserver.silo.network.localroute.LocalRoute
+import org.siloserver.silo.network.requiresApproval
+import org.siloserver.silo.common.sync.book
+import org.siloserver.silo.common.sync.objects
+import org.siloserver.silo.common.sync.savedSyncAddress
 import org.siloserver.silo.common.sync.PhoneSync
 import org.siloserver.silo.common.sync.SyncLanFound
 import org.siloserver.silo.common.sync.TvPairingRequest
@@ -466,6 +474,46 @@ class RepositoryCompanionDeviceLoginApprover(
         AuthScopeSnapshot.profileless(server.id, server.url, identityTransitions.generation.value, account.id)
 }
 
+// Discovery shares a greeting. Only ordinary setup can choose the older
+// code comparison flow, and only before either side commits to v2.
+internal suspend fun SyncLanFound.selectNearby(
+    hello: PairingMessage.Hello,
+    selected: List<CompanionPairingDestination>,
+    consent: CleartextOriginConsent,
+    identities: CompanionServerIdentitySource?,
+    readServers: suspend () -> List<JsonObject>,
+): SyncLanFound? {
+    require(2 in hello.supportedVersions)
+    suspend fun needsLegacySetup(): Boolean {
+        if (hello.state != PairingReceiverState.Setup || PairingProtocol.VERSION !in hello.supportedVersions) return false
+        val servers = selected.map { it.server }.distinctBy { it.id }
+        val plain = servers.filter { it.url.startsWith("http://", ignoreCase = true) }
+        if (plain.isEmpty()) return false
+        for (server in plain) {
+            val origin = httpOrigin(server.url) ?: return false
+            if (!LocalRoute.isPrivateIPv4(origin.host) || consent.requiresApproval(server.url)) return false
+        }
+
+        // A mixed selection uses one protocol. Resolve every destination
+        // against the current list before sending a legacy push.
+        val memberships = readServers()
+        if (memberships.isEmpty()) return true
+        for (server in servers) {
+            val address = server.url.savedSyncAddress()
+            val identity = identities?.identity(server)?.takeIf { it.isNotBlank() } ?: return false
+            for (member in memberships) {
+                if (member.str("server_id") == identity ||
+                    member.objects("addresses").any { it.str("url").savedSyncAddress() == address }) return false
+            }
+        }
+        return true
+    }
+
+    if (needsLegacySetup()) return null
+    send("select", emptyBody.set("version", 2).set("route", "found"))
+    return this
+}
+
 class CompanionPairingCoordinator(
     private val serverStore: CompanionPairingServerStore,
     private val deviceLoginApprover: CompanionDeviceLoginApprover,
@@ -583,20 +631,22 @@ class CompanionPairingCoordinator(
                 }
                 try {
                     val hello = awaitCompatibleHello(inbox)
-                    val found = if (2 in hello.supportedVersions && sync != null) {
-                        SyncLanFound(connected, receiver = false) { inbox.receive() }.also {
-                            it.send("select", emptyBody.set("version", 2).set("route", "found"))
-                        }
-                    } else null
                     _status.value = CompanionPairingStatus.PickServers(target.name)
                     val selected = signInDestination?.let(::listOf) ?: choice.resolve(chooseAccounts(choice))
                     if (selected.isEmpty()) {
                         throw SessionEndedException(CompanionPairingText.Message(R.string.pairing_error_chooseAccount))
                     }
 
+                    val found = if (2 in hello.supportedVersions && sync != null) {
+                        require(hello.state.wire == (target.state ?: "setup"))
+                        val channel = SyncLanFound(connected, receiver = false) { inbox.receive() }
+                        channel.selectNearby(hello, selected, sync.consent, identitySource) {
+                            sync.run { local -> sync.store.refresh(local).book().objects("servers") }
+                        }
+                    } else null
+
                     if (found != null) {
                         val request = TvPairingRequest(found, PairingMessageCodec.encode(hello).encodeToByteArray().json())
-                        require(hello.state.wire == (target.state ?: "setup"))
                         withTimeout(300_000) {
                             requireNotNull(sync).pairTv(request, selected, confirm = { choice, started ->
                                 val approval = CompanionPairingApproval(
