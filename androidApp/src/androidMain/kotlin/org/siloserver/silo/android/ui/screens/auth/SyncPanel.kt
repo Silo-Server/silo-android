@@ -960,6 +960,7 @@ private fun SyncDeviceLabel(device: org.siloserver.silo.common.sync.SyncDevice, 
     if (device.app) Text(stringResource(CommonR.string.sync_pageThirdParty), color = MaterialTheme.colorScheme.primary)
     Text(device.name, style = MaterialTheme.typography.titleMedium)
     device.memberships.forEach { Text(it) }
+    device.uncertainMemberships.forEach { Text(stringResource(CommonR.string.sync_tvAccessUnconfirmed, it)) }
     if (device.app) {
         Text(device.id, style = MaterialTheme.typography.bodySmall)
     }

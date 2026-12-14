@@ -42,7 +42,8 @@ import org.siloserver.silo.network.TokenManager
 
 data class SyncAccount(val serverId: String, val accountId: String, val server: String, val name: String)
 data class SyncDevice(val id: String, val name: String, val tv: Boolean, val app: Boolean = false,
-    val memberships: List<String> = emptyList(), val inboxPending: Boolean = false, val sharedTv: Boolean = tv || inboxPending)
+    val memberships: List<String> = emptyList(), val inboxPending: Boolean = false, val sharedTv: Boolean = tv || inboxPending,
+    val uncertainMemberships: List<String> = emptyList())
 data class PhoneSyncState(
     val enabled: Boolean = false,
     val version: Long = 0,
@@ -216,6 +217,12 @@ class PhoneSync internal constructor(
                 accounts.any { it.accountId == user && it.serverId == server.verifiedServerId }) return@mapNotNull null
             SavedSyncLogin(row.localAccountId, row.username ?: user, server.displayName)
         }
+        val tvLogins = registry.accounts.value.mapNotNull { row ->
+            val server = registry.entries.value.singleOrNull { it.id == row.serverId } ?: return@mapNotNull null
+            val user = row.serverUserId ?: return@mapNotNull null
+            SyncAccount(server.verifiedServerId ?: return@mapNotNull null, user, server.displayName,
+                row.username?.takeIf { it.isNotBlank() } ?: user)
+        }
         result.value = PhoneSyncState(
             version = if ("record" in local) local.number("version") else 0,
             recovery = local.recoveryId(),
@@ -251,8 +258,9 @@ class PhoneSync internal constructor(
             admins = accounts.filter { doc.server(it.serverId)?.account(it.accountId)?.optional("role") == "admin" },
             devices = doc.objects("devices").filter { it.str("id") != local.str("id") }.map {
                 val pending = local.tvRecoveryLabels(it)
+                val access = local.tvAccess(it, doc, accounts, tvLogins)
                 SyncDevice(it.str("id"), it.optional("name") ?: it.str("id"), "inbox" in it && pending.isEmpty(),
-                    memberships = pending.ifEmpty { it.tvMemberships(doc, accounts) }, inboxPending = pending.isNotEmpty(),
+                    memberships = access.confirmed, uncertainMemberships = access.uncertain, inboxPending = pending.isNotEmpty(),
                     sharedTv = it.optional("kind") == "tv" || "inbox" in it || pending.isNotEmpty())
             } + doc.objects("apps").map { app ->
                 val memberships = accounts.filter { account ->
@@ -454,7 +462,7 @@ class PhoneSync internal constructor(
     suspend fun remove(device: SyncDevice) = run {
         val local = it
         show(if (device.app) removeApp(local, device.id) else removeDevice(
-            if (device.inboxPending) local.dropRow("pending_tv_inboxes", device.id) else local, device.id,
+            local.dropRow("tv_receipts", device.id).dropRow("pending_tv_inboxes", device.id), device.id,
         ))
     }
 
@@ -486,8 +494,12 @@ class PhoneSync internal constructor(
         vault.read()
     }
 
-    suspend fun join(join: SyncJoin, useProfiles: Boolean?, review: ReviewIdentity = { IdentityChoice.Cancel }) = run { local ->
-        connect(beforeJoin(local), join.address, useProfiles, join = join, review = review)
+    // Capture the authenticated identity under the same lock as redemption. A later
+    // sign-in must never become the target of the invitation's profile review.
+    suspend fun join(join: SyncJoin, review: ReviewIdentity = { IdentityChoice.Cancel }): SyncAccount? = run { local ->
+        if (connect(beforeJoin(local), join.address, useProfiles = false, join = join, review = review)) {
+            checkNotNull(lastSignIn)
+        } else null
     }
 
     inner class EnrollmentRenewal internal constructor(
@@ -975,7 +987,7 @@ class PhoneSync internal constructor(
                 else -> throw WrongPairPurpose()
             }
         } catch (e: Exception) {
-            relay.disconnect()
+            relay.endSelection()
             throw e
         }
     }
@@ -990,20 +1002,21 @@ class PhoneSync internal constructor(
         request: TvPairingRequest,
         choices: List<CompanionPairingDestination>,
         compare: suspend (CompanionPairingApproval) -> Boolean,
-    ): Map<String, Boolean> {
-        val results = linkedMapOf<String, Boolean>()
+    ): Map<String, TvOutcome> {
+        val results = linkedMapOf<String, TvOutcome>()
         try {
             pairTv(request, choices, { choice, started ->
                 compare(request.approval(choice, started, results.size, choices.size))
-            }) { choice, error -> results[choice.key] = error == null }
+            }) { choice, outcome -> results[choice.key] = outcome }
         } catch (e: Exception) {
             e.pairDiagnostic()
-            if (e is CancellationException || results.isEmpty()) throw e
+            currentCoroutineContext().ensureActive()
+            if (results.isEmpty()) throw e
         } finally {
-            request.disconnect()
+            request.endPairing()
         }
         // A successful server login can still require a fresh pairing code.
-        request.awaitingInbox.keys.forEach { results[it] = false }
+        request.awaitingInbox.keys.forEach { results[it] = TvOutcome.InboxPending }
         return results
     }
 
@@ -1011,7 +1024,7 @@ class PhoneSync internal constructor(
         request: TvPairingRequest,
         choices: List<CompanionPairingDestination>,
         confirm: suspend (CompanionPairingDestination, JsonObject) -> Boolean,
-        outcome: (CompanionPairingDestination, String?) -> Unit,
+        outcome: (CompanionPairingDestination, TvOutcome) -> Unit,
     ) = run {
         require(choices.none { it.account.id in shared } && !tokens.hasTemporaryScope())
         val local = store.refresh(it)
@@ -1042,8 +1055,13 @@ class PhoneSync internal constructor(
         })
     }
 
+    internal suspend fun resolveTvServer(server: org.siloserver.silo.common.pairing.CompanionPairingServer) =
+        server.resolveTvAccounts(registry, tokens, identities) { scope ->
+            (accountAuth?.getCurrentUser(scope) as? ApiResult.Success)?.data
+        }
+
     suspend fun tvAccounts(): List<CompanionPairingDestination> =
-        personalServers(pairingServers.snapshot()).servers.flatMap { server ->
+        personalServers(pairingServers.snapshot()).servers.map { resolveTvServer(it) }.flatMap { server ->
             server.approvableAccounts.map { CompanionPairingDestination(server, it) }.filter { it.supportsTvPush() }
         }
 
