@@ -115,8 +115,8 @@ interface RoomPlayerPort {
     /** Whether [sourceSeconds] is already buffered, so reaching it loads no new media. */
     fun isBuffered(sourceSeconds: Double): Boolean
 
-    /** Start progress accounting only for a prepared stream that really advanced. */
-    suspend fun confirmPartyPlayback(sessionId: String) {}
+    /** False when the prepared session was replaced while confirming its first advancing frame. */
+    suspend fun confirmPartyPlayback(sessionId: String): Boolean = false
 }
 
 /** Client timing choices from the web reference client. */
@@ -590,9 +590,9 @@ class RoomPlaybackBinding(
             obs.sampledAtMs != null && obs.sampledAtMs >= appliedAtMs &&
             !obs.suspended && !obs.seekPending && obs.sourcePositionSeconds > 0
         ) {
+            if (!player.confirmPartyPlayback(sessionId)) return
             activatedSession = sessionId
             pendingActivation = sessionId
-            player.confirmPartyPlayback(sessionId)
         }
         if (pendingActivation == sessionId && now - activationAttemptMs >= timing.readyRetryMs) {
             activationAttemptMs = now

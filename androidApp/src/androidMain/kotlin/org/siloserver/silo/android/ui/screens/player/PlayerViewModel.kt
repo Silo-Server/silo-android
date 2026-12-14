@@ -4420,11 +4420,13 @@ class PlayerViewModel(
 
     private var currentRoomContext: WatchPartyPlaybackContext? = null
 
-    suspend fun confirmPartyPlayback(sessionId: String) {
-        if (_uiState.value.sessionId != sessionId) return
-        val prepared = currentRoomContext ?: return
-        sessionLifecycle.confirmPartyPlayback(sessionId)
-        if (currentRoomContext === prepared) currentRoomContext = prepared.copy(preparation = null)
+    suspend fun confirmPartyPlayback(sessionId: String): Boolean {
+        if (_uiState.value.sessionId != sessionId) return false
+        val prepared = currentRoomContext ?: return false
+        if (!sessionLifecycle.confirmPartyPlayback(sessionId)) return false
+        if (currentRoomContext !== prepared || _uiState.value.sessionId != sessionId) return false
+        currentRoomContext = prepared.copy(preparation = null)
+        return true
     }
     private val inRoom: Boolean get() = inWatchTogetherRoom || currentRoomContext != null
     private val roomSuspensions = mutableSetOf<RoomSuspensionReason>()

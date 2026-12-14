@@ -111,6 +111,8 @@ class RoomPlaybackBindingTest {
         val playing = mutableListOf<Boolean>()
         val rates = mutableListOf<Double?>()
         var buffered: (Double) -> Boolean = { true }
+        var confirmPlayback: (String) -> Boolean = { true }
+        override suspend fun confirmPartyPlayback(sessionId: String) = confirmPlayback(sessionId)
 
         override fun seekTo(sourceSeconds: Double) {
             seeks += sourceSeconds
@@ -269,6 +271,21 @@ class RoomPlaybackBindingTest {
         player.update { copy(sampledAtMs = testScheduler.currentTime, sourcePositionSeconds = 0.4) }
         advanceTimeBy(2_000)
         assertEquals(listOf("ps-1"), room.starts)
+    }
+
+    @Test
+    fun `a replaced preparation reports only the session the player confirmed`() = runTest {
+        val room = FakeRoom()
+        val player = FakePlayer()
+        player.update { copy(preparingParty = true, sampledAtMs = 0L) }
+        player.confirmPlayback = { id ->
+            if (id == "ps-1") player.update { copy(sessionId = "ps-2") }
+            id == "ps-2"
+        }
+        bind(room, player)
+        command(room, "release", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
+        advanceTimeBy(2_000)
+        assertEquals(listOf("ps-2"), room.starts)
     }
 
     @Test

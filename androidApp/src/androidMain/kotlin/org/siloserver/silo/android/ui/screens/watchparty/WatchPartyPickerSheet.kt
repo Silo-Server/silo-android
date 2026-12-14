@@ -4,6 +4,7 @@ import org.siloserver.silo.android.ui.components.MediaCardActions
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import org.siloserver.silo.common.watchparty.watchPartyTime
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import org.siloserver.silo.common.i18n.text
@@ -172,6 +173,7 @@ internal fun WatchPartyPicker(
             "episode" -> choice = WatchPartyChoice.episode(item)
             "series" -> pendingSeries = scope.launch {
                 val nextUp = viewModel.suggestedEpisode(item.contentId)
+                ensureActive()
                 if (nextUp != null) choice = WatchPartyChoice.nextUp(item, nextUp) else openSeriesPage(item.contentId)
             }
             else -> choice = WatchPartyChoice.title(item)
@@ -213,7 +215,7 @@ internal fun WatchPartyPicker(
                     onSeeAllEpisodes = current.seriesId?.let { id -> { openSeriesPage(id) } },
                     onHide = if (state.canHide && (fromShelf == "resume" || fromShelf == "together")) {
                         {
-                            viewModel.hide(current.contentId, fromShelf == "resume")
+                            viewModel.hide(current.sourceContentId, fromShelf == "resume")
                             choice = null
                         }
                     } else null,
@@ -232,7 +234,8 @@ internal fun WatchPartyPicker(
  * they are shown; [lobbyItem] is sent to the server and stays English.
  */
 private data class WatchPartyChoice(
-    val contentId: String,
+    /** Hide addresses the shelf card even when playback targets its next episode. */
+    val sourceContentId: String,
     val title: String,
     /** "S1 · E2" when both are known, or the air date for a date-labeled series. */
     val season: Int?,
@@ -258,7 +261,7 @@ private data class WatchPartyChoice(
 ) {
     companion object {
         fun title(item: SectionItem) = WatchPartyChoice(
-            contentId = item.contentId,
+            sourceContentId = item.contentId,
             title = item.title,
             season = null,
             episode = null,
@@ -291,7 +294,7 @@ private data class WatchPartyChoice(
             val season = item.seasonNumber
             val number = item.episodeNumber
             return WatchPartyChoice(
-                contentId = item.contentId,
+                sourceContentId = item.contentId,
                 title = series ?: item.title,
                 season = season,
                 episode = number,
@@ -326,7 +329,7 @@ private data class WatchPartyChoice(
             // Sent to the server as the suggestion's title and subtitle: stays English.
             val episodeTitle = next.title.ifBlank { "Episode ${next.episodeNumber}" }
             return WatchPartyChoice(
-                contentId = next.contentId,
+                sourceContentId = series.contentId,
                 title = series.title,
                 season = next.seasonNumber,
                 episode = next.episodeNumber,
@@ -778,10 +781,11 @@ private fun PickerChoicePage(
     onHide: (() -> Unit)?,
     onBack: () -> Unit,
 ) {
-    var loadingHistory by remember(choice.contentId) { mutableStateOf(true) }
-    var history by remember(choice.contentId) { mutableStateOf<ItemMemberState?>(null) }
-    LaunchedEffect(choice.contentId) {
-        history = memberState(choice.contentId)
+    val contentId = choice.lobbyItem.contentId
+    var loadingHistory by remember(contentId) { mutableStateOf(true) }
+    var history by remember(contentId) { mutableStateOf<ItemMemberState?>(null) }
+    LaunchedEffect(contentId) {
+        history = memberState(contentId)
         loadingHistory = false
     }
     val spoilerPrefs = LocalEpisodeSpoilerPrefs.current

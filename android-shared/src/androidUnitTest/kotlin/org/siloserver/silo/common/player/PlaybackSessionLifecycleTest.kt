@@ -239,6 +239,57 @@ class PlaybackSessionLifecycleTest {
     }
 
     @Test
+    fun `party confirmation survives rollback of a deferred subtitle replan`() = runTest {
+        val manager = object : FakeSessionManager() { override fun isSequenced(sessionId: String) = true }
+        val lifecycle = newLifecycle(manager)
+        val session = makeSession("party")
+        lifecycle.adoptActiveSession(defaultStartParams().copy(preparingParty = true), session)
+        lifecycle.adoptActiveSession(defaultStartParams().copy(subtitleTrackIndex = 7), session, deferPublication = true)
+        lifecycle.reportOwnedPosition(1.0, 100.0, false)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+        assertEquals(0, manager.progressCallCount)
+        assertTrue(lifecycle.confirmPartyPlayback("party"))
+        assertTrue(lifecycle.rollbackCurrentPendingPublication { true })
+        lifecycle.reportOwnedPosition(12.0, 100.0, false)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+        assertEquals(1, manager.progressCallCount)
+        lifecycle.stop("party")
+        assertEquals(12.0, manager.lastStopFinalPosition)
+    }
+
+    @Test
+    fun `a pending confirmation cannot release a replacement party session`() = runTest {
+        val manager = FakeSessionManager()
+        val lifecycle = newLifecycle(manager)
+        val params = defaultStartParams().copy(preparingParty = true)
+        lifecycle.adoptActiveSession(params, makeSession("old"))
+        val adopting = CompletableDeferred<Unit>()
+        val proceed = CompletableDeferred<Unit>()
+        val replacement = async {
+            lifecycle.adoptActiveSessionIfCurrent(
+                params = params, session = makeSession("new"), isCurrent = { true },
+                expectedMetadataOwnerCurrent = {
+                    adopting.complete(Unit)
+                    proceed.await()
+                    true
+                },
+            )
+        }
+        adopting.await()
+        val confirmation = async { lifecycle.confirmPartyPlayback("old") }
+        yield()
+        proceed.complete(Unit)
+        assertTrue(replacement.await())
+        assertFalse(confirmation.await())
+        lifecycle.reportOwnedPosition(2.0, 100.0, false)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+        assertEquals(0, manager.progressCallCount)
+        assertTrue(lifecycle.confirmPartyPlayback("new"))
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+        assertEquals("new", manager.lastProgressSessionId)
+    }
+
+    @Test
     fun `same-session replan preserves an in-flight progress report`() = runTest {
         val reportEntered = CompletableDeferred<Unit>()
         val releaseReport = CompletableDeferred<Unit>()

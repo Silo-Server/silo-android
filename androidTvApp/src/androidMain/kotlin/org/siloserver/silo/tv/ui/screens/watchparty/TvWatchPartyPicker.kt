@@ -11,6 +11,7 @@ import org.siloserver.silo.network.getOrNull
 import org.koin.compose.koinInject
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.siloserver.silo.model.watchtogether.PickerNextUp
 import org.siloserver.silo.common.i18n.isRightToLeftText
@@ -124,6 +125,7 @@ private data class TvPickerShelf(
  */
 private data class TvPickerChoice(
     val item: WatchPartyItem,
+    val sourceContentId: String = item.contentId,
     val title: String,
     /** "S1 · E2", then [episodeTitle]; null for a movie. */
     val season: Int? = null,
@@ -233,6 +235,7 @@ internal fun TvWatchPartyPicker(
                         spoilers = WatchPartySpoilers(unwatchedEpisode = true, posterIsEpisodeStill = false, backdropIsEpisodeStill = false),
                     ),
                     title = item.title,
+                    sourceContentId = item.contentId,
                     seriesId = item.contentId,
                     season = nextUp.seasonNumber,
                     episode = nextUp.episodeNumber,
@@ -361,7 +364,10 @@ internal fun TvWatchPartyPicker(
                     TvPartyButton(
                         label = stringResource(CommonR.string.watchParty_picker_clearSearch),
                         kind = TvPartyButtonKind.Secondary,
-                        onClick = { viewModel.onQuery("") },
+                        onClick = {
+                            pendingSeries?.cancel()
+                            viewModel.onQuery("")
+                        },
                         height = TvSkyline.barIconSize,
                         fontSize = 14.sp,
                     )
@@ -424,7 +430,9 @@ internal fun TvWatchPartyPicker(
                             val item = shelf.entries.first { it.first.contentId == contentId }.first
                             if (item.type == "series") {
                                 pendingSeries = scope.launch {
-                                    open(shelf, contentId, viewModel.suggestedEpisode(contentId))
+                                    val next = viewModel.suggestedEpisode(contentId)
+                                    ensureActive()
+                                    open(shelf, contentId, next)
                                 }
                             } else open(shelf, contentId)
                         },
@@ -485,7 +493,7 @@ internal fun TvWatchPartyPicker(
             },
             onHide = if (state.canHide && (choiceShelf == "resume" || choiceShelf == "together")) {
                 {
-                    viewModel.hide(current.item.contentId, personal = choiceShelf == "resume")
+                    viewModel.hide(current.sourceContentId, personal = choiceShelf == "resume")
                     choice = null
                 }
             } else null,

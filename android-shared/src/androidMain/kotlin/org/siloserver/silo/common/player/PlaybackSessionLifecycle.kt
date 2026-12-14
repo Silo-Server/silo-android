@@ -710,10 +710,19 @@ class PlaybackSessionLifecycle(
     // ---- Internal: progress reporter ----------------------------------------
 
     /** A canceled preparation never writes progress, including the stop payload. */
-    suspend fun confirmPartyPlayback(sessionId: String) = mutex.withLock {
-        if (lastAdoptedSessionId == sessionId && lastStartParams?.preparingParty == true) {
-            lastStartParams = lastStartParams?.copy(preparingParty = false)
+    suspend fun confirmPartyPlayback(sessionId: String): Boolean = mutex.withLock {
+        if (lastAdoptedSessionId != sessionId) return@withLock false
+        lastStartParams = lastStartParams?.copy(preparingParty = false)
+        // A subtitle replan can roll back the tracks, but the same session
+        // has already started. Preserve that fact in its rollback snapshot.
+        val pending = pendingActiveSessionPublication
+        val prior = pending?.predecessor
+        if (prior?.lastAdoptedSessionId == sessionId && prior.lastStartParams?.preparingParty == true) {
+            pendingActiveSessionPublication = pending.copy(
+                predecessor = prior.copy(lastStartParams = prior.lastStartParams.copy(preparingParty = false)),
+            )
         }
+        true
     }
 
     private fun startProgressReporter() {

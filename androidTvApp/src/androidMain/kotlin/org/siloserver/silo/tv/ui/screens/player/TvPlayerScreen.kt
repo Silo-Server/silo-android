@@ -735,6 +735,7 @@ fun TvPlayerScreen(
         onDispose { viewModel.onSegmentPillCoveredChanged(false) }
     }
     val latestSegmentSkipState by rememberUpdatedState(visibleSegmentSkipState)
+    val latestSegmentKind by rememberUpdatedState(manualSkipTarget?.kind)
     // The intro, recap and credits skip pills and Next Up outrank the
     // buffering pill: it hides (its timer frozen) while any of them shows.
     // As displayed: in a room the intro pill shows only to members who may
@@ -889,7 +890,7 @@ fun TvPlayerScreen(
         if (watchParty != null) {
             if (!watchParty.canSeek()) return true
             val target = viewModel.onSelectSegmentPrompt() ?: return false
-            val intent = if (manualSkipTarget?.kind == ManualMarkerKind.Recap) RoomTransportIntent.SkipRecap else RoomTransportIntent.Seek
+            val intent = if (latestSegmentKind == ManualMarkerKind.Recap) RoomTransportIntent.SkipRecap else RoomTransportIntent.Seek
             watchParty.seek(target, intent)
         } else {
             val target = viewModel.onSelectSegmentPrompt() ?: return false

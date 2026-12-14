@@ -1272,11 +1272,13 @@ class TvPlayerViewModel(
     /** The room playback epoch this player is prepared for; every room restart reuses it. */
     private var roomContext: WatchPartyPlaybackContext? = null
 
-    suspend fun confirmPartyPlayback(sessionId: String) {
-        if (_uiState.value.sessionId != sessionId) return
-        val prepared = roomContext ?: return
-        sessionLifecycle.confirmPartyPlayback(sessionId)
-        if (roomContext === prepared) roomContext = prepared.copy(preparation = null)
+    suspend fun confirmPartyPlayback(sessionId: String): Boolean {
+        if (_uiState.value.sessionId != sessionId) return false
+        val prepared = roomContext ?: return false
+        if (!sessionLifecycle.confirmPartyPlayback(sessionId)) return false
+        if (roomContext !== prepared || _uiState.value.sessionId != sessionId) return false
+        roomContext = prepared.copy(preparation = null)
+        return true
     }
 
     /** The selection revision of the published session, or -1 before one. */
