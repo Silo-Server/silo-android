@@ -147,6 +147,7 @@ fun SettingsScreen(
     val matchesHistory = search.matches(*searchTerms(CommonR.string.settings_search_terms_history, "library", "history", "watch history"))
     val matchesCollections = search.matches(*searchTerms(CommonR.string.settings_search_terms_collections, "library", "collections"))
     val sync = org.koin.compose.koinInject<org.siloserver.silo.common.sync.PhoneSync>()
+    val matchesDevices = search.matches(stringResource(CommonR.string.sync_devices), stringResource(CommonR.string.sync_pairTv))
     val matchesSync = search.matches(stringResource(CommonR.string.sync_title), stringResource(CommonR.string.sync_join))
     val matchesServer = search.matches(*searchTerms(CommonR.string.settings_search_terms_server, "server", "connection", "accounts"), serverLabel)
     val matchesPairDevice = search.matches(*searchTerms(CommonR.string.settings_search_terms_pairDevice, "connection", "pair", "device", "tv", "link", "sign in"))
@@ -159,7 +160,7 @@ fun SettingsScreen(
 
     val hasResults = matchesInterface || matchesNotifications || matchesProfileSelection || matchesPlayback || matchesSubtitles ||
         matchesDownloads || matchesWatchlist || matchesFavorites || matchesHistory || matchesCollections ||
-        showDiagnostics || matchesSync || matchesServer || matchesPairDevice || matchesExperimental ||
+        showDiagnostics || matchesSync || matchesDevices || matchesServer || matchesPairDevice || matchesExperimental ||
         matchesAbout || matchesSignOut || matchesSignIn
 
     Scaffold(
@@ -331,7 +332,7 @@ fun SettingsScreen(
                 }
             }
 
-            if (matchesSync || matchesServer || matchesPairDevice) {
+            if (matchesSync || matchesDevices || matchesServer || matchesPairDevice) {
                 item(key = "connection") {
                     SettingsSection(title = stringResource(CommonR.string.settings_overview_connection)) {
                         if (matchesServer) {
@@ -341,6 +342,13 @@ fun SettingsScreen(
                                 icon = Icons.Filled.Dns,
                                 value = serverLabel,
                                 onClick = onNavigateToServers,
+                            )
+                        }
+                        if (matchesDevices) {
+                            SettingsNavigationRow(
+                                label = stringResource(CommonR.string.sync_devices),
+                                icon = Icons.Filled.ConnectedTv,
+                                onClick = { sync.showPanel(org.siloserver.silo.common.sync.SyncEntry.Devices) },
                             )
                         }
                         if (matchesSync) {

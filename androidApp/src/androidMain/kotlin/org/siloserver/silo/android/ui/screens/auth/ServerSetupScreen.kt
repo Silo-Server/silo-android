@@ -31,6 +31,9 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.activity.compose.BackHandler
+import org.siloserver.silo.common.sync.SyncEntry
+import org.siloserver.silo.common.sync.hasTransferredKey
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -64,6 +67,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.android.ui.components.marquee.MarqueeButton
+import org.siloserver.silo.android.ui.components.marquee.MarqueeButtonKind
 import org.siloserver.silo.android.ui.components.marquee.MarqueeErrorHaptic
 import org.siloserver.silo.android.ui.components.marquee.MarqueeErrorText
 import org.siloserver.silo.android.ui.components.marquee.MarqueeHeadline
@@ -112,13 +116,25 @@ fun ServerSetupScreen(
 ) {
     val sync = koinInject<org.siloserver.silo.common.sync.PhoneSync>()
     val state by viewModel.uiState.collectAsState()
+    val entries by serverRegistry.entries.collectAsState()
+    val syncState by sync.state.collectAsState()
+    var manual by rememberSaveable(prefillUrl) { mutableStateOf(!prefillUrl.isNullOrBlank()) }
+    val landing = !manual && entries.isEmpty() && !syncState.enabled && syncState.accounts.isEmpty()
+    var transferred by remember { mutableStateOf(false) }
+    val panel by sync.panelRequest.collectAsState()
+    LaunchedEffect(landing, panel) {
+        if (landing && panel == null) transferred = sync.hasTransferredKey()
+    }
+    BackHandler(enabled = manual && prefillUrl.isNullOrBlank() && entries.isEmpty() && !state.isLoading &&
+        !syncState.enabled && syncState.accounts.isEmpty()) {
+        manual = false
+    }
     // Browse only while the screen is on: it stops in the background.
-    LifecycleStartEffect(discovery) {
+    if (!landing) LifecycleStartEffect(discovery) {
         discovery.start()
         onStopOrDispose { discovery.stop() }
     }
     val found by discovery.servers.collectAsState()
-    val entries by serverRegistry.entries.collectAsState()
     val recents = remember(entries) { entries.sortedByDescending { it.lastUsedAtEpochMs }.take(3) }
     var fieldFocused by remember { mutableStateOf(false) }
 
@@ -170,8 +186,46 @@ fun ServerSetupScreen(
         frostStart = 0.30f,
         topBar = { MarqueeWordmark() },
     ) {
+        if (landing) {
+            MarqueeHeadline(title = stringResource(CommonR.string.common_signIn))
+            if (transferred) {
+                MarqueeButton(
+                    text = stringResource(CommonR.string.sync_continueScreenLock),
+                    onClick = { sync.showPanel(SyncEntry.Transferred) },
+                    modifier = Modifier.padding(top = 22.dp),
+                )
+            }
+            MarqueeButton(
+                text = stringResource(CommonR.string.sync_useAnotherDevice),
+                kind = if (transferred) MarqueeButtonKind.Glass else MarqueeButtonKind.Primary,
+                onClick = { sync.showPanel(SyncEntry.Receive) },
+                modifier = Modifier.padding(top = 16.dp),
+            )
+            MarqueeButton(
+                text = stringResource(CommonR.string.sync_connectServer),
+                kind = MarqueeButtonKind.Glass,
+                onClick = { manual = true },
+                modifier = Modifier.padding(top = 12.dp),
+            )
+            androidx.compose.material3.TextButton(
+                onClick = { sync.showPanel(SyncEntry.More) },
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            ) { Text(stringResource(CommonR.string.sync_moreSignInOptions), color = MarqueeColors.Ink) }
+            SharedTabletSetup(onSignedIn = onNavigateToProfiles)
+            return@MarqueeStage
+        }
         MarqueeHeadline(title = stringResource(CommonR.string.setup_connectHeadline), lead = stringResource(CommonR.string.setup_body))
-
+        if (syncState.accounts.isNotEmpty() && entries.isEmpty()) {
+            MarqueeButton(
+                text = stringResource(CommonR.string.accounts_title),
+                onClick = { sync.showPanel(SyncEntry.Accounts) },
+                modifier = Modifier.padding(top = 16.dp),
+            )
+        }
+        androidx.compose.material3.TextButton(
+            onClick = { sync.showPanel(SyncEntry.Join) },
+            enabled = !state.isLoading,
+        ) { Text(stringResource(CommonR.string.sync_scan), color = MarqueeColors.Ink) }
         MarqueeTextField(
             value = state.serverUrl,
             onValueChange = viewModel::onServerUrlChanged,

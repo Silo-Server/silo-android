@@ -54,6 +54,8 @@ import org.siloserver.silo.android.ui.theme.SiloSecondaryText
 import org.siloserver.silo.android.ui.util.formatBytes
 import org.siloserver.silo.common.downloads.DownloadSummary
 import org.siloserver.silo.common.ui.marquee.ServerBranding
+import org.siloserver.silo.common.sync.PhoneSync
+import org.siloserver.silo.common.sync.SyncEntry
 import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.model.server.ServerEntry
 
@@ -66,6 +68,7 @@ import org.siloserver.silo.model.server.ServerEntry
  */
 @Composable
 fun AccountsScreen(
+    syncActions: @Composable (Boolean) -> Unit,
     onAddServer: () -> Unit,
     onOpenAccount: (accountId: String) -> Unit,
     onSwitched: (ServerSwitchDestination) -> Unit,
@@ -83,6 +86,7 @@ fun AccountsScreen(
     }
 
     SettingsPageScaffold(title = stringResource(CommonR.string.accounts_title), onBackClick = onBack) {
+        item(key = "account-sync") { syncActions(!state.isWorking) }
         state.servers.forEach { server ->
             item(key = "server-${server.id}") {
                 Column {
@@ -209,12 +213,30 @@ fun AccountDetailScreen(
     if (account == null) return
     val server = state.servers.firstOrNull { it.id == account.serverId }
     val summary = state.downloads[account.localAccountId]
+    val sync = koinInject<PhoneSync>()
+    val list by sync.state.collectAsState()
+    val membership = list.accounts.singleOrNull {
+        it.serverId == server?.verifiedServerId && it.accountId == account.serverUserId
+    }
+    val saved = list.savedLogins.singleOrNull { it.localId == account.localAccountId }
 
     SettingsPageScaffold(title = account.displayName(), onBackClick = onBack) {
         item(key = "account") {
             SettingsSection(title = null) {
                 SettingsNavigationRow(label = stringResource(CommonR.string.account_username), value = account.username ?: "—")
                 SettingsNavigationRow(label = stringResource(CommonR.string.account_server), value = server?.displayName)
+            }
+        }
+        if (membership != null || saved != null) {
+            item(key = "sync") {
+                SettingsSectionCard {
+                    SettingsNavigationRow(
+                        label = stringResource(CommonR.string.sync_title),
+                        description = if (membership != null) stringResource(CommonR.string.account_profiles) else null,
+                        enabled = !state.isWorking && !account.needsSignIn,
+                        onClick = { sync.showPanel(SyncEntry.Accounts, login = saved, account = membership) },
+                    )
+                }
             }
         }
         if (account.cachedProfiles.isNotEmpty()) {

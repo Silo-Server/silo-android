@@ -36,7 +36,7 @@ import org.siloserver.silo.common.profiles.profileSelectionPrompt
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.android.ui.components.rememberVideoSeekIntervals
 import org.siloserver.silo.android.cast.GOOGLE_CAST_LEGACY_SEEK_INTERVALS
-import org.siloserver.silo.android.ui.screens.auth.SyncWatchOfferDialog
+import org.siloserver.silo.android.ui.screens.auth.SyncAccountActions
 import org.siloserver.silo.android.ui.screens.auth.rememberSyncWatchOffer
 import org.siloserver.silo.android.ui.screens.auth.DevicePairingWrongServerScreen
 import org.siloserver.silo.android.ui.screens.auth.DevicePairingUnknownServerScreen
@@ -796,12 +796,6 @@ fun AppNavigation(
     val currentEntry by navController.currentBackStackEntryAsState()
     val syncOffer = rememberSyncWatchOffer()
     val currentRoute = currentEntry?.destination?.route
-    val selectionRequired by profileAwayTracker.selectionRequired.collectAsState()
-    if (!profileSwitching && !selectionRequired && currentRoute != null &&
-        currentRoute !in ProfilePromptPickerRoutes && currentRoute !in ProfilePromptDeferredRoutes
-    ) {
-        SyncWatchOfferDialog(syncOffer, phoneSync, activeProfileStore)
-    }
     LaunchedEffect(currentEntry?.destination?.route) {
         DiagnosticsLifecycleLogger.route(currentEntry?.destination?.route)
     }
@@ -1284,6 +1278,9 @@ fun AppNavigation(
         }
         composable(Route.ServerList.route) {
             AccountsScreen(
+                syncActions = {
+                    SyncAccountActions(syncOffer, phoneSync, activeProfileStore, it)
+                },
                 onAddServer = { navController.navigate(Route.ServerSetup.route) },
                 onOpenAccount = { accountId -> navController.navigate(Route.AccountDetail(accountId).route) },
                 onSwitched = onAccountsSwitched,
@@ -2301,7 +2298,9 @@ fun AppNavigation(
             LaunchedEffect(playerViewModel) {
                 // A playback plan can report playing before the decoder presents a frame.
                 playerViewModel.presentationState.first { !it.awaitingFirstFrame && it.isPlaying && !it.isPaused }
-                if (activeProfileStore.activeProfile.value?.isChild != true) syncOffer.watched()
+                if (activeProfileStore.activeProfile.value?.isChild == false && !phoneSync.state.value.enabled) {
+                    syncOffer.watched()
+                }
             }
             DisposableEffect(backStackEntry.id, playerViewModel) {
                 val registration = PlayerTargetProviderRegistration(

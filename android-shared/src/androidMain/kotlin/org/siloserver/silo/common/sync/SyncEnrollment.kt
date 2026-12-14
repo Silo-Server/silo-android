@@ -13,7 +13,11 @@ class EnrollmentLogin internal constructor(
     val serverName: String,
     val restored: SyncAccount? = null,
     internal val restoredJoin: String? = null,
+    internal val enableSync: Boolean = false,
 ) {
+    internal fun forSyncSetup() =
+        EnrollmentLogin(server, account, user, verifiedServer, login, name, serverName, enableSync = true)
+
     internal fun forRestoredAccount(member: SyncAccount, join: String) =
         EnrollmentLogin(server, account, user, verifiedServer, login, name, serverName, member, join)
 

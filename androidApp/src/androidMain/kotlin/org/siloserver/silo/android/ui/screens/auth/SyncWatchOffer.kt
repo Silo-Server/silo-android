@@ -1,9 +1,6 @@
 package org.siloserver.silo.android.ui.screens.auth
 
 import android.content.Context
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -16,6 +13,11 @@ import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.CancellationException
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.sync.PhoneSync
+import org.siloserver.silo.common.sync.PhoneSyncState
+import org.siloserver.silo.common.sync.SyncEntry
+import org.siloserver.silo.common.sync.AccountAccess
+import org.siloserver.silo.android.ui.screens.settings.SettingsNavigationRow
+import org.siloserver.silo.android.ui.screens.settings.SettingsSectionCard
 import org.siloserver.silo.model.profile.ActiveProfileStore
 
 internal class SyncWatchOffer(context: Context) {
@@ -42,9 +44,9 @@ internal fun rememberSyncWatchOffer(): SyncWatchOffer {
 }
 
 @Composable
-internal fun SyncWatchOfferDialog(offer: SyncWatchOffer, sync: PhoneSync, profiles: ActiveProfileStore) {
-    if (!offer.pending) return
-    // Sign-in can complete after the last foreground refresh.
+internal fun SyncAccountActions(offer: SyncWatchOffer, sync: PhoneSync, profiles: ActiveProfileStore, enabled: Boolean) {
+    val profile by profiles.activeProfile.collectAsState()
+    val state by sync.state.collectAsState()
     var ready by remember(sync) { mutableStateOf(false) }
     LaunchedEffect(sync) {
         try {
@@ -53,29 +55,54 @@ internal fun SyncWatchOfferDialog(offer: SyncWatchOffer, sync: PhoneSync, profil
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
-            // Leave the offer pending while the local vault is unavailable.
+            // Keep local account management usable while the vault is unavailable.
         }
     }
-    if (!ready) return
-    val state by sync.state.collectAsState()
-    val panel by sync.panelRequest.collectAsState()
-    val profile by profiles.activeProfile.collectAsState()
-    if (state.enabled || panel != null) {
-        LaunchedEffect(offer) { offer.finish() }
-        return
-    }
-    if (profile?.isChild != false || state.pending || !state.canEnroll) return
-    AlertDialog(
-        onDismissRequest = offer::finish,
-        title = { Text(stringResource(CommonR.string.sync_title)) },
-        text = { Text(stringResource(CommonR.string.sync_offerAfterWatch)) },
-        confirmButton = {
-            TextButton(onClick = { offer.finish(); sync.showPanel() }) {
-                Text(stringResource(CommonR.string.companion_continue))
+    if (!ready || profile?.isChild != false) return
+    LaunchedEffect(state.enabled) { if (state.enabled && offer.pending) offer.finish() }
+    SettingsSectionCard {
+        if (offer.pending && state.canOfferSync(profile?.isChild)) {
+            val only = state.savedLogins.singleOrNull()
+            SettingsNavigationRow(
+                label = stringResource(CommonR.string.sync_turnOn),
+                description = listOfNotNull(only?.let { "${it.name} · ${it.server}" },
+                    stringResource(CommonR.string.sync_description)).joinToString("\n"),
+                enabled = enabled,
+                onClick = {
+                    offer.finish()
+                    sync.showPanel(SyncEntry.Enroll, login = only)
+                },
+            )
+            SettingsNavigationRow(
+                label = stringResource(CommonR.string.companion_offerNotNow),
+                enabled = enabled, showChevron = false, onClick = offer::finish,
+            )
+        }
+        for (account in state.accounts) {
+            val action = when (state.access[account]) {
+                AccountAccess.Offline -> CommonR.string.sync_introOffline
+                AccountAccess.Approval -> CommonR.string.sync_approval
+                AccountAccess.ChangedKey -> CommonR.string.sync_serverKeyChanged
+                AccountAccess.SignIn -> CommonR.string.sync_introSignIn
+                AccountAccess.Waiting -> CommonR.string.common_signIn
+                else -> when {
+                    account in state.unverified -> CommonR.string.sync_introSignIn
+                    account in state.pendingProfiles -> CommonR.string.sync_profilePending
+                    else -> continue
+                }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = offer::finish) { Text(stringResource(CommonR.string.companion_offerNotNow)) }
-        },
-    )
+            SettingsNavigationRow(
+                label = "${account.name} · ${account.server}", description = stringResource(action),
+                enabled = enabled, onClick = { sync.showPanel(SyncEntry.Accounts, account = account) },
+            )
+        }
+        SettingsNavigationRow(
+            label = stringResource(CommonR.string.sync_title),
+            enabled = enabled, onClick = { sync.showPanel(SyncEntry.Accounts) },
+        )
+    }
 }
+
+internal fun PhoneSyncState.canOfferSync(child: Boolean?) =
+    child == false && !enabled && !pending && !deletePending && !recoveryPending &&
+        accounts.isEmpty() && savedLogins.isNotEmpty() && canEnroll
