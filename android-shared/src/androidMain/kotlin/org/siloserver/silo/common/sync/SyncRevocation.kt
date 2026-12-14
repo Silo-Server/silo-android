@@ -215,6 +215,19 @@ internal fun JsonObject.departures(previous: JsonObject, previousId: String = st
     return state
 }
 
+/** Capture the exact original login in the same encrypted snapshot that
+ * introduces a departure. Never persist a replacement credential here. */
+internal suspend fun JsonObject.withDepartureAuthority(capture: suspend (JsonObject) -> JsonObject?): JsonObject {
+    var state = this
+    for (job in rows("departures")) {
+        if ("auth" in job || "logout_done" in job) continue
+        val captured = capture(JsonObject(job - "detached")) ?: continue
+        require(captured["id"] == job["id"] && captured["saved"] == job["saved"] && "auth" in captured)
+        state = state.replaceRow("departures", captured)
+    }
+    return state
+}
+
 /** The durable credential must precede local sign-out. A replacement
  * login belongs to a new session and can never stand in for this one. */
 internal suspend fun JsonObject.detachDeparture(

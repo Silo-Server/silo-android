@@ -359,22 +359,74 @@ class SyncDepartureTest {
     }
 
     @Test
-    fun aChangedLoginCannotDetachWithoutTheOriginalCredential() = runTest {
-        val pending = state.requestLeave(member, stamp(2_000))
-        val job = pending.objects("departures").single()
-        var saved = job.set("detached", stamp())
-        saved.detachDeparture({ "replacement" }, { error("replacement capture") }, { error("replacement logout") }) { saved = it }
-        assertFalse("auth" in saved || "detached" in saved)
-        assertTrue(pending.replaceRow("departures", saved).restart().pendingSignOuts().single().logout)
-        val journal = mutableListOf<JsonObject>()
-        saved.restart().detachDeparture({ "marker" }, { job.set("auth", "Bearer synthetic") }, {
-            assertTrue("auth" in journal.single() && "detached" !in journal.single())
-            true
-        }) { journal += it }
-        assertTrue("detached" in journal.last())
-        journal.first().detachDeparture({ "replacement" }, { error("already saved") }, { error("replacement logout") }) {
-            assertTrue("auth" in it && "detached" in it)
-        }
+    fun firstDepartureSnapshotKeepsOriginalAuthorityWhenLoginIsReplacedBeforeDetach() = runTest {
+        val saved = state.requestLeave(member, stamp(2_000)).withDepartureAuthority { job ->
+            assertEquals("marker", job.value("saved").str("login"))
+            job.set("auth", "Bearer original").set("refresh", "original-refresh").set("address", "https://home.test")
+        }.restart()
+        assertNull(saved.pendingSignOuts().single().recovery)
+        var job = saved.objects("departures").single()
+        assertEquals("original-refresh", job.str("refresh"))
+        job.detachDeparture({ "replacement" }, { error("replacement capture") }, { error("replacement logout") }) { job = it }
+        assertTrue("detached" in job)
+        assertEquals("Bearer original", job.str("auth"))
+        val server = Server()
+        val done = server.route.finishDeparture(job, true, {}) { true }
+        assertTrue(server.logout && done.departureComplete())
+    }
+
+    @Test
+    fun missingAuthorityRequiresManualCleanupAndServerEvidenceOnTheReplacementLogin() = runTest {
+        val player = emptyBody.set("id", "player").set("account_id", "1").with("servers" to listOf("a").asStrings())
+        val base = doc.replaceRow("apps", player).replaceRow("devices", tv("new", "a"))
+        val pending = state.with("doc" to base).requestLeave(member, stamp(2_000))
+        var job = pending.objects("departures").single().set("detached", stamp())
+        job.detachDeparture({ "replacement" }, { error("replacement capture") }, { error("replacement logout") }) { job = it }
+        val saved = pending.replaceRow("departures", job).restart()
+        assertFalse("auth" in job || "detached" in job)
+        assertEquals(job.fingerprint(), saved.pendingSignOuts().single().recovery)
+        val current = emptyBody.set("id", "new").set("created_at", stamp(3_000)).with("current" to JsonPrimitive(true))
+        val prior = emptyBody.set("id", "old").set("created_at", stamp(1_000)).with("current" to JsonPrimitive(false))
+        val knownKey = emptyBody.set("kid", ownKey).set("status", "active")
+        var other: JsonObject? = prior
+        var held = true
+        var approval = true
+        var session = current
+        val headers = mapOf("Authorization" to "Bearer replacement")
+        val route = SyncRoute("https://home.test", "a", true, null, SyncTransport { request ->
+            assertEquals("GET", request.method)
+            assertEquals("Bearer replacement", request.header("Authorization"))
+            val body = when (request.url.encodedPath.substringAfter("/api/v2/auth/")) {
+                "device/preapprovals" -> emptyBody.with("items" to if (approval)
+                    JsonArray(listOf(emptyBody.set("binding", binding))) else noItems)
+                "sessions" -> {
+                    val page = if (request.url.queryParameter("cursor") == null) {
+                        sessionPage(listOf(session), if (other == null) null else "more")
+                    } else sessionPage(listOf(requireNotNull(other)))
+                    page.with("current_session" to session)
+                }
+                "keys" -> emptyBody.with("devices" to if (held) JsonArray(listOf(knownKey)) else noItems)
+                else -> error("unexpected operation")
+            }
+            SyncResponse(body, 200, null)
+        })
+        suspend fun verify(now: Long = 500_000L) = route.verifyDeparture(saved.book(), job, headers, now)
+        assertNull(verify()) // unused approval
+        approval = false
+        assertNull(verify()) // old session on the second page
+        other = null
+        assertNull(verify()) // old device key
+        held = false
+        session = current.set("created_at", start)
+        assertNull(verify()) // current login cannot establish a later sign-in
+        session = current
+        assertNull(verify(359_000)) // player redemption window
+        val confirmed = requireNotNull(verify())
+        val history = confirmed.value("removed")
+        assertEquals(stamp(500_000), history.objects("accounts").single().str("server_signout_at"))
+        assertFalse(history.objects("apps").single().objects("revocations").single().appPending())
+        assertFalse(confirmed.toString().contains("replacement"))
+        assertNull(route.verifyDeparture(saved.book(), job.set("removed_at", stamp(3_000)), headers))
     }
 
     @Test

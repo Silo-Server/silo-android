@@ -140,7 +140,7 @@ internal class SyncTransfer(
             emptyBody.set("id", id).with("doc" to doc)
         }
         require(relay.receive().str("type") == "done")
-        val merged = local.adopt(state, selected)
+        val merged = store.retainingAuthority(local.adopt(state, selected))
         val saved = if (state.book() == merged.book()) merged.also(vault::write)
             else store.commitList(merged.with("doc" to state.book()), merged.book())
         relay.send("done")

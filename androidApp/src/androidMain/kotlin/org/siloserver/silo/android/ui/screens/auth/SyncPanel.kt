@@ -63,6 +63,7 @@ import org.siloserver.silo.common.sync.SyncExitReview
 import org.siloserver.silo.common.sync.IdentityChoice
 import org.siloserver.silo.common.sync.SyncIdentityPrompt
 import kotlinx.coroutines.CompletableDeferred
+import org.siloserver.silo.common.sync.retryDeparture
 import org.siloserver.silo.common.sync.reviewExit
 import org.siloserver.silo.common.sync.stop
 import org.siloserver.silo.common.sync.SyncJoin
@@ -402,6 +403,13 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                                     if (job.logout) stringResource(CommonR.string.common_signOut) else null,
                                 )
                                 Text((listOf(job.account, job.server) + tasks).joinToString(" · "))
+                                job.recovery?.let { recovery ->
+                                    SyncLink(CommonR.string.common_retry) {
+                                        work {
+                                            if (!sync.retryDeparture(recovery)) failure = CommonR.string.sync_logoutPending
+                                        }
+                                    }
+                                }
                             }
                         }
                         if (state.recoveryPending) Text(stringResource(CommonR.string.sync_recoveryUncertain))

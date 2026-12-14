@@ -97,7 +97,7 @@ class PhoneSync(
     val services = SyncServices(context)
     internal val vault = SyncVault(context, "phone")
     internal val http = SyncHttp()
-    internal val store = SyncStore(vault, http, name, platform = platform)
+    internal val store = SyncStore(vault, http, name, platform = platform, capture = ::captureDeparture)
     internal val profiles = SyncProfiles(http, store, consent, ::session)
     private val result = MutableStateFlow(PhoneSyncState())
     val state = result.asStateFlow()
@@ -328,6 +328,7 @@ class PhoneSync(
         val saved = job.value("saved")
         val sid = saved.str("server")
         val uid = saved.str("account")
+        if (tokens.savedLoginId(sid, uid) != saved.str("login")) return null
         val server = registry.entries.value.singleOrNull { it.id == sid && it.verifiedServerId == job.str("server_id") } ?: return null
         if (registry.accounts.value.none { it.serverId == sid && it.localAccountId == uid &&
                 it.serverUserId == job.str("account_id") && uid !in shared }) return null

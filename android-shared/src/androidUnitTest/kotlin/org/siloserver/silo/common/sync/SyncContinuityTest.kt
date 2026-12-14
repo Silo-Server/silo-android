@@ -39,6 +39,24 @@ class SyncContinuityTest {
     }
 
     @Test
+    fun firstPersistedRemovalIncludesTheOriginalLoginBeforeAnyNetworkRequest() = runTest {
+        val vault = Vault()
+        val store = SyncStore(vault, SyncTransport { error("unexpected network") }, "Phone", capture = { job ->
+            assertTrue(vault.read().isEmpty())
+            assertEquals("original", job.value("saved").str("login"))
+            job.set("auth", "Bearer original").set("refresh", "refresh").set("address", "https://media.example.com")
+        })
+        store.persistRemoval(state.requestLeave(member, time))
+        val restart = vault.read().toString().encodeToByteArray().json()
+        val departure = restart.objects("departures").single()
+        assertEquals("Bearer original", departure.str("auth"))
+        assertEquals("refresh", departure.str("refresh"))
+        assertFalse("detached" in departure)
+        assertFalse(restart.book().toString().contains("Bearer original"))
+        assertEquals("leave", restart.objects("edits").single().str("type"))
+    }
+
+    @Test
     fun stoppingWithKeysRetainsLoginAndDeparturesButEndsProfileParticipation() {
         val work = JsonArray(listOf(emptyBody.set("id", "pending")))
         val stopped = state.with("departures" to work).detached(keepKeys = true, stop = true)

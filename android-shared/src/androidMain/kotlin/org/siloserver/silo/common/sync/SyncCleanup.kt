@@ -131,7 +131,7 @@ internal suspend fun PhoneSync.finishRemovals(state: JsonObject): JsonObject {
         }
         settled = device.settleTvSessions(doc, settled) { account ->
             if (doc.server(account.serverId)?.account(account.accountId) != null) authenticatedRoute(account, key = false)
-            else savedTvSession(account)
+            else savedCleanupSession(account, key = false)
         }
         if (settled.isNotEmpty()) pending = pending.replaceRow("devices", device.with("settled" to settled))
     }
@@ -140,13 +140,13 @@ internal suspend fun PhoneSync.finishRemovals(state: JsonObject): JsonObject {
     return drainDepartures(reconcileInvitations(next))
 }
 
-// Pairings made from the saved-login picker may have no list membership.
-// Use only that verified account's saved HTTPS origin, never a TV address.
-private suspend fun PhoneSync.savedTvSession(account: SyncAccount): Pair<SyncRoute, Map<String, String>> {
+// A removal may no longer have a live membership. Use only the
+// verified account's saved HTTPS origin, never an address from the job.
+internal suspend fun PhoneSync.savedCleanupSession(account: SyncAccount, key: Boolean): Pair<SyncRoute, Map<String, String>> {
     val (url, headers) = requireNotNull(session(account))
     val address = emptyBody.set("url", httpsAddress(url)).set("source", "reached")
     val server = emptyBody.set("server_id", account.serverId).with("addresses" to JsonArray(listOf(address)))
-    val route = http.selectRoute(server, url, false, consent, credentials = true)
+    val route = http.selectRoute(server, url, key, consent, credentials = true)
     val bearer = mapOf("Authorization" to headers.getValue("Authorization"))
     val who = route.request("${route.base}/api/v2/account/me", headers = bearer)
     require(who.status == 200 && who.body.str("id") == account.accountId)
@@ -242,6 +242,30 @@ internal suspend fun PhoneSync.endSessions(account: SyncAccount, bindings: Set<S
     endVerifiedSessions(route, headers, bindings)
 }
 
+internal suspend fun SyncRoute.sessionPages(headers: Map<String, String>, consume: (JsonObject) -> Unit) {
+    val seen = mutableSetOf<String>()
+    var cursor: String? = null
+    do {
+        val url = "$base/api/v2/auth/sessions".toHttpUrl().newBuilder()
+        cursor?.let { require(seen.add(it)); url.addQueryParameter("cursor", it) }
+        val response = request(url.build().toString(), headers = headers)
+        require(response.status == 200)
+        val page = response.body.value("page")
+        cursor = when (page["has_more"]) {
+            JsonPrimitive(true) -> {
+                require(response.body.objects("items").isNotEmpty())
+                page.str("next_cursor")
+            }
+            JsonPrimitive(false) -> {
+                require("next_cursor" !in page)
+                null
+            }
+            else -> error("Missing session pagination state")
+        }
+        consume(response.body)
+    } while (cursor != null)
+}
+
 internal suspend fun endVerifiedSessions(
     route: SyncRoute, headers: Map<String, String>, bindings: Set<String>,
     legacyIds: Set<String> = emptySet(), unknownTv: Boolean = false,
@@ -253,33 +277,14 @@ internal suspend fun endVerifiedSessions(
     val base = route.base + "/api/v2/auth"
     suspend fun sessions(): Set<String> {
         val ids = mutableSetOf<String>()
-        val seen = mutableSetOf<String>()
-        var cursor: String? = null
-        do {
-            val url = "$base/sessions".toHttpUrl().newBuilder()
-            cursor?.let { require(seen.add(it)); url.addQueryParameter("cursor", it) }
-            val response = route.request(url.build().toString(), headers = headers)
-            require(response.status == 200)
-            val items = response.body.objects("items")
-            for (item in items) {
+        route.sessionPages(headers) { page ->
+            for (item in page.objects("items")) {
                 val id = item.str("id")
                 val binding = if ("binding" in item) item.str("binding").also { it.raw(32) } else null
                 if (binding in bindings) ids.add(id)
                 else if ("device_id" in item && item.str("device_id") in legacyIds) review = true
             }
-            val page = response.body.value("page")
-            cursor = when (page["has_more"]) {
-                JsonPrimitive(true) -> {
-                    require(items.isNotEmpty())
-                    page.str("next_cursor")
-                }
-                JsonPrimitive(false) -> {
-                    require("next_cursor" !in page)
-                    null
-                }
-                else -> error("Missing session pagination state")
-            }
-        } while (cursor != null)
+        }
         return ids
     }
     val ids = sessions()

@@ -10,6 +10,7 @@ data class PendingSignOut(
     val keys: Boolean = false,
     val players: Boolean = false,
     val logout: Boolean = false,
+    val recovery: String? = null,
 )
 
 /** Describe remaining actions without exposing cleanup authority, keys or fingerprints. */
@@ -25,6 +26,7 @@ internal fun JsonObject.pendingSignOuts(): List<PendingSignOut> {
             keys = existing.keys || row.keys,
             players = existing.players || row.players,
             logout = existing.logout || row.logout,
+            recovery = existing.recovery ?: row.recovery,
         ) ?: row
     }
     for (job in jobs) {
@@ -37,6 +39,7 @@ internal fun JsonObject.pendingSignOuts(): List<PendingSignOut> {
             job.optional("name") ?: job.str("account_id"), job.optional("server_name") ?: job.str("server_id"),
             tv && "tv_done" !in job, job.stringList("keys").isNotEmpty() && "keys_done" !in job,
             app && "apps_done" !in job, "logout_done" !in job,
+            recovery = if ("auth" !in job && "logout_done" !in job) job.fingerprint() else null,
         ))
     }
     for (record in removed.rows("accounts").filter { it.owesSignOut() }) {

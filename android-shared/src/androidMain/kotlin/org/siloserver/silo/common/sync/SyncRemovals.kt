@@ -99,10 +99,9 @@ internal suspend fun PhoneSync.removeDevice(local: JsonObject, id: String): Json
 }
 
 private suspend fun PhoneSync.sendRemoval(staged: JsonObject): JsonObject {
-    require("creating" !in staged)
-    vault.write(staged)
+    val saved = store.persistRemoval(staged)
     return try {
-        finishRemovals(store.refresh(detachDepartures(staged)))
+        finishRemovals(store.refresh(detachDepartures(saved)))
     } catch (e: java.io.IOException) {
         if (e is SyncPinMismatch) throw e
         drainDepartures(vault.read())

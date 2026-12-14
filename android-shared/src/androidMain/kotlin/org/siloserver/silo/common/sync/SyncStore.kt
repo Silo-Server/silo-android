@@ -58,7 +58,15 @@ internal class SyncStore(
     private val name: String,
     store: String? = null,
     private val platform: SyncPlatform? = null,
+    private val capture: suspend (JsonObject) -> JsonObject? = { null },
 ) {
+    internal suspend fun retainingAuthority(state: JsonObject) = state.withDepartureAuthority(capture)
+
+    internal suspend fun persistRemoval(staged: JsonObject): JsonObject {
+        require("creating" !in staged)
+        return retainingAuthority(staged).also(vault::write)
+    }
+
     private val overrideStore = store
     private val store: String get() = overrideStore ?: SyncDefaults.store
 
@@ -243,7 +251,7 @@ internal class SyncStore(
             val item = vault.lockAppKey(keyKit.item)
             val challenge = http.request("$store/v1/open/options", "POST", emptyBody).body.str("challenge")
             val id = random(16).b64()
-            val combined = local.adopt(emptyBody.set("id", id).with("doc" to opened.doc), selected)
+            val combined = retainingAuthority(local.adopt(emptyBody.set("id", id).with("doc" to opened.doc), selected))
             val rotate = combined.book().requiresRekeySince(opened.doc)
             val candidate = if (rotate) OpenedList(combined.book(), random(), opened.record, opened.epoch + 1) else opened
             val opener = candidate.opener("app-key", keyKit.secret(null), id, challenge)
@@ -334,7 +342,8 @@ internal class SyncStore(
         // A rekey may have succeeded while its response was lost.
         val missing = doc.objects("openers").map { it.openerKey() }.toSet() -
             body.objects("openers").map { it.openerKey() }.toSet()
-        return result.markMissing(missing).departures(state.book()).introductions(state.book()).reconcileWrites().also(vault::write)
+        val next = result.markMissing(missing).departures(state.book()).introductions(state.book()).reconcileWrites()
+        return retainingAuthority(next).also(vault::write)
     }
 
     private suspend fun finishRetiring(local: JsonObject): JsonObject {
@@ -432,8 +441,10 @@ internal class SyncStore(
 
     suspend fun commitList(local: JsonObject, doc: JsonObject, revoking: Boolean = false): JsonObject {
         require(local.rows("edits").isEmpty())
-        if ("record" in local && doc.requiresRekeySince(local.book())) return rekey(local.with("doc" to doc).departures(local.book()), doc)
-        val next = local.with("doc" to doc.bump()).departures(local.book())
+        if ("record" in local && doc.requiresRekeySince(local.book())) {
+            return rekey(retainingAuthority(local.with("doc" to doc).departures(local.book())), doc)
+        }
+        val next = retainingAuthority(local.with("doc" to doc.bump()).departures(local.book()))
         if ("record" !in next) return next.also(vault::write)
         val opened = OpenedList(next.book(), next.str("key").raw(32), next.str("record").raw(16), next.number("epoch"))
         val body = buildJsonObject { put("sealed_list", opened.seal(revoking)) }
