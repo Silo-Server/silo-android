@@ -13,21 +13,22 @@ internal suspend fun settleApp(
     job: JsonObject,
     read: suspend () -> List<JsonObject>,
     revoke: suspend (UUID) -> Unit,
-    now: Long = System.currentTimeMillis(),
+    // A slow response may arrive past the cutoff with a pre-expiry snapshot.
+    readStartedAt: Long = System.currentTimeMillis(),
 ): JsonObject {
     if (!job.appPending()) return job
     suspend fun live() = read().filter { it.str("kid") == job.str("id") && it.str("status") != "revoked" }
     val matches = live()
     if (matches.isEmpty()) {
-        if (Instant.ofEpochMilli(now) < Instant.parse(job.str("issued_at")).plusSeconds(360)) return job
+        if (Instant.ofEpochMilli(readStartedAt) < Instant.parse(job.str("issued_at")).plusSeconds(360)) return job
     } else {
         val key = matches.single()
         require(key.str("kind") == "app" && key.str("enrolled_by") == "grant")
         revoke(UUID.fromString(key.str("id")))
         if (live().isNotEmpty()) return job
     }
-    val next = job.optional("reopened_at")?.let { Instant.parse(it).toEpochMilli() + 1 } ?: now
-    return job.set("settled_at", stamp(maxOf(now, next)))
+    val next = job.optional("reopened_at")?.let { Instant.parse(it).toEpochMilli() + 1 } ?: readStartedAt
+    return job.set("settled_at", stamp(maxOf(readStartedAt, next)))
 }
 
 internal suspend fun SyncRoute.settleAppJob(job: JsonObject, headers: Map<String, String>): JsonObject {

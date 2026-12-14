@@ -82,7 +82,10 @@ class SyncPageTest {
     fun removingMembershipKeepsPlayerRevocationVisibleWithoutPrivateState() {
         val initial = doc()
         val grants = initial.prepareGrants(player, initial.pageTargets().take(2), 123000)
-        val removed = grants.doc.withoutAccount("first", "1", stamp(124000))
+        // A second phone's slower clock cannot shorten the grant settlement window.
+        val removed = grants.doc.withoutAccount("first", "1", stamp(122000))
+        val job = removed.value("removed").rows("apps").single().rows("revocations").single()
+        assertEquals(stamp(123000), job.str("issued_at"))
         assertEquals("2", removed.objects("apps").single().str("account_id"))
         val departure = json("""{"server_id":"first","account_id":"1","auth":"secret"}""")
         val pending = removed.pageView("phone", listOf(departure)).objects("pending")
