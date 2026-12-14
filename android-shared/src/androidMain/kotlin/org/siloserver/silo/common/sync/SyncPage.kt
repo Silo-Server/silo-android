@@ -52,7 +52,7 @@ private fun JsonObject.eligible(account: JsonObject) = optional("sign_in") == "k
     !account.optional("person_public_key").isNullOrBlank()
 
 /** Project scalars individually, including every nested record. */
-internal fun JsonObject.pagePending(departures: List<JsonObject>): JsonArray {
+internal fun JsonObject.pagePending(departures: List<JsonObject>, through: Map<String, Long> = emptyMap()): JsonArray {
     val removed = value("removed")
     val pending = mutableListOf<JsonObject>()
     fun add(kind: String, row: JsonObject, name: String? = null) {
@@ -66,16 +66,27 @@ internal fun JsonObject.pagePending(departures: List<JsonObject>): JsonArray {
         }
     }
     for (app in removed.rows("apps")) {
-        for (job in app.rows("revocations")) if (job.appPending()) add("app", job, app.str("id"))
+        for (job in app.rows("revocations")) if (job.appPending()) add("app", job, app.str("id").take(8))
     }
-    for (job in departures) add("account", job)
-    for (job in removed.rows("accounts").flatMap { it.rows("tv_notices") }) {
-        if ("settled_at" !in job) add("notice", job, member("devices", job.str("tv_id"))?.optional("name"))
+    val leaving = departures.map { it.accountKey() }.toMutableSet()
+    for (record in removed.rows("accounts")) {
+        if (record.str("at") != "0000-01-01T00:00:00.000Z" && "server_signout_at" !in record) leaving += record.str("id")
+        for (job in record.rows("tv_notices")) {
+            val tv = member("devices", job.str("tv_id"))
+            val id = job.str("inbox_id")
+            if ("settled_at" !in job) add("notice", job, tv?.optional("name"))
+            else if ("delivered_position" in job && tv?.value("inbox")?.optional("id") == id &&
+                job.number("delivered_position") > (through[id] ?: 0L)) add("ack", job, tv.optional("name"))
+        }
+    }
+    for (id in leaving) {
+        if ('/' in id) add("account", emptyBody.set("server_id", id.substringBefore('/')).set("account_id", id.substringAfter('/')))
     }
     for (device in removed.rows("devices")) {
         val settled = device.value("settled")
         val reopened = device.value("reopened")
         val name = device.optional("name")
+        if (device.stringList("reader_token_hashes").any { it !in settled }) add("inbox", emptyBody, name)
         for (key in device.rows("keys")) {
             val id = key.str("kid")
             if ((settled.optional(id) ?: "") <= (reopened.optional(id) ?: "")) add("device", key, name)
@@ -87,12 +98,36 @@ internal fun JsonObject.pagePending(departures: List<JsonObject>): JsonArray {
     return JsonArray(pending)
 }
 
-internal fun JsonObject.pageView(currentId: String, departures: List<JsonObject> = emptyList()): JsonObject {
+private suspend fun PhoneSync.pageReceipts(state: JsonObject): Map<String, Long> {
+    if ("record" !in state) return emptyMap()
+    val doc = state.book()
+    val notices = doc.value("removed").rows("accounts").flatMap { it.rows("tv_notices") }
+    val receipts = mutableMapOf<String, Long>()
+    for (tv in doc.rows("devices")) {
+        val id = tv.value("inbox").optional("id") ?: continue
+        if (notices.none { it.str("inbox_id") == id && "delivered_position" in it }) continue
+        try {
+            id.raw(16)
+            val url = "${httpsAddress(state.str("store"))}/v1/inboxes/$id/status"
+            val status = http.request(url, headers = state.deviceHeaders()).body
+            if ("acknowledged_through" in status) receipts[id] = status.number("acknowledged_through")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A failed status read leaves the notice unconfirmed.
+        }
+    }
+    return receipts
+}
+
+internal fun JsonObject.pageView(
+    currentId: String, departures: List<JsonObject> = emptyList(), through: Map<String, Long> = emptyMap(),
+): JsonObject {
     val doc = this
     val profiles = value("profiles")
     return buildJsonObject {
         put("version", doc.number("version"))
-        val pending = doc.pagePending(departures)
+        val pending = doc.pagePending(departures, through)
         if (pending.isNotEmpty()) put("pending", pending)
         put("servers", JsonArray(doc.objects("servers").map { s ->
             buildJsonObject {
@@ -108,7 +143,7 @@ internal fun JsonObject.pageView(currentId: String, departures: List<JsonObject>
                         a.optional("role")?.let { put("role", it) }
                         put("canGrant", s.eligible(a))
                         put("usesProfiles", a["uses_profiles"] == JsonPrimitive(true) && a["profile_detach"] != JsonPrimitive(true))
-                        if ("profile_selection" in a) put("profileSelection", a.pageStrings("profile_selection").strings())
+                        if (a["uses_profiles"] == JsonPrimitive(true) && "profile_selection" in a) put("profileSelection", a.pageStrings("profile_selection").strings())
                     }
                 }))
             }
@@ -390,7 +425,7 @@ private suspend fun PhoneSync.browser(relay: SyncRelay, review: PageReview, orig
         val doc = state.book()
         require(state["record"] == original["record"] && state["id"] == original["id"] &&
             state["store"] == original["store"])
-        sent += relay.sendView(doc.pageView(state.str("id"), state.rows("departures")))
+        sent += relay.sendView(doc.pageView(state.str("id"), state.rows("departures"), pageReceipts(state)))
         val frame = relay.receive()
         require(frame.number("ack") == sent)
         val id = frame.str("id")
@@ -429,7 +464,7 @@ private suspend fun PhoneSync.browser(relay: SyncRelay, review: PageReview, orig
         }
         if (grants == null) {
             val pending = status == "done" && !deleted && run { local ->
-                local.book().pagePending(local.rows("departures")).isNotEmpty()
+                local.book().pagePending(local.rows("departures"), pageReceipts(local)).isNotEmpty()
             }
             relay.send("pageChangeResult", buildJsonObject {
                 put("id", id)

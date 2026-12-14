@@ -89,7 +89,7 @@ private fun JsonObject.withLatestTimes(rows: List<JsonObject>, keys: Set<String>
 internal fun removal(a: JsonObject, b: JsonObject, kind: String): JsonObject {
     val skip = when (kind) {
         "devices" -> combined
-        "accounts" -> setOf("person_key_ids", "tv_notices")
+        "accounts" -> setOf("person_key_ids", "tv_notices", "server_signout_at")
         "apps" -> setOf("revocations")
         else -> emptySet()
     }
@@ -103,15 +103,24 @@ internal fun removal(a: JsonObject, b: JsonObject, kind: String): JsonObject {
         if (x == y && a["kind"] != b["kind"]) winner = JsonObject(winner - "kind")
     }
     val rows = listOf(a,b)
-    if (kind == "accounts") winner = rows.unionSets(winner, listOf("person_key_ids"))
+    if (kind == "accounts") {
+        winner = rows.unionSets(winner, listOf("person_key_ids"))
+        if (a["at"] == b["at"]) winner = winner.withLatestTimes(rows, setOf("server_signout_at"))
+    }
     if (kind == "accounts" || kind == "apps") {
         val field = if (kind == "accounts") "tv_notices" else "revocations"
         val times = if (kind == "accounts") setOf("settled_at") else keyMarks
         if (rows.any { field in it }) {
             val jobs = rows.flatMap { it.rows(field) }.entriesBy({ it.intentId(field) }) { i, j ->
-                val omit = times + "issued_at"
-                higher(JsonObject(i - omit), JsonObject(j - omit))
+                val omit = times + "issued_at" + if (kind == "accounts") setOf("delivered_position") else emptySet()
+                var merged = higher(JsonObject(i - omit), JsonObject(j - omit))
                     .set("issued_at", minOf(i.str("issued_at"),j.str("issued_at"))).withLatestTimes(listOf(i,j), times)
+                if (kind == "accounts") {
+                    // Either delivered copy of this same scoped notice is sufficient.
+                    val positions = listOf(i, j).filter { "delivered_position" in it }.map { it.number("delivered_position") }
+                    positions.minOrNull()?.let { merged = merged.set("delivered_position", it) }
+                }
+                merged
             }
             winner = winner.with(field to JsonArray(jobs))
         }

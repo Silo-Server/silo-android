@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 
 class SyncPageTest {
     private fun json(text: String) = text.encodeToByteArray().json()
@@ -84,6 +85,26 @@ class SyncPageTest {
         assertEquals(setOf("app", "account"), pending.map { it.str("kind") }.toSet())
         assertTrue(pending.all { it.str("account") == "1" && it.str("server") == "Silo" })
         assertFalse(pending.toString().contains("secret"))
+    }
+
+    @Test
+    fun sharedSignoutAndTvAcknowledgementRemainIndependentAcrossMerges() {
+        val old = json("""{"id":"first/1","at":"${stamp(2000)}","tv_notices":[{"id":"notice","tv_id":"tv",
+            "server_id":"first","account_id":"1","join_id":"${stamp(100)}","inbox_id":"private","issued_at":"${stamp(2000)}"}]}""")
+        val sent = old.rows("tv_notices").single().set("settled_at", stamp(3000)).set("delivered_position", 10L)
+        val first = old.with("tv_notices" to JsonArray(listOf(sent))).set("server_signout_at", stamp(4000))
+        val second = old.with("tv_notices" to JsonArray(listOf(sent.set("delivered_position", 11L))))
+        val merged = removal(first, second, "accounts")
+        assertEquals(merged, removal(second, first, "accounts"))
+        assertEquals(10L, merged.rows("tv_notices").single().number("delivered_position"))
+        assertEquals(stamp(4000), merged.str("server_signout_at"))
+        assertNull(removal(merged, old.set("at", stamp(5000)), "accounts")["server_signout_at"])
+        val doc = doc().with("removed" to emptyBody.with("accounts" to JsonArray(listOf(merged))),
+            "devices" to JsonArray(listOf(json("""{"id":"tv","name":"Den","inbox":{"id":"private"}}"""))))
+        val pending = doc.pagePending(emptyList(), mapOf("private" to 9))
+        assertEquals("ack", pending.single().jsonObject.str("kind"))
+        assertFalse(pending.toString().contains("private"))
+        assertTrue(doc.pagePending(emptyList(), mapOf("private" to 10)).isEmpty())
     }
 
     @Test
