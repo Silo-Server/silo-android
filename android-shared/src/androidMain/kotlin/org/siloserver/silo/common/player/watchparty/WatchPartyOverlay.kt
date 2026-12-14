@@ -46,7 +46,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.R
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.stringResourceWithNames
@@ -99,17 +101,35 @@ fun WatchPartyOverlay(
                 delay(150)
             }
         }
+        var submitting by remember(room.roomId, pending?.transitionId) { mutableStateOf(false) }
         fun send(choice: CountdownChoice) {
-            if (pending == null) return
+            if (pending == null || submitting) return
+            submitting = true
             scope.launch {
-                if (!party.advance(room, pending.transitionId, choice)) {
-                    Toast.makeText(context, R.string.watchParty_banner_reconnecting, Toast.LENGTH_SHORT).show()
+                try {
+                    if (!party.advance(room, pending.transitionId, choice)) {
+                        Toast.makeText(context, R.string.watchParty_banner_reconnecting, Toast.LENGTH_SHORT).show()
+                        return@launch
+                    }
+                    // Sending only enqueues a frame. Ignore further input until
+                    // the room responds, allowing a retry if the response is lost.
+                    withTimeoutOrNull(2_500) {
+                        party.room.first { snapshot ->
+                            val next = snapshot?.upNext
+                            next == null || next.transitionId != pending.transitionId ||
+                                (choice == CountdownChoice.PlayNow && next.startsAt != pending.startsAt)
+                        }
+                    }
+                } finally {
+                    submitting = false
                 }
             }
         }
         Dialog(
             onDismissRequest = {
-                if (room.selfCanManageRoom && pending != null) send(CountdownChoice.Cancel) else onGuestBack()
+                if (!submitting) {
+                    if (room.selfCanManageRoom && pending != null) send(CountdownChoice.Cancel) else onGuestBack()
+                }
             },
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
@@ -118,6 +138,7 @@ fun WatchPartyOverlay(
                 seconds = seconds,
                 title = title,
                 host = room.selfCanManageRoom,
+                enabled = !submitting,
                 tv = tv,
                 onAction = ::send,
             )
@@ -144,6 +165,7 @@ internal fun PartyCountdown(
     seconds: Long?,
     title: String?,
     host: Boolean,
+    enabled: Boolean,
     tv: Boolean,
     onAction: (CountdownChoice) -> Unit,
 ) {
@@ -188,21 +210,27 @@ internal fun PartyCountdown(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.padding(top = 8.dp),
                 ) {
-                    CountdownButton(stringResource(R.string.watchParty_next_playNow), !tv, Modifier.focusRequester(focus)) {
+                    CountdownButton(stringResource(R.string.watchParty_next_playNow), !tv, enabled, Modifier.focusRequester(focus)) {
                         onAction(CountdownChoice.PlayNow)
                     }
-                    CountdownButton(stringResource(R.string.watchParty_next_cancel), false) { onAction(CountdownChoice.Cancel) }
-                    if (tv) CountdownButton(changeTitle, false) { onAction(CountdownChoice.ChangeTitle) }
+                    CountdownButton(stringResource(R.string.watchParty_next_cancel), false, enabled) { onAction(CountdownChoice.Cancel) }
+                    if (tv) CountdownButton(changeTitle, false, enabled) { onAction(CountdownChoice.ChangeTitle) }
                 }
-                if (!tv) CountdownButton(changeTitle, false) { onAction(CountdownChoice.ChangeTitle) }
+                if (!tv) CountdownButton(changeTitle, false, enabled) { onAction(CountdownChoice.ChangeTitle) }
             }
         }
     }
-    LaunchedEffect(tv, actionVisible) { if (tv && actionVisible) focus.requestFocus() }
+    LaunchedEffect(tv, actionVisible, enabled) { if (tv && actionVisible && enabled) focus.requestFocus() }
 }
 
 @Composable
-private fun CountdownButton(label: String, primary: Boolean, modifier: Modifier = Modifier, action: () -> Unit) {
+private fun CountdownButton(
+    label: String,
+    primary: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    action: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
     BasicText(
         label,
@@ -213,7 +241,7 @@ private fun CountdownButton(label: String, primary: Boolean, modifier: Modifier 
         ),
         modifier = modifier.onFocusChanged { focused = it.isFocused }
             .background(if (focused || primary) Color.White else Color(0xFF303440), RoundedCornerShape(30.dp))
-            .clickable(role = Role.Button, onClick = action)
+            .clickable(enabled = enabled, role = Role.Button, onClick = action)
             .padding(horizontal = 22.dp, vertical = 14.dp),
     )
 }

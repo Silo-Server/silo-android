@@ -51,6 +51,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -793,6 +794,49 @@ class WatchTogetherRepositoryTest {
         assertFalse(repository.partyAction(playing, WsPartyAction("party_options", autoAdvance = true)))
         assertEquals(false, realtime.partyFrames.last().autoAdvance)
         collector.cancel()
+        connection.cancel()
+    }
+
+    @Test
+    fun `a provisional lobby cannot dismiss a prepared player while reconnecting`() = runTest {
+        val countdown = snapshot(phase = RoomPhase.Playing, attachedSessionId = "prepared").copy(
+            upNext = PartyTransition("advance", "2032-03-02T12:30:45.000Z"),
+        )
+        val provisional = Json { ignoreUnknownKeys = true }.decodeFromString(
+            RoomSnapshot.serializer(),
+            """{"room_id":"room-1","phase":"lobby","preparation_pending":true,"selection_revision":1,"generation":1}""",
+        )
+        val api = FakeApi(room(countdown))
+        val realtime = FakeRealtime()
+        val repository = repo(api, realtime, upgrades = true)
+        repository.createRoom(create())
+        val connection = launch { repository.connect("room-1") }
+        runCurrent()
+        realtime.events.emit(RoomRealtimeEvent.Opened)
+        realtime.events.emit(RoomRealtimeEvent.SnapshotEvent(countdown))
+        realtime.events.emit(RoomRealtimeEvent.TransportTerminated())
+        advanceTimeBy(firstBackoff + 1)
+        runCurrent()
+
+        realtime.events.emit(RoomRealtimeEvent.Opened)
+        realtime.events.emit(RoomRealtimeEvent.SnapshotEvent(provisional))
+        runCurrent()
+        assertEquals(2, realtime.partyFrames.count { it.type == "party_features" })
+        assertEquals(countdown, repository.roomSnapshot.value)
+        assertEquals(1L, repository.roomDeliveryEcho.value?.connectionEpoch)
+
+        api.roomReadResponse = room(provisional, "renewed")
+        repository.refreshRoom()
+        assertEquals(countdown, repository.roomSnapshot.value)
+        realtime.events.emit(RoomRealtimeEvent.SnapshotEvent(countdown))
+        runCurrent()
+        assertEquals(2L, repository.roomDeliveryEcho.value?.connectionEpoch)
+
+        val canceled = snapshot(revision = 2, generation = 2)
+        realtime.events.emit(RoomRealtimeEvent.SnapshotEvent(canceled))
+        runCurrent()
+        assertEquals(canceled, repository.roomSnapshot.value)
+        assertNull(repository.roomDeliveryEcho.value)
         connection.cancel()
     }
 

@@ -182,7 +182,11 @@ data class RoomSnapshot(
     @SerialName("auto_advance") val autoAdvance: Boolean = true,
     @SerialName("resume_position_seconds") val resumePositionSeconds: Double? = null,
     @SerialName("up_next") val upNext: PartyTransition? = null,
+    @SerialName("preparation_pending") val preparationPending: Boolean = false,
 ) {
+    /** An initial compatibility lobby can be a countdown awaiting feature negotiation. */
+    val confirmedLobby: Boolean get() = phase == RoomPhase.Lobby && !preparationPending
+
     /** This viewer's own member entry, when the server listed one. */
     val selfMember: RoomMember? get() = members.firstOrNull { it.isSelf }
 

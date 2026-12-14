@@ -551,9 +551,15 @@ class WatchPartyPickerViewModel(
         }
 
         fun personalVisible(id: String, position: Double?): Boolean {
-            if (rowsLoading || id in rows?.hiddenPersonal.orEmpty() || Dismissal(id, true) in hidden) return false
+            if (rowsLoading || Dismissal(id, true) in hidden) return false
             return together.none { it.item.contentId == id && (it.resumePositionSeconds ?: 0.0) == (position ?: 0.0) }
         }
+
+        internal fun withDismissal(entry: Dismissal, hide: Boolean) = copy(
+            hidden = if (hide) hidden + entry else hidden - entry,
+            undo = entry.takeIf { hide },
+            error = null,
+        )
     }
 
     private val _state = MutableStateFlow(PickerState())
@@ -595,11 +601,8 @@ class WatchPartyPickerViewModel(
             )
             if (request != rowsRequest) return@launch
             _state.update {
-                if (sent) it.copy(
-                    hidden = if (hide) it.hidden + entry else it.hidden - entry,
-                    undo = entry.takeIf { hide },
-                    error = null,
-                ) else it.copy(error = UiText.Key(SharedString.WatchPartyReconnecting))
+                if (sent) it.withDismissal(entry, hide)
+                else it.copy(error = UiText.Key(SharedString.WatchPartyReconnecting))
             }
         }
     }
@@ -645,6 +648,7 @@ class WatchPartyPickerViewModel(
                     it.copy(
                         rows = result.data.playableOnly(), rowsLoading = false, error = null,
                         canHide = features.partyUpgrades && result.data.sharedHistory != null,
+                        hidden = result.data.hiddenPersonal.mapTo(mutableSetOf()) { id -> Dismissal(id, true) },
                     )
                 }
                 else -> _state.update {

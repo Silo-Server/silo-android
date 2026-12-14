@@ -654,6 +654,13 @@ class WatchTogetherRepository(
         if (isCurrentLocked(lease)) proof?.token else null
     }
 
+    // A new socket initially sees the countdown as a lobby until party_features
+    // reaches the server. Both players dismiss on a real lobby, so keep the
+    // active preparation until a negotiated snapshot, release or cancellation.
+    private fun RoomSnapshot.hidesActivePreparation(current: RoomSnapshot?): Boolean =
+        preparationPending && phase == RoomPhase.Lobby &&
+            current?.phase == RoomPhase.Playing && current.selectionRevision == selectionRevision
+
     private suspend fun publishRoomResponse(
         lease: RoomBinding,
         result: ApiResult.Success<RoomResponse>,
@@ -674,7 +681,7 @@ class WatchTogetherRepository(
             val newer = current == null ||
                 response.room.generation > current.generation ||
                 (response.room.generation == current.generation && socketSnapshotSeq == socketSeqAtRequest)
-            if (newer) {
+            if (newer && !response.room.hidesActivePreparation(current)) {
                 _roomSnapshot.value = response.room
                 val echo = _roomDeliveryEcho.value
                 if (echo != null && echo.playbackSessionId != response.room.attachedSessionId) {
@@ -852,7 +859,7 @@ class WatchTogetherRepository(
     suspend fun takeCountdownPicker(snapshot: RoomSnapshot): Boolean = stateMutex.withLock {
         val request = pendingPicker ?: return false
         val current = binding ?: return false
-        if (snapshot.phase != RoomPhase.Lobby || snapshot.roomId != current.roomId ||
+        if (!snapshot.confirmedLobby || snapshot.roomId != current.roomId ||
             snapshot.selectionRevision != _roomSnapshot.value?.selectionRevision
         ) return false
         pendingPicker = null
@@ -1272,6 +1279,7 @@ class WatchTogetherRepository(
                     }
                     val current = _roomSnapshot.value
                     if (current != null && room.generation < current.generation) return
+                    if (room.hidesActivePreparation(current)) return
                     socketSnapshotSeq++
                     _roomSnapshot.value = room
                     _roomDeliveryEcho.value = room.attachedSessionId
