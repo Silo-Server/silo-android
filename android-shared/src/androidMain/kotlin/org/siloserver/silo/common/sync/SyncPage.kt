@@ -122,6 +122,7 @@ private suspend fun PhoneSync.pageReceipts(state: JsonObject): Map<String, Long>
 
 internal fun JsonObject.pageView(
     currentId: String, departures: List<JsonObject> = emptyList(), through: Map<String, Long> = emptyMap(),
+    unverified: Set<String> = emptySet(),
 ): JsonObject {
     val doc = this
     val profiles = value("profiles")
@@ -141,7 +142,7 @@ internal fun JsonObject.pageView(
                         put("accountId", a.str("account_id"))
                         a.optional("name")?.let { put("name", it) }
                         a.optional("role")?.let { put("role", it) }
-                        put("canGrant", s.eligible(a))
+                        put("canGrant", s.eligible(a) && "${s.str("server_id")}/${a.str("account_id")}" !in unverified)
                         put("usesProfiles", a["uses_profiles"] == JsonPrimitive(true) && a["profile_detach"] != JsonPrimitive(true))
                         if (a["uses_profiles"] == JsonPrimitive(true) && "profile_selection" in a) put("profileSelection", a.pageStrings("profile_selection").strings())
                     }
@@ -177,14 +178,18 @@ internal fun JsonObject.pageView(
     }
 }
 
-internal fun JsonObject.pageTargets() = objects("servers").flatMap { s ->
+private fun JsonObject.unverifiedMemberships() = value("accounts").keys.filterTo(mutableSetOf()) {
+    "unverified" in value("accounts").value(it)
+}
+
+internal fun JsonObject.pageTargets(unverified: Set<String> = emptySet()) = objects("servers").flatMap { s ->
     val id = s.str("server_id")
     val addresses = s.addresses()
     val target = PageTarget(id, s.optional("name") ?: id, addresses)
     when {
         addresses.isEmpty() || addresses.any { pageOrigin(it) == null } -> emptyList()
         s.optional("sign_in") == "password" -> listOf(target)
-        else -> s.rows("accounts").filter(s::eligible).map { a ->
+        else -> s.rows("accounts").filter { s.eligible(it) && "$id/${it.str("account_id")}" !in unverified }.map { a ->
             target.copy(accountId = a.str("account_id"), account = a.optional("name") ?: a.str("account_id"))
         }
     }
@@ -420,12 +425,15 @@ private suspend fun <T> SyncRelay.whileConnected(prompt: suspend () -> T): T = c
 private suspend fun PhoneSync.browser(relay: SyncRelay, review: PageReview, original: JsonObject) {
     var sent = 1L // select
     val ids = mutableSetOf<String>()
+    var localView: JsonObject? = null
     while (true) {
-        val state = snapshot()
+        val state = localView ?: snapshot()
+        localView = null
         val doc = state.book()
         require(state["record"] == original["record"] && state["id"] == original["id"] &&
             state["store"] == original["store"])
-        sent += relay.sendView(doc.pageView(state.str("id"), state.rows("departures"), pageReceipts(state)))
+        val unverified = state.unverifiedMemberships()
+        sent += relay.sendView(doc.pageView(state.str("id"), state.rows("departures"), pageReceipts(state), unverified))
         val frame = relay.receive()
         require(frame.number("ack") == sent)
         val id = frame.str("id")
@@ -445,7 +453,7 @@ private suspend fun PhoneSync.browser(relay: SyncRelay, review: PageReview, orig
                 "grantRequest" -> {
                     val player = PagePlayer(frame.str("appName"), listOf(frame.str("appKey")) +
                         if ("appKeys" in frame) frame.pageStrings("appKeys") else emptyList())
-                    val requested = frame.requestedTargets(doc.pageTargets())
+                    val requested = frame.requestedTargets(doc.pageTargets(unverified))
                     require(requested.count { it.accountId != null } <= player.keys.size)
                     val prompt = PagePrompt.Access(player.name, requested, player.keys.size, true, null)
                     if (relay.whileConnected { review.choose(prompt) } == requested) {
@@ -463,12 +471,14 @@ private suspend fun PhoneSync.browser(relay: SyncRelay, review: PageReview, orig
             "failed"
         }
         if (grants == null) {
-            val pending = status == "done" && !deleted && run { local ->
-                local.book().pagePending(local.rows("departures"), pageReceipts(local)).isNotEmpty()
-            }
+            val local = if (!deleted && status != "declined") run { saved -> saved } else null
+            val unsaved = local != null && (local.rows("edits").isNotEmpty() || local.rows("device_removals").isNotEmpty())
+            if (unsaved) localView = local
+            val pending = unsaved || (status == "done" && local != null &&
+                local.book().pagePending(local.rows("departures"), pageReceipts(local)).isNotEmpty())
             relay.send("pageChangeResult", buildJsonObject {
                 put("id", id)
-                put("status", status)
+                put("status", if (unsaved) "failed" else status)
                 if (pending) put("pending", true)
             })
         } else relay.send("grants", grants.set("id", id))
@@ -516,7 +526,7 @@ suspend fun PhoneSync.openPage(link: String, review: PageReview): String? {
     val request = parsePageLink(link, SyncDefaults.page, SyncDefaults.relay)
     val state = snapshot()
     val player = request.player
-    val options = state.book().pageTargets()
+    val options = state.book().pageTargets(state.unverifiedMemberships())
     val selected = review.choose(PagePrompt.Access(player.name, options, player.keys.size, false, request.callback))
     if (selected.isEmpty()) return null
     if (request.callback != null) {
