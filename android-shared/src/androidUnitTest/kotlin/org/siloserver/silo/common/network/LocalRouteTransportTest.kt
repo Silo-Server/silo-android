@@ -96,6 +96,30 @@ class LocalRouteTransportTest {
     }
 
     @Test
+    fun savedSyncPinAllowsActiveLanAndProtectsFallbackAfterConnectFailure() {
+        saved.shutdown()
+        saved = MockWebServer().apply {
+            useHttps(impostor.serverSocketFactory(), false)
+            start(InetAddress.getByName("127.0.0.1"), 0)
+        }
+        state.pinSavedAddress("127.0.0.1", saved.port, impostor.pin)
+        activate(pin = server.pin)
+        val client = client()
+        lan.enqueue(MockResponse().setBody("lan"))
+        saved.enqueue(MockResponse().setBody("saved"))
+        val request = get("/api/v2/home").build()
+        client.newCall(request).execute().use { assertEquals("lan", it.body!!.string()) }
+        assertEquals(0, saved.requestCount)
+        lan.shutdown()
+        client.newCall(request).execute().use {
+            assertEquals("saved", it.body!!.string())
+            assertEquals(request.url, it.request.url)
+        }
+        assertTrue(saved.takeRequest().handshake != null)
+        assertNull(state.active.value)
+    }
+
+    @Test
     fun aRequestTakesTheRouteAndReportsTheSavedAddress() {
         activate(pin = server.pin)
         lan.enqueue(MockResponse().setBody("from lan"))
