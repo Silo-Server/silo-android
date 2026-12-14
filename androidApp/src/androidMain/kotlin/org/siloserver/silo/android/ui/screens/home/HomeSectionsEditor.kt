@@ -128,7 +128,7 @@ fun HomeSectionsEditor(
                         rows = rows,
                         draggingId = draggingId,
                         onDraggingIdChange = { draggingId = it },
-                        onDragFinished = { viewModel.setOrder(rows.map { it.id }) },
+                        onDragFinished = { start -> viewModel.setOrder(start, rows.map { it.id }) },
                         onMove = viewModel::move,
                         onToggleHidden = { row -> viewModel.setHidden(row.id, !row.hidden) },
                     )
@@ -143,7 +143,7 @@ private fun HomeSectionReorderList(
     rows: MutableList<ProfileSectionSetting>,
     draggingId: String?,
     onDraggingIdChange: (String?) -> Unit,
-    onDragFinished: () -> Unit,
+    onDragFinished: (List<String>) -> Unit,
     onMove: (id: String, offset: Int) -> Unit,
     onToggleHidden: (ProfileSectionSetting) -> Unit,
 ) {
@@ -215,8 +215,10 @@ private fun HomeSectionReorderList(
                     modifier = Modifier
                         .size(48.dp)
                         .pointerInput(section.id, rows.size) {
+                            var startOrder = emptyList<String>()
                             detectDragGestures(
                                 onDragStart = {
+                                    startOrder = rows.map { it.id }
                                     onDraggingIdChange(section.id)
                                     dragOffset = 0f
                                 },
@@ -224,12 +226,12 @@ private fun HomeSectionReorderList(
                                 // made, so it saves like a finished one.
                                 onDragCancel = {
                                     dragOffset = 0f
-                                    onDragFinished()
+                                    onDragFinished(startOrder)
                                     onDraggingIdChange(null)
                                 },
                                 onDragEnd = {
                                     dragOffset = 0f
-                                    onDragFinished()
+                                    onDragFinished(startOrder)
                                     onDraggingIdChange(null)
                                 },
                                 onDrag = { change, amount ->

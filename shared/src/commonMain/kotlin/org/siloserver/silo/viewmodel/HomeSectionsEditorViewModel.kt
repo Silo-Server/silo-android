@@ -99,13 +99,17 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
         commit(rows, HomeSectionEdit(order = rows.map { it.id }))
     }
 
-    /** Saves the rows in the order of [ids], for a drag that ended; unknown ids are ignored. */
-    fun setOrder(ids: List<String>) {
+    /** A save may have returned a different profile order while the drag list was frozen. */
+    fun setOrder(startOrder: List<String>, ids: List<String>) {
         val current = _state.value.rows
+        val currentOrder = current.map { it.id }
+        if (ids == startOrder || ids == currentOrder) return
         val byId = current.associateBy { it.id }
-        val ordered = ids.distinct().mapNotNull(byId::get)
-        val rows = ordered + current.filterNot { row -> ordered.any { it.id == row.id } }
-        commit(rows, HomeSectionEdit(order = rows.map { it.id }))
+        if (startOrder != currentOrder || ids.size != current.size || ids.toSet() != byId.keys) {
+            _state.update { it.copy(saveError = UiText.Key(SharedString.HomeEditorSaveFailed)) }
+            return
+        }
+        commit(ids.map(byId::getValue), HomeSectionEdit(order = ids))
     }
 
     fun setHidden(id: String, hidden: Boolean) {

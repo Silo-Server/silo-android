@@ -197,6 +197,34 @@ class HomeSectionsEditorViewModelTest {
     }
 
     @Test
+    fun staleDragCannotUndoAnOrderReceivedDuringTheGesture() = scenario { vm ->
+        runCurrent()
+        val start = vm.state.value.rows.map { it.id }
+        settingsBody = """{"items":[{"id":"continue","position":0},{"id":"recent","position":1}]}"""
+        vm.setHidden("recent", true)
+        runCurrent()
+        assertEquals(start.reversed(), vm.state.value.rows.map { it.id })
+        vm.setOrder(start, start)
+        runCurrent()
+        assertEquals(1, puts.size)
+        assertEquals(start.reversed(), vm.state.value.rows.map { it.id })
+    }
+
+    @Test
+    fun dragCannotRepositionARowAddedDuringTheGesture() = scenario { vm ->
+        runCurrent()
+        val start = vm.state.value.rows.map { it.id }
+        settingsBody = """{"items":[{"id":"new"},{"id":"recent","position":1},{"id":"continue","position":2}]}"""
+        vm.setHidden("recent", true)
+        runCurrent()
+        vm.setOrder(start, start.reversed())
+        runCurrent()
+        assertEquals(1, puts.size)
+        assertEquals(listOf("new", "recent", "continue"), vm.state.value.rows.map { it.id })
+        assertNotNull(vm.state.value.saveError)
+    }
+
+    @Test
     fun staleReorderPreservesNewerVisibilityAndCustomMetadata() = scenario { vm ->
         runCurrent()
         settingsBody = """{"items":[{"id":"recent","hidden":true},{"id":"continue"}]}"""
@@ -204,7 +232,7 @@ class HomeSectionsEditorViewModelTest {
             {"id":"ov-recent","section_id":"recent","hidden":true,"title":"New"},
             {"id":"extra","is_user_added":true,"user_config":{"limit":7}}
         ]}"""
-        vm.setOrder(listOf("continue", "recent"))
+        vm.setOrder(listOf("recent", "continue"), listOf("continue", "recent"))
         runCurrent()
         val rows = puts.single().jsonObject.getValue("overrides").jsonArray.map { it.jsonObject }
         val recent = rows.single { it["id"] == JsonPrimitive("ov-recent") }
