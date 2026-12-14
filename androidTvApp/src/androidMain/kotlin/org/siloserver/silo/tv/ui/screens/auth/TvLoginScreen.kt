@@ -196,6 +196,9 @@ fun TvLoginScreen(
             onLoginSuccess()
         }
     }
+    if (!passwordFormVisible && !routed) {
+        advertisement?.let { AdvertiseSyncCode(it, onPaired = { routeOnce() }) }
+    }
     LaunchedEffect(pairingStatus) {
         if (pairingStatus is PairingReceiverStatus.Completed) {
             delay(1_800)
@@ -680,16 +683,31 @@ private fun CodeCard(device: TvDeviceSignInUi, serverHost: String) {
     when {
         code != null -> {
             val qrHost = code.activateText.removeSuffix("/activate")
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.White)
-                    .padding(10.dp),
-            ) {
-                QrCodePanel(
-                    content = code.qrContent,
-                    size = QrSize,
-                    description = stringResource(CommonR.string.tvSignIn_qrDescription, qrHost, code.spokenCode),
+            val sync = koinInject<org.siloserver.silo.common.sync.TvSync>()
+            val pairLink by sync.code.collectAsState()
+            val expired by sync.expired.collectAsState()
+            val link = pairLink
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.clip(RoundedCornerShape(12.dp)).background(Color.White).padding(10.dp)) {
+                    QrCodePanel(
+                        content = code.qrContent,
+                        size = if (link == null) QrSize else 110.dp,
+                        description = stringResource(CommonR.string.tvSignIn_qrDescription, qrHost, code.spokenCode),
+                    )
+                }
+                if (link != null) {
+                    Box(Modifier.clip(RoundedCornerShape(12.dp)).background(Color.White).padding(10.dp)) {
+                        QrCodePanel(content = link, size = 110.dp, description = stringResource(CommonR.string.sync_title))
+                    }
+                }
+            }
+            if (link != null) {
+                Text(
+                    stringResource(if (expired) CommonR.string.sync_pairExpired else CommonR.string.sync_tvScan),
+                    color = MarqueeColors.InkSecondary,
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 8.dp),
                 )
             }
             TvMarqueeCodeTiles(code = code.userCode, modifier = Modifier.padding(top = 17.dp))

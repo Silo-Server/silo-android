@@ -1,0 +1,136 @@
+package org.siloserver.silo.common.sync
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+class SyncMergeTest {
+    private val id = random(16).b64()
+    private val pin = random().b64()
+    private val initial = initialList(id, "Android", stamp(0))
+    private fun edit(uid: String, at: Long) = emptyBody.set("server_id", "s").set("account_id", uid)
+        .set("device_kid", random(16).b64()).set("tls_pin", pin).set("type", "account")
+        .set("address", "https://example.org").set("server_name", "Test").set("at", stamp(at))
+
+    private fun JsonObject.local() = emptyBody.set("id", id).with("doc" to this)
+
+    @Test
+    fun threeIndependentJoinsConvergePreservingChoicesAndUnknownFields() {
+        val a = initial.applyAccount(edit("a", 1).with("uses_profiles" to JsonPrimitive(false)), id)
+        val b = initial.applyAccount(edit("b", 2), id).set("future", "retained")
+        val c = initial.applyAccount(edit("c", 3), id)
+        val result = mergeOffline(mergeOffline(a, b), c)
+        for ((x, y, z) in listOf(Triple(c,b,a), Triple(b,c,a), Triple(a,c,b))) {
+            assertEquals(result, mergeOffline(x, mergeOffline(y,z)))
+        }
+        val server = requireNotNull(result.server("s"))
+        assertEquals("retained", result.str("future"))
+        assertEquals(3, server.objects("accounts").size)
+        assertEquals(JsonPrimitive(false), server.account("a")?.get("uses_profiles"))
+        assertEquals(stamp(1), server.account("a")?.str("server_joined_at"))
+        assertFailsWith<SyncPinMismatch> { mergeOffline(a, initial.applyAccount(edit("b", 2).set("tls_pin", random().b64()), id)) }
+        assertFails { mergeOffline(a, b.set("format", 2)) }
+    }
+
+    @Test
+    fun conflictReplayPreservesTheEarlierJoinAndItsProvenance() {
+        val early = initial.fenceJoin(edit("early", 10))
+        val late = initial.fenceJoin(edit("late", 20))
+        val first = initial.replay(listOf(early), id).replay(listOf(late), id)
+        val second = initial.replay(listOf(late), id).replay(listOf(early), id)
+        assertEquals(first, second)
+        assertEquals(stamp(10), first.server("s")?.account("early")?.str("server_joined_at"))
+        assertEquals(stamp(20), first.server("s")?.str("added_at"))
+    }
+
+    @Test
+    fun removalRejectsLaterOfflineEditsButARejoinCanBeEdited() {
+        val old = initial.applyAccount(edit("a", 1).set("person_key", SyncKey.scalar().b64()), id)
+        val gone = old.withoutAccount("s", "a", stamp(2))
+        val stale = old.applyAccount(edit("a", 5).set("name", "late").set("join", stamp(1)), id)
+        val merged = mergeOffline(gone, stale)
+        assertNull(merged.server("s"))
+        assertEquals(1, merged.value("removed").member("accounts", "s/a")?.stringList("person_key_ids")?.size)
+        assertEquals(merged, merged.applyAccount(edit("a", 6), id))
+        val again = merged.applyAccount(merged.fenceJoin(edit("a", 6)), id)
+        val changed = again.applyAccount(edit("a", 7).set("join", stamp(6)).set("name", "current"), id)
+        assertEquals("current", mergeOffline(changed, stale).server("s")?.account("a")?.str("name"))
+    }
+
+    @Test
+    fun importCarriesOnlyChosenAccountsAndKeepsPrivateStateOutOfTheDocument() {
+        val doc = initial.applyAccount(edit("a", 1).with("uses_profiles" to JsonPrimitive(true)), id)
+            .applyAccount(edit("b", 2), id)
+        val secret = emptyBody.set("alias", "private_alias").set("login", "private_login")
+        val local = doc.local().with("accounts" to emptyBody.with("s/a" to secret, "s/b" to secret))
+        val other = random(16).b64()
+        val incoming = emptyBody.set("id", other).with("doc" to initialList(other, "Device", stamp(3)))
+        assertFails { local.adopt(incoming, null) }
+        val result = local.adopt(incoming, setOf(doc.members().first()))
+        assertEquals(secret, result.value("accounts").value("s/a"))
+        assertFalse("s/b" in result.value("accounts"))
+        assertNull(result.book().server("s")?.account("b"))
+        assertNull(result.book().server("s")?.account("a")?.get("uses_profiles"))
+        assertFalse(result.book().canonical().contains("private_"))
+        assertNull(result.book().member("devices", id))
+        assertEquals("s/a", result.book().publicDevice(other).rows("keys").single().accountKey())
+        assertTrue(result.detached(false).book().members().isEmpty())
+        assertEquals(secret, result.detached(true).value("accounts").value("s/a"))
+    }
+
+    @Test
+    fun replaceRequiresSeparateApprovalAndCannotFollowAnUnreviewedChange() = runBlocking {
+        val doc = initial.applyAccount(edit("a", 1).with("uses_profiles" to JsonPrimitive(true)), id)
+        val old = requireNotNull(doc.server("s")?.account("a"))
+        val prompts = mutableListOf<Boolean>()
+        assertTrue(old.replaceIdentity("s", "new", null) {
+            prompts += it.replace
+            if (it.replace) IdentityChoice.Continue else IdentityChoice.Different
+        })
+        assertEquals(listOf(false, true), prompts)
+        val dated = old.set("account_created_at", "2026-10-25T01:00:00.000000Z")
+        assertFalse(dated.replaceIdentity("s", "new", "2026-10-25T01:00:00Z") { error("unexpected prompt") })
+        assertFailsWith<IdentityDeclined> {
+            dated.replaceIdentity("s", "new", "2026-10-26T01:00:00Z") { IdentityChoice.Cancel }
+        }
+        val replacement = edit("a", 4).set("join", stamp(1)).set("reviewed", old.fingerprint())
+            .with("replace" to JsonPrimitive(true))
+        val updated = doc.applyAccount(replacement, id)
+        val fresh = requireNotNull(updated.server("s")?.account("a"))
+        assertNull(fresh["uses_profiles"])
+        assertEquals(stamp(5), fresh.str("added_at"))
+        val changed = doc.applyAccount(edit("a", 3).set("name", "changed"), id)
+        assertEquals(changed, changed.applyAccount(replacement, id))
+    }
+
+    @Test
+    fun stoppingUsesMainProfileAndChecksSessionBeforeAddingPassword() = runBlocking {
+        val paths = mutableListOf<String>()
+        val route = SyncRoute("https://example.org", "s", true, null, SyncTransport { request ->
+            paths += request.url.encodedPath
+            assertEquals("Bearer test", request.header("Authorization"))
+            val body = when (request.url.encodedPath) {
+                "/api/v2/profiles" -> """{"items":[{"is_primary":true,"id":"main","has_pin":true}]}""".encodeToByteArray().json()
+                "/api/v2/profiles/main/verify-pin" -> emptyBody.set("profile_token", "main-token").with("valid" to JsonPrimitive(true))
+                else -> {
+                    assertEquals("main", request.header("X-Profile-Id"))
+                    assertEquals("main-token", request.header("X-Profile-Token"))
+                    emptyBody.with("add_password" to JsonPrimitive(true))
+                }
+            }
+            SyncResponse(body, 200, null)
+        })
+        val headers = mapOf("Authorization" to "Bearer test", "X-Profile-Id" to "child", "X-Profile-Token" to "child-token")
+        assertEquals(true to false, route.checkExit(headers, null, null))
+        assertEquals(listOf("/api/v2/profiles"), paths)
+        assertEquals(false to false, route.checkExit(headers, "1234", "test-password"))
+        assertEquals(listOf("/api/v2/account/password/capability", "/api/v2/account/password/add"), paths.takeLast(2))
+    }
+}

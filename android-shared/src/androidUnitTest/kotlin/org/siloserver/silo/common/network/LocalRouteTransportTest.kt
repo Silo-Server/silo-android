@@ -81,6 +81,21 @@ class LocalRouteTransportTest {
     }
 
     @Test
+    fun savedSyncPinSurvivesControllerResetAndFencesPooledRefreshConnections() {
+        val client = client()
+        val base = "http://127.0.0.1:${lan.port}/api/v2/auth/refresh"
+        state.pinSavedAddress("127.0.0.1", lan.port, server.pin)
+        state.removeAllPins()
+        lan.enqueue(MockResponse().setBody("{}"))
+        val refresh = Request.Builder().url(base).post("{}".toRequestBody("application/json".toMediaType())).build()
+        client.newCall(refresh).execute().use { assertEquals(base, it.request.url.toString()) }
+        assertTrue(lan.takeRequest().handshake != null)
+        state.pinSavedAddress("127.0.0.1", lan.port, impostor.pin)
+        assertFailsWith<IOException> { client.newCall(refresh).execute().close() }
+        assertEquals(1, lan.requestCount)
+    }
+
+    @Test
     fun aRequestTakesTheRouteAndReportsTheSavedAddress() {
         activate(pin = server.pin)
         lan.enqueue(MockResponse().setBody("from lan"))
@@ -332,7 +347,7 @@ class LocalRouteTransportTest {
 }
 
 /** A throwaway self-signed P-256 certificate, the kind of key the server derives. */
-private class TestCertificate(commonName: String) {
+internal class TestCertificate(commonName: String) {
     val keys: KeyPair = KeyPairGenerator.getInstance("EC")
         .apply { initialize(ECGenParameterSpec("secp256r1")) }
         .generateKeyPair()

@@ -8,10 +8,10 @@ package org.siloserver.silo.pairing
  */
 object PairingFrame {
     /**
-     * Largest single frame we will encode or accept (1 MiB). Guards against a
+     * Largest single frame we will encode or accept (64 KiB). Guards against a
      * peer claiming an absurd length.
      */
-    const val maxFrameBytes = 1 shl 20
+    const val maxFrameBytes = 65_536
 
     /** Prefix [payload] with its big-endian UInt32 length. */
     fun encode(payload: ByteArray): ByteArray {
@@ -61,7 +61,7 @@ class PairingFrameBuffer {
             if (length > PairingFrame.maxFrameBytes) {
                 throw PairingFrameTooLargeException(length)
             }
-            // `length` is now known to be <= maxFrameBytes (1 MiB), so the
+            // `length` is now known to be <= maxFrameBytes (64 KiB), so the
             // Int conversion below is safe.
             val frameLen = length.toInt()
             if (buffer.size - offset < 4 + frameLen) break

@@ -219,6 +219,7 @@ jobs:
         env:
           VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
           SILO_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.SILO_RELEASE_KEYSTORE_PASSWORD }}
+          SILO_SYNC_INTEGRITY_PROJECT_NUMBER: ${{ vars.SILO_SYNC_INTEGRITY_PROJECT_NUMBER }}
           SILO_RELEASE_KEY_PASSWORD: ${{ secrets.SILO_RELEASE_KEY_PASSWORD }}
           SILO_RELEASE_KEY_ALIAS: ${{ secrets.SILO_RELEASE_KEY_ALIAS }}
         run: |
@@ -283,6 +284,7 @@ jobs:
         env:
           VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
           SILO_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.SILO_RELEASE_KEYSTORE_PASSWORD }}
+          SILO_SYNC_INTEGRITY_PROJECT_NUMBER: ${{ vars.SILO_SYNC_INTEGRITY_PROJECT_NUMBER }}
           SILO_RELEASE_KEY_PASSWORD: ${{ secrets.SILO_RELEASE_KEY_PASSWORD }}
           SILO_RELEASE_KEY_ALIAS: ${{ secrets.SILO_RELEASE_KEY_ALIAS }}
         run: |

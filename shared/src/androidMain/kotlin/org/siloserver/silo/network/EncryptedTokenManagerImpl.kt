@@ -39,6 +39,10 @@ class EncryptedTokenManagerImpl(
     private val afterAccountSignOutCommit: suspend () -> Unit = {},
 ) : TokenManager, DurableLoginAuthorityProvider {
 
+    var recoverWithKey: (suspend (AuthScopeSnapshot) -> org.siloserver.silo.model.auth.RefreshResponse?)? = null
+
+    override suspend fun recoverExpiredLogin(scope: AuthScopeSnapshot) = recoverWithKey?.invoke(scope)
+
     private val mutex = Mutex()
     private val tokenWriteMutex = Mutex()
     private val failedAuthorityWrites = mutableSetOf<String>()
@@ -84,7 +88,50 @@ class EncryptedTokenManagerImpl(
     )
     override val temporarySessionExpired: SharedFlow<String> = _temporarySessionExpired.asSharedFlow()
 
+    suspend fun commitPairedProfiles(
+        expected: AuthScopeSnapshot,
+        choices: List<PairedProfileChoice>,
+        destination: String?,
+        current: () -> Boolean,
+    ): Boolean = tokenWriteMutex.withLock {
+        val store = registry as? AndroidServerRegistry ?: return@withLock false
+        if (expected.credentialGenerationId != null || !current()) return@withLock false
+        val target = choices.singleOrNull { it.accountId == destination }
+        val switching = target != null && target.accountId != expected.accountId
+        val kind = if (switching) IdentityTransitionKind.SERVER_SWITCH else IdentityTransitionKind.PROFILE_SWITCH
+        identityTransitions.changing(kind, target = {
+            IdentityTransitionTarget(target?.serverId ?: expected.serverId,
+                affectsCurrentIdentity = target != null || choices.any { it.accountId == expected.accountId },
+                purgesPersistentIdentity = false)
+        }) {
+            mutex.withLock commit@{
+                if (temporaryScope != null || identityTransitions.generation.value != expected.identityGeneration + 1 ||
+                    activeServerId != expected.serverId || activeAccountId != expected.accountId ||
+                    persistentCredentialEpoch != expected.credentialEpoch || !current()) return@commit false
+                if (!store.commitPairedProfiles(choices, destination, current)) return@commit false
+                activeServerId = registry.activeServerId.value
+                activeAccountId = registry.activeAccountId.value
+                reloadCacheUnsynchronized()
+                true
+            }
+        }
+    }
+
+    fun pinSavedServer(url: String, pin: String, replacing: String?) {
+        val origin = requireNotNull(httpOrigin(url))
+        val state = org.siloserver.silo.network.localroute.LocalRoutes.state
+        val old = state.savedPin(origin.host, origin.port)
+        require(old == null || old == pin || old == replacing)
+        check(prefs.edit().putString("sync_pin_${origin.host}:${origin.port}", pin).commit())
+        state.pinSavedAddress(origin.host, origin.port, pin)
+    }
+
     init {
+        for (server in registry.entries.value) {
+            val origin = httpOrigin(server.url) ?: continue
+            val pin = prefs.getString("sync_pin_${origin.host}:${origin.port}", null) ?: continue
+            org.siloserver.silo.network.localroute.LocalRoutes.state.pinSavedAddress(origin.host, origin.port, pin)
+        }
         // Load initial cache for whichever server the registry made active
         // (post-migration / from disk).
         runBlocking { reloadCacheLocked() }
@@ -259,6 +306,7 @@ class EncryptedTokenManagerImpl(
                         expiryEpochMs = expiryEpochMs,
                         lifetimeMs = lifetimeMs,
                         keepRememberedProfile = account?.keepsRememberedProfile == true,
+                        verifiedRoute = account?.verifiedRouteServerId?.let { it to requireNotNull(serverUrl) },
                     )
                     val accountId = replacement.accountId
                     fenced?.let(failedAuthorityWrites::remove)
@@ -554,7 +602,21 @@ class EncryptedTokenManagerImpl(
             }
         }
 
+    override suspend fun savedLoginId(serverId: String, accountId: String): String? = tokenWriteMutex.withLock {
+        mutex.withLock {
+            ensureCacheMatchesRegistryLocked()
+            if (registry.accounts.value.none { it.localAccountId == accountId && it.serverId == serverId }) return@withLock null
+            durableLoginIdLocked(serverId, accountId)
+        }
+    }
+
+    override suspend fun signOutSavedLogin(serverId: String, accountId: String, loginId: String): Boolean =
+        signOutServer(serverId, loginId) || signOutInactiveAccount(serverId, accountId, loginId)
+
     override suspend fun signOutAccount(serverId: String, accountId: String): Boolean =
+        signOutInactiveAccount(serverId, accountId, null)
+
+    private suspend fun signOutInactiveAccount(serverId: String, accountId: String, expectedLogin: String?): Boolean =
         tokenWriteMutex.withLock {
             mutex.withLock {
                 ensureCacheMatchesRegistryLocked()
@@ -564,6 +626,7 @@ class EncryptedTokenManagerImpl(
                 if (registry.accounts.value.none { it.localAccountId == accountId && it.serverId == serverId }) {
                     return@withLock false
                 }
+                if (expectedLogin != null && durableLoginIdLocked(serverId, accountId) != expectedLogin) return@withLock false
                 val androidRegistry = registry as? AndroidServerRegistry ?: return@withLock false
                 androidRegistry.commitAccountSignOut(serverId, accountId, expired = false)
                 afterAccountSignOutCommit()
@@ -626,8 +689,8 @@ class EncryptedTokenManagerImpl(
      * before the id existed gets one here. Null without saved credentials or
      * while the slot's last write failed.
      */
-    private fun durableLoginIdLocked(serverId: String): String? {
-        val accountId = accountFor(serverId) ?: return null
+    private fun durableLoginIdLocked(serverId: String, savedAccountId: String? = null): String? {
+        val accountId = savedAccountId ?: accountFor(serverId) ?: return null
         if (persistentAccessToken(serverId, accountId).isNullOrBlank() ||
             persistentRefreshToken(serverId, accountId).isNullOrBlank() ||
             accountId in failedAuthorityWrites) return null
@@ -1029,3 +1092,14 @@ class EncryptedTokenManagerImpl(
             }
         }
 }
+
+/** Contains a login marker and possibly a PIN proof. Keep both out of logs. */
+class PairedProfileChoice(
+    val serverId: String,
+    val accountId: String,
+    val loginId: String,
+    val syncId: String,
+    val profileId: String?,
+    val token: String?,
+    val previousId: String? = null,
+)

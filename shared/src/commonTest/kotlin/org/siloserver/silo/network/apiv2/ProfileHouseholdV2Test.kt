@@ -44,6 +44,36 @@ class ProfileHouseholdV2Test {
         } finally { c.close() }
     }
 
+    @Test fun pairedLoginListsSharedIdAndVerifiesOnlyOnceWithoutAnActiveProfileProof() = runTest {
+        val paired = AuthScopeSnapshot.profileless("another-server", "https://other.example", 1, "another-login")
+        val shared = "34560bd6-0d13-4cb0-a12f-344def0dc107"
+        var sends = 0
+        val c = client {
+            sends++
+            assertEquals(paired, it.attributes[AuthScopeAttributeKey])
+            val body = if (it.method == HttpMethod.Get) {
+                assertEquals("/api/v2/profiles", it.url.encodedPath)
+                """{"items":[{"id":"7","sync_id":"$shared","name":"Sam","has_pin":true,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}]}"""
+            } else {
+                assertTrue(it.attributes[SingleAttemptAttributeKey])
+                assertTrue(it.attributes[RequireSiloAuthAttributeKey])
+                assertEquals("/api/v2/profiles/7/verify-pin", it.url.encodedPath)
+                """{"valid":true,"profile_token":"paired-proof"}"""
+            }
+            respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+        try {
+            val api = ProfileApi(c, ApiV2Gate.Unrestricted, tokens)
+            val listed = assertIs<ApiResult.Success<ProfilesResponse>>(api.listProfiles(paired)).data.profiles.single()
+            assertEquals(shared, listed.syncId)
+            assertTrue(listed.hasPin)
+            val response = api.verifyPin(paired.copy(profileId = "other", profileToken = "wrong-proof"), listed.id, "1234")
+            assertEquals("paired-proof", assertIs<ApiResult.Success<VerifyPinResponse>>(response).data.authorizedProfileToken())
+            assertEquals(2, sends)
+            assertNull(tokens.getProfileToken())
+        } finally { c.close() }
+    }
+
     @Test fun diagnosticsRequiresAnExplicitChildFlag() = runTest {
         val c = client {
             val items = listOf(

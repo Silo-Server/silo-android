@@ -5,6 +5,10 @@
     <!-- Phone and TV share one Play listing under the same applicationId.
          Requiring a touchscreen excludes this build from Android TV devices
          (which have none), so TVs only ever receive the leanback TV build. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-feature
         android:name="android.hardware.touchscreen"
         android:required="true" />
@@ -75,6 +79,7 @@
                 <data android:scheme="silo" />
                 <data android:host="device" />
                 <data android:host="invite" />
+                <data android:host="join" />
                 <data android:host="item" />
                 <data android:host="play" />
                 <data android:host="downloads" />
@@ -82,6 +87,19 @@
                 <data android:host="watch-party" />
                 <!-- A Roku's pairing link: silo://cast?v=2&host=…&port=…&id=… -->
                 <data android:host="cast" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="siloserver.org" android:path="/join" />
+                <data android:path="/pair" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="${syncPageHost}" android:path="/allow" />
             </intent-filter>
         </activity>
 

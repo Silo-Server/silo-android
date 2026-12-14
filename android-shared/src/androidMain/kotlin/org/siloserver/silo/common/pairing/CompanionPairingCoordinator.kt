@@ -47,6 +47,14 @@ import org.siloserver.silo.network.currentAccountOn
 import org.siloserver.silo.pairing.PairingEndpoint
 import org.siloserver.silo.pairing.PairingFailureCode
 import org.siloserver.silo.pairing.PairingMessage
+import org.siloserver.silo.pairing.PairingMessageCodec
+import org.siloserver.silo.common.sync.PhoneSync
+import org.siloserver.silo.common.sync.SyncLanFound
+import org.siloserver.silo.common.sync.TvPairingRequest
+import org.siloserver.silo.common.sync.emptyBody
+import org.siloserver.silo.common.sync.json
+import org.siloserver.silo.common.sync.str
+import org.siloserver.silo.common.sync.set
 import org.siloserver.silo.pairing.PairingProtocol
 import org.siloserver.silo.pairing.PairingReceiverState
 import org.siloserver.silo.pairing.PairingServerStatus
@@ -463,6 +471,7 @@ class CompanionPairingCoordinator(
     private val deviceLoginApprover: CompanionDeviceLoginApprover,
     private val transportFactory: CompanionPairingTransportFactory,
     private val identitySource: CompanionServerIdentitySource? = null,
+    private val sync: PhoneSync? = null,
 ) {
     private val _status = MutableStateFlow<CompanionPairingStatus>(CompanionPairingStatus.Idle)
     val status: StateFlow<CompanionPairingStatus> = _status.asStateFlow()
@@ -573,13 +582,51 @@ class CompanionPairingCoordinator(
                     }
                 }
                 try {
-                    awaitCompatibleHello(inbox)
+                    val hello = awaitCompatibleHello(inbox)
+                    val found = if (2 in hello.supportedVersions && sync != null) {
+                        SyncLanFound(connected, receiver = false) { inbox.receive() }.also {
+                            it.send("select", emptyBody.set("version", 2).set("route", "found"))
+                        }
+                    } else null
                     _status.value = CompanionPairingStatus.PickServers(target.name)
                     val selected = signInDestination?.let(::listOf) ?: choice.resolve(chooseAccounts(choice))
                     if (selected.isEmpty()) {
                         throw SessionEndedException(CompanionPairingText.Message(R.string.pairing_error_chooseAccount))
                     }
 
+                    if (found != null) {
+                        val request = TvPairingRequest(found, PairingMessageCodec.encode(hello).encodeToByteArray().json())
+                        require(hello.state.wire == (target.state ?: "setup"))
+                        withTimeout(300_000) {
+                            requireNotNull(sync).pairTv(request, selected, confirm = { choice, started ->
+                                val approval = CompanionPairingApproval(
+                                    targetName = request.name,
+                                    serverName = choice.server.displayName,
+                                    userCode = started.str("userCode"),
+                                    serverMatchCode = started.str("matchCode"),
+                                    serverHost = DeviceCodeFormat.host(choice.server.url),
+                                    accountName = choice.account.username,
+                                    position = outcomes.size + 1,
+                                    total = selected.size,
+                                    isFollowUp = outcomes.isNotEmpty(),
+                                )
+                                _status.value = CompanionPairingStatus.AwaitingMatchConfirmation(approval)
+                                coroutineScope {
+                                    val answer = async { confirmMatch(approval) }
+                                    val end = async { peer.ended.first { it != null } }
+                                    select {
+                                        answer.onAwait { end.cancel(); it && peer.ended.value == null }
+                                        end.onAwait { answer.cancel(); false }
+                                    }
+                                }
+                            }) { choice, error ->
+                                val name = choice.server.displayName
+                                val failure = error?.let { PairingFailureCode.fromWire(it).phoneMessage(target, name) }
+                                outcomes += CompanionTargetOutcome(name, choice.account.username, failure)
+                            }
+                        }
+                        return@coroutineScope
+                    }
                     // The binding the phone trusts: from a request the person
                     // compared (contract §C.5). Kept when that target then fails.
                     val trust = BindingTrust()
@@ -896,11 +943,12 @@ class CompanionPairingCoordinator(
         }
     }
 
-    private suspend fun awaitCompatibleHello(inbox: ReceiveChannel<PairingMessage>) {
+    private suspend fun awaitCompatibleHello(inbox: ReceiveChannel<PairingMessage>): PairingMessage.Hello {
         val hello = inbox.receiveFirst<PairingMessage.Hello>(timeoutMs = HELLO_TIMEOUT_MS)
-        if (PairingProtocol.VERSION !in hello.supportedVersions) {
+        if (PairingProtocol.VERSION !in hello.supportedVersions && (2 !in hello.supportedVersions || sync == null)) {
             throw SessionEndedException(CompanionPairingText.Message(R.string.pairing_error_incompatible))
         }
+        return hello
     }
 
     private suspend inline fun <reified T : PairingMessage> ReceiveChannel<PairingMessage>.receiveFirst(
@@ -977,6 +1025,7 @@ class CompanionPairingCoordinator(
         fun observe(message: PairingMessage) {
             when (message) {
                 is PairingMessage.Cancel -> ended.compareAndSet(null, PeerInterruption.Cancelled(message.reason))
+                is PairingMessage.Found -> if (message.fields.str("type") == "cancel") ended()
                 is PairingMessage.ServerResult -> if (message.status != PairingServerStatus.SignedIn) {
                     failed.update { it + (message.serverURL to PeerInterruption.Failed(message.error)) }
                 }

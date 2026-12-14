@@ -1,5 +1,9 @@
 package org.siloserver.silo.tv.ui.screens.profiles
 
+import org.siloserver.silo.common.sync.TvProfileFace
+import org.siloserver.silo.common.sync.TvProfileResult
+import org.siloserver.silo.common.sync.TvSharedProfiles
+import org.siloserver.silo.tv.profiles.TvActiveProfileReset
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -30,6 +34,8 @@ import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
 
 data class TvProfileSelectionUiState(
     val profiles: List<Profile> = emptyList(),
+    val faces: List<TvProfileFace> = emptyList(),
+    val choosingServer: TvProfileFace? = null,
     val canManageProfiles: Boolean = false,
     val isLoading: Boolean = true,
     val error: UiText? = null,
@@ -58,7 +64,13 @@ data class TvProfileSelectionUiState(
     val showAddChoice: Boolean = false,
     /** Where the screen goes next; consumed by [TvProfileSelectionViewModel.onNavigationConsumed]. */
     val navigation: TvPickerNavigation? = null,
-)
+) {
+    val tiles: List<Profile> get() {
+        if (isManageMode || faces.isEmpty()) return profiles
+        val shared = faces.map { it.tile.syncId }.toSet()
+        return faces.map { it.tile } + profiles.filter { it.syncId !in shared }
+    }
+}
 
 /** Screens the picker hands off to. */
 sealed interface TvPickerNavigation {
@@ -84,6 +96,7 @@ internal fun CachedProfile.asProfile(): Profile = Profile(
     isPrimary = isPrimary,
     hasPin = hasPin,
     isChild = isChild,
+    syncId = syncId,
 )
 
 /**
@@ -109,13 +122,16 @@ class TvProfileSelectionViewModel(
     private val serverRegistry: ServerRegistry? = null,
     /** Records the open account's list, the copy shown when its server can't be reached. */
     private val profilesRefresher: AccountProfilesRefresher? = null,
+    private val shared: TvSharedProfiles? = null,
+    private val reset: TvActiveProfileReset? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(TvProfileSelectionUiState())
     val uiState: StateFlow<TvProfileSelectionUiState> = _uiState.asStateFlow()
 
     /** Monotonic generation for PIN verification; see [onPinEntered]. */
-    private var pinAttempt: Int = 0
+    @Volatile private var pinAttempt: Int = 0
+    private var sharedDestination: String? = null
 
     /** Monotonic generation for profile-list loads; see [loadProfiles]. */
     private var loadAttempt: Int = 0
@@ -219,6 +235,11 @@ class TvProfileSelectionViewModel(
 
     fun loadProfiles() {
         val load = ++loadAttempt
+        if (_uiState.value.faces.isNotEmpty()) {
+            pinAttempt++
+            sharedDestination = null
+            _uiState.update { it.copy(choosingServer = null, pinProfile = null, isVerifyingPin = false, pinError = null) }
+        }
         viewModelScope.launch {
             // No account open here (signed out, or waiting to sign in again):
             // nothing to fetch, and nothing for this picker to show.
@@ -232,7 +253,7 @@ class TvProfileSelectionViewModel(
                         it.copy(
                             isLoading = false,
                             error = null,
-                            profiles = emptyList(),
+                            profiles = emptyList(), faces = emptyList(),
                             canManageProfiles = false,
                             isManageMode = false,
                             deleteCandidate = null,
@@ -244,6 +265,12 @@ class TvProfileSelectionViewModel(
             }
             _uiState.update { it.copy(isLoading = true, error = null) }
             val loadAccountId = serverRegistry?.activeAccountId?.value
+            val faces = shared?.refresh().orEmpty()
+            if (load != loadAttempt) return@launch
+            if (loadAccountId != serverRegistry?.activeAccountId?.value) {
+                loadProfiles()
+                return@launch
+            }
             val scope = profileRepository.captureIdentityScope()
             val skipSingle = skipsSingleProfile ?: consumeSkipsSingleProfile().also { skipsSingleProfile = it }
             val user = (authRepository?.getCurrentUser() as? ApiResult.Success)?.data
@@ -258,7 +285,7 @@ class TvProfileSelectionViewModel(
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        profiles = emptyList(),
+                        profiles = emptyList(), faces = emptyList(),
                         canManageProfiles = false,
                         isManageMode = false,
                         deleteCandidate = null,
@@ -296,7 +323,7 @@ class TvProfileSelectionViewModel(
                         _uiState.update {
                             it.copy(
                                 isLoading = false,
-                                profiles = emptyList(),
+                                profiles = emptyList(), faces = emptyList(),
                                 canManageProfiles = false,
                                 isManageMode = false,
                                 deleteCandidate = null,
@@ -317,7 +344,7 @@ class TvProfileSelectionViewModel(
                     gridScope = scope
                     // A household with one profile and no PIN doesn't need a
                     // picker after signing in: open it, once.
-                    val only = result.data.singleOrNull()?.takeIf { skipSingle && !it.hasPin }
+                    val only = result.data.singleOrNull()?.takeIf { skipSingle && !it.hasPin && faces.isEmpty() }
                     skipsSingleProfile = false
                     // The server lets the household's verified primary profile
                     // manage it, whatever the account role, so any household
@@ -330,6 +357,7 @@ class TvProfileSelectionViewModel(
                             openingOnlyProfile = only != null,
                             accountName = user?.username ?: it.accountName,
                             profiles = result.data,
+                            faces = faces,
                             canManageProfiles = canManage,
                             isManageMode = if (canManage) it.isManageMode else false,
                             deleteCandidate = if (canManage) it.deleteCandidate else null,
@@ -342,9 +370,9 @@ class TvProfileSelectionViewModel(
                     // replaced, so the cached grid is not offered either.
                     _uiState.update { it.copy(isLoading = false, error = TV_PASSWORD_CHANGE_REQUIRED_MESSAGE) }
                 } else {
-                    showCachedProfiles(scope, result.errorText(CommonR.string.profiles_error_loadFailed))
+                    showCachedProfiles(scope, faces, result.errorText(CommonR.string.profiles_error_loadFailed))
                 }
-                is ApiResult.NetworkError -> showCachedProfiles(scope, UiText.Res(CommonR.string.profiles_error_network))
+                is ApiResult.NetworkError -> showCachedProfiles(scope, faces, UiText.Res(CommonR.string.profiles_error_network))
             }
         }
     }
@@ -353,12 +381,12 @@ class TvProfileSelectionViewModel(
      * The server couldn't be reached: the account's last list stands in, with
      * the error under it, so the picker still shows who is on this account.
      */
-    private fun showCachedProfiles(scope: AuthScopeSnapshot?, error: UiText) {
+    private fun showCachedProfiles(scope: AuthScopeSnapshot?, faces: List<TvProfileFace>, error: UiText) {
         val cached = serverRegistry?.activeAccount?.value?.cachedProfiles.orEmpty()
-        if (_uiState.value.profiles.isEmpty() && cached.isNotEmpty()) {
+        if (faces.isNotEmpty() || (_uiState.value.profiles.isEmpty() && cached.isNotEmpty())) {
             gridScope = scope
             _uiState.update {
-                it.copy(isLoading = false, error = error, profiles = cached.map(CachedProfile::asProfile))
+                it.copy(isLoading = false, error = error, profiles = cached.map(CachedProfile::asProfile), faces = faces)
             }
         } else {
             _uiState.update { it.copy(isLoading = false, error = error) }
@@ -448,7 +476,18 @@ class TvProfileSelectionViewModel(
         // the grid. A null gridScope deliberately means no grid metadata, but
         // it also disables the repository guard, so reject cards that are no
         // longer part of the accepted grid.
-        if (_uiState.value.profiles.none { it.id == profile.id }) return
+        val state = _uiState.value
+        if (state.isVerifyingPin) return
+        val face = state.faces.singleOrNull { it.tile == profile }
+        if (face != null) {
+            if (face.available.isEmpty()) {
+                _uiState.update { it.copy(error = UiText.Res(CommonR.string.profiles_error_network)) }
+            } else if (face.available.size > 1) {
+                _uiState.update { it.copy(choosingServer = face) }
+            } else startShared(face, face.available.single().account.accountId)
+            return
+        }
+        if (state.profiles.none { it == profile } || state.tiles.none { it == profile }) return
         // Bump before branching: ANY accepted selection supersedes a
         // verification still in flight, including choosing an unprotected
         // profile while a protected one is mid-verify.
@@ -465,6 +504,64 @@ class TvProfileSelectionViewModel(
         // trip to re-establish identity, so without this it was the one path
         // that committed unguarded.
         commitSelection(profile, expectedScope = gridScope)
+    }
+
+    fun dismissServerChoice() {
+        _uiState.update { it.copy(choosingServer = null) }
+    }
+
+    fun chooseServer(accountId: String) {
+        val face = _uiState.value.choosingServer ?: return
+        dismissServerChoice()
+        if (face.available.any { it.account.accountId == accountId }) startShared(face, accountId)
+    }
+
+    private fun startShared(face: TvProfileFace, destination: String) {
+        pinAttempt++
+        sharedDestination = destination
+        if (face.tile.hasPin) {
+            _uiState.update { it.copy(pinProfile = face.tile, pinForManagement = false, pinError = null) }
+        } else selectShared(face, destination, null)
+    }
+
+    private fun selectShared(face: TvProfileFace, destination: String, pin: String?) {
+        val scope = gridScope ?: return
+        val service = shared ?: return
+        val attempt = ++pinAttempt
+        _uiState.update { it.copy(isVerifyingPin = true, pinError = null, error = null) }
+        viewModelScope.launch {
+            val result = try {
+                service.select(scope, face, destination, pin) { pinAttempt == attempt }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                TvProfileResult.Offline
+            }
+            if (pinAttempt != attempt) return@launch
+            when (result) {
+                TvProfileResult.Selected -> {
+                    val target = face.available.single { it.account.accountId == destination }
+                    profileRepository.profileSelectionCommitted()
+                    reset?.clearProfileCaches()
+                    if (serverRegistry?.activeAccountId?.value != destination ||
+                        profileRepository.getActiveProfileId() != target.profile.id) {
+                        loadProfiles()
+                        return@launch
+                    }
+                    sharedDestination = null
+                    val offer = launchPreferences?.isRememberOfferPending == true
+                    _uiState.update { it.copy(pinProfile = null, isVerifyingPin = false,
+                        rememberOffer = target.profile.takeIf { offer },
+                        selectedProfileId = target.profile.id.takeUnless { offer }) }
+                }
+                TvProfileResult.Changed -> loadProfiles()
+                TvProfileResult.Locked, TvProfileResult.Offline -> {
+                    val message = UiText.Res(if (result == TvProfileResult.Locked) CommonR.string.pin_wrong else CommonR.string.pin_error_network)
+                    _uiState.update { it.copy(isVerifyingPin = false,
+                        pinError = message.takeIf { pin != null }, error = message.takeIf { pin == null }) }
+                }
+            }
+        }
     }
 
     /** "Add": in manage mode a profile in this account; otherwise asks what to add. */
@@ -508,6 +605,7 @@ class TvProfileSelectionViewModel(
     }
 
     fun onPinDialogDismissed() {
+        sharedDestination = null
         addAfterUnlock = false
         // Abandon any in-flight verification for the dismissed profile.
         pinAttempt++
@@ -519,6 +617,11 @@ class TvProfileSelectionViewModel(
     fun onPinEntered(pin: String) {
         val profile = _uiState.value.pinProfile ?: return
         val forManagement = _uiState.value.pinForManagement
+        if (!forManagement && sharedDestination != null) {
+            val face = _uiState.value.faces.singleOrNull { it.tile == profile } ?: return
+            if (!_uiState.value.isVerifyingPin) selectShared(face, requireNotNull(sharedDestination), pin)
+            return
+        }
         val attempt = ++pinAttempt
         _uiState.update { it.copy(isVerifyingPin = true, pinError = null) }
         viewModelScope.launch {
@@ -588,7 +691,7 @@ class TvProfileSelectionViewModel(
                 // profiles belonging to a session we no longer hold.
                 _uiState.update {
                     it.copy(
-                        profiles = emptyList(),
+                        profiles = emptyList(), faces = emptyList(),
                         selectedProfileId = null,
                         pinProfile = null,
                         pinForManagement = false,

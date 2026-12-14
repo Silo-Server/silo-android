@@ -87,9 +87,12 @@ class AndroidServerRegistry(
 
     override suspend fun addOrUpdate(url: String, fetchedName: String?): String {
         val normalized = normalizeUrl(url)
-        val id = idFor(normalized)
-        mutex.withLock {
-            val existing = _entries.value.firstOrNull { it.id == id }
+        return mutex.withLock {
+            // A verified Sync deployment keeps its original local ID when its working URL changes.
+            val existing = _entries.value.firstOrNull { it.url == normalized }
+            val derived = idFor(normalized)
+            val id = existing?.id ?: derived.takeUnless { candidate -> _entries.value.any { it.id == candidate } }
+                ?: java.util.UUID.randomUUID().toString()
             val entry = if (existing != null) {
                 existing.copy(
                     url = normalized,
@@ -106,8 +109,8 @@ class AndroidServerRegistry(
             }
             val newEntries = _entries.value.filter { it.id != id } + entry
             persistAndApplyLocked(newEntries, _activeServerId.value)
+            id
         }
-        return id
     }
 
     override suspend fun rename(serverId: String, userOverrideName: String?) {
@@ -138,6 +141,21 @@ class AndroidServerRegistry(
                 if (entry.id == serverId) entry.copy(verifiedServerId = verifiedServerId) else entry
             }
             persistAndApplyLocked(updated, _activeServerId.value)
+        }
+    }
+
+    /** An authenticated connections response confirmed the alternate address for this saved deployment. */
+    suspend fun useVerifiedAddress(verifiedId: String, previous: String, address: String, generation: Long) {
+        val normalized = normalizeUrl(address)
+        require(verifiedId.isNotBlank() && canonicalComparisonUrl(normalized) != null)
+        identityTransitions.withCurrentGeneration(generation) {
+            mutex.withLock {
+                val entry = state.entries.singleOrNull { it.verifiedServerId == verifiedId && it.url == previous }
+                    ?: return@withLock
+                if (state.entries.any { it.url == normalized }) return@withLock
+                val changed = state.entries.map { if (it.id == entry.id) it.copy(url = normalized) else it }
+                persistAndApplyLocked(changed, state.activeServerId)
+            }
         }
     }
 
@@ -278,6 +296,48 @@ class AndroidServerRegistry(
         }
     }
 
+    /** Publish the selected accounts and their session-bound PIN proofs in a single durable edit. */
+    internal suspend fun commitPairedProfiles(
+        choices: List<PairedProfileChoice>,
+        destination: String?,
+        current: () -> Boolean,
+    ): Boolean = mutex.withLock {
+        val byId = choices.associateBy { it.accountId }
+        if (byId.size != choices.size || choices.isEmpty()) return@withLock false
+        val target = destination?.let { byId[it] ?: return@withLock false }
+        if (target != null && target.profileId == null) return@withLock false
+        val editor = prefs.edit()
+        val now = System.currentTimeMillis()
+        for (choice in choices) {
+            val account = state.accounts.singleOrNull { it.localAccountId == choice.accountId &&
+                it.serverId == choice.serverId && !it.needsSignIn } ?: return@withLock false
+            fun key(name: String) = accountScopedKey(choice.serverId, choice.accountId, name)
+            if (prefs.getString(key(EncryptedTokenManagerImpl.KEY_LOGIN_ID), null) != choice.loginId) return@withLock false
+            val id = choice.profileId
+            if (id != null) {
+                val cached = account.cachedProfiles.singleOrNull { it.id == id } ?: return@withLock false
+                if (cached.syncId != choice.syncId || cached.hasPin != !choice.token.isNullOrBlank()) return@withLock false
+            } else if (account.profileId != choice.previousId || choice.token != null) return@withLock false
+            val profileKey = key(EncryptedTokenManagerImpl.KEY_PROFILE_ID)
+            val proofKey = key(EncryptedTokenManagerImpl.KEY_PROFILE_TOKEN)
+            if (id == null) editor.remove(profileKey) else editor.putString(profileKey, id)
+            if (choice.token == null) editor.remove(proofKey) else editor.putString(proofKey, choice.token)
+        }
+        val next = state.copy(
+            activeServerId = target?.serverId ?: state.activeServerId,
+            activeAccountId = destination ?: state.activeAccountId,
+            accounts = state.accounts.map { account ->
+                val choice = byId[account.localAccountId] ?: return@map account
+                account.copy(profileId = choice.profileId,
+                    lastUsedAtEpochMs = if (account.localAccountId == destination) now else account.lastUsedAtEpochMs)
+            },
+        )
+        editor.putString(KEY_REGISTRY_STATE, json.encodeToString(next))
+        if (!current() || !commitEditor(editor)) return@withLock false
+        applyStateLocked(next)
+        true
+    }
+
     /**
      * Picks the account a sign-in on [serverId] lands in, then commits it as
      * the active account with its credentials, in the one SharedPreferences
@@ -308,6 +368,7 @@ class AndroidServerRegistry(
         expiryEpochMs: Long,
         lifetimeMs: Long,
         keepRememberedProfile: Boolean = false,
+        verifiedRoute: Pair<String, String>? = null,
     ): AccountReplacement = mutex.withLock {
         check(state.entries.any { it.id == serverId }) { "account replacement target is not registered" }
         val onServer = state.accounts.filter { it.serverId == serverId }
@@ -317,6 +378,13 @@ class AndroidServerRegistry(
         }
         val now = System.currentTimeMillis()
         val serverEntry = state.entries.first { it.id == serverId }
+        val route = verifiedRoute?.let { (verifiedId, address) ->
+            require(serverEntry.verifiedServerId == verifiedId && verifiedId.isNotBlank())
+            val normalized = normalizeUrl(address)
+            require(canonicalComparisonUrl(normalized) != null)
+            require(state.entries.none { it.id != serverId && it.url == normalized })
+            normalized
+        } ?: serverEntry.url
         val keptProfileId = existing?.profileId?.takeIf { remembered ->
             keepRememberedProfile && profileId == null &&
                 existing.cachedProfiles.any { it.id == remembered && !it.hasPin }
@@ -338,7 +406,7 @@ class AndroidServerRegistry(
         val accountId = account.localAccountId
         val next = state.copy(
             entries = state.entries.map {
-                if (it.id == serverId) it.copy(lastUsedAtEpochMs = now, legacyDataUnclaimed = false) else it
+                if (it.id == serverId) it.copy(url = route, lastUsedAtEpochMs = now, legacyDataUnclaimed = false) else it
             },
             accounts = state.accounts.filter { it.localAccountId != accountId } + account,
             activeServerId = serverId,

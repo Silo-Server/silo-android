@@ -136,6 +136,20 @@ class RegistryPairingAuthPort(
         expectedIdentity: AccountSessionExpectation?,
         verifiedServerId: String?,
         user: User?,
+    ): PairingCommittedAccount? = commitSyncSession(
+        serverUrl, serverName, accessToken, refreshToken, expiresIn, expectedIdentity, verifiedServerId, user, null,
+    )
+
+    internal suspend fun commitSyncSession(
+        serverUrl: String,
+        serverName: String?,
+        accessToken: String,
+        refreshToken: String,
+        expiresIn: Long,
+        expectedIdentity: AccountSessionExpectation?,
+        verifiedServerId: String?,
+        user: User?,
+        savedServerId: String?,
     ): PairingCommittedAccount? = withContext(NonCancellable) {
         commitMutex.withLock {
             if (cleartextOriginConsent?.requiresApproval(serverUrl) == true) {
@@ -145,13 +159,15 @@ class RegistryPairingAuthPort(
             // answer the commit falls back to the background backfill.
             val signedIn = user ?: readAccount(serverUrl, accessToken)
             val previousServerId = serverRegistry.activeServerId.value
-            val serverId = serverRegistry.addOrUpdate(serverUrl, fetchedName = serverName)
+            val serverId = savedServerId ?: serverRegistry.addOrUpdate(serverUrl, fetchedName = serverName)
+            if (savedServerId != null) require(verifiedServerId != null && signedIn != null)
             val accountId = try {
                 // Same-server approval is still an A -> B account boundary.
                 // The token manager activates the registry and replaces the
                 // complete profile/token identity inside one destructive gate.
                 tokenManager.replaceAccountSession(
                     serverId = serverId,
+                    serverUrl = serverUrl.takeIf { savedServerId != null },
                     accessToken = accessToken,
                     refreshToken = refreshToken,
                     expiresIn = expiresIn,
@@ -162,7 +178,7 @@ class RegistryPairingAuthPort(
                     account = (
                         authRepository?.accountSignIn(serverId, signedIn)
                             ?: AccountSignIn(serverUserId = signedIn?.id, username = signedIn?.username)
-                        ).copy(keepsRememberedProfile = true),
+                        ).copy(keepsRememberedProfile = true, verifiedRouteServerId = verifiedServerId.takeIf { savedServerId != null }),
                 )
             } catch (changed: AccountSessionChangedException) {
                 throw changed
@@ -174,7 +190,7 @@ class RegistryPairingAuthPort(
                     // verdict like every other switch path, under the same bound
                     // and with the same background replacement on no verdict.
                     authRepository?.refreshServerContractWithFallback(previousServerId)
-                } else if (previousServerId == null) {
+                } else if (previousServerId == null && savedServerId == null) {
                     serverRegistry.remove(serverId)
                 }
                 throw error

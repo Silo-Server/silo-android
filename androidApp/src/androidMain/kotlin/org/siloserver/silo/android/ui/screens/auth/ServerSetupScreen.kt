@@ -110,6 +110,7 @@ fun ServerSetupScreen(
     brandingCache: ServerBrandingCache = koinInject(),
     discovery: LanServerDiscovery = koinInject(),
 ) {
+    val sync = koinInject<org.siloserver.silo.common.sync.PhoneSync>()
     val state by viewModel.uiState.collectAsState()
     // Browse only while the screen is on: it stops in the background.
     LifecycleStartEffect(discovery) {
@@ -260,6 +261,13 @@ fun ServerSetupScreen(
             enabled = !state.isLoading,
             modifier = Modifier.padding(top = 22.dp),
         )
+        androidx.compose.material3.TextButton(
+            onClick = { sync.showPanel() },
+            enabled = !state.isLoading,
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        ) {
+            Text(stringResource(CommonR.string.sync_title), color = MarqueeColors.Ink)
+        }
     }
 }
 

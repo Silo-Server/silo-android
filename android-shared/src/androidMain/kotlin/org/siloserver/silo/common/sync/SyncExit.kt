@@ -1,0 +1,90 @@
+package org.siloserver.silo.common.sync
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+class SyncExitReview internal constructor(
+    val account: SyncAccount,
+    val needsPin: Boolean,
+    val canAddPassword: Boolean,
+    internal val identity: String,
+)
+
+internal fun JsonObject.detached(keepKeys: Boolean = true): JsonObject {
+    val id = str("id")
+    val list = book()
+    val own = JsonObject(list.publicDevice(id) - "token_hash" - "wrap_key")
+    if (!keepKeys) {
+        val fresh = random(16).b64()
+        return emptyBody.set("id", fresh).with("doc" to initialList(fresh, own.str("name"), stamp()))
+    }
+    val doc = list.with("devices" to JsonArray(listOf(own)), "openers" to noItems, "apps" to noItems)
+        .set("wrap_secret", random().b64()).bump()
+    return emptyBody.set("id", id).with("doc" to doc, "accounts" to value("accounts"))
+}
+
+internal fun JsonObject.members(): List<SyncAccount> = objects("servers").flatMap { server ->
+    server.objects("accounts").map {
+        SyncAccount(server.str("server_id"), it.str("account_id"), server.optional("name") ?: server.str("server_id"),
+            it.optional("name") ?: it.str("account_id"))
+    }
+}
+
+internal fun JsonObject.exitIdentity(account: SyncAccount, authorization: String): String {
+    val server = requireNotNull(book().server(account.serverId))
+    val member = requireNotNull(server.account(account.accountId))
+    return listOf(str("record"), server.canonical(), member.str("account_id"), authorization)
+        .joinToString("\u0000").encodeToByteArray().hash().b64()
+}
+
+internal suspend fun SyncRoute.checkExit(
+    headers: Map<String, String>, pin: String?, password: String?,
+): Pair<Boolean, Boolean> {
+    val bearer = mapOf("Authorization" to headers.getValue("Authorization"))
+    val api = "$base/api/v2"
+    val main = request("$api/profiles", headers = bearer).body.objects("items").single { it["is_primary"] == JsonPrimitive(true) }
+    val id = main.str("id").also { require(it.matches(Regex("[A-Za-z0-9_-]+"))) }
+    var owner = bearer + ("X-Profile-Id" to id)
+    if (main["has_pin"] == JsonPrimitive(true)) {
+        val active = headers["X-Profile-Token"]?.takeIf { headers["X-Profile-Id"] == id }
+        val token = active ?: run {
+            if (pin.isNullOrEmpty()) return true to false
+            require(pin.matches(Regex("[0-9]{4}")))
+            val response = request("$api/profiles/$id/verify-pin", "POST", emptyBody.set("pin", pin), bearer).body
+            require(response["valid"] == JsonPrimitive(true))
+            response.str("profile_token")
+        }
+        owner = owner + ("X-Profile-Token" to token)
+    }
+    val capability = request("$api/account/password/capability", headers = owner).body
+    val add = capability["add_password"] == JsonPrimitive(true)
+    if (password != null) {
+        require(add && password.isNotEmpty())
+        request("$api/account/password/add", "POST", emptyBody.set("new_password", password), owner)
+    }
+    return false to (add && password == null)
+}
+
+suspend fun PhoneSync.reviewExit(account: SyncAccount, pin: String?, password: String?) = run { local ->
+    val state = store.refresh(local)
+    val (route, headers) = authenticatedRoute(account, key = true)
+    val identity = state.exitIdentity(account, headers.getValue("Authorization"))
+    val (needsPin, canAdd) = route.checkExit(headers, pin, password)
+    SyncExitReview(account, needsPin, canAdd, identity)
+}
+
+suspend fun PhoneSync.stop(confirmed: Set<SyncExitReview>, keepKeys: Boolean) = run { local ->
+    val state = store.refresh(local)
+    val members = state.book().members()
+    require(confirmed.size == members.size && confirmed.map { it.account }.toSet() == members.toSet())
+    for (review in confirmed) {
+        require(!review.needsPin)
+        val (route, headers) = authenticatedRoute(review.account, key = true)
+        val auth = headers.getValue("Authorization")
+        require(state.exitIdentity(review.account, auth) == review.identity)
+        route.request("${route.base}/api/v2/profiles", headers = mapOf("Authorization" to auth))
+    }
+    store.delete(state, expectedVersion = state.number("version"), keepKeys = keepKeys)
+    Unit
+}

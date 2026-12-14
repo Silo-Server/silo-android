@@ -30,6 +30,11 @@ val siloLocaleFilters = Properties()
 // local debug build. Validated so a typo can't reach the server as a header value.
 val siloReleaseChannels = listOf("release", "sideload", "dev")
 
+// Configure only for a build whose Sync store checks Play Integrity at creation.
+val syncIntegrityProject = providers.gradleProperty("siloSyncIntegrityProjectNumber")
+    .orElse(providers.environmentVariable("SILO_SYNC_INTEGRITY_PROJECT_NUMBER"))
+    .map { value -> if (value.isBlank()) 0L else value.toLong().also { require(it > 0) } }
+
 val siloVersionName = providers
     .gradleProperty("siloVersionName")
     .orElse(providers.environmentVariable("SILO_VERSION_NAME"))
@@ -149,6 +154,11 @@ kotlin {
             implementation(libs.coil.svg)
             implementation(libs.koin.androidx.workmanager)
             implementation(libs.firebase.messaging)
+            implementation("androidx.credentials:credentials:1.6.0")
+            implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
+            implementation("com.google.android.gms:play-services-auth-blockstore:16.4.0")
+            implementation("com.google.android.play:integrity:1.6.0")
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:${libs.versions.kotlinx.coroutines.get()}")
             // Google Cast (Chromecast) — phone app only. TV app must not depend
             // on this; it uses the separate NSD/mDNS SiloCast device-remote.
             implementation(libs.play.services.cast.framework)
@@ -215,6 +225,7 @@ android {
         // row, so both name the same build the way Play and TestFlight do:
         // "1.0.0 (5)". Matches silo-apple, where CFBundleVersion feeds the
         // header, the playback context and diagnostics alike.
+        buildConfigField("long", "SYNC_INTEGRITY_PROJECT", "${syncIntegrityProject.getOrElse(0L)}L")
         buildConfigField("String", "BUILD_NUMBER", "\"${siloBuildNumber.get()}\"")
         // Shadow the android-shared BuildConfig field so per-app flavors
         // (e.g., a "no-FFmpeg" sideload build for size-constrained QA) can
@@ -254,11 +265,13 @@ android {
     }
     buildTypes {
         debug {
+            manifestPlaceholders["syncPageHost"] = "sync.dev.siloserver.org"
             // en-XA (accented, longer) and ar-XB (mirrored) for layout checks.
             isPseudoLocalesEnabled = true
             buildConfigField("String", "RELEASE_CHANNEL", "\"dev\"")
         }
         release {
+            manifestPlaceholders["syncPageHost"] = "sync.siloserver.org"
             buildConfigField("String", "RELEASE_CHANNEL", "\"${siloReleaseChannel.get()}\"")
             // Launch-prep: full R8 + resource shrinking. Keep rules for this
             // reflection/JNI-heavy stack live in the shared root proguard-rules.pro

@@ -22,7 +22,6 @@ import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -78,7 +77,6 @@ import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeErrorText
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeField
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeHeadline
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeScreen
-import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeSetupSteps
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeStatusChip
 import org.siloserver.silo.tv.ui.components.marquee.TvUsePhoneCard
 import org.siloserver.silo.tv.ui.components.rememberTvImeAwareFormScrollState
@@ -137,10 +135,10 @@ fun TvServerSetupScreen(
     // sparing the viewer from typing a URL on the remote. Advertising stops
     // when the screen leaves the composition.
     var advertiserToken by remember { mutableStateOf(0L) }
-    DisposableEffect(Unit) {
+    LifecycleStartEffect(pairingAdvertiser) {
         val token = pairingAdvertiser.start(PairingAdvertisement.Setup)
         advertiserToken = token
-        onDispose { pairingAdvertiser.stop(token) }
+        onStopOrDispose { pairingAdvertiser.stop(token) }
     }
     // The dwell and the Continue button both finish; only the first counts.
     var pairingFinished by remember { mutableStateOf(false) }
@@ -156,6 +154,16 @@ fun TvServerSetupScreen(
             SignInHandoff.skipsSingleProfilePicker = true
             onPairedAccounts(accounts)
         }
+    }
+    if (!enteringAddress && !pairingFinished) {
+        AdvertiseSyncCode(PairingAdvertisement.Setup, onPaired = { accounts ->
+            if (!pairingFinished) {
+                pairingFinished = true
+                pairingAdvertiser.stop(advertiserToken)
+                SignInHandoff.skipsSingleProfilePicker = true
+                onPairedAccounts(accounts)
+            }
+        })
     }
     LaunchedEffect(pairingStatus) {
         if (pairingStatus is PairingReceiverStatus.Completed) {
@@ -329,9 +337,10 @@ private fun PhoneFirst(
                     focusRequester = enterAddressFocus,
                     modifier = Modifier.onFocusChanged { enterAddressFocused = it.isFocused },
                 )
+                TvSyncSettings()
             }
         },
-        card = { TvMarqueeSetupSteps() },
+        card = { TvSyncCode() },
     )
 }
 

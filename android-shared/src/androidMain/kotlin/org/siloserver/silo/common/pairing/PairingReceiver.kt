@@ -1,6 +1,11 @@
 package org.siloserver.silo.common.pairing
 
 import android.util.Log
+import java.util.UUID
+import kotlinx.coroutines.channels.Channel
+import org.siloserver.silo.common.sync.SyncLanFound
+import org.siloserver.silo.common.sync.TvSync
+import org.siloserver.silo.common.sync.str
 import org.siloserver.silo.common.network.CleartextConsentStore
 import org.siloserver.silo.model.auth.DeviceLoginPollResponse
 import org.siloserver.silo.model.auth.DeviceLoginStartResponse
@@ -218,6 +223,7 @@ class PairingReceiver(
      * through the consent step, with the TV user warned.
      */
     private val cleartextConsent: CleartextConsentStore,
+    private val sync: TvSync? = null,
     /** A fresh session secret per phone connection (contract §B.1). */
     private val newSessionBinding: () -> DeviceLoginBinding = { PairingSessionBinding.generate() },
 ) {
@@ -339,6 +345,10 @@ class PairingReceiver(
         val transport = activeTransport ?: return
         val scope = sessionScope ?: return
         val consent = _status.value as? PairingReceiverStatus.ConsentRequested ?: return
+        if (!consented && sync?.claim(transport) == false) {
+            denyPendingServer()
+            return
+        }
         consented = true
         pendingPush = null
         beginAttempt(push, transport, scope, approveCleartext = consent.unencrypted)
@@ -398,16 +408,18 @@ class PairingReceiver(
         var preserveTerminalStatus = false
         try {
             val identity = identityProvider()
+            val device = if (sync == null) identity.deviceId else UUID.randomUUID().toString()
             Log.i(TAG, "sending pairing hello")
             transport.send(
                 PairingMessage.Hello(
                     tvName = identity.name,
-                    tvDeviceId = identity.deviceId,
+                    tvDeviceId = device,
                     state = advertisement.state,
-                    supportedVersions = listOf(PairingProtocol.VERSION),
+                    supportedVersions = if (sync != null) listOf(1, 2) else listOf(PairingProtocol.VERSION),
+                    tvPlatform = if (sync != null) "androidtv" else null,
                 ),
             )
-            _status.value = PairingReceiverStatus.Connected
+            if (sync == null) _status.value = PairingReceiverStatus.Connected
             Log.i(TAG, "pairing receiver connected")
 
             // Collect inbound messages on the session scope. PushServer launches
@@ -418,7 +430,46 @@ class PairingReceiver(
                 val scope = this
                 sessionScope = scope
                 armIdleTimer(transport, scope)
+                val alternative = sync?.let { engine ->
+                    launch {
+                        engine.waitForOtherSender(transport)
+                        transport.close()
+                    }
+                }
+                var v1 = false
+                var found: Channel<PairingMessage>? = null
                 transport.incoming.collectMessage { message ->
+                    if (message is PairingMessage.Found) {
+                        if (message.fields.str("type") == "cancel") return@collectMessage false
+                        check(!v1)
+                        val engine = requireNotNull(sync)
+                        val inbox = found ?: Channel<PairingMessage>(16).also { frames ->
+                            found = frames
+                            idleJob?.cancel()
+                            val channel = SyncLanFound(transport, receiver = true) { frames.receive() }
+                            pushJob = scope.launch {
+                                try {
+                                    withTimeoutOrNull(300_000) {
+                                        engine.discovered(channel, device, advertisement, committedAccounts, accepted = {
+                                            if (!consented) check(engine.claim(transport))
+                                            consented = true
+                                        }) { url, name, start ->
+                                            _status.value = PairingReceiverStatus.AwaitingApproval(
+                                                url, name, start.str("user_code"), matchCode = start.str("match_code"),
+                                            )
+                                        }
+                                    }
+                                } finally {
+                                    frames.close()
+                                    transport.close()
+                                }
+                            }
+                        }
+                        check(inbox.trySend(message).isSuccess)
+                        return@collectMessage true
+                    }
+                    check(found == null)
+                    v1 = true
                     // An attempt in flight holds the timer; it restarts when
                     // the attempt ends (or below, when a push replaces it).
                     if (pushJob?.isActive != true) armIdleTimer(transport, scope)
@@ -459,9 +510,10 @@ class PairingReceiver(
                     }
                     true
                 }
+                alternative?.cancel()
                 // Stream ended (Done/Cancel/EOF) — cancel any in-flight device-login.
                 beginClosing(transport)
-                pushJob?.cancel()
+                pushJob?.cancelAndJoin()
                 if (!preserveTerminalStatus) {
                     if (signedInNames.isNotEmpty()) {
                         _status.value = completedStatus()
@@ -484,6 +536,11 @@ class PairingReceiver(
                 preserveTerminalStatus = true
             }
         } finally {
+            sync?.release(transport)
+            if (activeTransport === transport && committedAccounts.isNotEmpty() && signedInNames.isEmpty()) {
+                _status.value = PairingReceiverStatus.Completed(committedAccounts.map { it.serverId }.distinct(), committedAccounts.toList())
+                preserveTerminalStatus = true
+            }
             // A newer connection may own the receiver already (the advertiser
             // restarted while this one unwound): its session, push and status
             // are not this run's to clear.

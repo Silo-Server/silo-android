@@ -4,6 +4,8 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import org.siloserver.silo.common.sync.PhoneSync
+import org.siloserver.silo.android.ui.screens.auth.SyncPanel
 import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.os.Build
@@ -192,6 +194,8 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
+            var syncSignIn by remember { mutableStateOf(0) }
+            val sync = remember { get<PhoneSync>(PhoneSync::class.java) }
             var startRoute by remember { mutableStateOf<String?>(null) }
             val pendingExternalRoute by pendingExternalRouteRequests.collectAsState()
             var splashPlaybackComplete by remember { mutableStateOf(hasShownColdSplash) }
@@ -248,6 +252,7 @@ class MainActivity : ComponentActivity() {
                         }
                     } else {
                         Box(modifier = Modifier.fillMaxSize()) {
+                            androidx.compose.runtime.key(syncSignIn) {
                             AppNavigation(
                                 startDestination = resolvedRoute,
                                 pendingExternalRoute = pendingExternalRoute,
@@ -278,6 +283,13 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                             )
+                            }
+                            if (!profileCoverVisible) {
+                                SyncPanel(sync) {
+                                    startRoute = Route.ProfileSelection.route
+                                    syncSignIn++
+                                }
+                            }
                             if (profileCoverVisible) {
                                 // Swallows touches too, so nothing on the previous
                                 // profile's screens can be tapped meanwhile.
@@ -327,6 +339,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        lifecycleScope.launch { get<PhoneSync>(PhoneSync::class.java).foreground() }
         DiagnosticsLifecycleLogger.state("foreground")
         get<ProfileAwayTracker>(ProfileAwayTracker::class.java).onForeground()
         val refresher = get<ServerDrivenConfigRefresher>(ServerDrivenConfigRefresher::class.java)
@@ -439,6 +452,18 @@ class MainActivity : ComponentActivity() {
      */
     private suspend fun queueExternalRouteFrom(intent: Intent?) {
         if (intent?.getBooleanExtra(EXTRA_EXTERNAL_ROUTE_CONSUMED, false) == true) return
+
+        val link = intent?.dataString
+        if (link != null && (link.startsWith("https://sync.siloserver.org/allow#") ||
+                link.startsWith("https://sync.dev.siloserver.org/allow#") ||
+                link.startsWith("https://siloserver.org/pair#") ||
+                link.startsWith("https://siloserver.org/join#") || link.startsWith("silo://join#"))) {
+            intent.putExtra(EXTRA_EXTERNAL_ROUTE_CONSUMED, true)
+            intent.data = null
+            runCatching { get<PhoneSync>(PhoneSync::class.java).receiveLink(link) }
+                .onFailure { android.widget.Toast.makeText(this, org.siloserver.silo.common.R.string.sync_retry, android.widget.Toast.LENGTH_LONG).show() }
+            return
+        }
 
         // A Roku's pairing link (silo://cast), usually its Connect a Phone QR
         // code scanned with the camera. It names no server or profile and

@@ -101,7 +101,12 @@ import org.siloserver.silo.android.ui.components.marquee.MarqueeServerChip
 import org.siloserver.silo.android.ui.components.marquee.MarqueeTopBarSpacer
 import org.siloserver.silo.android.ui.components.marquee.MarqueeWordmark
 import org.siloserver.silo.android.ui.components.marquee.marqueePressHaptic
+import org.siloserver.silo.android.ui.screens.auth.SharedProfileDestinations
+import org.siloserver.silo.android.ui.screens.auth.SyncProfilePanel
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.sync.PhoneSync
+import org.siloserver.silo.common.sync.ProfileFace
+import org.siloserver.silo.common.sync.profileFaces
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.marquee.MarqueeColors
@@ -127,8 +132,8 @@ private val BottomGap = 20.dp
  * backdrop with that person's color; a PIN prompt opens full screen over the
  * same light.
  *
- * It shows the open account's profiles only (owner decision 2026-11-02, Roku
- * spec §7.5), from the account's last list when the server can't be reached,
+ * Participating accounts share a tile by sync ID. Management and offline
+ * selection use only the open account's live or cached profiles,
  * then Add: a sheet offering another profile, another account, or another
  * server. Change account reaches the other saved accounts.
  *
@@ -156,9 +161,45 @@ fun ProfileSelectionScreen(
     viewModel: ProfileSelectionViewModel = koinViewModel(),
     brandingLoader: ServerBrandingLoader = koinInject(),
     serverRegistry: ServerRegistry = koinInject(),
+    sync: PhoneSync = koinInject(),
 ) {
     val state by viewModel.uiState.collectAsState()
     val activeEntry by serverRegistry.activeEntry.collectAsState()
+    val activeAccount by serverRegistry.activeAccount.collectAsState()
+    val list by sync.state.collectAsState()
+    val serverId = activeEntry?.verifiedServerId
+    val userId = activeAccount?.serverUserId
+    var faces by remember(serverId, userId) { mutableStateOf(emptyList<ProfileFace>()) }
+    var chosen by remember { mutableStateOf<ProfileFace?>(null) }
+    var removing by remember(serverId, userId) { mutableStateOf<ProfileFace?>(null) }
+    removing?.let { face ->
+        face.members.keys.singleOrNull { it.serverId == serverId && it.accountId == userId }?.let { account ->
+            SyncProfilePanel(sync, account, face.id) {
+                removing = null
+                viewModel.loadProfiles()
+            }
+        }
+    }
+    LaunchedEffect(serverId, userId, list, state.profiles) {
+        faces = if (serverId != null && userId != null && state.profiles.isNotEmpty()) {
+            try {
+                sync.profileFaces(serverId, userId)
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) { emptyList() }
+        } else emptyList()
+    }
+    chosen?.let { face ->
+        SharedProfileDestinations(sync, face, dismiss = { chosen = null }, opened = { chosen = null; onNavigateToHome() })
+    }
+    val picker = if (state.isManageMode || state.profiles.isEmpty() || faces.isEmpty()) state else {
+        val extra = faces.filter { face -> state.profiles.none { it.syncId == face.id } &&
+            face.members.keys.any { it.serverId != serverId || it.accountId != userId } }
+        state.copy(profiles = state.profiles + extra.map { face ->
+            Profile(id = "sync/" + face.id, name = face.name, syncId = face.id,
+                avatar = face.picture?.takeIf { it.startsWith("preset:") }, hasPin = face.hasPin, isChild = face.child)
+        })
+    }
     val server = rememberSignInServer(
         serverUrl = activeEntry?.url.orEmpty(),
         savedName = activeEntry?.fetchedName,
@@ -296,20 +337,33 @@ fun ProfileSelectionScreen(
                 )
             }
             Picker(
-                state = state,
+                state = picker,
                 enabled = !busy,
                 onPressChange = { profile, pressed ->
                     pressedProfileId = if (pressed) profile.id else pressedProfileId.takeIf { it != profile.id }
                 },
                 onItemTap = { item ->
                     when (item) {
-                        is PickerItem.Person ->
-                            if (state.isManageMode) onNavigateToEditProfile(item.profile.id) else viewModel.onShownProfileTapped(item.profile)
+                        is PickerItem.Person -> {
+                            val shared = faces.singleOrNull { face ->
+                                face.id == item.profile.syncId && face.members.keys.any { it.serverId != serverId || it.accountId != userId }
+                            }
+                            when {
+                                state.isManageMode -> onNavigateToEditProfile(item.profile.id)
+                                shared != null -> chosen = shared
+                                else -> viewModel.onShownProfileTapped(item.profile)
+                            }
+                        }
                         PickerItem.Add -> choosingAdd = true
                         PickerItem.AddProfile -> viewModel.requestAddProfile()
                     }
                 },
-                onProfileDelete = viewModel::requestDeleteProfile,
+                onProfileDelete = { profile ->
+                    val face = faces.singleOrNull { it.id == profile.syncId && it.members.any { (account, localId) ->
+                        account.serverId == serverId && account.accountId == userId && localId == profile.id
+                    } }
+                    if (face != null) removing = face else viewModel.requestDeleteProfile(profile)
+                },
                 onChangeAccount = onChangeAccount,
                 onSignOut = { confirmSignOut = true },
                 onToggleManage = viewModel::toggleManageMode,

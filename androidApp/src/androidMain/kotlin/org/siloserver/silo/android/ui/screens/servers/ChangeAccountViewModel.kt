@@ -9,7 +9,13 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import org.siloserver.silo.common.sync.PhoneSync
+import org.siloserver.silo.common.sync.ProfileAccess
+import org.siloserver.silo.common.sync.ProfileFace
+import org.siloserver.silo.common.sync.useProfileAccess
 import org.siloserver.silo.common.ui.marquee.SignInHandoff
+import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.repository.ProfileCommitResult
 import org.siloserver.silo.model.server.AccountCard
 import org.siloserver.silo.model.server.AccountServerGroup
 import org.siloserver.silo.model.server.buildAccountGroups
@@ -130,6 +136,24 @@ class ChangeAccountViewModel(
             } finally {
                 _uiState.update { it.copy(isWorking = false) }
             }
+        }
+    }
+
+    suspend fun openSharedProfile(sync: PhoneSync, face: ProfileFace, access: ProfileAccess) {
+        require(!tokenManager.hasTemporaryScope())
+        val server = registry.entries.value.single { it.verifiedServerId == access.account.serverId }
+        val account = registry.accounts.value.single {
+            it.serverId == server.id && it.serverUserId == access.account.accountId && !it.needsSignIn
+        }
+        require(switchActiveAccount(registry, authRepository, server.id, account.localAccountId, flushPendingSettings, clearProfileCaches))
+        val scope = requireNotNull(profileRepository.captureIdentityScope())
+        require(scope.serverId == server.id && scope.accountId == account.localAccountId)
+        sync.useProfileAccess(face, access) { id, token ->
+            val profiles = profileRepository.listProfiles()
+            require(profiles is ApiResult.Success && profiles.data.any {
+                it.id == id && it.syncId == face.id && (!it.hasPin || token != null)
+            })
+            require(profileRepository.selectProfile(id, token, scope) == ProfileCommitResult.Committed)
         }
     }
 

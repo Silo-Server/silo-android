@@ -91,3 +91,18 @@ store release, `releases/latest` is the old `v1.0.0+21` tester build, so don't
 give out the store codes yet. Someone moving from a beta build to a store code
 has to uninstall first, because tester builds have higher version codes than the
 store build.
+
+## Silo Sync on phones
+
+For a store that requires Play Integrity at record creation, set the Actions
+repository variable `SILO_SYNC_INTEGRITY_PROJECT_NUMBER` to the numeric Google
+Cloud project linked to the app in Play Console. Local builds accept the same
+environment variable or `-PsiloSyncIntegrityProjectNumber=...`. With no number
+configured the app omits the proof. The store decides whether to accept creation.
+Opening an existing list and updating it do not require Play Integrity.
+
+For passkeys, publish the package and signing certificate fingerprints in the
+Sync page host’s Digital Asset Links with `delegate_permission/common.get_login_creds`.
+Configure the matching Android origins on the store. Check each signing key in
+use, including Play App Signing and any separately signed APK. Verify PRF support
+with the provider on the phone. The debug build uses the development host.

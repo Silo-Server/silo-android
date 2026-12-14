@@ -113,6 +113,7 @@ data class ProfileV2(
     @SerialName("max_playback_quality") val maxPlaybackQuality: MaxPlaybackQuality = MaxPlaybackQuality("1080p"),
     @SerialName("created_at") val createdAt: String,
     @SerialName("updated_at") val updatedAt: String,
+    @SerialName("sync_id") val syncId: String? = null,
 )
 
 /**

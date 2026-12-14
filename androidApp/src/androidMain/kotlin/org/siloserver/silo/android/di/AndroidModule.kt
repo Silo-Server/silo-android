@@ -145,7 +145,11 @@ val androidModule = module {
     // commonMain in-memory TokenManager. Koin 3.1+ replaces same-key bindings
     // when the redefining module is loaded after the original — sharedModules()
     // is registered first in SiloApplication, so this wins.
-    single { EncryptedTokenManagerImpl(get(), get(), get()) }
+    single {
+        EncryptedTokenManagerImpl(get(), get(), get()).also { tokens ->
+            tokens.recoverWithKey = { scope -> get<org.siloserver.silo.common.sync.PhoneSync>().recoverExpiredLogin(scope) }
+        }
+    }
     single<TokenManager> { get<EncryptedTokenManagerImpl>() }
     single<org.siloserver.silo.network.DurableLoginAuthorityProvider> { get<EncryptedTokenManagerImpl>() }
     single<org.siloserver.silo.repository.port.MembershipPort> {
@@ -272,6 +276,15 @@ val androidModule = module {
             fetchName = probe::name,
         )
     }
+    single {
+        org.siloserver.silo.common.sync.PhoneSync(
+            androidContext(), get(), get(),
+            org.siloserver.silo.common.pairing.RegistryPairingAuthPort(get(), get(), get(), get()),
+            get(), get(), get(),
+            consent = get(),
+            platform = org.siloserver.silo.android.sync.AndroidSyncPlatform(androidContext()),
+        )
+    }
     // Saved servers with their accounts; each account approves with its own credentials.
     single<CompanionPairingServerStore> { RegistryCompanionPairingServerStore(get(), get(), identityTransitions = get()) }
     single<CompanionDeviceLoginApprover> {
@@ -283,6 +296,7 @@ val androidModule = module {
     single<CompanionPairingTransportFactory> { CompanionPairingTransports }
     single {
         CompanionPairingCoordinator(
+            sync = get(),
             serverStore = get(),
             deviceLoginApprover = get(),
             transportFactory = get(),
@@ -343,7 +357,7 @@ val androidModule = module {
             registry = get(),
         )
     }
-    single { PushMessageHandler(presenter = get()) }
+    single { PushMessageHandler(presenter = get(), profileWake = get<org.siloserver.silo.common.sync.PhoneSync>()::profileWake) }
 
     // Player infrastructure
     single {

@@ -1,0 +1,200 @@
+package org.siloserver.silo.common.sync
+
+import java.io.DataOutputStream
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertNotEquals
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
+import okhttp3.Request
+import okio.Buffer
+import org.siloserver.silo.common.pairing.PairingTransport
+import org.siloserver.silo.pairing.PairingMessage
+import org.siloserver.silo.pairing.PairingMessageCodec
+
+class SyncLanTest {
+    private val loopback = InetAddress.getByName("127.0.0.1")
+    private val offline = SyncTransport { throw IOException() }
+
+    @Test
+    fun invalidAddressKeepsRelayCode() {
+        val link = PairCode().link
+        for (text in listOf("127.1:2", "server.1:99", "010.0.0.1:9", "[fe80::1]:123", "[::ffff:abcd:1234]:123",
+            "[2001:0000::2]:99", "host:0003", "host:0", "example.:123", "ø:12", "host:65536", "host/path:12")) {
+            assertNull(PairCode.parse(link + text).endpoint, text)
+        }
+        for (text in listOf("192.168.1.1:443", "host:2", "[FD00::A]:123", "[2001:db8::1]:456")) {
+            assertEquals(text.lowercase(), PairCode.parse(link + text).endpoint?.address)
+        }
+    }
+
+    @Test
+    fun directWorksWithOfflineRelayAndCompetingConnections() = runBlocking {
+        withTimeout(10_000) {
+            val code = CompletableDeferred<PairCode>()
+            val receiver = async(Dispatchers.IO) {
+                receivePair(offline, { if (it != null) code.complete(PairCode.parse(it)) }, SyncLanListener(loopback)) { peer, select ->
+                    assertEquals("qr", select.str("route"))
+                    peer.send("hello", emptyBody.set("intent", "device").set("selectNonce", select.str("nonce")))
+                    assertEquals("done", peer.receive().str("type"))
+                    peer.send("done")
+                }
+            }
+            val key = code.await()
+            val port = requireNotNull(key.endpoint).port
+            Socket(loopback, port).use { idle ->
+                idle.soTimeout = 3000
+                Socket(loopback, port).use { invalid ->
+                    invalid.soTimeout = 3000
+                    DataOutputStream(invalid.getOutputStream()).writeInt(16_385)
+                    assertEquals(-1, invalid.getInputStream().read())
+                }
+                val sender = SyncRelay(offline, key, false)
+                sender.select("device")
+                sender.finish()
+                receiver.await()
+                assertEquals(-1, idle.getInputStream().read())
+            }
+        }
+    }
+
+    private class Mailboxes : SyncTransport {
+        private val boxes = mutableMapOf<String, Channel<ByteArray>>()
+        private lateinit var tokens: List<String>
+        override suspend fun execute(request: Request): SyncResponse {
+            val body = request.body?.let { Buffer().apply { it.writeTo(this) }.readByteArray().json() }
+            val token = request.header("Pair-Token")?.raw()?.hash()?.b64()
+            fun answer(data: kotlinx.serialization.json.JsonObject) = SyncResponse(data, 200, null)
+            return when (request.url.encodedPath) {
+                "/v1/open" -> {
+                    tokens = listOf(body!!.str("sender"), body.str("receiver"))
+                    tokens.forEach { boxes[it] = Channel(Channel.UNLIMITED) }
+                    answer(emptyBody.set("expires_in", 120))
+                }
+                "/v1/send" -> {
+                    boxes.getValue(tokens.single { it != token }).send(body!!.str("frame").raw())
+                    answer(emptyBody)
+                }
+                "/v1/receive" -> {
+                    val frame = boxes.getValue(requireNotNull(token)).receive()
+                    val row = emptyBody.set("position", request.header("Pair-After")!!.toLong() + 1).set("frame", frame.b64())
+                    answer(emptyBody.with("frames" to JsonArray(listOf(row))))
+                }
+                else -> answer(emptyBody)
+            }
+        }
+    }
+
+    @Test
+    fun relayFallbackAfterClosedSocket() = runBlocking {
+        withTimeout(5000) {
+            val http = Mailboxes()
+            val port = ServerSocket(0, 1, loopback).use { it.localPort }
+            val key = PairCode(endpoint = SyncLanEndpoint("127.0.0.1", port))
+            val receiver = SyncRelay(http, key, receiver = true)
+            receiver.open()
+            val server = async {
+                val select = receiver.receive()
+                assertEquals("relay", select.str("route"))
+                receiver.send("hello", emptyBody.set("intent", "tv").set("selectNonce", select.str("nonce")))
+                assertEquals("done", receiver.receive().str("type"))
+                receiver.send("done")
+            }
+            val sender = SyncRelay(http, key, receiver = false)
+            sender.select("tv")
+            sender.finish()
+            server.await()
+        }
+    }
+
+    @Test
+    fun newNonceWhenDirectSelectGetsNoReply() = runBlocking {
+        withTimeout(5_000) {
+            val http = Mailboxes()
+            SyncLanListener(loopback).use { listener ->
+                val key = PairCode(endpoint = listener.endpoint)
+                val receiver = SyncRelay(http, key, receiver = true)
+                receiver.open()
+                val server = async {
+                    val first = listener.accept().use { socket ->
+                        SyncRelay(http, key, receiver = true, direct = socket).receive()
+                    }
+                    val second = receiver.receive()
+                    assertEquals("qr", first.str("route"))
+                    assertEquals("relay", second.str("route"))
+                    assertNotEquals(first.str("nonce"), second.str("nonce"))
+                    receiver.send("hello", emptyBody.set("intent", "tv").set("selectNonce", second.str("nonce")))
+                }
+                val sender = SyncRelay(http, key, receiver = false)
+                sender.select("tv")
+                server.await()
+            }
+        }
+    }
+
+    @Test
+    fun wrongIntentOrNonceEndsDirectPairing() = runBlocking {
+        withTimeout(5_000) {
+            for (intent in listOf("tv", "device")) {
+                val noRelay = SyncTransport { error("Never fall back after an authenticated hello") }
+                SyncLanListener(loopback).use { listener ->
+                    val key = PairCode(endpoint = listener.endpoint)
+                    val server = async {
+                        listener.accept().use { socket ->
+                            val peer = SyncRelay(noRelay, key, receiver = true, direct = socket)
+                            val nonce = peer.receive().str("nonce")
+                            val echo = if (intent == "tv") random(16).b64() else nonce
+                            peer.send("hello", emptyBody.set("intent", intent).set("selectNonce", echo))
+                        }
+                    }
+                    val sender = SyncRelay(noRelay, key, receiver = false)
+                    assertFailsWith<IllegalArgumentException> { sender.select("tv") }
+                    server.await()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun discoveryDropsDuplicatesAndRejectsGapsAndWrongAcknowledgements() = runBlocking {
+        val queue = Channel<PairingMessage>(16)
+        val replies = Channel<PairingMessage>(16)
+        fun transport(destination: Channel<PairingMessage>) = object : PairingTransport {
+            override val incoming = emptyFlow<PairingMessage>()
+            override suspend fun send(message: PairingMessage) {
+                destination.send(PairingMessageCodec.decode(PairingMessageCodec.encode(message)))
+            }
+            override fun close() = Unit
+        }
+        val sender = SyncLanFound(transport(queue), false) { replies.receive() }
+        val receiver = SyncLanFound(transport(replies), true) { queue.receive() }
+        sender.send("select", emptyBody.set("route", "found").set("version", 2))
+        val first = receiver.receive()
+        queue.send(PairingMessage.Found(first))
+        sender.send("pushServer")
+        val push = receiver.receive()
+        assertEquals("pushServer", push.str("type"))
+        queue.send(PairingMessage.Found(push.set("seq", 4)))
+        assertFailsWith<IllegalArgumentException> { receiver.receive() }
+        queue.send(PairingMessage.Found(push.set("seq", 3).set("ack", 3)))
+        assertFailsWith<IllegalArgumentException> { receiver.receive() }
+        val server = async {
+            assertEquals("done", receiver.receive().str("type"))
+            receiver.send("done")
+        }
+        sender.finish()
+        server.await()
+    }
+}
