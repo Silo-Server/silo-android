@@ -480,12 +480,10 @@ class DolbyVisionProfile7TransformerTest {
 
     @Test
     fun emptyNalKeepsTheSourceFailureAcrossSeekWithoutEmittingDamagedVideo() {
-        for (mode in listOf(DolbyVisionTransformMode.PROFILE7_TO_PROFILE81, DolbyVisionTransformMode.PROFILE7_TO_HDR10)) {
+        fun checkFailure(mode: DolbyVisionTransformMode, sample: ByteArray) {
             val delegate = RecordingTrackOutput()
             val output = DolbyVisionTransformingTrackOutput(delegate, mode, DolbyVisionRpuConverter { it })
             output.format(Format.Builder().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION).setCodecs("dvhe.07.06").build())
-            // Matroska expands zero-length NALs into adjacent Annex B start codes.
-            val sample = accessUnit(nal(1), byteArrayOf(), byteArrayOf(), byteArrayOf())
             output.sampleData(ParsableByteArray(sample), sample.size, TrackOutput.SAMPLE_DATA_PART_MAIN)
             val failure = assertFailsWith<DolbyVisionTransformException> {
                 output.sampleMetadata(1, 0, sample.size, 0, null)
@@ -498,6 +496,13 @@ class DolbyVisionProfile7TransformerTest {
             assertEquals("dv7_transform_malformed", afterSeek.classification)
             assertTrue(delegate.dataParts.isEmpty())
             assertTrue(delegate.samples.isEmpty())
+        }
+
+        for (mode in listOf(DolbyVisionTransformMode.PROFILE7_TO_PROFILE81, DolbyVisionTransformMode.PROFILE7_TO_HDR10)) {
+            // A zero-length NAL can stand alone or follow a valid slice.
+            checkFailure(mode, byteArrayOf(0, 0, 1))
+            checkFailure(mode, accessUnit(byteArrayOf()))
+            checkFailure(mode, accessUnit(nal(1), byteArrayOf(), byteArrayOf(), byteArrayOf()))
         }
     }
 

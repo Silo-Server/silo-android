@@ -118,7 +118,7 @@ internal class DolbyVisionAnnexBTransformer(
     }
 
     fun transformSample(input: ByteArray, length: Int = input.size): TransformedSample {
-        if (length < 5 || length > input.size) malformed("Invalid access-unit length $length")
+        if (length < 3 || length > input.size) malformed("Invalid access-unit length $length")
         var start = findStartCode(input, 0, length)
             ?: malformed("Profile 7 access unit is not Annex-B framed")
         if (start.offset != 0) {
