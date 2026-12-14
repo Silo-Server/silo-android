@@ -616,7 +616,7 @@ class TvSync internal constructor(
     internal suspend fun readForeground(onReady: suspend () -> Unit = {}) {
         var ready = false
         val deferred = mutableSetOf<Choice>()
-        val deferredNotices = mutableSetOf<Pair<String, String>>()
+        val deferredNotices = mutableMapOf<Pair<String, String>, Int>()
         var expiryWake: Int? = null
         while (true) {
             val generation = inboxGeneration.value
@@ -644,7 +644,7 @@ class TvSync internal constructor(
                         }
                     }
                     notice = vault.read().rows("slots").firstNotNullOfOrNull { slot ->
-                        slot.rows("notices").firstOrNull { (slot.str("id") to it.str("id")) !in deferredNotices }
+                        slot.rows("notices").firstOrNull { deferredNotices[slot.str("id") to it.str("id")] != generation }
                             ?.let { slot.str("id") to it }
                     }
                 }
@@ -668,7 +668,9 @@ class TvSync internal constructor(
                             vault.read().member("slots", slotId)?.let { save(it.dropRow("notices", message.str("id"))) }
                         }
                     } else {
-                        deferredNotices.add(slotId to message.str("id"))
+                        // Yield to invitations until the next explicit check.
+                        // A timeout alone must not restart an idle reader.
+                        deferredNotices[slotId to message.str("id")] = inboxGeneration.value
                     }
                 } finally {
                     removed.value = null

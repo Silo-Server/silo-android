@@ -2,6 +2,7 @@ package org.siloserver.silo.common.sync
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import java.io.EOFException
 import java.time.Instant
 import kotlin.coroutines.resume
 import kotlin.test.Test
@@ -17,6 +18,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -121,17 +123,20 @@ class TabletRenewalTest {
         withTimeout(61_000) { assertEquals("invitee", receiver.offerPrompt.filterNotNull().first().account) }
         assertNull(receiver.removal.value)
         assertEquals(notice, slot.rows("notices").single())
-        reader.cancelAndJoin()
-        val resumed = launch { receiver.readForeground() }
-        assertEquals("Removed", receiver.removal.filterNotNull().first())
+        receiver.requestInboxRefresh()
+        receiver.offerPrompt.filterNotNull().first().dismiss()
+        withTimeout(1_000) { assertEquals("Removed", receiver.removal.filterNotNull().first()) }
+        assertEquals(notice, slot.rows("notices").single())
         receiver.dismissRemoval()
         receiver.offerPrompt.filterNotNull().first()
         assertTrue(slot.rows("notices").isEmpty())
-        resumed.cancelAndJoin()
+        reader.cancelAndJoin()
     }
 
     @Test
-    fun cancellationBetweenPollCallbackAndDispatchSavesTheApprovalWithoutInstallingIt() = runTest {
+    // The token manager follows registry changes on Dispatchers.Default.
+    // Use a real timeout so the test clock cannot outrun its mutex release.
+    fun cancellationBetweenPollCallbackAndDispatchSavesTheApprovalWithoutInstallingIt() = runBlocking {
         prefs.edit().clear().commit()
         val app = App()
         state = state.replaceRow("slots", pendingSlot())
@@ -219,7 +224,8 @@ class TabletRenewalTest {
     }
 
     @Test
-    fun changedIdentityAfterPollRetainsApprovalUntilTheViewerRetriesOnRestart() = runTest {
+    // This restart also waits for the token manager on Dispatchers.Default.
+    fun changedIdentityAfterPollRetainsApprovalUntilTheViewerRetriesOnRestart() = runBlocking {
         prefs.edit().clear().commit()
         state = state.replaceRow("slots", pendingSlot())
         val app = App()
@@ -278,7 +284,7 @@ class TabletRenewalTest {
 
     @Test
     fun laterAccountFailureFinishesTheInboxForTheSuccessfulAccount() = runTest {
-        for (failure in listOf("lookup", "decline", "cancel", "unavailable", "denyFailed")) {
+        for (failure in listOf("lookup", "decline", "cancel", "unavailable", "denyFailed", "eof")) {
             prefs.edit().clear().commit()
             val app = App()
             val url = "https://media.example.com"
@@ -299,23 +305,32 @@ class TabletRenewalTest {
             }
             val first = random().b64()
             val second = random().b64()
-            val answers = ArrayDeque<JsonObject>()
+            val answers = Channel<JsonObject>(Channel.UNLIMITED)
+            var confirming = false
+            var cancelledPrompt = false
+            var reading = false
             val sent = mutableListOf<String>()
             val relay = object : SyncChannel {
                 override suspend fun send(type: String, fields: JsonObject) {
                     sent += type
                     if (type == "pushServer") {
                         val code = fields.str("accountId")
-                        answers.add(emptyBody.set("type", "deviceStarted").set("serverURL", url).set("userCode", code)
+                        answers.send(emptyBody.set("type", "deviceStarted").set("serverURL", url).set("userCode", code)
                             .set("matchCode", "match").set("binding", if (code == "a") first else second))
-                        if (code == "a") answers.add(emptyBody.set("type", "serverResult").set("serverURL", url)
-                            .set("status", "signedIn"))
                     } else {
-                        assertTrue(answers.isEmpty())
-                        answers.add(emptyBody.set("type", "tvFingerprints").with("fingerprints" to listOf(random().b64()).asStrings()))
+                        assertFalse(reading)
+                        answers.send(emptyBody.set("type", "tvFingerprints").with("fingerprints" to listOf(random().b64()).asStrings()))
                     }
                 }
-                override suspend fun receive() = answers.removeFirstOrNull() ?: awaitCancellation()
+                override suspend fun receive(): JsonObject {
+                    check(!reading)
+                    reading = true
+                    return try {
+                        answers.receive()
+                    } finally {
+                        reading = false
+                    }
+                }
                 override suspend fun finish() { sent += "done" }
             }
             var failures = 0
@@ -326,12 +341,15 @@ class TabletRenewalTest {
                         ApiResult.Error(503, "unreachable", "unreachable")
                     } else ApiResult.Success(DeviceLoginLookupResponse(status = "pending", userCode = code,
                         matchCode = "match", binding = if (code == "a") first else second))
-                override suspend fun approve(destination: CompanionPairingDestination, code: String) =
-                    ApiResult.Success(DeviceLoginDecisionResponse("approved"))
+                override suspend fun approve(destination: CompanionPairingDestination, code: String): ApiResult<DeviceLoginDecisionResponse> {
+                    assertEquals("a", code)
+                    answers.send(emptyBody.set("type", "serverResult").set("serverURL", url).set("status", "signedIn"))
+                    return ApiResult.Success(DeviceLoginDecisionResponse("approved"))
+                }
                 override suspend fun deny(destination: CompanionPairingDestination, code: String): ApiResult<DeviceLoginDecisionResponse> {
                     assertEquals("b", code)
-                    if (failure == "denyFailed") return ApiResult.Error(503, "unreachable", "unreachable")
-                    answers.add(emptyBody.set("type", "serverResult").set("serverURL", url).set("status", "failed"))
+                    if (failure == "denyFailed" || failure == "eof") return ApiResult.Error(503, "unreachable", "unreachable")
+                    answers.send(emptyBody.set("type", "serverResult").set("serverURL", url).set("status", "failed"))
                     return ApiResult.Success(DeviceLoginDecisionResponse("denied"))
                 }
             }
@@ -344,14 +362,28 @@ class TabletRenewalTest {
                     saved = it.value("device")
                 },
                     { choice, _ ->
+                        if (choice == choices[1] && failure == "eof") {
+                            confirming = true
+                            answers.close(EOFException("TV disconnected"))
+                            try {
+                                withTimeout(1_000) { awaitCancellation() }
+                            } finally {
+                                cancelledPrompt = true
+                            }
+                        }
                         if (choice == choices[1] && failure == "cancel") throw CancellationException("cancelled")
                         choice == choices.first()
                     }) { _, error -> outcomes.add(error == null) }
             }
             if (failure == "cancel") assertTrue(result is CancellationException)
+            if (failure == "eof") {
+                assertTrue(confirming && cancelledPrompt)
+                assertTrue(result is EOFException, result.toString())
+            }
+            assertFalse(reading)
             assertEquals(listOf(true, false, false), outcomes)
             val restored = vault.read().toString().encodeToByteArray().json()
-            if (failure == "unavailable" || failure == "denyFailed") {
+            if (failure in setOf("unavailable", "denyFailed", "eof")) {
                 if (failure == "unavailable") assertEquals(2, failures)
                 assertEquals(listOf("pushServer", "pushServer"), sent)
                 val device = restored.book().publicDevice(saved.str("id"))

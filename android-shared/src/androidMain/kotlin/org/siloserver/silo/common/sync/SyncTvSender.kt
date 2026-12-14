@@ -1,7 +1,13 @@
 package org.siloserver.silo.common.sync
 
 import java.io.IOException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
@@ -50,7 +56,7 @@ internal class SyncTvSender(
         checkpoint: (JsonObject) -> Unit,
         confirm: suspend (CompanionPairingDestination, JsonObject) -> Boolean,
         outcome: (CompanionPairingDestination, String?) -> Unit,
-    ) {
+    ) = supervisorScope {
         require(choices.isNotEmpty())
         val relay = request.relay
         val sent = mutableSetOf<String>()
@@ -80,6 +86,7 @@ internal class SyncTvSender(
             if (delivered) request.awaitingInbox.clear()
         }
         var waitingForResult: String? = null
+        var pendingRead: Deferred<JsonObject>? = null
         var withdraw: (suspend () -> Unit)? = null
         suspend fun push(choice: CompanionPairingDestination) {
             val address = runCatching { httpsAddress(choice.server.url.removeSuffix("/")) }.getOrNull()
@@ -150,13 +157,34 @@ internal class SyncTvSender(
             if (signedIn && "record" in local) withdraw = { if (verified()) approver.deny(choice, code) }
             check(verified()) { "TV lookup failed" }
             withdraw = { approver.deny(choice, code) }
-            if (!confirm(choice, started)) error("Cancelled")
+            // Keep one read across the prompt, approval and any denial.
+            // Cancelling a direct socket read would close the connection.
+            val response = async(start = CoroutineStart.UNDISPATCHED) { relay.receive() }
+            pendingRead = response
+            val prompt = async { confirm(choice, started) }
+            val accepted = try {
+                select {
+                    response.onAwait { false }
+                    prompt.onAwait { it }
+                }
+            } finally {
+                prompt.cancelAndJoin()
+            }
+            if (response.isCompleted) {
+                val early = response.await()
+                require(early.str("type") == "serverResult" && early.str("serverURL") == address && early.str("status") == "failed")
+                waitingForResult = null
+                withdraw = null
+                outcome(choice, early.optional("error") ?: "auth_failed")
+                return
+            }
+            check(accepted) { "Cancelled" }
             sent.add(serverId)
             memberships.add(emptyBody.set("server_id", serverId).set("account_id", accountId).set("join_id", join).set("binding", binding))
             save()
             require(approver.approve(choice, code) is ApiResult.Success)
             withdraw = null
-            val result = relay.receive()
+            val result = response.await()
             waitingForResult = null
             require(result.str("type") == "serverResult" && result.str("serverURL") == address)
             when (result.str("status")) {
@@ -189,7 +217,7 @@ internal class SyncTvSender(
                             withdraw?.invoke()
                             if (signedIn && "record" in local) {
                                 waitingForResult?.let { address ->
-                                    val result = relay.receive()
+                                    val result = pendingRead?.await() ?: relay.receive()
                                     require(result.str("type") == "serverResult" && result.str("serverURL") == address)
                                     require(result.str("status") in setOf("signedIn", "failed"))
                                 }
@@ -200,10 +228,13 @@ internal class SyncTvSender(
                         }
                     }
                 } catch (cleanup: Exception) {
-                    failure.addSuppressed(cleanup)
+                    if (cleanup !== failure) failure.addSuppressed(cleanup)
                 }
                 choices.drop(index).forEach { outcome(it, "auth_failed") }
                 throw failure
+            } finally {
+                pendingRead?.cancel()
+                pendingRead = null
             }
         }
         finish()
