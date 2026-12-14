@@ -376,6 +376,7 @@ class SyncProfilesTest {
         val first = child.set("recovered_version", 3)
         val initial = state(emptyBody, listOf(shared, first), 15)
         val current = both.objects("items").last().set("name", "June").set("max_content_rating", "PG")
+            .with("has_pin" to JsonPrimitive(true))
         val fake = Fake(both.set("version", 9).with("items" to JsonArray(listOf(both.objects("items").first(), current))))
         val review = fake.sync.review(initial, target)
         assertEquals("June", review.shared.last().name)
@@ -383,6 +384,8 @@ class SyncProfilesTest {
         val saved = fake.saved.book().value("profiles").objects("items").last()
         assertEquals("PG", saved.str("max_content_rating"))
         assertEquals(9L, saved.number("recovered_version"))
+        assertEquals(JsonPrimitive(true), saved.value("pin")["keep"])
+        assertEquals(JsonPrimitive(true), saved["pin_recovery_required"])
     }
 
     @Test

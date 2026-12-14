@@ -195,7 +195,9 @@ private fun JsonObject.recoverNewer(member: JsonObject, excluded: Set<String>, h
     val eligible = (fields.intersect(member.keys) + keys) - overrides.toSet() - member.changeFields(held)
     var result = mergeFields(member, eligible, excluded, now)
         .stamped("recovered_version", JsonPrimitive(held.version()), now)
-    if (member.flag("has_pin") && "pin" in eligible) {
+    // GET reports presence only. A newer protected source must replace an
+    // older clear intent with keep until the digits can be verified.
+    if (member.flag("has_pin")) {
         result = result.stamped("pin", emptyBody.with("keep" to JsonPrimitive(true)), now)
             .stamped("pin_recovery_required", JsonPrimitive(true), now)
     }
@@ -517,7 +519,7 @@ internal class SyncProfiles(
                     else -> choice.pins[key]
                 }
                 val clear = !declined && key in choice.clearPins
-                if (localRow?.yes("has_pin") == true && item.value("pin").yes("clear")) {
+                if ((localRow != null || !old.enabled()) && source?.yes("has_pin") == true && item.value("pin").yes("clear")) {
                     require(clear || pin != null)
                 }
                 if ("pin" in edits && choice.acceptChanges == true) {
