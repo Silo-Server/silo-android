@@ -18,10 +18,12 @@ class SyncProfilesTest {
     private val main = "67ff1ad0-eba8-477d-8610-b76612b2beb2"
     private val kid = "67ff1ad0-eba8-477d-8610-b76612b2beb3"
     private fun json(text: String) = text.encodeToByteArray().json()
-    private val sam = json("""{"id":"3","is_primary":true,"name":"Sam","has_pin":false}""")
-    private val alex = json("""{"id":"4","is_primary":false,"name":"Alex","has_pin":false}""")
+    private val metadata = """"picture":"sha256:${"b".repeat(64)}","is_child":false,"max_content_rating":"",
+        "max_advisory_age":null,"require_advisory_age":false,"requests_blocked":false,"settings":{"theme":3}"""
+    private val sam = json("""{"id":"3","is_primary":true,"name":"Sam","has_pin":false,$metadata}""")
+    private val alex = json("""{"id":"4","is_primary":false,"name":"Alex","has_pin":false,$metadata}""")
     private val inactive = json("""{"version":0,"participating":false,"max_profiles":2,"local_only":[$sam,$alex],"items":[],"edits_token":""}""")
-    private val shared = json("""{"sync_id":"$main","name":"Sam","picture":"","is_child":false,"pin":{"keep":true},
+    private val shared = json("""{"sync_id":"$main","name":"Sam","picture":"","is_child":false,"pin":{"clear":true},
         "max_advisory_age":null,"require_advisory_age":false,"max_content_rating":"","requests_blocked":false,
         "settings":{"theme":"12345678901234567890","library":"4","reset":""}}""")
     private val child = shared.set("sync_id", kid).set("name", "Alex").with("is_child" to JsonPrimitive(true))
@@ -41,11 +43,14 @@ class SyncProfilesTest {
     private inner class Fake(var held: JsonObject) : RecordVault, SyncTransport {
         var saved = emptyBody
         val writes = mutableListOf<JsonObject>()
+        val patches = mutableListOf<JsonObject>()
+        var second: Fake? = null
         var reads = 0
         var failPut = false
         var offline = false
         var capable = true
         val sync = SyncProfiles(this, SyncStore(this, this, "test", "https://store.test")) {
+            if (it.serverId == "second" && second != null) return@SyncProfiles "https://other.test" to mapOf("Authorization" to "Bearer other")
             require(it == target)
             if (offline) return@SyncProfiles null
             "https://home.test" to mapOf("Authorization" to "Bearer test")
@@ -57,12 +62,20 @@ class SyncProfilesTest {
         override fun wrapKey(info: JsonObject) = error("unexpected")
 
         override suspend fun execute(request: Request): SyncResponse {
+            if (request.url.host == "other.test" && second != null) return requireNotNull(second).execute(request)
+            val serverId = if (request.url.host == "other.test") "second" else "server"
             reads++
             val body = when (request.url.encodedPath.removePrefix("/api/v2")) {
-                "/system/identity" -> json("""{"server_id":"server"}""")
-                "/auth/keys/capability" -> json("""{"server_id":"server","profile_set_v2":$capable}""")
+                "/system/identity" -> json("""{"server_id":"$serverId"}""")
+                "/auth/keys/capability" -> json("""{"server_id":"$serverId","profile_set_v2":$capable}""")
                 "/settings/contract" -> json("""{"definitions":[{"key":"library","server_local":true}]}""")
-                "/profiles/4/verify-pin" -> {
+                "/user/libraries" -> json("""{"items":[{"id":"17","name":"Family"}]}""")
+                "/profiles/4" -> {
+                    require(request.method == "PATCH" && request.header("X-Profile-Id") == "3")
+                    patches.add(Buffer().also { requireNotNull(request.body).writeTo(it) }.readByteArray().json())
+                    emptyBody
+                }
+                "/profiles/3/verify-pin", "/profiles/4/verify-pin" -> {
                     val code = Buffer().also { requireNotNull(request.body).writeTo(it) }.readByteArray().json().str("pin")
                     json("""{"valid":${code == "9876"},"profile_token":"verified"}""")
                 }
@@ -71,6 +84,9 @@ class SyncProfilesTest {
                     held
                 } else {
                     require(request.header("X-Profile-Id") == "3")
+                    if (held.objects("items").firstOrNull()?.get("has_pin") == JsonPrimitive(true)) {
+                        require(request.header("X-Profile-Token") == "verified")
+                    }
                     val change = Buffer().also { requireNotNull(request.body).writeTo(it) }.readByteArray().json()
                     writes.add(change)
                     if (failPut) throw IOException()
@@ -112,9 +128,22 @@ class SyncProfilesTest {
         fake.sync.apply(start, review, choice)
         val body = fake.writes.single()
         assertEquals("join", body.value("set").str("intent"))
+        val imported = body.value("set").objects("selected").first()
+        assertEquals("sha256:" + "b".repeat(64), imported.str("picture"))
+        assertEquals(JsonPrimitive(3), imported.value("settings")["theme"])
+        assertEquals(JsonPrimitive(true), imported.value("pin")["clear"])
         assertEquals("4", body.objects("pairs").single().str("local_id"))
         assertEquals("0123", body.value("set").objects("selected").last().value("pin").str("set"))
         assertFalse(SyncProfiles.pending(fake.saved.book()))
+    }
+
+    @Test
+    fun incompleteLocalSummaryCannotResetAnExistingPictureOrRestrictions() = runBlocking {
+        val fake = Fake(inactive.with("local_only" to JsonArray(listOf(JsonObject(sam - "picture"), alex))))
+        val initial = state(emptyBody, emptyList(), 0)
+        val review = fake.sync.review(initial, target)
+        assertFails { fake.sync.apply(initial, review, ProfileChoice(setOf("3"), emptyMap(), emptySet())) }
+        assertTrue(fake.saved.isEmpty() && fake.writes.isEmpty())
     }
 
     @Test
@@ -193,6 +222,18 @@ class SyncProfilesTest {
         val body = fake.writes.single()
         assertEquals("review", body.str("edits_seen"))
         assertEquals("9876", body.value("set").objects("selected").last().value("pin").str("set"))
+    }
+
+    @Test
+    fun decliningAWebPinRestoresTheSharedPinEvenWithDigitsStillInTheForm() = runBlocking {
+        val updated = both.objects("items").last().with("has_pin" to JsonPrimitive(true),
+            "changed_here" to JsonArray(listOf(json("""{"field":"pin","by":"account"}"""))))
+        val fake = Fake(both.with("items" to JsonArray(listOf(both.objects("items").first(), updated))).set("edits_token", "review"))
+        val saved = child.with("pin" to json("""{"set":"3456"}"""))
+        val initial = state(items = listOf(shared, saved), version = 1)
+        val choice = ProfileChoice(setOf(main, kid), emptyMap(), emptySet(), pins = mapOf(kid to "9876"), acceptChanges = false)
+        fake.sync.apply(initial, fake.sync.review(initial, target), choice)
+        assertEquals("3456", fake.writes.single().value("set").objects("selected").last().value("pin").str("set"))
     }
 
     @Test
@@ -310,5 +351,109 @@ class SyncProfilesTest {
         assertEquals(JsonPrimitive(true), recovered["pin_recovery_required"])
         val newHome = state(enabled.set("profile_base_version", 0), listOf(shared, recovered)).book()
         assertFails { profileBody(newHome, target, inactive, emptySet()) }
+    }
+
+    @Test
+    fun legacyUnknownPinAndExistingLocalPinRequireDeliberateResolution() = runBlocking {
+        val initial = state(emptyBody)
+        val old = child.with("pin" to json("""{"keep":true}"""))
+        val next = state(enabled.set("profile_base_version", 0), listOf(shared, old)).book()
+        assertFails { profileBody(next, target, inactive, emptySet()) }
+        val protected = alex.with("has_pin" to JsonPrimitive(true))
+        val fake = Fake(inactive.with("local_only" to JsonArray(listOf(sam, protected))))
+        val review = fake.sync.review(initial, target)
+        val selected = setOf(main, kid)
+        val matches = mapOf(kid to "4")
+        assertFails { fake.sync.apply(initial, review, ProfileChoice(selected, matches, emptySet())) }
+        assertTrue(fake.writes.isEmpty())
+        fake.sync.apply(initial, review, ProfileChoice(selected, matches, emptySet(), clearPins = setOf(kid)))
+        val sent = fake.writes.single().value("set").objects("selected").last()
+        assertEquals(JsonPrimitive(true), sent.value("pin")["clear"])
+    }
+
+    @Test
+    fun newerRecoverySourceWinsDespiteArtificialVersionBumps() = runBlocking {
+        val first = child.set("recovered_version", 3)
+        val initial = state(emptyBody, listOf(shared, first), 15)
+        val current = both.objects("items").last().set("name", "June").set("max_content_rating", "PG")
+        val fake = Fake(both.set("version", 9).with("items" to JsonArray(listOf(both.objects("items").first(), current))))
+        val review = fake.sync.review(initial, target)
+        assertEquals("June", review.shared.last().name)
+        fake.sync.apply(initial, review, ProfileChoice(setOf(main, kid), emptyMap(), emptySet()))
+        val saved = fake.saved.book().value("profiles").objects("items").last()
+        assertEquals("PG", saved.str("max_content_rating"))
+        assertEquals(9L, saved.number("recovered_version"))
+    }
+
+    @Test
+    fun onlyExplicitPortableOwnerChangesAreAdopted() = runBlocking {
+        val held = both.with("overrides" to JsonArray(listOf(
+            json("""{"sync_id":"$kid","field":"settings.subtitles","value":true}"""),
+            json("""{"sync_id":"$kid","field":"settings.library","value":7}"""),
+            json("""{"sync_id":"$kid","field":"max_content_rating","value":"PG"}"""),
+        )))
+        val fake = Fake(held)
+        val initial = state(version = 1)
+        val review = fake.sync.review(initial, target)
+        assertEquals(listOf("settings.subtitles", "max_content_rating"), review.shared.last().overrides.map { it.field })
+        val choice = ProfileChoice(setOf(main, kid), emptyMap(), emptySet(), adopt = mapOf(kid to setOf("settings.subtitles")))
+        fake.sync.apply(initial, review, choice)
+        val saved = fake.saved.book().value("profiles").objects("items").last()
+        assertEquals("true", saved.value("settings").str("subtitles"))
+        assertEquals("", saved.optional("max_content_rating"))
+    }
+
+    private fun twoAccounts(): JsonObject {
+        val state = state(version = 1)
+        val doc = state.book()
+        val server = requireNotNull(doc.server("server"))
+        val second = server.set("server_id", "second").set("name", "Other")
+            .with("addresses" to JsonArray(listOf(emptyBody.set("url", "https://other.test"))))
+        return state.with("doc" to doc.with("servers" to JsonArray(listOf(server, second))))
+    }
+
+    @Test
+    fun silentWakeDeliversOrdinaryEditsToASecondServer() = runBlocking {
+        val renamed = both.objects("items").last().set("name", "June").with(
+            "changed_here" to JsonArray(listOf(json("""{"field":"name","by":"account"}"""))))
+        val fake = Fake(both.with("items" to JsonArray(listOf(both.objects("items").first(), renamed))).set("edits_token", "rename"))
+        val other = Fake(both)
+        fake.second = other
+        fake.sync.refresh(twoAccounts(), wakeServer = "server")
+        assertEquals("June", other.writes.single().value("set").objects("selected").last().str("name"))
+    }
+
+    @Test
+    fun pendingDeletionCanUseTheOtherAccountsMainPin() = runBlocking {
+        val fake = Fake(both)
+        val parent = both.objects("items").first().with("has_pin" to JsonPrimitive(true))
+        val other = Fake(both.with("items" to JsonArray(listOf(parent, both.objects("items").last()))))
+        fake.second = other
+        val initial = twoAccounts()
+        fake.sync.delete(initial, fake.sync.deletion(initial, kid), target, "Alex", null)
+        val waiting = fake.saved
+        assertTrue(other.writes.isEmpty())
+        val account = SyncProfiles.pendingProfiles(waiting.book()).single()
+        val review = fake.sync.review(waiting, account)
+        assertTrue(review.pendingDeletion)
+        assertFails { fake.sync.retryDeletion(waiting, review, "1111") }
+        assertTrue(other.writes.isEmpty())
+        fake.sync.retryDeletion(waiting, review, "9876")
+        assertEquals("""["$kid"]""", other.writes.single().value("set")["delete_ids"].toString())
+        assertFalse(SyncProfiles.pending(fake.saved.book()))
+    }
+
+    @Test
+    fun childLibraryChoiceStaysOnTheReviewedServer() = runBlocking {
+        val member = both.objects("items").last().with("is_child" to JsonPrimitive(true), "awaiting_libraries" to JsonPrimitive(true))
+        val fake = Fake(both.with("items" to JsonArray(listOf(both.objects("items").first(), member))))
+        val initial = state(version = 1)
+        val review = fake.sync.review(initial, target)
+        assertTrue(review.shared.last().awaitingLibraries)
+        assertEquals(mapOf("17" to "Family"), fake.sync.libraries(initial, review, kid))
+        assertFails { fake.sync.assignLibraries(initial, review, kid, setOf("42"), null) }
+        fake.sync.assignLibraries(initial, review, kid, setOf("17"), null)
+        assertEquals("""["17"]""", fake.patches.single()["allowed_library_ids"].toString())
+        assertTrue(fake.writes.isEmpty())
     }
 }

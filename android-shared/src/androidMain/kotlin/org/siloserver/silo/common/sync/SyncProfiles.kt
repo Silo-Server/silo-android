@@ -25,6 +25,10 @@ class SyncProfile internal constructor(
     val id: String, val name: String, val main: Boolean, val hasPin: Boolean, val selected: Boolean,
     val match: String?, val fixed: Boolean, val picture: String?, val member: Boolean,
     val owner: Boolean, val deleted: Boolean, val child: Boolean,
+    val overrides: List<ProfileField> = emptyList(),
+    val needsClear: Boolean = false,
+    val needsRecovery: Boolean = false,
+    val awaitingLibraries: Boolean = false,
 )
 
 class ProfileField internal constructor(val name: String, val field: String, val value: String?)
@@ -34,6 +38,7 @@ class ProfileReview internal constructor(
     val shared: List<SyncProfile>, val local: List<SyncProfile>, val sensitive: List<ProfileField>,
     val mainPin: Boolean, internal val revision: String,
     val offline: Boolean = false, val detaching: Boolean = false,
+    val pendingDeletion: Boolean = false,
 )
 
 class ProfileChoice(
@@ -41,6 +46,7 @@ class ProfileChoice(
     val pin: String? = null, val pins: Map<String, String> = emptyMap(), val clearPins: Set<String> = emptySet(),
     val acceptChanges: Boolean? = null, val order: List<String> = emptyList(),
     val names: Map<String, String> = emptyMap(),
+    val adopt: Map<String, Set<String>> = emptyMap(),
 )
 
 class ProfileDeletion internal constructor(
@@ -133,14 +139,35 @@ private fun JsonObject.mergeFields(
     return result
 }
 
+private fun JsonObject.eligibleOverride(excluded: Set<String>): Boolean {
+    val field = str("field")
+    if (field.startsWith("settings.")) return field.removePrefix("settings.") !in excluded
+    return field in fields && field != "pin" && "value" in this
+}
+
+private fun JsonObject.adoptOverrides(held: JsonObject, adopted: Set<String>, excluded: Set<String>, now: String): JsonObject {
+    var result = this
+    for (field in adopted) {
+        val row = held.rows("overrides").single { it.sid() == sid() && it.str("field") == field }
+        require(row.eligibleOverride(excluded))
+        if (field.startsWith("settings.")) {
+            val value = row["value"]?.toString().orEmpty()
+            result = result.with("settings" to result.value("settings").set(field.removePrefix("settings."), value),
+                "changed" to result.value("changed").set(field, now))
+        } else result = result.stamped(field, row.getValue("value"), now)
+    }
+    return result
+}
+
 private fun importProfile(source: JsonObject, id: String, excluded: Set<String>, held: JsonObject): JsonObject {
     val now = stamp()
     val initial = buildJsonObject {
         put("sync_id", id)
         put("added_at", now)
         put("picture", "")
-        put("pin", buildJsonObject { put("keep", true) })
-        if (source.yes("has_pin")) put("pin_recovery_required", true)
+        put("pin", buildJsonObject { put(if (source.flag("has_pin")) "keep" else "clear", true) })
+        put("pin_recovery_required", source.flag("has_pin"))
+        put("changed", emptyBody.set("pin", now).set("pin_recovery_required", now))
         put("is_child", false)
         put("max_content_rating", "")
         put("max_advisory_age", JsonNull)
@@ -149,7 +176,30 @@ private fun importProfile(source: JsonObject, id: String, excluded: Set<String>,
     }
     val overrides = held.rows("overrides").filter { it.sid() == id }.map { it.str("field") }
     val keys = source.value("settings").keys.map { "settings.$it" }
-    return initial.mergeFields(source, (fields.intersect(source.keys) + keys) - overrides.toSet(), excluded, now)
+    val imported = initial.mergeFields(source, (fields.intersect(source.keys) + keys) - overrides.toSet(), excluded, now)
+    return if ("sync_id" in source) imported.stamped("recovered_version", JsonPrimitive(held.version()), now) else imported
+}
+
+private fun JsonObject.needsRecovery() = value("pin").yes("keep") && this["pin_recovery_required"] != JsonPrimitive(false)
+
+// A rebuild can raise the local set version after every accepted source. Compare
+// the version that supplied each profile, independently of these local increments.
+private fun JsonObject.recoverFrom(held: JsonObject, participating: Boolean, version: Long): Boolean {
+    val sourceVersion = if ("recovered_version" in this) number("recovered_version") else version
+    return held.flag("participating") && (!participating || held.version() > version) && held.version() > sourceVersion
+}
+
+private fun JsonObject.recoverNewer(member: JsonObject, excluded: Set<String>, held: JsonObject, now: String): JsonObject {
+    val overrides = held.rows("overrides").filter { it.sid() == sid() }.map { it.str("field") }
+    val keys = member.value("settings").keys.map { "settings.$it" }
+    val eligible = (fields.intersect(member.keys) + keys) - overrides.toSet() - member.changeFields(held)
+    var result = mergeFields(member, eligible, excluded, now)
+        .stamped("recovered_version", JsonPrimitive(held.version()), now)
+    if (member.flag("has_pin") && "pin" in eligible) {
+        result = result.stamped("pin", emptyBody.with("keep" to JsonPrimitive(true)), now)
+            .stamped("pin_recovery_required", JsonPrimitive(true), now)
+    }
+    return result
 }
 
 private fun JsonObject.wire(excluded: Set<String>): JsonObject = buildJsonObject {
@@ -198,7 +248,7 @@ internal fun profileBody(doc: JsonObject, target: SyncAccount, held: JsonObject,
             val matched = matches.optional(id)
             if (member != null && matched != null) require(member.str("id") == matched)
             val existing = member?.str("id") ?: matched
-            if (item.yes("pin_recovery_required") && item.value("pin").yes("keep")) {
+            if (item.needsRecovery()) {
                 // Never make a recovered, protected profile usable without its PIN on another account.
                 require(member?.yes("has_pin") == true || local.any { it.str("id") == matched && it.yes("has_pin") })
             }
@@ -313,7 +363,8 @@ internal class SyncProfiles(
         val all = local + members
         require(all.map { it.str("id") }.distinct().size == all.size)
         all.forEach { it.str("name"); it.flag("has_pin") }
-        if (row.enabled() && (row.webDeletes(held, doc).isNotEmpty() || row.sensitive(held).isNotEmpty())) {
+        if (row.enabled() && (row.webDeletes(held, doc).isNotEmpty() || row.sensitive(held).isNotEmpty() ||
+                members.any { row.selects(it.sid()) && it.yes("awaiting_libraries") })) {
             outstanding.add(target)
         } else outstanding.remove(target)
         result.etag?.let { cache[key] = Cache(it, held) }
@@ -350,38 +401,56 @@ internal class SyncProfiles(
     suspend fun review(local: JsonObject, account: SyncAccount): ProfileReview {
         val doc = local.book()
         val row = doc.row(account)
-        val held = try {
-            read(doc, account).held
+        val dest = try {
+            read(doc, account)
         } catch (failure: IOException) {
             if (!row.enabled() && !row.yes("profile_detach")) throw failure
             return ProfileReview(account, row.enabled(), 0, 0, emptyList(), emptyList(), emptyList(),
                 false, "", offline = true, detaching = row.yes("profile_detach"))
         }
+        val held = dest.held
         val members = held.items()
         val locals = held.objects("local_only")
+        val excluded = if (held.rows("overrides").any { it.str("field").startsWith("settings.") }) {
+            manifest(dest)
+        } else emptySet()
         val source = doc.profiles().items()
         val initial = source.isEmpty()
+        val byId = members.associateBy { it.sid() }
+        val reviewed = source.map { p ->
+            val active = byId[p.sid()]
+            if (active != null && p.recoverFrom(held, row.enabled(), doc.profiles().version())) {
+                p.recoverNewer(active, excluded, held, stamp())
+            } else p
+        }
         val missing = members.filter { p -> source.none { it.sid() == p.sid() } && doc.value("removed").member("profiles", p.sid()) == null }
-        val shared = (source + missing).ifEmpty { listOf(held.main()) }.mapIndexed { index, p ->
+        val shared = (reviewed + missing).ifEmpty { listOf(held.main()) }.mapIndexed { index, p ->
             val id = p.optional("sync_id") ?: p.str("id")
-            val active = members.singleOrNull { it.sid() == id }
+            val active = byId[id]
             val suggested = when {
                 index == 0 -> held.main()
                 active != null -> active
                 else -> locals.singleOrNull { !it.flag("is_primary") && it.str("name").equals(p.str("name"), true) }
             }
-            val on = index == 0 || initial || (p in source && (!row.enabled() || row.selects(id)))
-            SyncProfile(id, p.str("name"), index == 0, p.value("pin").containsKey("set") || p.yes("pin_recovery_required") || suggested?.yes("has_pin") == true ||
+            val on = index == 0 || initial || (p in reviewed && (!row.enabled() || row.selects(id)))
+            SyncProfile(id, p.str("name"), index == 0, p.value("pin").containsKey("set") || p.needsRecovery() || suggested?.yes("has_pin") == true ||
                 active?.changeFields(held)?.contains("pin") == true,
-                on, suggested?.str("id"), index == 0 || active != null, p.optional("picture"), p in source && row.selects(id),
+                on, suggested?.str("id"), index == 0 || active != null, p.optional("picture"), p in reviewed && row.selects(id),
                 held.rows("overrides").any { it.sid() == id } || id in held.ids("hidden_by_owner"),
-                id in row.webDeletes(held, doc), p.yes("is_child"))
+                id in row.webDeletes(held, doc), p.yes("is_child"),
+                overrides = held.rows("overrides").filter { it.sid() == id && it.eligibleOverride(excluded) }.map {
+                    val value = it["value"]
+                    ProfileField(p.str("name"), it.str("field"), if (value is JsonPrimitive) value.content else value?.toString())
+                },
+                needsClear = p.value("pin").yes("clear"),
+                needsRecovery = p.needsRecovery(),
+                awaitingLibraries = active?.yes("awaiting_libraries") == true)
         }
         return ProfileReview(account, row.enabled(), held.number("max_profiles").toInt(), members.size + locals.size, shared,
             locals.filterNot { it.flag("is_primary") }.map {
                 SyncProfile(it.str("id"), it.str("name"), false, it.flag("has_pin"), false, null, false, null, false, false, false, false)
             }, row.sensitive(held), held.main().flag("has_pin"), doc.fingerprint(account, held),
-            detaching = row.yes("profile_detach"))
+            detaching = row.yes("profile_detach"), pendingDeletion = row.value("profile_deletions").isNotEmpty())
     }
 
     private suspend fun localDetails(dest: Destination, headers: Map<String, String> = dest.headers): Map<String, JsonObject> {
@@ -408,7 +477,6 @@ internal class SyncProfiles(
         require(choice.acceptChanges != true || old.webDeletes(held, doc).isEmpty())
         val auth = main(dest, choice.pin)
         val excluded = manifest(dest, auth)
-        val details = if (choice.bring.isNotEmpty() || doc.profiles().items().isEmpty() && held.items().isEmpty()) localDetails(dest, auth) else emptyMap()
         val items = mutableListOf<JsonObject>()
         val matches = mutableMapOf<String, JsonElement>()
         val order = choice.order.ifEmpty { review.shared.map { it.id } }
@@ -416,14 +484,19 @@ internal class SyncProfiles(
         val now = stamp()
         suspend fun add(key: String, match: String?, existing: JsonObject?, member: JsonObject?) {
             val id = existing?.sid() ?: member?.sid() ?: UUID.randomUUID().toString()
-            val source = member ?: details[match]?.let { detail ->
-                val localRow = held.objects("local_only").single { it.str("id") == match }
-                require(detail.str("name") == localRow.str("name"))
-                val preset = detail.optional("avatar")?.takeIf { it.startsWith("preset:") }.orEmpty()
-                JsonObject(detail.filterValues { it != JsonNull }).set("picture", preset)
-                    .with("requests_blocked" to JsonPrimitive("requests_allowed" in detail && !detail.flag("requests_allowed")))
+            val localRow = if (member == null) held.objects("local_only").singleOrNull { it.str("id") == match } else null
+            val source = member ?: localRow
+            var item = when {
+                existing == null -> {
+                    // Older summaries omit the source hash and restrictions. Never infer defaults
+                    // that would clear these on the profile we are importing.
+                    if (localRow != null) require(localRow.keys.containsAll(limits + setOf("settings", "picture")))
+                    importProfile(requireNotNull(source), id, excluded, held)
+                }
+                key in selected && member != null && existing.recoverFrom(held, old.enabled(), doc.profiles().version()) ->
+                    existing.recoverNewer(member, excluded, held, now)
+                else -> existing
             }
-            var item = existing ?: importProfile(requireNotNull(source), id, excluded, held)
             if (key in selected || key in choice.bring) {
                 if (match != null) matches[id] = JsonPrimitive(match)
                 val edits = if (member != null && old.selects(id)) member.changeFields(held) else emptySet()
@@ -431,19 +504,29 @@ internal class SyncProfiles(
                     val allowed = if (choice.acceptChanges == true) edits else edits - limits
                     item = item.mergeFields(requireNotNull(member), allowed, excluded, now)
                 }
+                item = item.adoptOverrides(held, choice.adopt[key].orEmpty(), excluded, now)
                 choice.names[key]?.trim()?.let { name ->
                     if (review.shared.singleOrNull { it.id == key }?.name != name) {
                         item = item.stamped("name", JsonPrimitive(name), now)
                     }
                 }
-                val pin = choice.pins[key]
-                val clear = key in choice.clearPins
+                val declined = "pin" in edits && choice.acceptChanges == false
+                val pin = when {
+                    declined -> null
+                    key == main.id && "pin" in edits && member?.yes("has_pin") == true -> choice.pin
+                    else -> choice.pins[key]
+                }
+                val clear = !declined && key in choice.clearPins
+                if (localRow?.yes("has_pin") == true && item.value("pin").yes("clear")) {
+                    require(clear || pin != null)
+                }
                 if ("pin" in edits && choice.acceptChanges == true) {
                     if (requireNotNull(member).flag("has_pin")) {
-                        verify(dest, member.str("id"), requireNotNull(pin))
+                        requireNotNull(pin)
+                        if (key != main.id) verify(dest, member.str("id"), pin)
                     } else require(clear)
-                } else if (item.yes("pin_recovery_required") && pin != null) {
-                    if (source?.yes("has_pin") == true) {
+                } else if (item.needsRecovery() && pin != null) {
+                    if (source?.yes("has_pin") == true && (member != null || existing == null)) {
                         if (source.str("id") != held.main().str("id") || pin != choice.pin) verify(dest, source.str("id"), pin)
                     } else {
                         val origin = doc.targets().first { candidate ->
@@ -458,9 +541,7 @@ internal class SyncProfiles(
                 if (pin != null || clear) {
                     item = item.stamped("pin",
                         buildJsonObject { if (clear) put("clear", true) else put("set", requireNotNull(pin)) }, now)
-                    if (item.yes("pin_recovery_required")) {
-                        item = item.stamped("pin_recovery_required", JsonPrimitive(false), now)
-                    }
+                    item = item.stamped("pin_recovery_required", JsonPrimitive(false), now)
                 }
             }
             items.add(item)
@@ -489,6 +570,49 @@ internal class SyncProfiles(
         val saved = store.commitProfiles(local, updated)
         val sent = send(saved, dest, auth, excluded)
         refresh(sent)
+    }
+
+    suspend fun retryDeletion(local: JsonObject, review: ProfileReview, pin: String?) {
+        val doc = local.book()
+        val dest = read(doc, review.account)
+        val row = doc.row(review.account)
+        require(review.pendingDeletion && row.enabled() && row.value("profile_deletions").isNotEmpty())
+        require(doc.fingerprint(review.account, dest.held) == review.revision)
+        require(row.webDeletes(dest.held, doc).isEmpty() && row.sensitive(dest.held).isEmpty())
+        val delivered = refresh(local, review.account, main(dest, pin))
+        require(delivered.book().row(review.account).value("profile_deletions").isEmpty())
+    }
+
+    private suspend fun libraryTarget(local: JsonObject, review: ProfileReview, id: String): Pair<Destination, String> {
+        val doc = local.book()
+        val dest = read(doc, review.account)
+        val row = doc.row(review.account)
+        require(row.selects(id) && doc.fingerprint(review.account, dest.held) == review.revision)
+        val member = dest.held.items().single { it.sid() == id && it.yes("is_child") && it.yes("awaiting_libraries") }
+        val localId = member.str("id")
+        require(member != dest.held.main() && row.value("profile_matches").str(id) == localId &&
+            localId.matches(Regex("[A-Za-z0-9_-]+")))
+        return dest to localId
+    }
+
+    private suspend fun libraries(dest: Destination) =
+        dest.http.request(dest.base + "/user/libraries",
+            headers = dest.headers - "X-Profile-Id" - "X-Profile-Token").body.items()
+            .associate { it.str("id") to it.str("name") }
+
+    suspend fun libraries(local: JsonObject, review: ProfileReview, id: String): Map<String, String> =
+        libraries(libraryTarget(local, review, id).first)
+
+    suspend fun assignLibraries(local: JsonObject, review: ProfileReview, id: String, selected: Set<String>, pin: String?) {
+        val (dest, localId) = libraryTarget(local, review, id)
+        require(selected.isNotEmpty() && libraries(dest).keys.containsAll(selected))
+        val auth = main(dest, pin)
+        val body = buildJsonObject {
+            put("library_restrictions_enabled", true)
+            put("allowed_library_ids", selected.array())
+        }
+        dest.http.request(dest.base + "/profiles/$localId", "PATCH", body, auth)
+        read(local.book(), review.account)
     }
 
     suspend fun separate(local: JsonObject, account: SyncAccount, pin: String?) {
@@ -632,6 +756,7 @@ internal class SyncProfiles(
             } })
         }
         var awaiting = emptyList<String>()
+        var awaitingLibraries = held.items().any { it.yes("awaiting_libraries") }
         val ids = if (done) held.items() else {
             val body = profileBody(doc, dest.account, held, excluded ?: manifest(dest))
             val pins = body.value("set").objects("selected").filter { "set" in it.value("pin") }
@@ -655,6 +780,7 @@ internal class SyncProfiles(
             require(result.body.version() == version)
             refused.remove(slot)
             awaiting = result.body.ids("awaiting_pictures")
+            awaitingLibraries = result.body.ids("awaiting_libraries").isNotEmpty()
             result.body.objects("profiles")
         }
         for (item in doc.profiles().items()) {
@@ -663,7 +789,7 @@ internal class SyncProfiles(
                 copyPicture(doc, dest, item, auth)
             }
         }
-        outstanding.remove(dest.account)
+        if (awaitingLibraries && !detach) outstanding.add(dest.account) else outstanding.remove(dest.account)
         val updated = doc.update(dest.account, buildJsonObject {
             put("profile_base_version", if (done) held.version() else version)
             if ("profile_reviewed_edits" in row) put("profile_reviewed_edits", "")
@@ -684,8 +810,12 @@ internal class SyncProfiles(
         var doc = state.book()
         outstanding.retainAll(doc.targets().filter { doc.row(it).enabled() }.toSet())
         val ready = mutableListOf<Pair<Destination, Set<String>>>()
-        for (target in doc.targets()) {
-            if (wakeServer != null && wakeServer != target.serverId) continue
+        // A wake can trigger delivery to other accounts only after its own server
+        // contributed changes. Read each destination's edits before sending.
+        val targets = doc.targets().sortedBy { wakeServer != null && wakeServer != it.serverId }
+        var propagate = wakeServer == null
+        for (target in targets) {
+            if (!propagate && wakeServer != target.serverId) continue
             val row = doc.row(target)
             if (!row.enabled() && !row.yes("profile_detach")) continue
             try {
@@ -702,6 +832,7 @@ internal class SyncProfiles(
                         p.mergeFields(source, source.changeFields(held), excluded, stamp())
                     }
                     if (items != doc.profiles().items() || held.version() == doc.profiles().version()) {
+                        propagate = propagate || items != doc.profiles().items()
                         doc = doc.revise(items, held.version())
                     }
                 }
@@ -727,6 +858,15 @@ internal class SyncProfiles(
         return state
     }
 }
+
+suspend fun PhoneSync.retryProfileDeletion(review: ProfileReview, pin: String?) =
+    run { profiles.retryDeletion(store.refresh(it), review, pin) }
+
+suspend fun PhoneSync.profileLibraries(review: ProfileReview, id: String) =
+    run { profiles.libraries(store.refresh(it), review, id) }
+
+suspend fun PhoneSync.assignProfileLibraries(review: ProfileReview, id: String, libraries: Set<String>, pin: String?) =
+    run { profiles.assignLibraries(store.refresh(it), review, id, libraries, pin) }
 
 /** A picker row is keyed by the shared profile ID. Each destination retains its own profile ID. */
 data class ProfileFace(
