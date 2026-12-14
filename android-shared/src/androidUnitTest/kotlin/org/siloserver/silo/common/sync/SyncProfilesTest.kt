@@ -537,6 +537,14 @@ class SyncProfilesTest {
         assertFails { fake.sync.proofs(doc, face, null, null) }
         assertTrue(fake.sync.proofs(doc, face, "1111", null).isEmpty())
         assertEquals("second", fake.sync.proofs(doc, face, "9876", null).single().account.serverId)
+
+        fake.held = other.held
+        val proofs = fake.sync.proofs(doc, face, "9876", null)
+        val second = target.copy(serverId = "second", server = "Other")
+        assertEquals(setOf(target, second), proofs.map { it.account }.toSet())
+        assertTrue(proofs.single { it.account == target }.matchesSession("test"))
+        assertTrue(proofs.single { it.account == second }.matchesSession("other"))
+
         val current = doc.with("servers" to JsonArray(listOf(requireNotNull(doc.server("second")))))
         val proof = fake.sync.proofs(current, face, "9876", null).single()
         assertEquals("verified", proof.token)
