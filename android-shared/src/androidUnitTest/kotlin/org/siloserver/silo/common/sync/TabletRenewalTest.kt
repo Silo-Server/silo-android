@@ -246,6 +246,48 @@ class TabletRenewalTest {
     }
 
     @Test
+    fun tvAccountsKeepsOffersAndNoticesQuietAndBindsDecisionsToTheReviewedEntry() = runBlocking {
+        val app = App()
+        val notice = emptyBody.set("id", "old").set("label", "Removed")
+        state = state.replaceRow("slots", pendingSlot().replaceRow("notices", notice))
+        var offline = true
+        val receiver = TvSync(context, app.registry, app.tokens, app.auth, vault) { request ->
+            if (offline) throw EOFException()
+            when (request.url.pathSegments.last()) {
+                "poll" -> error("A deferred or declined invitation cannot install a session")
+                "ack" -> SyncResponse(emptyBody, 204, null)
+                else -> SyncResponse(emptyBody.with("entries" to noItems), 200, null)
+            }
+        }
+        withTimeout(10_000) {
+            val first = launch { receiver.foregroundTv() }
+            val rows = receiver.accountInbox.first { it.size == 2 }
+            assertNull(receiver.offerPrompt.value)
+            assertNull(receiver.removal.value)
+            val invite = rows.single { it.invitation }
+            assertEquals("invitee\nhttps://media.example.com", invite.label)
+            assertFalse(receiver.respond(invite, true))
+            assertTrue(slot.rows("offers").isNotEmpty())
+            first.cancelAndJoin()
+            assertTrue(receiver.accountInbox.value.isEmpty())
+            assertTrue(slot.stringList("declined").isEmpty())
+
+            offline = false
+            val second = launch { receiver.foregroundTv() }
+            val restored = receiver.accountInbox.first { it.size == 2 }
+            assertEquals(invite.key, restored.single { it.invitation }.key)
+            assertTrue(receiver.respond(restored.single { !it.invitation }, false))
+            receiver.accountInbox.first { it.size == 1 }
+            assertTrue(slot.rows("notices").isEmpty())
+            assertTrue(receiver.respond(invite, false))
+            receiver.accountInbox.first { it.isEmpty() }
+            assertEquals(1, slot.stringList("declined").size)
+            assertFalse(receiver.respond(invite, true))
+            second.cancelAndJoin()
+        }
+    }
+
+    @Test
     fun unansweredNoticeYieldsToAnOfferAndSurvivesUntilDismissal() = runTest {
         val app = App()
         val notice = emptyBody.set("id", "old").set("label", "Removed")
@@ -432,11 +474,15 @@ class TabletRenewalTest {
                     CompanionPairingAccount(app.active.localAccountId, name))
             }
             val id = random(16).b64()
+            val member = emptyBody.set("server_id", "verified").set("account_id", "a").set("at", stamp())
+                .set("server_name", "Media").set("address", url).set("tls_pin", random().b64()).set("device_kid", random(16).b64())
             val local = emptyBody.set("id", id).set("record", random(16).b64()).set("token", random().b64())
-                .set("store", "https://store.example.com").with("doc" to initialList(id, "Phone", stamp()))
+                .set("store", "https://store.example.com").with("doc" to initialList(id, "Phone", stamp()).applyAccount(member, id))
             val http = SyncTransport { request ->
                 if (request.method == "POST") SyncResponse(emptyBody.set("inbox_id", random().b64()), 201, null)
-                else SyncResponse(emptyBody.set("server_id", "verified"), 200, null)
+                else if (request.url.pathSegments.last() == "capability") {
+                    SyncResponse(emptyBody.set("state", "available").with("session_binding" to JsonPrimitive(true)), 200, null)
+                } else SyncResponse(emptyBody.set("server_id", "verified"), 200, null)
             }
             val first = random().b64()
             val second = random().b64()

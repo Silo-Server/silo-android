@@ -19,6 +19,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -87,6 +89,10 @@ fun TvAccountsScreen(
 ) {
     val receiver = koinInject<TvSync>()
     LaunchedEffect(receiver) { receiver.requestInboxRefresh() }
+    val inbox by receiver.accountInbox.collectAsState()
+    var reviewKey by remember { mutableStateOf<String?>(null) }
+    var pendingKey by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     val state by viewModel.uiState.collectAsState()
     var openAccount by remember { mutableStateOf<AccountEntry?>(null) }
     var confirmSignOut by remember { mutableStateOf<AccountEntry?>(null) }
@@ -176,7 +182,48 @@ fun TvAccountsScreen(
                     )
                 }
             }
+            // Stable keys and the existing firstFocusKey keep a background arrival
+            // from moving focus away from the current account.
+            items(inbox, key = { it.key }) { entry ->
+                SettingsValueRow(
+                    label = stringResource(if (entry.invitation) CommonR.string.sync_tvInvitations else CommonR.string.sync_tvRemoved),
+                    value = if (pendingKey == entry.key) stringResource(CommonR.string.common_loading) else entry.label.replace('\n', ' '),
+                    onClick = { if (pendingKey == null) reviewKey = entry.key },
+                )
+            }
         }
+    }
+
+    val review = inbox.firstOrNull { it.key == reviewKey }
+    LaunchedEffect(reviewKey, review) {
+        if (review == null) reviewKey = null
+    }
+    if (review != null) {
+        fun respond(accept: Boolean) {
+            if (pendingKey != null) return
+            pendingKey = review.key
+            reviewKey = null
+            scope.launch {
+                try {
+                    if (!receiver.respond(review, accept)) {
+                        Toast.makeText(context, CommonR.string.sync_retry, Toast.LENGTH_LONG).show()
+                    }
+                } finally {
+                    pendingKey = null
+                }
+            }
+        }
+        TvDialog(
+            title = stringResource(if (review.invitation) CommonR.string.sync_offer else CommonR.string.sync_tvRemoved),
+            message = review.label,
+            width = 620.dp,
+            onDismissRequest = { reviewKey = null },
+            actions = if (review.invitation) listOf(
+                TvDialogAction(stringResource(CommonR.string.sync_tvLater), { reviewKey = null }),
+                TvDialogAction(stringResource(CommonR.string.accounts_addAccount), { respond(true) }, TvDialogActionStyle.Primary),
+                TvDialogAction(stringResource(CommonR.string.sync_tvDecline), { respond(false) }, TvDialogActionStyle.Destructive),
+            ) else listOf(TvDialogAction(stringResource(CommonR.string.common_done), { respond(false) })),
+        )
     }
 
     // An account's page: who it is, its profiles, Sign in again and Sign out.

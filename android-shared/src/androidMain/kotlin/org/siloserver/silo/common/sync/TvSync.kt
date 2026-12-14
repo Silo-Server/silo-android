@@ -56,6 +56,16 @@ class TvSyncApproval internal constructor(
     fun answer(allow: Boolean) { response.complete(allow) }
 }
 
+/** A stable, opaque key keeps a review bound to the same inbox entry across refreshes. */
+class TvInboxItem internal constructor(
+    internal val slot: String,
+    internal val entry: JsonObject,
+    val invitation: Boolean,
+    val label: String,
+) {
+    val key = "$slot:$invitation:${entry.fingerprint()}".encodeToByteArray().kid()
+}
+
 /** A TV reads only its own inboxes. A pairing owns the local login marker it installed, never a server. */
 class TvSync internal constructor(
     context: Context,
@@ -64,13 +74,16 @@ class TvSync internal constructor(
     private val auth: RegistryPairingAuthPort,
     private val vault: RecordVault,
     private val clock: () -> Instant = Instant::now,
+    private val deviceName: (() -> String)? = null,
     private val http: SyncTransport = SyncHttp(),
 ) {
-    constructor(context: Context, registry: ServerRegistry, tokens: TokenManager, auth: RegistryPairingAuthPort) :
-        this(context, registry, tokens, auth, SyncVault(context, "tv"))
+    constructor(
+        context: Context, registry: ServerRegistry, tokens: TokenManager, auth: RegistryPairingAuthPort,
+        deviceName: (() -> String)? = null,
+    ) : this(context, registry, tokens, auth, SyncVault(context, "tv"), deviceName = deviceName)
 
     val services = SyncServices(context)
-    private val name = TvDeviceName.fitted(Build.MODEL.orEmpty(), 120).ifBlank { TvDeviceName.FALLBACK }
+    private val name get() = deviceName?.invoke() ?: TvDeviceName.fitted(Build.MODEL.orEmpty(), 120).ifBlank { TvDeviceName.FALLBACK }
     private val inbox = TvInbox(http, clock)
     private val lock = Mutex()
     private val approval = MutableStateFlow<TvSyncApproval?>(null)
@@ -78,6 +91,8 @@ class TvSync internal constructor(
     val offerPrompt = invitation.asStateFlow()
     private val removed = MutableStateFlow<String?>(null)
     val removal = removed.asStateFlow()
+    private val items = MutableStateFlow<List<TvInboxItem>>(emptyList())
+    val accountInbox = items.asStateFlow()
     private val inboxGeneration = MutableStateFlow(0)
 
     /** Wake the existing foreground reader, including when a check was requested during its last read. */
@@ -92,6 +107,12 @@ class TvSync internal constructor(
     }
 
     private val qr = MutableStateFlow<String?>(null)
+    private val unavailable = MutableStateFlow(false)
+    val codeUnavailable = unavailable.asStateFlow()
+    private val connected = MutableStateFlow(false)
+    val qrConnected = connected.asStateFlow()
+    private val comparison = MutableStateFlow<String?>(null)
+    val comparisonCode = comparison.asStateFlow()
     private val changed = MutableStateFlow(0)
     private val stale = MutableStateFlow(false)
     val revision = changed.asStateFlow()
@@ -120,6 +141,7 @@ class TvSync internal constructor(
 
     suspend fun advertise(advertisement: PairingAdvertisement = PairingAdvertisement.Setup): List<PairingCommittedAccount> = withContext(Dispatchers.IO) {
         stale.value = false
+        unavailable.value = false
         val signedIn = mutableListOf<PairingCommittedAccount>()
         try {
             while (signedIn.isEmpty()) {
@@ -130,15 +152,21 @@ class TvSync internal constructor(
                     try {
                         coroutineScope {
                             val waiting = async {
-                                receivePair(http, { qr.value = it }) { relay, first ->
+                                receivePair(http, { link ->
+                                    if (link != null) unavailable.value = false
+                                    qr.value = link
+                                }) { relay, first ->
                                     stale.value = false
                                     check(claim(token))
+                                    connected.value = true
                                     // The direct route is already selected. Send hello
                                     // before waiting on any foreground inbox request.
                                     val device = UUID.randomUUID().toString()
                                     sendHello(relay, first, advertisement, device)
                                     lock.withLock {
-                                        exchange(relay, signedIn, advertisement, device)
+                                        exchange(relay, signedIn, advertisement, device, started = { _, _, start ->
+                                            comparison.value = start.str("user_code")
+                                        }, finished = { comparison.value = null })
                                     }
                                 }
                             }
@@ -149,6 +177,7 @@ class TvSync internal constructor(
                             }
                         }
                     } finally {
+                        if (owner.value === token) connected.value = false
                         release(token)
                     }
                 } catch (cancel: CancellationException) {
@@ -158,7 +187,10 @@ class TvSync internal constructor(
                 } catch (e: Exception) {
                     e.pairDiagnostic()
                     qr.value = null
-                    if (signedIn.isEmpty()) delay(5_000)
+                    if (signedIn.isEmpty()) {
+                        unavailable.value = true
+                        delay(5_000)
+                    }
                 }
             }
             signedIn
@@ -199,6 +231,7 @@ class TvSync internal constructor(
         advertisement: PairingAdvertisement, device: String,
         accepted: () -> Unit = {},
         started: (String, String, JsonObject) -> Unit = { _, _, _ -> },
+        finished: () -> Unit = {},
     ) = coroutineScope {
         var slot = tvSlot(device)
         var approvedStore: String? = null
@@ -244,6 +277,8 @@ class TvSync internal constructor(
                         val failure = (e as? PairFailure)?.code ?: "auth_failed"
                         relay.send("serverResult", result.set("status", "failed").set("error", failure))
                         continue
+                    } finally {
+                        finished()
                     }
                     relay.send("serverResult", result.set("status", "signedIn"))
                 }
@@ -601,11 +636,11 @@ class TvSync internal constructor(
 
     private data class Choice(val slot: String, val offer: JsonObject)
 
-    private suspend fun decide(choice: Choice, accept: Boolean) = lock.withLock {
-        val original = vault.read().member("slots", choice.slot) ?: return@withLock
+    private suspend fun decide(choice: Choice, accept: Boolean): Boolean = lock.withLock {
+        val original = vault.read().member("slots", choice.slot) ?: return@withLock false
         val current = refreshSlot(original)
-        val offer = current.rows("offers").singleOrNull { it == choice.offer } ?: return@withLock
-        if (!offer.validOffer(Instant.now())) return@withLock
+        val offer = current.rows("offers").singleOrNull { it == choice.offer } ?: return@withLock false
+        if (!offer.validOffer(Instant.now())) return@withLock false
         val endpoint = offer.savedInvitationEndpoint()
         val updated = if (!accept || endpoint == null) {
             current.retireOffer(offer, declined = true).also(::save)
@@ -614,12 +649,13 @@ class TvSync internal constructor(
                 withTimeoutOrNull(45_000) {
                     signIn(current, offer.checkedScope(), endpoint,
                         offer.optional("serverName"), null, offer).first
-                } ?: return@withLock
+                } ?: return@withLock false
             } catch (_: EndedOffer) {
                 current.retireOffer(offer).also(::save)
             }
         }
         inbox.ack(updated, ::save)
+        true
     }
 
     fun dismissRemoval() { removed.value = null }
@@ -644,10 +680,37 @@ class TvSync internal constructor(
         return false
     }
 
+    /** Android TV presents inbox entries only when Accounts is open. The shared
+     * tablet continues to use its own foreground prompts. */
+    suspend fun foregroundTv(onReady: suspend () -> Unit = {}) = withContext(Dispatchers.IO) {
+        try {
+            readForeground(onReady, quiet = true)
+        } finally {
+            items.value = emptyList()
+        }
+    }
+
+    suspend fun respond(item: TvInboxItem, accept: Boolean): Boolean = withContext(Dispatchers.IO) {
+        try {
+            if (items.value.none { it.key == item.key }) return@withContext false
+            if (item.invitation) {
+                decide(Choice(item.slot, item.entry), accept)
+            } else {
+                saveDismissal(item.slot, item.entry)
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            false
+        } finally {
+            requestInboxRefresh()
+        }
+    }
+
     /** Lifecycle cancellation and an unanswered timer both leave the offer in the vault. */
     suspend fun foreground(onReady: suspend () -> Unit = {}) = withContext(Dispatchers.IO) { readForeground(onReady) }
 
-    internal suspend fun readForeground(onReady: suspend () -> Unit = {}) {
+    internal suspend fun readForeground(onReady: suspend () -> Unit = {}, quiet: Boolean = false) {
         var ready = false
         val deferred = mutableSetOf<Choice>()
         val deferredNotices = mutableMapOf<Pair<String, String>, Int>()
@@ -677,7 +740,20 @@ class TvSync internal constructor(
                             retry = true
                         }
                     }
-                    notice = vault.read().rows("slots").firstNotNullOfOrNull { slot ->
+                    if (quiet) {
+                        // Include previously fetched offers while offline. decide() refreshes
+                        // the slot and checks the exact offer again before changing access.
+                        items.value = vault.read().rows("slots").flatMap { slot ->
+                            val id = slot.str("id")
+                            val offers = slot.rows("offers").mapNotNull { offer ->
+                                val endpoint = offer.savedInvitationEndpoint() ?: return@mapNotNull null
+                                if (!offer.validOffer(clock())) return@mapNotNull null
+                                val account = offer.optional("accountName") ?: offer.str("accountId")
+                                TvInboxItem(id, offer, true, "$account\n$endpoint")
+                            }
+                            offers + slot.rows("notices").map { TvInboxItem(id, it, false, it.str("label")) }
+                        }
+                    } else notice = vault.read().rows("slots").firstNotNullOfOrNull { slot ->
                         slot.rows("notices").firstOrNull { deferredNotices[slot.str("id") to it.str("id")] != generation }
                             ?.let { slot.str("id") to it }
                     }
@@ -708,7 +784,7 @@ class TvSync internal constructor(
                 }
                 continue
             }
-            val choice = choices.firstOrNull { it !in deferred }
+            val choice = if (quiet) null else choices.firstOrNull { it !in deferred }
             if (choice == null) {
                 // Empty inboxes sleep until pairing, a settings visit or the next foreground.
                 val expiry = nextExpiry?.let { Duration.between(clock(), it).toMillis().coerceAtLeast(1) }

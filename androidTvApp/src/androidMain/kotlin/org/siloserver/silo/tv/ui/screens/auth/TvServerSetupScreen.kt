@@ -52,7 +52,6 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.tv.material3.Text
-import kotlinx.coroutines.delay
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.common.R as CommonR
@@ -60,6 +59,7 @@ import org.siloserver.silo.common.discovery.DiscoveredServer
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.discovery.LanServerDiscovery
 import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.common.pairing.PairingCommittedAccount
 import org.siloserver.silo.common.pairing.PairingAdvertisement
 import org.siloserver.silo.common.pairing.PairingReceiver
 import org.siloserver.silo.common.pairing.PairingReceiverStatus
@@ -78,7 +78,7 @@ import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeField
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeHeadline
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeScreen
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeStatusChip
-import org.siloserver.silo.tv.ui.components.marquee.TvUsePhoneCard
+import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeCard
 import org.siloserver.silo.tv.ui.components.rememberTvImeAwareFormScrollState
 import org.siloserver.silo.tv.ui.components.tvImeAwareFieldContext
 import org.siloserver.silo.common.network.ServerSetupScheme
@@ -86,14 +86,7 @@ import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvFocusLog
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 
-/**
- * First-run server setup on Android TV (silo-apple `TVServerSetupView`). The
- * screen advertises on the LAN the moment it appears, so the lead path is a
- * nearby phone or tablet setting this TV up with nothing to type, shown as
- * three numbered steps. Typing the address is one button away, under "No
- * phone nearby?". When a phone connects, the screen swaps in place to the
- * pairing receiver.
- */
+/** QR and nearby discovery share the receiver. Manual setup stays one press away. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun TvServerSetupScreen(
@@ -104,7 +97,7 @@ fun TvServerSetupScreen(
      * in the order they signed in). Opens the only one's picker, or Change
      * Account on the first when there are several.
      */
-    onPairedAccounts: (accounts: List<org.siloserver.silo.common.pairing.PairingCommittedAccount>) -> Unit,
+    onPairedAccounts: (accounts: List<PairingCommittedAccount>) -> Unit,
     /** A saved server this TV is still signed in to: straight to its profiles. */
     onSignedIn: () -> Unit,
     viewModel: TvServerSetupViewModel = koinViewModel(),
@@ -113,64 +106,41 @@ fun TvServerSetupScreen(
     discovery: LanServerDiscovery = koinInject(),
 ) {
     val state by viewModel.uiState.collectAsState()
-    // Silo servers on this network, listed on both pages while setup is on screen.
+    // Discover while the QR is visible so the remote path opens with nearby servers.
     LifecycleStartEffect(discovery) {
         discovery.start()
         onStopOrDispose { discovery.stop() }
     }
     val found by discovery.servers.collectAsState()
     val liveStatus by pairingReceiver.status.collectAsState()
-    // Once the session is finished, keep its summary on screen: stopping the
-    // advertiser returns the receiver to Idle, and opening the first account
-    // can take a moment before navigation, which flashed the setup page.
-    var finishedStatus by remember { mutableStateOf<PairingReceiverStatus?>(null) }
-    val pairingStatus = finishedStatus ?: liveStatus
-    val isActivePairing = pairingStatus.isActivePairing
+    val isActivePairing = liveStatus.isActivePairing
     var enteringAddress by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { MarqueeScene.showGeneric() }
 
-    // Companion LAN pairing: advertise `_silopair._tcp` while this screen is on
-    // so a phone running Silo can push the server URL + drive device-login,
-    // sparing the viewer from typing a URL on the remote. Advertising stops
-    // when the screen leaves the composition.
-    var advertiserToken by remember { mutableStateOf(0L) }
-    LifecycleStartEffect(pairingAdvertiser) {
-        val token = pairingAdvertiser.start(PairingAdvertisement.Setup)
-        advertiserToken = token
-        onStopOrDispose { pairingAdvertiser.stop(token) }
-    }
-    // The dwell and the Continue button both finish; only the first counts.
     var pairingFinished by remember { mutableStateOf(false) }
-    val finishPairing = {
+    // Manual discovery and address entry own the screen until Back. A nearby
+    // phone must not displace a remote user halfway through connecting.
+    if (!enteringAddress && !pairingFinished) {
+        LifecycleStartEffect(pairingAdvertiser) {
+            val token = pairingAdvertiser.start(PairingAdvertisement.Setup)
+            onStopOrDispose { pairingAdvertiser.stop(token) }
+        }
+    }
+    val finishPairing: (List<PairingCommittedAccount>) -> Unit = { accounts ->
         if (!pairingFinished) {
             pairingFinished = true
-            // Read before stopping: stopping returns the receiver to Idle.
-            val completed = pairingReceiver.status.value as? PairingReceiverStatus.Completed
-            finishedStatus = completed
-            val accounts = completed?.accounts.orEmpty()
-            pairingAdvertiser.stop(advertiserToken)
-            // A one-profile household with no PIN goes straight to Home.
             SignInHandoff.skipsSingleProfilePicker = true
             onPairedAccounts(accounts)
         }
     }
     if (!enteringAddress && !pairingFinished) {
-        AdvertiseSyncCode(PairingAdvertisement.Setup, onPaired = { accounts ->
-            if (!pairingFinished) {
-                pairingFinished = true
-                pairingAdvertiser.stop(advertiserToken)
-                SignInHandoff.skipsSingleProfilePicker = true
-                onPairedAccounts(accounts)
-            }
-        })
+        AdvertiseSyncCode(PairingAdvertisement.Setup, onPaired = finishPairing)
     }
-    LaunchedEffect(pairingStatus) {
-        if (pairingStatus is PairingReceiverStatus.Completed) {
-            delay(1_800)
-            finishPairing()
-        }
+    LaunchedEffect(liveStatus) {
+        (liveStatus as? PairingReceiverStatus.Completed)?.let { finishPairing(it.accounts) }
     }
+    if (pairingFinished || liveStatus is PairingReceiverStatus.Completed) return
 
     LaunchedEffect(state.navigateTo) {
         when (val dest = state.navigateTo) {
@@ -230,20 +200,14 @@ fun TvServerSetupScreen(
         ) { page ->
             when (page) {
                 SetupPage.Pairing -> ActivePairingPanel(
-                    status = pairingStatus,
+                    status = liveStatus,
                     onCancel = pairingReceiver::cancelActiveSession,
-                    onContinue = finishPairing,
                     onAllow = pairingReceiver::allowPendingServer,
                     onDeny = pairingReceiver::denyPendingServer,
                     onUseAlternate = pairingReceiver::useAlternateAddress,
                     onRetryAddress = pairingReceiver::retryPushedAddress,
                 )
                 SetupPage.Phone -> PhoneFirst(
-                    state = state,
-                    found = found,
-                    onPickFound = viewModel::connectTo,
-                    // A found server may be connecting; leaving now would let
-                    // its result land behind manual entry.
                     onEnterAddress = { if (!state.isLoading) enteringAddress = true },
                 )
                 SetupPage.Address -> AddressEntry(
@@ -295,50 +259,37 @@ internal fun ClaimInitialFocus(requester: FocusRequester, isFocused: () -> Boole
 }
 
 @Composable
-private fun PhoneFirst(
-    state: TvServerSetupUiState,
-    found: List<DiscoveredServer>,
-    onPickFound: (DiscoveredServer) -> Unit,
-    onEnterAddress: () -> Unit,
-) {
+private fun PhoneFirst(onEnterAddress: () -> Unit) {
+    val sync = koinInject<org.siloserver.silo.common.sync.TvSync>()
+    val code by sync.code.collectAsState()
+    val unavailable by sync.codeUnavailable.collectAsState()
+    val connected by sync.qrConnected.collectAsState()
     val enterAddressFocus = remember { FocusRequester() }
     var enterAddressFocused by remember { mutableStateOf(false) }
     ClaimInitialFocus(enterAddressFocus, { enterAddressFocused }, "serverSetup.phone")
     TvMarqueeScreen(
         accessory = { TvMarqueeStatusChip(rememberTvName(), icon = Icons.Outlined.Tv) },
         copy = {
-            TvMarqueeStatusChip(
-                stringResource(CommonR.string.tvSetup_phoneLooking),
-                showsSpinner = true,
-                modifier = Modifier.padding(bottom = 18.dp),
-            )
             TvMarqueeHeadline(stringResource(CommonR.string.setup_phone_headline))
             TvMarqueeBody(
-                stringResource(CommonR.string.setup_phone_body),
+                stringResource(when {
+                    connected -> CommonR.string.tvPairing_connectedDetail
+                    unavailable -> CommonR.string.sync_tvCodeUnavailable
+                    code == null -> CommonR.string.tvSetup_phoneDetail
+                    else -> CommonR.string.sync_tvSetupHelp
+                }),
                 size = 16.sp,
                 modifier = Modifier.padding(top = 14.dp),
             )
-            Text(
-                stringResource(CommonR.string.setup_phone_aside),
-                color = MarqueeColors.InkTertiary,
-                fontSize = 14.sp,
-                modifier = Modifier.padding(top = 32.dp),
+            TvMarqueeButton(
+                text = stringResource(CommonR.string.sync_useRemote),
+                onClick = onEnterAddress,
+                kind = TvMarqueeButtonKind.Glass,
+                icon = Icons.Outlined.Language,
+                focusRequester = enterAddressFocus,
+                modifier = Modifier.padding(top = 26.dp).onFocusChanged { enterAddressFocused = it.isFocused },
             )
-            // Servers found on this network connect with one press, above the
-            // way to type an address.
-            FoundServerRows(found, state, onPickFound, Modifier.padding(top = 9.dp))
-            state.discoveryError?.let { TvMarqueeErrorText(it.text(), Modifier.width(380.dp).padding(top = 8.dp)) }
-            Row(Modifier.fillMaxWidth().padding(top = 9.dp)) {
-                TvMarqueeButton(
-                    text = stringResource(CommonR.string.setup_phone_enterAddress),
-                    onClick = onEnterAddress,
-                    kind = TvMarqueeButtonKind.Glass,
-                    icon = Icons.Outlined.Language,
-                    focusRequester = enterAddressFocus,
-                    modifier = Modifier.onFocusChanged { enterAddressFocused = it.isFocused },
-                )
-                TvSyncSettings()
-            }
+            TvSyncSettings()
         },
         card = { TvSyncCode() },
     )
@@ -418,19 +369,26 @@ private fun AddressEntry(
                     kind = TvMarqueeButtonKind.Plain,
                 )
             }
-            if (found.isNotEmpty()) {
-                Text(
-                    stringResource(CommonR.string.setup_foundNearby),
-                    color = MarqueeColors.InkTertiary,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(top = 24.dp),
-                )
-                FoundServerRows(found, state, onPickFound, Modifier.padding(top = 9.dp))
-            }
-            state.discoveryError?.let { TvMarqueeErrorText(it.text(), Modifier.width(380.dp).padding(top = 8.dp)) }
         },
         card = {
-            TvUsePhoneCard(stringResource(CommonR.string.tvSignIn_server_phoneCard))
+            TvMarqueeCard {
+                if (found.isNotEmpty()) {
+                    Text(
+                        stringResource(CommonR.string.setup_foundNearby),
+                        color = MarqueeColors.Ink,
+                        fontSize = 18.sp,
+                    )
+                    FoundServerRows(found, state, onPickFound, Modifier.padding(top = 12.dp))
+                }
+                state.discoveryError?.let { TvMarqueeErrorText(it.text(), Modifier.padding(top = 8.dp)) }
+                TvMarqueeButton(
+                    text = stringResource(CommonR.string.tvSignIn_form_usePhone),
+                    onClick = onBack,
+                    kind = TvMarqueeButtonKind.Plain,
+                    compact = true,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            }
         },
     )
 }

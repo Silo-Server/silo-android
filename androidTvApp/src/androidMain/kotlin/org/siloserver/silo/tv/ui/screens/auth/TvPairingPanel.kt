@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,7 +77,6 @@ internal val PairingReceiverStatus.isActivePairing: Boolean
 internal fun ActivePairingPanel(
     status: PairingReceiverStatus,
     onCancel: () -> Unit,
-    onContinue: () -> Unit,
     onAllow: () -> Unit,
     onDeny: () -> Unit,
     onUseAlternate: () -> Unit,
@@ -95,7 +93,6 @@ internal fun ActivePairingPanel(
         is PairingReceiverStatus.ConsentRequested -> "consent"
         is PairingReceiverStatus.Unreachable -> "unreachable"
         is PairingReceiverStatus.Failed -> "failed"
-        is PairingReceiverStatus.Completed -> "completed"
         else -> null
     }
     LaunchedEffect(focusKey) {
@@ -223,28 +220,7 @@ internal fun ActivePairingPanel(
                     // No Cancel: this server's sign-in is already saved.
                     PanelDetail(stringResource(CommonR.string.tvPairing_finishing))
                 }
-                is PairingReceiverStatus.Completed -> {
-                    PanelTitle(stringResource(CommonR.string.tvPairing_completedTitle))
-                    val accountCount = status.accounts.distinct().size
-                    PanelDetail(
-                        if (accountCount > 1) {
-                            // Several accounts end on Change Account, not a profile picker.
-                            stringResource(CommonR.string.tvPairing_completedChooseAccount, accountCount)
-                        } else if (status.serverNames.isEmpty()) {
-                            stringResource(CommonR.string.tvPairing_completedNone)
-                        } else {
-                            stringResource(CommonR.string.tvPairing_completedNamed, status.serverNames.joinToString(", "))
-                        },
-                    )
-                    PanelActions {
-                        TvMarqueeButton(
-                            text = stringResource(CommonR.string.tvPairing_continue),
-                            icon = Icons.AutoMirrored.Filled.ArrowForward,
-                            onClick = onContinue,
-                            focusRequester = primaryFocus,
-                        )
-                    }
-                }
+                is PairingReceiverStatus.Completed -> Unit
                 is PairingReceiverStatus.Failed -> {
                     PanelTitle(
                         stringResource(if (signIn) CommonR.string.tvPairing_failedTitleSignin else CommonR.string.tvPairing_failedTitle),

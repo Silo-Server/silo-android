@@ -370,9 +370,11 @@ val androidTvModule = module {
 
     // LAN companion-pairing receiver engine (TV). The advertiser owns the NSD +
     single {
+        val context = androidContext()
         org.siloserver.silo.common.sync.TvSync(
-            androidContext(), get(), get(),
+            context, get(), get(),
             org.siloserver.silo.common.pairing.RegistryPairingAuthPort(get(), get(), get(), get()),
+            deviceName = { org.siloserver.silo.common.pairing.TvDeviceName.current(context) },
         )
     }
     single { org.siloserver.silo.common.sync.TvSharedProfiles(get(), get(), get(), get()) }

@@ -159,9 +159,8 @@ class TvPairingAdvertiser(
      * Release for the next peer and resume advertising state, but only if
      * we're still running. After stop()/cancellation the NSD + socket are
      * down, so leave the receiver Idle rather than falsely claiming
-     * Advertising. Completed is a terminal UI dwell state; the setup screen
-     * advances after showing it. A lone Failed stays on screen with its
-     * explanation until the person closes it
+     * Advertising. Completed triggers navigation to the saved accounts.
+     * A lone Failed stays on screen until the person closes it
      * (PairingReceiver.cancelActiveSession).
      *
      * A connection whose [start] no longer owns the advertiser touches
@@ -237,7 +236,7 @@ class TvPairingAdvertiser(
 
 /**
  * Whether the receiver goes back to Advertising when a connection ends with
- * [ended]. Completed dwells and then leaves the screen; a lone Failed keeps
+ * [ended]. Completed leaves the screen immediately. A lone Failed keeps
  * its explanation on screen until the person closes it.
  */
 internal fun resumesAdvertisingAfterConnection(ended: PairingReceiverStatus): Boolean =

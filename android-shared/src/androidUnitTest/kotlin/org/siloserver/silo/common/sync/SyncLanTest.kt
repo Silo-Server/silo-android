@@ -71,7 +71,7 @@ class SyncLanTest {
         }
     }
 
-    private class Mailboxes : SyncTransport {
+    internal class Mailboxes : SyncTransport {
         private val boxes = mutableMapOf<String, Channel<ByteArray>>()
         private lateinit var tokens: List<String>
         override suspend fun execute(request: Request): SyncResponse {

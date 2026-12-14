@@ -36,6 +36,11 @@ import org.siloserver.silo.common.ui.marquee.MarqueeColors
 import org.siloserver.silo.tv.ui.components.tvOutlinedTextFieldColors
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeButton
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeButtonKind
+import org.siloserver.silo.model.auth.DeviceCodeFormat
+import org.siloserver.silo.tv.ui.components.TvDialog
+import org.siloserver.silo.tv.ui.components.TvDialogAction
+import org.siloserver.silo.tv.ui.components.TvDialogActionStyle
+import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeCodeTiles
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeSetupSteps
 
 @Composable
@@ -47,7 +52,20 @@ internal fun AdvertiseSyncCode(
     val paired by rememberUpdatedState(onPaired)
     val revision by sync.revision.collectAsState()
     val owner = LocalLifecycleOwner.current
-    LaunchedEffect(owner, sync, advertisement, revision) {
+    val comparison by sync.comparisonCode.collectAsState()
+    var attempt by remember { mutableStateOf(0) }
+    comparison?.let { code ->
+        val cancel = { attempt += 1 }
+        TvDialog(
+            title = stringResource(CommonR.string.tvPairing_confirmTitle),
+            message = stringResource(CommonR.string.tvPairing_confirmDetail),
+            onDismissRequest = cancel,
+            actions = listOf(TvDialogAction(stringResource(CommonR.string.common_cancel), cancel)),
+        ) {
+            TvMarqueeCodeTiles(DeviceCodeFormat.display(code))
+        }
+    }
+    LaunchedEffect(owner, sync, advertisement, revision, attempt) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val accounts = sync.advertise(advertisement)
             if (accounts.isNotEmpty()) paired(accounts)
@@ -56,61 +74,51 @@ internal fun AdvertiseSyncCode(
 }
 
 @Composable
-internal fun TvSyncCode(sync: TvSync = koinInject()) {
-    val expired by sync.expired.collectAsState()
+internal fun TvSyncCode(renewal: Boolean = false, sync: TvSync = koinInject()) {
     val code by sync.code.collectAsState()
+    val connected by sync.qrConnected.collectAsState()
     val value = code
+    if (connected) {
+        Text(stringResource(CommonR.string.tvPairing_chip_connected), color = MarqueeColors.Ink)
+        return
+    }
     if (value == null) {
-        TvMarqueeSetupSteps()
-    } else {
-        Column(
-            Modifier.width(290.dp).background(Color.White.copy(alpha = 0.07f), RoundedCornerShape(24.dp)).padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            QrCodePanel(value, size = 220.dp, description = stringResource(CommonR.string.sync_title))
-            Text(stringResource(if (expired) CommonR.string.sync_pairExpired else CommonR.string.sync_tvScan), color = MarqueeColors.Ink, textAlign = TextAlign.Center, fontSize = 16.sp)
+        if (renewal) {
+            val unavailable by sync.codeUnavailable.collectAsState()
+            Text(
+                stringResource(if (unavailable) CommonR.string.sync_tabletUnavailable else CommonR.string.tvSignIn_status_gettingCode),
+                color = MarqueeColors.Ink,
+                modifier = Modifier.width(380.dp),
+            )
+        } else {
+            TvMarqueeSetupSteps()
         }
+        return
+    }
+    Column(
+        Modifier.width(320.dp).background(Color.White.copy(alpha = 0.07f), RoundedCornerShape(24.dp)).padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        QrCodePanel(value, size = 260.dp, description = stringResource(CommonR.string.sync_tvCode))
+        Text(stringResource(CommonR.string.tvSignIn_step_scan), color = MarqueeColors.Ink, textAlign = TextAlign.Center, fontSize = 16.sp)
     }
 }
 
+/** Only a live pairing initiated from setup can request a modal approval. */
 @Composable
 internal fun TvSyncPrompt(sync: TvSync = koinInject()) {
     val request by sync.prompt.collectAsState()
-    val invitation by sync.offerPrompt.collectAsState()
-    val removal by sync.removal.collectAsState()
-    if (request == null && removal != null) {
-        AlertDialog(
-            onDismissRequest = sync::dismissRemoval,
-            containerColor = Color(0xFF1C1C1E),
-            titleContentColor = MarqueeColors.Ink,
-            textContentColor = MarqueeColors.InkSecondary,
-            title = { Text(stringResource(CommonR.string.sync_tvRemoved)) },
-            text = { Text(removal.orEmpty()) },
-            confirmButton = {
-                TvMarqueeButton(text = stringResource(CommonR.string.common_done), onClick = sync::dismissRemoval)
-            },
-        )
-        return
-    }
-    val active = request ?: invitation ?: return
-    AlertDialog(
+    val active = request ?: return
+    val store = active.store?.let { stringResource(CommonR.string.sync_serviceStore) + "\n" + it }
+    TvDialog(
         onDismissRequest = active::dismiss,
-        title = { Text(stringResource(if (active.replacing) CommonR.string.sync_tvReplace else CommonR.string.sync_offer)) },
-        text = {
-            val store = active.store?.let { stringResource(CommonR.string.sync_serviceStore) + "\n" + it }
-            Text(listOfNotNull(active.account, active.server, store).joinToString("\n"))
-        },
-        confirmButton = {
-            TvMarqueeButton(text = stringResource(if (active.invitation) CommonR.string.accounts_addServer else CommonR.string.companion_continue), onClick = { active.answer(true) })
-        },
-        dismissButton = {
-            TvMarqueeButton(text = stringResource(if (active.invitation) CommonR.string.sync_pageDecline else CommonR.string.common_cancel), onClick = { active.answer(false) },
-                kind = TvMarqueeButtonKind.Plain)
-        },
-        containerColor = Color(0xFF1C1C1E),
-        titleContentColor = MarqueeColors.Ink,
-        textContentColor = MarqueeColors.InkSecondary,
+        title = stringResource(if (active.replacing) CommonR.string.sync_tvReplace else CommonR.string.sync_offer),
+        message = listOfNotNull(active.account, active.server, store).joinToString("\n"),
+        actions = listOf(
+            TvDialogAction(stringResource(CommonR.string.common_cancel), { active.answer(false) }),
+            TvDialogAction(stringResource(CommonR.string.companion_continue), { active.answer(true) }, TvDialogActionStyle.Primary),
+        ),
     )
 }
 

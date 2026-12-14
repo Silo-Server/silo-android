@@ -160,7 +160,7 @@ class MainTvActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                get<org.siloserver.silo.common.sync.TvSync>(org.siloserver.silo.common.sync.TvSync::class.java).foreground {
+                get<org.siloserver.silo.common.sync.TvSync>(org.siloserver.silo.common.sync.TvSync::class.java).foregroundTv {
                     get<TvSharedProfiles>(TvSharedProfiles::class.java).refresh()
                 }
             }

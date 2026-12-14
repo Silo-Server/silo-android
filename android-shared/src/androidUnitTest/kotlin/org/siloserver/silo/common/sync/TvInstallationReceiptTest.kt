@@ -10,6 +10,8 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -97,6 +99,49 @@ class TvInstallationReceiptTest {
         assertTrue("installing" in journal)
         if (!beforeCommit) assertEquals("initial", app.tokens.getAccessToken())
         return app
+    }
+
+    @Test
+    fun qrUsesTheNearbyNameAndShowsTheUserCodeOnlyAfterTvConsent() = runBlocking {
+        check(prefs.edit().clear().commit())
+        interrupt = false
+        val app = App()
+        val relay = SyncLanTest.Mailboxes()
+        val approve = CompletableDeferred<Unit>()
+        val receiver = TvSync(context, app.registry, app.tokens, RegistryPairingAuthPort(app.tokens, app.registry),
+            vault, deviceName = { "Office TV" }) { request ->
+            when {
+                request.url.encodedPath.startsWith("/v1/") -> relay.execute(request)
+                request.url.encodedPath.endsWith("/start") -> SyncResponse(
+                    emptyBody.set("device_code", "device").set("user_code", "ABCDEFGH")
+                        .set("match_code", "legacy").set("interval", 0), 200, null)
+                else -> {
+                    if (request.url.encodedPath.endsWith("/poll")) approve.await()
+                    http.execute(request)
+                }
+            }
+        }
+        withTimeout(10_000) {
+            val result = async { receiver.advertise() }
+            val code = PairCode.parse(receiver.code.filterNotNull().first())
+            val sender = SyncRelay(relay, PairCode(code.id, code.key), receiver = false)
+            assertEquals("Office TV", sender.select("tv").str("tvName"))
+            sender.send("pushServer", emptyBody.set("serverURL", url).set("serverIdentity", "verified")
+                .set("accountId", "sam").set("joinId", stamp()).set("accountName", "Sam"))
+            val prompt = receiver.prompt.filterNotNull().first()
+            assertEquals("Sam", prompt.account)
+            assertNull(receiver.comparisonCode.value)
+            prompt.answer(true)
+            val started = sender.receive()
+            assertEquals("ABCDEFGH", started.str("userCode"))
+            assertEquals(started.str("userCode"), receiver.comparisonCode.value)
+            approve.complete(Unit)
+            assertEquals("signedIn", sender.receive().str("status"))
+            assertNull(receiver.comparisonCode.value)
+            sender.finish()
+            assertEquals(1, result.await().size)
+            assertFalse("inbox" in journal)
+        }
     }
 
     @Test

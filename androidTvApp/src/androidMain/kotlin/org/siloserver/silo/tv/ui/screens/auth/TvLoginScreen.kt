@@ -68,7 +68,6 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.compose.koinInject
@@ -135,13 +134,16 @@ fun TvLoginScreen(
     val state by viewModel.uiState.collectAsState()
     if (state.pairingRequired != false) {
         if (state.pairingRequired == true) {
-            AdvertiseSyncCode(org.siloserver.silo.common.pairing.PairingAdvertisement.Setup, onPaired = { onLoginSuccess() })
+            AdvertiseSyncCode(org.siloserver.silo.common.pairing.PairingAdvertisement.Setup, onPaired = {
+                SignInHandoff.skipsSingleProfilePicker = true
+                onLoginSuccess()
+            })
             Column(
                 Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                TvSyncCode()
+                TvSyncCode(renewal = true)
                 TvMarqueeButton(
                     text = stringResource(CommonR.string.common_changeServer),
                     onClick = { viewModel.onChangeServer(onChangeServer) },
@@ -154,6 +156,10 @@ fun TvLoginScreen(
     val device by viewModel.deviceSignIn.collectAsState()
     val advertisement by viewModel.pairingAdvertisement.collectAsState()
     val pairingStatus by pairingReceiver.status.collectAsState()
+    val sync = if (advertisement != null) koinInject<org.siloserver.silo.common.sync.TvSync>() else null
+    val pairLink = sync?.code?.collectAsState()?.value
+    val qrConnected = sync?.qrConnected?.collectAsState()?.value == true
+    var useApp by remember(advertisement) { mutableStateOf(false) }
     val usernameFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
     val usePasswordFocus = remember { FocusRequester() }
@@ -219,7 +225,6 @@ fun TvLoginScreen(
     }
     LaunchedEffect(pairingStatus) {
         if (pairingStatus is PairingReceiverStatus.Completed) {
-            delay(1_800)
             routeOnce()
         }
     }
@@ -228,8 +233,7 @@ fun TvLoginScreen(
         if (state.loginSuccess) {
             // A nearby phone that approved this code still has to hear the
             // result and say done; leaving first closes its session, which it
-            // reports as a failure. Completed routes on by itself after its
-            // dwell. Bounded, so a phone that goes quiet can't hold the TV here.
+            // reports as a failure. Bound the wait in case the phone goes quiet.
             val settled = withTimeoutOrNull(NEARBY_RESULT_WAIT_MS) {
                 pairingReceiver.status.first {
                     it !is PairingReceiverStatus.AwaitingApproval && it !is PairingReceiverStatus.SignedIn
@@ -346,11 +350,11 @@ fun TvLoginScreen(
             .fillMaxSize()
             .imePadding(),
     ) {
+        if (routed || pairingStatus is PairingReceiverStatus.Completed) return@Box
         if (isActivePairing) {
             ActivePairingPanel(
                 status = pairingStatus,
                 onCancel = pairingReceiver::cancelActiveSession,
-                onContinue = routeOnce,
                 onAllow = pairingReceiver::allowPendingServer,
                 onDeny = pairingReceiver::denyPendingServer,
                 onUseAlternate = pairingReceiver::useAlternateAddress,
@@ -468,7 +472,11 @@ fun TvLoginScreen(
                     val activate = device.code?.activateText ?: state.serverActivateText.orEmpty()
                     TvMarqueeBody(
                         // A decline withdraws the code, so there is nothing left to scan.
-                        if (device.status == TvSignInStatus.Denied) {
+                        if (qrConnected) {
+                            stringResource(CommonR.string.tvPairing_connectedDetailSignin)
+                        } else if (useApp && pairLink != null && device.code != null) {
+                            stringResource(CommonR.string.sync_tvSetupHelp)
+                        } else if (device.status == TvSignInStatus.Denied) {
                             stringResource(CommonR.string.tvSignIn_declinedLead)
                         } else {
                             if (activate.isBlank()) {
@@ -505,7 +513,15 @@ fun TvLoginScreen(
                         modifier = Modifier.padding(top = 24.dp),
                     )
                 },
-                card = { TvMarqueeCard { CodeCard(device = device, serverHost = state.serverHost.orEmpty()) } },
+                card = {
+                    TvMarqueeCard {
+                        if (qrConnected) {
+                            Text(stringResource(CommonR.string.tvPairing_chip_connected), color = MarqueeColors.Ink)
+                        } else {
+                            CodeCard(device, state.serverHost.orEmpty(), pairLink, useApp) { useApp = !useApp }
+                        }
+                    }
+                },
             )
         }
     }
@@ -696,47 +712,46 @@ private fun TvProviderMark(provider: SignInProvider) {
  * in place.
  */
 @Composable
-private fun CodeCard(device: TvDeviceSignInUi, serverHost: String) {
+private fun CodeCard(
+    device: TvDeviceSignInUi,
+    serverHost: String,
+    pairLink: String?,
+    useApp: Boolean,
+    onSwitchCode: () -> Unit,
+) {
     val code = device.code
     when {
         code != null -> {
             val qrHost = code.activateText.removeSuffix("/activate")
-            val sync = koinInject<org.siloserver.silo.common.sync.TvSync>()
-            val pairLink by sync.code.collectAsState()
-            val expired by sync.expired.collectAsState()
-            val link = pairLink
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.clip(RoundedCornerShape(12.dp)).background(Color.White).padding(10.dp)) {
-                    QrCodePanel(
-                        content = code.qrContent,
-                        size = if (link == null) QrSize else 110.dp,
-                        description = stringResource(CommonR.string.tvSignIn_qrDescription, qrHost, code.spokenCode),
-                    )
-                }
-                if (link != null) {
-                    Box(Modifier.clip(RoundedCornerShape(12.dp)).background(Color.White).padding(10.dp)) {
-                        QrCodePanel(content = link, size = 110.dp, description = stringResource(CommonR.string.sync_title))
-                    }
-                }
+            val link = pairLink?.takeIf { useApp }
+            Box(Modifier.clip(RoundedCornerShape(12.dp)).background(Color.White).padding(10.dp)) {
+                QrCodePanel(
+                    content = link ?: code.qrContent,
+                    size = QrSize,
+                    description = if (link != null) stringResource(CommonR.string.sync_tvCode)
+                        else stringResource(CommonR.string.tvSignIn_qrDescription, qrHost, code.spokenCode),
+                )
             }
-            if (link != null) {
+            if (link == null) {
+                TvMarqueeCodeTiles(code = code.userCode, modifier = Modifier.padding(top = 17.dp))
                 Text(
-                    stringResource(if (expired) CommonR.string.sync_pairExpired else CommonR.string.sync_tvScan),
+                    code.activateText,
                     color = MarqueeColors.InkSecondary,
                     fontSize = 14.sp,
+                    maxLines = 2,
                     textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 9.dp),
+                )
+            }
+            if (pairLink != null) {
+                TvMarqueeButton(
+                    text = stringResource(if (useApp) CommonR.string.tvSignIn_step_scan else CommonR.string.sync_pageOpen),
+                    onClick = onSwitchCode,
+                    kind = TvMarqueeButtonKind.Plain,
+                    compact = true,
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }
-            TvMarqueeCodeTiles(code = code.userCode, modifier = Modifier.padding(top = 17.dp))
-            Text(
-                code.activateText,
-                color = MarqueeColors.InkSecondary,
-                fontSize = 14.sp,
-                maxLines = 2,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 9.dp),
-            )
         }
         device.status == TvSignInStatus.SignedIn -> TvMarqueeCardSymbol(Icons.Filled.Check, tint = MarqueeColors.Live, size = 70.dp)
         device.status.isProblem() -> TvMarqueeCardSymbol(Icons.Outlined.ErrorOutline, tint = MarqueeColors.Warning)
