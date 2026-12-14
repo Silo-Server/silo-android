@@ -421,9 +421,6 @@ class PairingReceiver(
                     tvPlatform = if (sync != null) "androidtv" else null,
                 ),
             )
-            if (activeTransport !== transport) return
-            if (sync == null) _status.value = PairingReceiverStatus.Connected
-            Log.i(TAG, "pairing receiver connected")
 
             // Collect inbound messages on the session scope. PushServer launches
             // the device-login work as a CHILD coroutine (rather than blocking the
@@ -431,7 +428,12 @@ class PairingReceiver(
             // observed promptly and tears the session down.
             coroutineScope {
                 val scope = this
-                sessionScope = scope
+                synchronized(sessionLock) {
+                    if (activeTransport !== transport || sessionClosing) return@coroutineScope
+                    sessionScope = scope
+                    if (sync == null) _status.value = PairingReceiverStatus.Connected
+                }
+                Log.i(TAG, "pairing receiver connected")
                 armIdleTimer(transport, scope)
                 val alternative = sync?.let { engine ->
                     launch {

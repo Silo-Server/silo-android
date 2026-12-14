@@ -216,6 +216,31 @@ class PairingReceiverTest {
     }
 
     @Test
+    fun aLateHelloCannotReplaceTheNextConnectionsConsentOrSessionScope() = runTest {
+        val receiver = receiver(FakeAuthPort(), FakeDeviceLogin())
+        val hello = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val late = object : PairingTransport by FakeTransport() {
+            override suspend fun send(message: PairingMessage) { hello.await() }
+        }
+        val previous = launch { receiver.run(late) }
+        yield()
+        val current = FakeTransport()
+        val active = launch { receiver.run(current) }
+        yield()
+        current.deliver(PairingMessage.PushServer("https://srv.test", "Srv"))
+        settle()
+        val consent = assertIs<PairingReceiverStatus.ConsentRequested>(receiver.status.value)
+        hello.complete(Unit)
+        previous.join()
+        assertEquals(consent, receiver.status.value)
+        receiver.allowPendingServer()
+        settle()
+        assertIs<PairingReceiverStatus.AwaitingApproval>(receiver.status.value)
+        current.deliver(PairingMessage.Done)
+        active.join()
+    }
+
+    @Test
     fun pushServerStartsLoginAndEmitsDeviceStarted() = runTest {
         val transport = FakeTransport()
         val auth = FakeAuthPort()
