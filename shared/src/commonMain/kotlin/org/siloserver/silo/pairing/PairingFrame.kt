@@ -41,42 +41,37 @@ class PairingFrameTooLargeException(val length: Long, limit: Int = PairingFrame.
  */
 class PairingFrameBuffer(private val maxFrameBytes: Int = PairingFrame.maxFrameBytes) {
     init { require(maxFrameBytes in 1..Int.MAX_VALUE - 4) }
-    private var buffer = ByteArray(0)
+    private val header = ByteArray(4)
+    private var payload: ByteArray? = null
+    private var filled = 0
 
-    /**
-     * Append newly-received bytes and return every complete payload now
-     * available (possibly zero, possibly several). Throws
-     * [PairingFrameTooLargeException] if a declared length exceeds the max.
-     */
+    /** Each byte goes straight into the header or the final payload, even on a fragmented stream. */
     fun append(bytes: ByteArray): List<ByteArray> {
-        buffer += bytes
-        val payloads = mutableListOf<ByteArray>()
+        val frames = mutableListOf<ByteArray>()
         var offset = 0
-        while (true) {
-            if (buffer.size - offset < 4) break
-            // Read the 4-byte big-endian length as an UNSIGNED 32-bit value (into
-            // a Long via `and 0xFFFFFFFFL`). A signed Int would let a high-bit
-            // length (e.g. 0x80000000) go negative and slip past the max check
-            // instead of being rejected — matches the iOS PairingFrame.
-            val length = readBigEndianLength(buffer, offset)
-            if (length > maxFrameBytes) {
-                throw PairingFrameTooLargeException(length, maxFrameBytes)
+        while (offset < bytes.size) {
+            val target = payload ?: header
+            val count = minOf(bytes.size - offset, target.size - filled)
+            bytes.copyInto(target, filled, offset, offset + count)
+            offset += count
+            filled += count
+            if (filled < target.size) break
+            filled = 0
+            if (target === header) {
+                val length = readBigEndianLength(header)
+                if (length > maxFrameBytes) throw PairingFrameTooLargeException(length, maxFrameBytes)
+                if (length == 0L) frames.add(ByteArray(0)) else payload = ByteArray(length.toInt())
+            } else {
+                frames.add(target)
+                payload = null
             }
-            // `length` is now known to be <= maxFrameBytes, so the
-            // Int conversion below is safe.
-            val frameLen = length.toInt()
-            if (buffer.size - offset < 4 + frameLen) break
-            val start = offset + 4
-            payloads.add(buffer.copyOfRange(start, start + frameLen))
-            offset = start + frameLen
         }
-        buffer = if (offset == 0) buffer else buffer.copyOfRange(offset, buffer.size)
-        return payloads
+        return frames
     }
 
-    private fun readBigEndianLength(src: ByteArray, offset: Int): Long =
-        (((src[offset].toLong() and 0xFF) shl 24) or
-            ((src[offset + 1].toLong() and 0xFF) shl 16) or
-            ((src[offset + 2].toLong() and 0xFF) shl 8) or
-            (src[offset + 3].toLong() and 0xFF)) and 0xFFFFFFFFL
+    private fun readBigEndianLength(src: ByteArray): Long =
+        (((src[0].toLong() and 0xFF) shl 24) or
+            ((src[1].toLong() and 0xFF) shl 16) or
+            ((src[2].toLong() and 0xFF) shl 8) or
+            (src[3].toLong() and 0xFF)) and 0xFFFFFFFFL
 }
