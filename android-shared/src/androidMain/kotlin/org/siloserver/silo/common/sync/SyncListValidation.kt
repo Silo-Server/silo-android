@@ -260,7 +260,14 @@ internal fun JsonObject.validateList(): JsonObject {
                 record.checkTimes("server_signout_at", "departure_at")
                 if ("departure_at" in record) require(record.str("departure_at") < record.str("at"))
                 require("server_signout_at" !in record || record.departureAt() != EARLIEST)
-                record.rows("tv_notices").forEach { job ->
+                if ("tv_notices" in record) for (job in record.distinctRows("tv_notices")) {
+                    require(job.accountKey() == record.str("id"))
+                    val identity = listOf("tv_id", "inbox_id", "server_id", "account_id", "join_id")
+                        .map { JsonPrimitive(job.str(it)) }
+                    require(job.str("id") == JsonArray(identity).canonical())
+                    job.str("join_id").checkTime()
+                    job.str("issued_at").checkTime()
+                    job.checkTimes("settled_at")
                     if ("delivered_position" in job) require(job.number("delivered_position") in 1..9_007_199_254_740_991)
                 }
             }

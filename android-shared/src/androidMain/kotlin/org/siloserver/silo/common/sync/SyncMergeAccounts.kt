@@ -92,7 +92,7 @@ private fun mergeServer(a: JsonObject, b: JsonObject): JsonObject {
     } else {
         val current = rows.maxBy { it.text("added_at") }
         val members = current.objects("accounts").map { it.str("account_id") }.toSet()
-        if (pins.distinct().size > 1 && members.isNotEmpty() && rows.any { server ->
+        if (pins.distinct().size > 1 && rows.any { server ->
                 server.objects("accounts").any { it.str("account_id") !in members }
             }) throw SyncPinMismatch()
         current

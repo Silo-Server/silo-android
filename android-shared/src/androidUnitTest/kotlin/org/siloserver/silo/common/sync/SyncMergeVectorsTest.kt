@@ -14,7 +14,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.int
 
 /** Exact gzip copy of silo-sync/vectors/v1/list-merge.json, SHA-256 of the uncompressed file
- * 2070609a1084c49f520aeda17479c1d5b287c824f8cd15602623a00e31fed1e7. */
+ * 4ae9dbb124f91c546331c6b8f3f72821fbb12f5efb4aa55ac06df70a2cfceb52. */
 class SyncMergeVectorsTest {
     private fun read(text: String) = readListBytes(text.encodeToByteArray()).validateList()
     private fun JsonObject.input(field: String) = read(str(field))
@@ -39,7 +39,7 @@ class SyncMergeVectorsTest {
     fun sharedListMergeCases() {
         val stream = checkNotNull(javaClass.getResourceAsStream("/silo-sync/list-merge.json.gz"))
         val vectors = GZIPInputStream(stream).use { it.readBytes().json().objects("cases") }
-        assertEquals(602, vectors.size)
+        assertEquals(604, vectors.size)
         val failures = mutableListOf<String>()
         for ((i, v) in vectors.withIndex()) {
             try {

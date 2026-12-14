@@ -185,7 +185,7 @@ internal fun JsonObject.replay(operations: List<JsonObject>, deviceId: String): 
             }
             "disconnect" -> {
                 val app = doc.member("apps", edit.str("id"))
-                if (app == null || app.text("added_at") != edit.str("join")) doc else doc.withoutApp(app, edit.str("at"))
+                if (app == null || app.text("added_at") != edit.optional("join")) doc else doc.withoutApp(app, edit.str("at"))
             }
             "sign_in" -> {
                 val sid = edit.str("server_id")
@@ -197,7 +197,11 @@ internal fun JsonObject.replay(operations: List<JsonObject>, deviceId: String): 
             "account" -> doc.applyAccount(edit, deviceId)
             "tv" -> {
                 val tv = edit.value("device")
-                if (doc.value("removed").member("devices", tv.str("id")) != null) doc else doc.replaceRow("devices", tv)
+                val id = tv.str("id")
+                if (doc.value("removed").member("devices", id) != null) continue
+                // A retry can meet a rotated inbox. Keep its stamp and the closing work for the loser.
+                val current = doc.member("devices", id)
+                doc.replaceRow("devices", if (current == null) tv else listOf(current, tv).mergeDevice())
             }
             else -> error("Unsupported Sync edit")
         }

@@ -23,6 +23,60 @@ class SyncMergeTest {
     private fun JsonObject.local() = emptyBody.set("id", id).with("doc" to this)
 
     @Test
+    fun disconnectWithoutAnAddedTimeRevokesOnlyTheOriginalApp() {
+        val app = emptyBody.set("id", "player").set("account_id", "a").with("servers" to listOf("s").asStrings())
+        val edit = emptyBody.set("type", "disconnect").set("id", "player").set("at", stamp(3)).set("join", "")
+        val removed = initial.replaceRow("apps", app).replay(listOf(edit), id)
+        assertNull(removed.member("apps", "player"))
+        assertEquals("s/a", removed.value("removed").member("apps", "player")?.objects("revocations")?.single()?.accountKey())
+        val newer = initial.replaceRow("apps", app.set("added_at", stamp(4)))
+        assertEquals(newer, newer.replay(listOf(edit), id))
+    }
+
+    @Test
+    fun noticeIdentityMustBeUniqueAndMatchTheRemovedAccount() {
+        val notice = emptyBody.set("server_id", "s").set("account_id", "a").set("join_id", stamp(1))
+            .set("tv_id", "tv").set("inbox_id", "box").set("issued_at", stamp(2))
+        val job = notice.set("id", """["tv","box","s","a","${stamp(1)}"]""")
+        fun withJobs(vararg jobs: JsonObject): JsonObject {
+            val row = emptyBody.set("id", "s/a").set("at", stamp(2)).with("tv_notices" to JsonArray(jobs.toList()))
+            return initial.with("removed" to initial.value("removed").replaceRow("accounts", row))
+        }
+        withJobs(job).validateList()
+        assertFails { withJobs(notice).validateList() }
+        assertFails { withJobs(job, job).validateList() }
+        assertFails { withJobs(job.set("inbox_id", "other")).validateList() }
+        val other = notice.set("account_id", "b").set("id", """["tv","box","s","b","${stamp(1)}"]""")
+        assertFails { withJobs(other).validateList() }
+    }
+
+    @Test
+    fun conflictingPinsStillRefuseWhenRemovalFiltersTheLaterMembership() {
+        val removal = emptyBody.set("id", "s/b").set("at", stamp(3))
+        val a = initial.applyAccount(edit("a", 1), id)
+            .with("removed" to initial.value("removed").replaceRow("accounts", removal))
+        val b = initial.applyAccount(edit("b", 2).set("tls_pin", random().b64()), id)
+        assertFailsWith<SyncPinMismatch> { mergeOffline(a, b) }
+        assertFailsWith<SyncPinMismatch> { mergeOffline(b, a) }
+    }
+
+    @Test
+    fun tvReplayKeepsTheRotatedInboxAndOwesClosingTheOldOne() {
+        val tv = emptyBody.set("id", "tv").set("kind", "tv").set("added_at", stamp(1))
+        fun inbox() = emptyBody.set("id", random().b64()).set("key", random().b64()).set("reader_token_hash", random().b64())
+            .with("fingerprints" to noItems, "used_fingerprints" to noItems).set("last_note", 0).set("last_entry", 0)
+        val old = inbox()
+        val fresh = inbox()
+        val rotated = initial.replaceRow("devices", tv.stamped("inbox", fresh, stamp(2)))
+        for (row in listOf(tv, tv.with("inbox" to old), tv.stamped("inbox", old, stamp(1)))) {
+            val op = emptyBody.set("type", "tv").with("device" to row)
+            val result = requireNotNull(rotated.replay(listOf(op), id).member("devices", "tv"))
+            assertEquals(fresh, result.value("inbox"))
+            if ("inbox" in row) assertEquals(listOf(old.str("reader_token_hash")), result.stringList("past_reader_token_hashes"))
+        }
+    }
+
+    @Test
     fun unstampedMainDoesNotInheritTheLosingSelectionTime() {
         val ids = listOf("p", "q", "r")
         val items = JsonArray(ids.map { emptyBody.set("sync_id", it).set("name", it) })
