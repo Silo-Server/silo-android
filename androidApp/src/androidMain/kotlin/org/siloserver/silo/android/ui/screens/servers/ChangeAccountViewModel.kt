@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -248,8 +249,8 @@ internal suspend fun sharedProfileDestination(
  * active, as Change Account and Settings › Accounts do. Settings still
  * waiting to sync are pushed first, within [ACCOUNT_SWITCH_FLUSH_TIMEOUT_MS],
  * and the previous identity's per-profile caches are dropped after. Returns
- * false when the switch did not take (another switch won meanwhile); true,
- * with nothing done, when that account is already active.
+ * false when the switch did not take (another switch won meanwhile).
+ * Even matching registry IDs can represent a previously interrupted activation.
  */
 internal suspend fun switchActiveAccount(
     registry: ServerRegistry,
@@ -266,16 +267,16 @@ internal suspend fun switchActiveAccount(
         val previousAccount = registry.activeAccountId.value
         if (previousServer != serverId || previousAccount != accountId) {
             withTimeoutOrNull(ACCOUNT_SWITCH_FLUSH_TIMEOUT_MS) { flushPendingSettings() }
-            try {
-                authRepository.switchToAccount(serverId, accountId)
-            } finally {
-                // The registry can move before token activation fails. A retry would skip this switch.
-                if (registry.activeServerId.value != previousServer || registry.activeAccountId.value != previousAccount) {
-                    clearProfileCaches()
-                }
-            }
-            if (registry.activeServerId.value != serverId || registry.activeAccountId.value != accountId) return@tryAccountSwitch
         }
+        try {
+            authRepository.switchToAccount(serverId, accountId)
+        } finally {
+            if (registry.activeServerId.value != previousServer || registry.activeAccountId.value != previousAccount) {
+                clearProfileCaches()
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        if (registry.activeServerId.value != serverId || registry.activeAccountId.value != accountId) return@tryAccountSwitch
         switched()
         applied = true
     }

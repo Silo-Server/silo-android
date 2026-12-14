@@ -30,6 +30,7 @@ import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.EncryptedTokenManagerImpl
 import org.siloserver.silo.network.ServerRegistry
+import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.network.api.AuthApi
 import org.siloserver.silo.network.api.ProfileApi
@@ -40,6 +41,7 @@ import org.siloserver.silo.repository.ProfileRepository
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 /** Removing a saved server removes it even when removing its push registration fails. */
 @RunWith(RobolectricTestRunner::class)
@@ -86,15 +88,20 @@ class ServerListViewModelRemovalTest {
         var failure: Exception? = CancellationException()
         var failAfterSwitch = false
         var resets = 0
-        val registry = registry(
-            beforeSwitch = { failure?.let { throw it } },
-            afterSwitch = { if (failAfterSwitch) error("activation failed") },
-        )
+        val registry = registry(beforeSwitch = { failure?.let { throw it } })
         val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("switch", Context.MODE_PRIVATE)
         val tokens = EncryptedTokenManagerImpl(prefs, registry)
+        val activations = mutableListOf<String?>()
+        val activation = object : TokenManager by tokens {
+            override suspend fun switchActiveServer(serverId: String?) {
+                activations += serverId
+                if (failAfterSwitch) error("activation failed")
+                tokens.switchActiveServer(serverId)
+            }
+        }
         val api = ProfileApi(http, ApiV2Gate.Unrestricted)
         val viewModel = ChangeAccountViewModel(
-            registry, AuthRepository(AuthApi(http, ApiV2Gate.Unrestricted), tokens, registry), tokens,
+            registry, AuthRepository(AuthApi(http, ApiV2Gate.Unrestricted), activation, registry), tokens,
             api, ProfileRepository(api, tokens), AccountProfilesRefresher(registry, api, tokens), {}, { resets++ },
         )
         try {
@@ -118,14 +125,40 @@ class ServerListViewModelRemovalTest {
             assertEquals(null, viewModel.uiState.value.destination)
             assertEquals(1, resets)
 
+            // The IDs now match, but the failed token installation must be retried.
+            viewModel.retrySwitch()
+            assertEquals(listOf<String?>("cabin", "cabin"), activations)
+            assertEquals(FailedAccountSwitch("cabin", null), viewModel.uiState.value.failedSwitch)
+            assertEquals(null, viewModel.uiState.value.destination)
+            assertEquals(false, viewModel.uiState.value.isWorking)
+
             failAfterSwitch = false
             viewModel.retrySwitch()
+            assertEquals(listOf<String?>("cabin", "cabin", "cabin"), activations)
             assertEquals(1, resets)
             assertEquals(null, viewModel.uiState.value.failedSwitch)
             assertEquals(ChangeAccountDestination.SignIn, viewModel.uiState.value.destination)
         } finally {
             viewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
             Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun cancellationAfterRegistryChangeCannotCompleteAnAccountSwitch() = runTest {
+        val registry = registry(afterSwitch = { throw CancellationException() })
+        val repository = AuthRepository(
+            AuthApi(http, ApiV2Gate.Unrestricted), TokenManagerImpl(), registry, backgroundScope = backgroundScope,
+        )
+        var resets = 0
+        var opened = false
+        repeat(2) {
+            assertFailsWith<CancellationException> {
+                switchActiveAccount(registry, repository, "cabin", null, {}, { resets++ }) { opened = true }
+            }
+            assertEquals("cabin", registry.activeServerId.value)
+            assertEquals(false, opened)
+            assertEquals(1, resets)
         }
     }
 

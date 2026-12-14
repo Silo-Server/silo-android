@@ -514,9 +514,11 @@ class AuthRepository(
                 ready.complete(Unit)
             }
         }
-        // A scope torn down mid-activation must not leave the caller waiting;
-        // completing after the verdict is a no-op.
-        job.invokeOnCompletion { ready.complete(Unit) }
+        // Cancellation before activation finishes must not release the picker as a success.
+        // A completed verdict is unaffected by later background cancellation.
+        job.invokeOnCompletion { failure ->
+            if (failure != null) ready.completeExceptionally(failure)
+        }
         ready.await()
     }
 
