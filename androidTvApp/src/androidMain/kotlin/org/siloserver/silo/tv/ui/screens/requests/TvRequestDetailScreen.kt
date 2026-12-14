@@ -2,6 +2,7 @@ package org.siloserver.silo.tv.ui.screens.requests
 
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.requests.RequestOptionsDialog
 import org.siloserver.silo.common.requests.rememberRequestRouter
 import org.siloserver.silo.model.request.RequestMediaResult
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -25,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsOff
@@ -124,7 +126,8 @@ fun TvRequestDetailScreen(
     repository: RequestsRepository = koinInject(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val router = rememberRequestRouter(repository, onOpenLibraryItem, onOpenRequestDetail)
+    RequestOptionsDialog(state, viewModel, tv = true)
+    val router = rememberRequestRouter(repository, onOpenLibraryItem, onOpenRequestDetail, org.koin.compose.koinInject())
     val loadingFocusRequester = remember { FocusRequester() }
     val primaryActionFocusRequester = remember { FocusRequester() }
     var pageHasFocus by remember { mutableStateOf(false) }
@@ -212,6 +215,7 @@ fun TvRequestDetailScreen(
                         else -> Unit
                     }
                 },
+                onOptions = viewModel::openOptions,
                 onCancel = viewModel::cancel,
                 onToggleFollow = viewModel::toggleFollow,
                 actionFocusFallback = actionFocusFallback,
@@ -248,6 +252,7 @@ private fun RequestDetailContent(
     primaryActionFocusRequester: FocusRequester,
     onPrimaryFocusChanged: (Boolean) -> Unit,
     onPrimary: () -> Unit,
+    onOptions: () -> Unit,
     onCancel: () -> Unit,
     onToggleFollow: () -> Unit,
     actionFocusFallback: RequestActionFocusFallback,
@@ -285,6 +290,15 @@ private fun RequestDetailContent(
                             onClick = onPrimary,
                             modifier = Modifier.onFocusChanged { onPrimaryFocusChanged(it.hasFocus) },
                         )
+                        if (state.hasOptions) {
+                            RequestActionPill(
+                                icon = Icons.Filled.Tune,
+                                title = stringResource(CommonR.string.filters_options),
+                                pending = state.optionsLoading,
+                                onClick = onOptions,
+                                focusFallback = actionFocusFallback,
+                            )
+                        }
                         if (state.canCancel) {
                             RequestActionPill(icon = Icons.Filled.Close, title = stringResource(CommonR.string.requests_action_cancel), onClick = onCancel, focusFallback = actionFocusFallback)
                         }

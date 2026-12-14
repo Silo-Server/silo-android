@@ -277,8 +277,12 @@ object RequestTargetSummary {
      * request's own.
      */
     fun text(targets: List<RequestTarget>): UiText? {
-        if (targets.size <= 1) return null
+        if (targets.size <= 1 && targets.none { it.closed }) return null
         val parts = targets.mapNotNull { target ->
+            if (target.closed) {
+                val cancelled = UiText.Key(SharedString.OverlayCancelled)
+                return@mapNotNull if (target.quality.isBlank()) cancelled else requestStatusWithDetail(UiText.Raw(target.quality), cancelled)
+            }
             val quality = target.quality.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val word = when (target.status) {
                 RequestStatus.Completed -> SharedString.RequestTargetDone

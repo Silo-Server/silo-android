@@ -1,6 +1,8 @@
 package org.siloserver.silo.repository
 
 import org.siloserver.silo.model.request.CreateMediaRequest
+import org.siloserver.silo.model.request.RequestOffer
+import org.siloserver.silo.model.request.PendingRequestSettings
 import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.RequestFollowEvent
 import org.siloserver.silo.model.request.RequestMediaDetail
@@ -152,8 +154,23 @@ class RequestsRepository(
         return refreshMine()
     }
 
+    suspend fun options(mediaType: String, tmdbId: Int, seasons: List<Int> = emptyList()): ApiResult<RequestOffer> =
+        read({ watched { api.options(mediaType, tmdbId, seasons) } })
+
     suspend fun create(request: CreateMediaRequest): ApiResult<MediaRequest> =
         mutate({ watched { api.create(request) } }, ::publish)
+
+    suspend fun pendingOptions(id: String): ApiResult<RequestOffer> =
+        read({ watched { api.pendingOptions(id) } })
+
+    suspend fun updateOptions(id: String, settings: PendingRequestSettings): ApiResult<MediaRequest> =
+        mutate({ watched { api.updateOptions(id, settings) } }, ::publish)
+
+    suspend fun selectionFollow(id: String, follow: Boolean): ApiResult<Unit> =
+        read({ watched { api.selectionFollow(id, follow) } })
+
+    suspend fun cancelSelection(id: String): ApiResult<MediaRequest> =
+        mutate({ watched { api.cancelSelection(id) } }, ::publish)
 
     suspend fun cancel(id: String): ApiResult<MediaRequest> =
         mutate({ watched { api.cancel(id) } }, ::publish)

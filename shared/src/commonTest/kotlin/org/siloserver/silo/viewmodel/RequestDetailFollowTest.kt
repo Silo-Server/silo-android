@@ -2,6 +2,7 @@ package org.siloserver.silo.viewmodel
 
 import org.siloserver.silo.common.i18n.english
 import androidx.lifecycle.ViewModelStore
+import io.ktor.client.engine.mock.toByteArray
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
@@ -68,7 +69,10 @@ class RequestDetailFollowTest {
     private class Server(
         var followSupported: Boolean = true,
         var detail: String,
-        var respondTo: (HttpRequestData) -> Pair<HttpStatusCode, String>,
+        val plans: Boolean = false,
+        val type: String = RequestMediaType.Series,
+        val mine: String = "",
+        var respondTo: suspend (HttpRequestData) -> Pair<HttpStatusCode, String>,
     ) {
         val calls = mutableListOf<String>()
         /** When set, detail reads wait for it, so a read can be held out across a follow. */
@@ -87,10 +91,10 @@ class RequestDetailFollowTest {
                 server.calls += "${request.method.value} $path"
                 when {
                     path == "/api/v2/requests/status" -> respond(
-                        """{"requests_enabled":${server.followSupported},"allowed":true,"state":"available","follow_supported":${server.followSupported}}""",
+                        """{"requests_enabled":${server.followSupported},"allowed":true,"state":"available","follow_supported":${server.followSupported},"request_options_supported":${server.plans},"request_versions_supported":${server.plans},"request_selections_supported":${server.plans},"season_requests_supported":${server.plans}}""",
                         headers = json,
                     )
-                    path == "/api/v2/requests/mine" -> respond("""{"items":[],"page":{"has_more":false}}""", headers = json)
+                    path == "/api/v2/requests/mine" -> respond("""{"items":[${server.mine}],"page":{"has_more":false}}""", headers = json)
                     path == "/api/v2/requests/search" -> respond(
                         """{"page":1,"total_pages":1,"total_results":1,"results":[${titleJson(following = false)}]}""",
                         headers = json,
@@ -100,7 +104,7 @@ class RequestDetailFollowTest {
                         server.detailGate?.await()
                         respond(body, headers = json)
                     }
-                    path.startsWith("/api/v2/requests/follows/") -> {
+                    path.startsWith("/api/v2/requests/follows/") || server.plans -> {
                         val (status, body) = server.respondTo(request)
                         respond(body, status, if (status.value >= 400) problem else json)
                     }
@@ -110,7 +114,7 @@ class RequestDetailFollowTest {
         })) { install(ContentNegotiation) { json(SiloJson) } }
         val repository = RequestsRepository(DefaultRequestsApi(client, ApiV2Gate.Unrestricted))
         val store = RequestsFeatureStore(repository)
-        return Triple(repository, store, RequestDetailViewModel(repository, RequestMediaType.Series, 1399, featureStore = store).also { viewModels.put("detail", it) })
+        return Triple(repository, store, RequestDetailViewModel(repository, server.type, 1399, featureStore = store).also { viewModels.put("detail", it) })
     }
 
     private suspend fun TestScope.ready(server: Server): Triple<RequestsRepository, RequestsFeatureStore, RequestDetailViewModel> {
@@ -118,6 +122,185 @@ class RequestDetailFollowTest {
         parts.second.refresh()
         advanceUntilIdle()
         return parts
+    }
+
+    private val movie = """{"media_type":"movie","tmdb_id":1399,"title":"Film","request":{"requestable":true}}"""
+    private val accepted = """{"id":"r1","media_type":"movie","tmdb_id":1399,"title":"Film","status":"pending","outcome":"active","created_at":"now","updated_at":"now"}"""
+
+    @Test
+    fun anEmptyOfferOnAPlayableTitleDoesNotAuthorizeAutomaticCreation() = runTest {
+        val detail = """{"media_type":"movie","tmdb_id":1399,"title":"Film","availability":"available","library_content_id":"lib","request":{"requestable":false}}"""
+        val server = Server(detail = detail, plans = true, type = "movie") {
+            HttpStatusCode.OK to """{"offer":"","options":[]}"""
+        }
+        val (_, _, vm) = ready(server)
+        vm.openOptions()
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.canConfirmOptions)
+    }
+
+    @Test
+    fun expiredExplicitMovieCannotFallBackToAutomaticWithoutReselection() = runTest {
+        var submissions = 0
+        val server = Server(detail = movie, plans = true, type = "movie") { request ->
+            if (request.method == HttpMethod.Get) {
+                HttpStatusCode.OK to """{"offer":"auto","options":[],"versions":[{"version":"uhd","offer":"exact","options":[]}]}"""
+            } else {
+                submissions++
+                HttpStatusCode.UnprocessableEntity to """{"type":"https://siloserver.org/docs/api/v2/problems/validation_failed","title":"Expired","status":422,"detail":"Expired"}"""
+            }
+        }
+        val (_, _, vm) = ready(server)
+        vm.openOptions()
+        advanceUntilIdle()
+        vm.chooseVersion("uhd")
+        vm.confirmOptions()
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.canConfirmOptions)
+        vm.confirmOptions()
+        advanceUntilIdle()
+        assertEquals(1, submissions)
+    }
+
+    @Test
+    fun playableTitleKeepsPlaybackAndNeverSubmitsAnUpgradeAutomatically() = runTest {
+        val detail = """{"media_type":"movie","tmdb_id":1399,"title":"Film","availability":"available","library_content_id":"lib","request":{"state":"approved","requestable":false}}"""
+        val server = Server(detail = detail, plans = true, type = "movie") {
+            HttpStatusCode.OK to """{"upgrade":true,"offer":"","options":[],"versions":[{"version":"uhd","offer":"4K","options":[]}]}"""
+        }
+        val (_, _, vm) = ready(server)
+        assertEquals(RequestPrimaryAction.OpenInLibrary("lib"), vm.uiState.value.primaryAction)
+        vm.openOptions()
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.canConfirmOptions)
+        vm.chooseVersion("uhd")
+        assertTrue(vm.uiState.value.canConfirmOptions)
+        vm.dismissOptions()
+        assertFalse(vm.uiState.value.canConfirmOptions)
+        assertTrue(server.calls.all { it.startsWith("GET") })
+    }
+
+    @Test
+    fun onlyTheOriginalProfileCanEditPendingSettingsAndItDoesNotResubmitTheTitle() = runTest {
+        val bodies = mutableListOf<String>()
+        val server = Server(detail = movie, plans = true, type = "movie", mine = accepted) { request ->
+            when (request.url.encodedPath) {
+                "/api/v2/requests/r1/options" -> if (request.method == HttpMethod.Get) {
+                    HttpStatusCode.OK to """{"offer":"edit","options":[{"label":"Profile","key":"p","choices":[{"label":"Fast","value":"fast"}]}]}"""
+                } else {
+                    bodies += request.body.toByteArray().decodeToString()
+                    HttpStatusCode.OK to accepted
+                }
+                else -> HttpStatusCode.OK to """{"upgrade":true,"offer":"","options":[],"selections":[{"id":"r1","version":"uhd","status":"pending","requested_by_viewer":true},{"id":"r2","version":"standard","status":"pending","requested_by_viewer":false}]}"""
+            }
+        }
+        val (_, _, vm) = ready(server)
+        vm.openOptions()
+        advanceUntilIdle()
+        vm.editOptions("r2")
+        vm.editOptions("r1")
+        advanceUntilIdle()
+        vm.pickOption("p", "fast")
+        vm.confirmOptions()
+        advanceUntilIdle()
+        assertFalse(server.calls.any { "/r2/" in it })
+        assertEquals(listOf("POST /api/v2/requests/r1/options"), server.calls.filter { it.startsWith("POST") })
+        assertEquals("""{"options_offer":"edit","options":{"p":"fast"}}""", bodies.single())
+    }
+
+    @Test
+    fun selectionActionsUseTheIndividualGrantsAndRefreshAfterEachChange() = runTest {
+        var following = false
+        val server = Server(detail = titleJson(false), plans = true) { request ->
+            when (request.method) {
+                HttpMethod.Get -> HttpStatusCode.OK to """{"upgrade":true,"offer":"","options":[],"selections":[{"id":"mine","version":"uhd","status":"queued","requested_by_viewer":true,"can_cancel":true},{"id":"other","version":"standard","status":"pending","following":$following}]}"""
+                HttpMethod.Post -> HttpStatusCode.OK to accepted
+                else -> {
+                    following = request.method == HttpMethod.Put
+                    HttpStatusCode.NoContent to ""
+                }
+            }
+        }
+        val (_, _, vm) = ready(server)
+        assertFalse(vm.uiState.value.canFollow)
+        vm.openOptions()
+        advanceUntilIdle()
+        vm.cancelSelection("other")
+        vm.toggleSelectionFollow("mine")
+        vm.toggleSelectionFollow("other")
+        advanceUntilIdle()
+        vm.toggleSelectionFollow("other")
+        advanceUntilIdle()
+        vm.cancelSelection("mine")
+        advanceUntilIdle()
+        assertEquals(
+            listOf(
+                "PUT /api/v2/requests/selections/other/follow",
+                "DELETE /api/v2/requests/selections/other/follow",
+                "POST /api/v2/requests/selections/mine/cancel",
+            ),
+            server.calls.filterNot { it.startsWith("GET") },
+        )
+    }
+
+    @Test
+    fun seriesSubmitsOnlyScopedVersionChoicesAndRequiresFreshConfirmationAfterExpiry() = runTest {
+        val bodies = mutableListOf<String>()
+        val detail = """{"media_type":"series","tmdb_id":1399,"title":"Show","request":{"requestable":true},"seasons":[{"season_number":1},{"season_number":2}]}"""
+        val server = Server(detail = detail, plans = true) { request ->
+            if (request.method == HttpMethod.Get) {
+                val token = request.url.parameters["seasons"] ?: "unscoped"
+                HttpStatusCode.OK to """{"automatic_unavailable":true,"offer":"","options":[],"versions":[{"version":"both","available_seasons":[1,2],"offer":"scope-$token","options":[{"key":"a","version":"standard","label":"A","choices":[{"label":"A","value":"1"}],"default":"1"},{"key":"b","version":"uhd","label":"B","choices":[{"label":"B","value":"2"}]}]}]}"""
+            } else {
+                bodies += request.body.toByteArray().decodeToString()
+                HttpStatusCode.UnprocessableEntity to """{"type":"https://siloserver.org/docs/api/v2/problems/validation_failed","title":"Expired","status":422,"detail":"Expired"}"""
+            }
+        }
+        val (_, _, vm) = ready(server)
+        vm.submitRequest()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.optionsOpen)
+        vm.chooseVersion("both")
+        vm.toggleSeason(2)
+        vm.confirmOptions()
+        advanceUntilIdle()
+        vm.confirmOptions()
+        assertTrue(bodies.isEmpty())
+        vm.pickOption("b", "2")
+        vm.confirmOptions()
+        advanceUntilIdle()
+        val body = bodies.single()
+        assertTrue(body.contains(""""seasons":[2]"""), body)
+        assertTrue(body.contains(""""options_offer":"scope-2""""), body)
+        assertTrue(body.contains(""""selection":"both""""), body)
+        assertTrue(body.contains(""""offer":"scope-2""""), body)
+        assertTrue(body.contains(""""options":{"a":"1","b":"2"}"""), body)
+        assertTrue(vm.uiState.value.optionsOpen)
+        vm.confirmOptions()
+        advanceUntilIdle()
+        assertEquals(1, bodies.size)
+    }
+
+
+    @Test
+    fun oneTapMovieUsesTheAutomaticOfferAndItsValidDefaults() = runTest {
+        val bodies = mutableListOf<String>()
+        val server = Server(detail = movie, plans = true, type = "movie") { request ->
+            if (request.method == HttpMethod.Get) {
+                HttpStatusCode.OK to """{"offer":"auto","options":[{"key":"a","label":"Quality","default":"normal","choices":[{"label":"Default","value":"normal"}]}],"versions":[{"version":"uhd","offer":"other","options":[]}]}"""
+            } else {
+                bodies += request.body.toByteArray().decodeToString()
+                HttpStatusCode.Created to accepted
+            }
+        }
+        val (_, _, vm) = ready(server)
+        vm.submitRequest()
+        vm.submitRequest()
+        advanceUntilIdle()
+        val body = bodies.single()
+        assertTrue(body.contains(""""options_offer":"auto""""), body)
+        assertTrue(body.contains(""""options":{"a":"normal"}"""), body)
+        assertFalse(body.contains("intent"), body)
     }
 
     @Test

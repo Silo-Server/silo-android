@@ -17,6 +17,16 @@ import org.siloserver.silo.model.request.record
 
 /** The detail page's status decisions (Apple `RequestDetailStatusTitleTests` / `RequestsV2Tests` parity). */
 class RequestDetailStatusTest {
+    @Test
+    fun queuedCancellationRequiresBothServerPermissionAndTheInitiatingProfile() {
+        val queued = record(status = RequestStatus.Queued).copy(requestedByProfileId = "mine")
+        val prepared = queued.copy(canWithdrawPrepared = true)
+        val state = MyRequestsUiState(profileId = "mine", selectionsSupported = true)
+        assertEquals(false, state.canCancel(queued))
+        assertEquals(true, state.canCancel(prepared))
+        assertEquals(false, state.canCancel(prepared.copy(requestedByProfileId = "another")))
+        assertEquals(false, state.canCancel(prepared.copy(outcome = "failed")))
+    }
 
     private val requestable = RequestMediaDetail(
         mediaType = RequestMediaType.Movie,

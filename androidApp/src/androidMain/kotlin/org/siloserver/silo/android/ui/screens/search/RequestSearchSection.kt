@@ -45,7 +45,7 @@ fun RequestSearchSection(
     viewModel: RequestSearchViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
-    val router = rememberRequestRouter(koinInject(), onRequestLibraryItemClick, onRequestMediaClick)
+    val router = rememberRequestRouter(koinInject(), onRequestLibraryItemClick, onRequestMediaClick, org.koin.compose.koinInject())
     val trimmedQuery = query.trim()
     val requestMediaType = selectedMediaType.toRequestMediaType()
     val matchingResults = state.results.filter { result ->

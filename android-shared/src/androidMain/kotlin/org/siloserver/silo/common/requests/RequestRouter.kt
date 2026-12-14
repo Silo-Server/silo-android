@@ -3,29 +3,32 @@ package org.siloserver.silo.common.requests
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.libraryItemToOpen
 import org.siloserver.silo.repository.RequestsRepository
 
-/**
- * The standard taps on request cards and rows, on phone and TV: a title that
- * reads "In library" opens the library item; anything else opens the request
- * detail, seeded with what the tapped card already knows so the page is
- * complete on its first frame.
- */
+/** Selection-capable servers can offer other versions even for playable titles.
+ * The request page keeps Open in Library as the primary action. */
 class RequestRouter internal constructor(
     private val repository: RequestsRepository,
+    private val featureStore: RequestsFeatureStore,
     private val openLibraryItem: () -> (String) -> Unit,
     private val openRequestDetail: () -> (mediaType: String, tmdbId: Int) -> Unit,
 ) {
     fun openResult(result: RequestMediaResult) {
         repository.cache.seed(result)
-        result.libraryItemToOpen()?.let { openLibraryItem()(it) } ?: openRequestDetail()(result.mediaType, result.tmdbId)
+        open(result.libraryItemToOpen(), result.mediaType, result.tmdbId)
     }
 
     fun openRecord(record: MediaRequest) {
-        record.libraryItemToOpen()?.let { openLibraryItem()(it) } ?: openRequestDetail()(record.mediaType, record.tmdbId)
+        open(record.libraryItemToOpen(), record.mediaType, record.tmdbId)
+    }
+
+    private fun open(libraryId: String?, mediaType: String, tmdbId: Int) {
+        if (libraryId != null && featureStore.status.value?.selectionsSupported != true) openLibraryItem()(libraryId)
+        else openRequestDetail()(mediaType, tmdbId)
     }
 }
 
@@ -34,8 +37,9 @@ fun rememberRequestRouter(
     repository: RequestsRepository,
     onLibraryItemClick: (String) -> Unit,
     onRequestDetailClick: (mediaType: String, tmdbId: Int) -> Unit,
+    featureStore: RequestsFeatureStore,
 ): RequestRouter {
     val library = rememberUpdatedState(onLibraryItemClick)
     val detail = rememberUpdatedState(onRequestDetailClick)
-    return remember(repository) { RequestRouter(repository, { library.value }, { detail.value }) }
+    return remember(repository, featureStore) { RequestRouter(repository, featureStore, { library.value }, { detail.value }) }
 }

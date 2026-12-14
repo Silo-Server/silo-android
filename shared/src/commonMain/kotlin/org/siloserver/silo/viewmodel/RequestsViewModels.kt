@@ -364,6 +364,8 @@ class RequestSearchViewModel(
 }
 
 data class MyRequestsUiState(
+    val profileId: String? = null,
+    val selectionsSupported: Boolean = false,
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val hasLoaded: Boolean = false,
@@ -388,7 +390,8 @@ data class MyRequestsUiState(
 
     /** Whether [record] may offer Cancel: pending, and no cancel of it held. */
     fun canCancel(record: MediaRequest): Boolean =
-        RequestDisplayState.of(record).isCancelable && record.id !in unconfirmedCancelIds && cancellingId == null
+        record.canWithdraw && (record.requestedByProfileId.isEmpty() || record.requestedByProfileId == profileId) &&
+            record.id !in unconfirmedCancelIds && cancellingId == null
 
     /** Whether [record] may offer Remove: a failed request that delivered nothing, on a server that takes it. */
     fun canRemove(record: MediaRequest): Boolean =
@@ -406,6 +409,7 @@ class MyRequestsViewModel(
     private val timeSource: TimeSource = TimeSource.Monotonic,
     /** Gates Remove on `remove_failed_supported`; without it Remove is never offered. */
     private val featureStore: RequestsFeatureStore? = null,
+    private val profiles: org.siloserver.silo.model.profile.ActiveProfileStore? = null,
 ) : ViewModel() {
 
     private var loadGeneration = 0
@@ -417,7 +421,15 @@ class MyRequestsViewModel(
 
     init {
         if (loadOnInit) load()
+        profiles?.let { store ->
+            viewModelScope.launch {
+                store.activeProfile.collect { profile -> _uiState.update { it.copy(profileId = profile?.id) } }
+            }
+        }
         featureStore?.let { store ->
+            viewModelScope.launch {
+                store.status.collect { status -> _uiState.update { it.copy(selectionsSupported = status?.selectionsSupported == true) } }
+            }
             viewModelScope.launch {
                 store.removeFailedSupported.collect { supported -> _uiState.update { it.copy(removeFailedSupported = supported) } }
             }
@@ -487,10 +499,10 @@ class MyRequestsViewModel(
      */
     fun cancel(record: MediaRequest, refresh: (suspend () -> Boolean)? = null) {
         val state = _uiState.value
-        if (state.cancellingId != null || record.id in state.unconfirmedCancelIds) return
+        if (!state.canCancel(record)) return
         _uiState.update { it.copy(cancellingId = record.id, actionErrorMessage = null) }
         viewModelScope.launch {
-            val result = repository.cancel(record.id)
+            val result = if (state.selectionsSupported) repository.cancelSelection(record.id) else repository.cancel(record.id)
             when {
                 result is ApiResult.Success -> {
                     _uiState.update { it.copy(cancellingId = null) }

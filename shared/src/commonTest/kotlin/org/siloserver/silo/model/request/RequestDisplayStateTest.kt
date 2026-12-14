@@ -143,6 +143,8 @@ class RequestDisplayStateTest {
             RequestTarget(id = "c", requestId = "r", createdAt = "", updatedAt = "", quality = "720p", status = RequestStatus.Failed),
         )
         assertEquals("1080p done · 4K queued · 720p failed", RequestTargetSummary.text(targets)?.english())
+        val closed = targets.last().copy(closed = true)
+        assertEquals("720p · Cancelled", RequestTargetSummary.text(listOf(closed))?.english())
         assertEquals(
             "Request failed · No indexer",
             requestStatusWithDetail(UiText.Key(SharedString.RequestTitleFailed), requestReasonText("No indexer")!!).english(),

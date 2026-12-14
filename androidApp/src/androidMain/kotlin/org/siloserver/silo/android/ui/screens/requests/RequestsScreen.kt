@@ -59,7 +59,7 @@ fun RequestsScreen(
     viewModel: RequestsViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
-    val router = rememberRequestRouter(koinInject(), onLibraryItemClick, onRequestDetailClick)
+    val router = rememberRequestRouter(koinInject(), onLibraryItemClick, onRequestDetailClick, org.koin.compose.koinInject())
 
     RequestsLargeTitlePage(
         title = stringResource(CommonR.string.requests_title),

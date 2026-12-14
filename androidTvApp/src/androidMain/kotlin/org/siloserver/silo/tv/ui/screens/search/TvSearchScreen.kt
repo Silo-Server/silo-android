@@ -905,7 +905,7 @@ private fun TvRequestSearchSection(
     onOpenRequestDetail: (mediaType: String, tmdbId: Int) -> Unit,
     onOpenLibraryItem: (contentId: String) -> Unit,
 ) {
-    val router = rememberRequestRouter(org.koin.compose.koinInject(), onOpenLibraryItem, onOpenRequestDetail)
+    val router = rememberRequestRouter(org.koin.compose.koinInject(), onOpenLibraryItem, onOpenRequestDetail, org.koin.compose.koinInject())
     if (!requestsEnabled || query.trim().length < 2 || !shouldShow) return
 
     // This section is a full-span footer item inside TvCatalogGrid, so the

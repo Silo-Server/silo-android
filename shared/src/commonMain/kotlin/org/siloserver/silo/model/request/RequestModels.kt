@@ -175,6 +175,7 @@ data class RequestMediaDetail(
     val cast: List<RequestCastMember> = emptyList(),
     val director: String = "",
     val creators: List<String> = emptyList(),
+    val seasons: List<RequestSeason> = emptyList(),
     val recommendations: List<RequestMediaResult> = emptyList(),
     val availability: String = RequestAvailability.Missing,
     @SerialName("library_content_id") val libraryContentId: String? = null,
@@ -192,10 +193,15 @@ data class CreateMediaRequest(
     val overview: String = "",
     @SerialName("poster_path") val posterPath: String? = null,
     @SerialName("backdrop_path") val backdropPath: String? = null,
+    @SerialName("options_offer") val optionsOffer: String? = null,
+    val intent: RequestIntent? = null,
+    val seasons: List<Int>? = null,
+    val options: Map<String, String>? = null,
 )
 
 @Serializable
 data class RequestTarget(
+    val closed: Boolean = false,
     val id: String,
     @SerialName("request_id") val requestId: String,
     @SerialName("integration_id") val integrationId: String = "",
@@ -226,8 +232,13 @@ data class MediaRequest(
     @SerialName("backdrop_path") val backdropPath: String? = null,
     val status: String,
     val outcome: String,
+    @SerialName("can_withdraw_prepared") val canWithdrawPrepared: Boolean = false,
     /** What to show the user ([RequestUserState]); absent on older servers. */
     val state: String? = null,
+    @SerialName("requested_version") val requestedVersion: String? = null,
+    @SerialName("included_versions") val includedVersions: List<String> = emptyList(),
+    val options: List<SavedRequestOption> = emptyList(),
+    val seasons: List<Int> = emptyList(),
     @SerialName("requested_by_user_id") val requestedByUserId: String? = null,
     @SerialName("requested_by_profile_id") val requestedByProfileId: String = "",
     @SerialName("integration_kind") val integrationKind: String = "",
@@ -246,6 +257,8 @@ data class MediaRequest(
     @SerialName("completed_at") val completedAt: String? = null,
 ) {
     val isActive: Boolean get() = outcome == RequestOutcome.Active
+    val canWithdraw: Boolean get() = isActive && ((status == RequestStatus.Queued && canWithdrawPrepared) ||
+        (status == RequestStatus.Pending && RequestDisplayState.of(this).isCancelable))
 
     /**
      * The server's rule for `removeFailedRequest`: it failed and delivered
@@ -274,6 +287,10 @@ data class RequestsFeatureStatus(
     @SerialName("follow_supported") val followSupported: Boolean = false,
     /** The server takes `DELETE /api/v2/requests/{id}` for a failed request; absent (false) on older servers. */
     @SerialName("remove_failed_supported") val removeFailedSupported: Boolean = false,
+    @SerialName("request_options_supported") val optionsSupported: Boolean = false,
+    @SerialName("request_versions_supported") val versionsSupported: Boolean = false,
+    @SerialName("request_selections_supported") val selectionsSupported: Boolean = false,
+    @SerialName("season_requests_supported") val seasonsSupported: Boolean = false,
 ) {
     /** The feature is on and this profile may use it; a blocked account sees `allowed: false`. */
     val isAvailable: Boolean
