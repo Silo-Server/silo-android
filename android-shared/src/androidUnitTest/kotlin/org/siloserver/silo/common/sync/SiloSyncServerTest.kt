@@ -18,8 +18,9 @@ class SiloSyncServerTest {
         val join = SyncJoin.parse(File(requireNotNull(file)).readText(), address)
         require(join.address == address) { "The invitation belongs to another server" }
         val http = SyncHttp()
-        val first = SyncSignIn(http, "Android development test")
-        val server = first.identity(address)
+        val route = http.route(address, null, reached = true, key = true, consent = null)
+        val first = SyncSignIn(route, "Android development test")
+        val server = route.serverId
         val device = SyncKey.fromScalar(SyncKey.scalar())
         val person = SyncKey.fromScalar(SyncKey.scalar())
         val signed = first.authenticate(address, server, device, person, code = join.code)

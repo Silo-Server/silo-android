@@ -84,6 +84,37 @@ class SyncTransportTest {
     }
 
     @Test
+    fun invitationRequiresValidatedTlsOrAPreviouslyKnownPinBeforeAuthenticationStarts() = runBlocking {
+        val calls = mutableListOf<String>()
+        val transport = SyncTransport { request ->
+            calls += request.url.toString()
+            throw SyncProblem(503, null, null)
+        }
+        val device = SyncKey.fromScalar(SyncKey.scalar())
+        val person = SyncKey.fromScalar(SyncKey.scalar())
+        val code = random().b64()
+        val pin = random().b64()
+        val plain = "http://media.test:8090"
+        val secure = "https://media.test:8090"
+        suspend fun attempt(base: String, presented: String?, held: String?) {
+            val route = SyncRoute(base, "home", true, presented, transport)
+            SyncSignIn(route, "Phone").authenticate(base, "home", device, person, code, expectedPin = held)
+        }
+        assertFailsWith<SyncPinMismatch> {
+            SyncSignIn(transport, "Phone").authenticate(secure, "home", device, person, code)
+        }
+        assertFailsWith<SyncPinMismatch> { attempt(plain, null, null) }
+        assertFailsWith<SyncPinMismatch> { attempt(plain, null, pin) }
+        assertFailsWith<SyncPinMismatch> { attempt(secure, pin, null) }
+        assertFailsWith<SyncPinMismatch> { attempt(secure, pin, random().b64()) }
+        assertTrue(calls.isEmpty())
+
+        assertFailsWith<SyncProblem> { attempt(secure, null, null) }
+        assertFailsWith<SyncProblem> { attempt(plain, pin, pin) }
+        assertEquals(List(2) { "$secure/api/v2/auth/keys/capability" }, calls)
+    }
+
+    @Test
     fun savedCredentialsRequireOriginalValidatedAddressOrMatchingDeploymentPin() = runBlocking {
         val preferred = "https://home.test"
         val other = "https://alternate.test"

@@ -74,6 +74,10 @@ internal class SyncSignIn(private val transport: SyncTransport, private val name
         enrollmentCapability: JsonObject? = null,
     ): SyncSession {
         val url = serverAddress(address)
+        // An invitation is transferable. The sealed reply cannot protect the code in the request.
+        if (code != null && (transport !is SyncRoute || !transport.permitsCredential(url, expectedPin))) {
+            throw SyncPinMismatch()
+        }
         val base = "$url/api/v2/auth"
         val purpose = when {
             code != null -> "redeem"
