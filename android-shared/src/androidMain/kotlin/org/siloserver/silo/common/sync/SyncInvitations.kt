@@ -93,7 +93,7 @@ internal suspend fun PhoneSync.inviteTv(state: JsonObject, tvId: String, account
     }
     fingerprint.raw(32)
     val server = requireNotNull(doc.server(account.serverId))
-    val join = requireNotNull(server.account(account.accountId)).str("added_at")
+    val join = requireNotNull(server.account(account.accountId)).joinAt()
     val (route, sessionHeaders) = authenticatedRoute(account, key = false)
     val capability = route.request(route.base + "/api/v2/auth/device/capability").body
     require(capability.str("state") == "available" && capability["preapprove"] == JsonPrimitive(true))
@@ -163,7 +163,7 @@ internal suspend fun PhoneSync.reconcileInvitations(local: JsonObject): JsonObje
             val inbox = tv?.value("inbox")
             val message = item.value("message")
             val id = item.str("inbox")
-            val join = doc.server(target.serverId)?.account(target.accountId)?.optional("added_at")
+            val join = doc.server(target.serverId)?.account(target.accountId)?.joinAt()
             val expired = "message" in item && !message.validOffer(Instant.now())
             val cancelled = "withdraw" in item || tv == null || inbox?.optional("id") != id || join != item.str("join_id")
             if (cancelled || expired) {

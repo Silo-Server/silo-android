@@ -70,7 +70,7 @@ internal fun JsonObject.pagePending(departures: List<JsonObject>, through: Map<S
     }
     val leaving = departures.map { it.accountKey() }.toMutableSet()
     for (record in removed.rows("accounts")) {
-        if (record.str("at") != "0000-01-01T00:00:00.000Z" && "server_signout_at" !in record) leaving += record.str("id")
+        if (record.owesSignOut()) leaving += record.str("id")
         for (job in record.rows("tv_notices")) {
             val tv = member("devices", job.str("tv_id"))
             val id = job.str("inbox_id")
@@ -91,6 +91,7 @@ internal fun JsonObject.pagePending(departures: List<JsonObject>, through: Map<S
             val id = key.str("kid")
             if ((settled.optional(id) ?: "") <= (reopened.optional(id) ?: "")) add("device", key, name)
         }
+        for (sid in device.pendingTvServers(this)) add("tv", emptyBody.set("server_id", sid), name)
         for (ref in device.rows("tv_bindings")) {
             if ("${ref.str("server_id")}/binding/${ref.str("binding")}" !in settled) add("tv", ref, name)
         }

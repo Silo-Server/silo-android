@@ -4,7 +4,16 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-private const val EARLIEST = "0000-01-01T00:00:00.000Z"
+internal const val EARLIEST = "0000-01-01T00:00:00.000Z"
+
+internal fun JsonObject.joinAt() = optional("added_at") ?: EARLIEST
+internal fun JsonObject.departureAt() = optional("departure_at") ?: str("at")
+internal fun JsonObject.owesSignOut() = departureAt() != EARLIEST && "server_signout_at" !in this
+
+/** A newer server removal raises the merge barrier without creating another departure. */
+internal fun JsonObject.liftAccountFloor(at: String): JsonObject =
+    if (at <= str("at")) this else removal(this, emptyBody.set("id", str("id")).set("at", at)
+        .set("departure_at", departureAt()), "accounts")
 
 internal fun JsonObject.prune(after: String, keep: Set<String>): JsonObject {
     if (after.isEmpty()) return this
@@ -101,7 +110,7 @@ internal fun List<JsonObject>.mergeServers(removed: JsonObject): Pair<JsonArray,
     val records = removed.rows("accounts").associateBy { it.str("id") }.toMutableMap()
     for ((id, record) in records) {
         val at = barriers[id.substringBefore('/')] ?: continue
-        if (at > record.str("at")) records[id] = removal(record, emptyBody.set("id",id).set("at",at), "accounts")
+        records[id] = record.liftAccountFloor(at)
     }
     fun cutoff(id: String, at: String): String {
         val whenRemoved = records[id]?.text("at").orEmpty()
@@ -114,7 +123,7 @@ internal fun List<JsonObject>.mergeServers(removed: JsonObject): Pair<JsonArray,
         val bare = emptyBody.set("id", id).set("at", EARLIEST).with("person_key_ids" to ids.stringSet())
         val existing = records[id]
         records[id] = if (existing != null) removal(existing, bare, "accounts")
-            else bare.set("at", at.ifEmpty { EARLIEST })
+            else bare.liftAccountFloor(at)
     }
     val previous = mutableMapOf<String, JsonObject>()
     val candidates = flatMap { it.objects("servers") }.mapNotNull { server ->

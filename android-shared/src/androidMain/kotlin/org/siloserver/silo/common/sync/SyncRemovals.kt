@@ -12,12 +12,13 @@ internal fun Iterable<String>.asStrings() = JsonArray(distinct().sorted().map(::
 internal fun JsonObject.stringList(key: String) = this[key]?.jsonArray.orEmpty().map { it.jsonPrimitive.content }
 
 private fun JsonObject.tombstone(type: String, id: String, time: String, details: JsonObject = emptyBody): JsonObject {
-    val old = value("removed").member(type, id)?.let { if (type == "accounts") JsonObject(it - "server_signout_at") else it }
+    val old = value("removed").member(type, id)?.let { if (type == "accounts") JsonObject(it - "server_signout_at" - "departure_at") else it }
     val row = JsonObject((old ?: emptyBody) + details).set("id", id).set("at", time)
     return with("removed" to value("removed").replaceRow(type, row))
 }
 
-internal fun JsonObject.withoutApp(app: JsonObject, time: String): JsonObject {
+internal fun JsonObject.withoutApp(app: JsonObject, requested: String): JsonObject {
+    val time = maxOf(requested, app.optional("added_at") ?: requested)
     val id = app.str("id")
     val work = app.stringList("servers").flatMap { sid ->
         server(sid)?.objects("accounts").orEmpty().filter {
@@ -30,7 +31,7 @@ internal fun JsonObject.withoutApp(app: JsonObject, time: String): JsonObject {
 internal fun JsonObject.withoutAccount(sid: String, uid: String, time: String): JsonObject {
     val server = requireNotNull(server(sid))
     val account = requireNotNull(server.account(uid))
-    val join = account.optional("added_at") ?: "0001-01-01T00:00:00.000Z"
+    val join = account.joinAt()
     val tomb = value("removed").member("accounts", "$sid/$uid") ?: emptyBody
     val notices = objects("devices").filter { it.optional("kind") == "tv" && "inbox" in it }.map {
         val tv = it.str("id")
@@ -53,7 +54,11 @@ internal fun JsonObject.withoutAccount(sid: String, uid: String, time: String): 
     next = next.tombstone("accounts", "$sid/$uid", maxOf(join, time), details)
     if (accounts.isEmpty()) {
         val remaining = objects("servers").filterNot { it.str("server_id") == sid }
-        return next.with("servers" to JsonArray(remaining)).tombstone("servers", sid, maxOf(join, time))
+        val floor = maxOf(server.joinAt(), join, time)
+        val removed = next.value("removed").mapRows("accounts") { old ->
+            if (old.str("id").startsWith("$sid/")) old.liftAccountFloor(floor) else old
+        }
+        return next.with("servers" to JsonArray(remaining), "removed" to removed).tombstone("servers", sid, floor)
     }
     return next.replaceRow("servers", server.with("accounts" to JsonArray(accounts))) { it.str("server_id") }
 }
@@ -62,7 +67,7 @@ internal fun JsonObject.requestLeave(account: SyncAccount, at: String): JsonObje
     val before = book()
     val membership = requireNotNull(before.server(account.serverId)?.account(account.accountId))
     val edit = emptyBody.set("type", "leave").set("at", at).set("server_id", account.serverId)
-        .set("account_id", account.accountId).set("join", membership.text("added_at"))
+        .set("account_id", account.accountId).set("join", membership.joinAt())
     return queue(edit).departures(before)
 }
 
@@ -94,7 +99,7 @@ private suspend fun PhoneSync.sendRemoval(staged: JsonObject): JsonObject {
     require("creating" !in staged)
     vault.write(staged)
     return try {
-        finishRemovals(store.refresh(staged))
+        finishRemovals(store.refresh(detachDepartures(staged)))
     } catch (e: java.io.IOException) {
         if (e is SyncPinMismatch) throw e
         drainDepartures(vault.read())
@@ -117,6 +122,10 @@ internal fun JsonObject.withoutDevice(id: String, time: String, projectedServers
             put("person_key_ids", kids.asStrings())
         }
         for (field in listOf("kind", "name", "platform", "tv_device_ids", "tv_bindings", "servers")) device[field]?.let { put(field, it) }
+        if (device.isTvRecord()) {
+            put("servers", (device.stringList("servers") + doc.objects("servers").map { it.str("server_id") }).asStrings())
+            if (rotate) put("display_kind", "tv")
+        }
         put("reader_token_hashes", hashes.asStrings())
         put("keys", JsonArray(device.rows("keys") + device.rows("past_keys")))
     }

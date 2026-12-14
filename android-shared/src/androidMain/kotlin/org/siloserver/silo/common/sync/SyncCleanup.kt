@@ -43,9 +43,24 @@ internal suspend fun finishSessionWork(end: suspend () -> Unit): Boolean {
     return false
 }
 
+internal fun JsonObject.isTvRecord(): Boolean =
+    text("kind") == "tv" || text("display_kind") == "tv" || "inbox" in this ||
+        stringList("tv_device_ids").isNotEmpty() || rows("tv_bindings").isNotEmpty()
+
+internal fun JsonObject.tvMarks(sid: String): List<String> =
+    stringList("tv_device_ids").map { "$sid/$it" }.ifEmpty { listOf(sid) }
+
+internal fun JsonObject.pendingTvServers(doc: JsonObject): List<String> {
+    if (!isTvRecord()) return emptyList()
+    val marks = effectiveMarks()
+    return stringList("servers").filter { sid ->
+        doc.server(sid) != null && tvMarks(sid).any { it !in marks }
+    }
+}
+
 internal fun JsonObject.pendingCleanup(): Boolean {
     val removed = value("removed")
-    if (removed.rows("accounts").any { it.rows("tv_notices").any { job -> "settled_at" !in job } }) return true
+    if (removed.rows("accounts").any { it.owesSignOut() || it.rows("tv_notices").any { job -> "settled_at" !in job } }) return true
     if (removed.rows("apps").any { it.rows("revocations").any { job -> job.appPending() } }) return true
     if (rows("devices").any { device -> device.rows("past_keys").any {
         it.appPending() && server(it.str("server_id"))?.account(it.str("account_id")) != null
@@ -53,7 +68,8 @@ internal fun JsonObject.pendingCleanup(): Boolean {
     val people = rows("servers").flatMap { it.rows("accounts") }.flatMap { it.personIds() }.toSet()
     return removed.rows("devices").any { device ->
         val marks = device.effectiveMarks()
-        device.stringList("reader_token_hashes").any { it !in marks } ||
+        device.pendingTvServers(this).isNotEmpty() ||
+            device.stringList("reader_token_hashes").any { it !in marks } ||
             device.rows("keys").any { it.str("kid") !in marks && server(it.str("server_id"))?.account(it.str("account_id")) != null } ||
             device.stringList("person_key_ids").any { it in people && it !in marks } ||
             device.rows("tv_bindings").any { ref -> "${ref.str("server_id")}/binding/${ref.str("binding")}" !in marks }
@@ -112,22 +128,25 @@ internal suspend fun PhoneSync.finishRemovals(state: JsonObject): JsonObject {
             }
             if (result?.status == 204) settled = settled.set(hash, stamp())
         }
-        for (ref in device.rows("tv_bindings")) {
-            val server = ref.str("server_id")
-            val binding = ref.str("binding")
-            val mark = "$server/binding/$binding"
-            if (mark in settled) continue
-            val target = SyncAccount(server, ref.str("account_id"), "", "")
-            if (!finishSessionWork { endSessions(target, setOf(binding)) }) continue
-            settled = settled.set(mark, stamp())
-        }
-        for (server in device.stringList("servers")) {
-            val refs = device.rows("tv_bindings").filter { it.str("server_id") == server }
-            if (refs.isEmpty() || refs.any { "$server/binding/${it.str("binding")}" !in settled }) continue
-            val ids = device.stringList("tv_device_ids")
-            for (key in if (ids.isEmpty()) listOf(server) else ids.map { "$server/$it" }) {
-                if (key !in settled) settled = settled.set(key, stamp())
+        for (sid in device.stringList("servers")) {
+            val accounts = doc.server(sid)?.objects("accounts") ?: continue
+            val refs = device.rows("tv_bindings").filter { it.str("server_id") == sid }
+            if (device.tvMarks(sid).all { it in settled } &&
+                refs.all { "$sid/binding/${it.str("binding")}" in settled }) continue
+            var confirmed = true
+            for (account in accounts) {
+                val uid = account.str("account_id")
+                val exact = refs.filter { it.str("account_id") == uid }.map { it.str("binding") }.toSet()
+                val legacy = if (exact.isEmpty()) device.stringList("tv_device_ids").toSet() else emptySet()
+                val target = SyncAccount(sid, uid, "", "")
+                val ok = finishSessionWork {
+                    val (route, headers) = authenticatedRoute(target, key = false)
+                    endVerifiedSessions(route, headers, exact, legacy, exact.isEmpty() && legacy.isEmpty())
+                }
+                if (!ok) confirmed = false
+                else for (binding in exact) settled = settled.set("$sid/binding/$binding", stamp())
             }
+            if (confirmed) for (mark in device.tvMarks(sid)) settled = settled.set(mark, stamp())
         }
         if (settled.isNotEmpty()) pending = pending.replaceRow("devices", device.with("settled" to settled))
     }
@@ -178,10 +197,14 @@ internal suspend fun PhoneSync.endSessions(account: SyncAccount, bindings: Set<S
     endVerifiedSessions(route, headers, bindings)
 }
 
-internal suspend fun endVerifiedSessions(route: SyncRoute, headers: Map<String, String>, bindings: Set<String>) {
-    require(bindings.isNotEmpty())
+internal suspend fun endVerifiedSessions(
+    route: SyncRoute, headers: Map<String, String>, bindings: Set<String>,
+    legacyIds: Set<String> = emptySet(), unknownTv: Boolean = false,
+) {
+    if (bindings.isEmpty() && legacyIds.isEmpty() && !unknownTv) return
     bindings.forEach { it.raw(32) }
-    withdrawTvApprovals(route, headers, bindings)
+    if (bindings.isNotEmpty()) withdrawTvApprovals(route, headers, bindings)
+    var review = unknownTv
     val base = route.base + "/api/v2/auth"
     suspend fun sessions(): Set<String> {
         val ids = mutableSetOf<String>()
@@ -193,6 +216,7 @@ internal suspend fun endVerifiedSessions(route: SyncRoute, headers: Map<String, 
             val response = route.request(url.build().toString(), headers = headers).body
             for (item in response.objects("items")) {
                 if (item.optional("binding") in bindings) ids.add(item.str("id"))
+                else if (item.optional("device_id") in legacyIds) review = true
             }
             cursor = response.optional("next_cursor")?.takeIf { it.isNotEmpty() }
         } while (cursor != null)
@@ -209,4 +233,6 @@ internal suspend fun endVerifiedSessions(route: SyncRoute, headers: Map<String, 
         }
     }
     if (ids.isNotEmpty()) check(sessions().isEmpty())
+    // A device ID can also identify a manual login or a different pairing.
+    check(!review)
 }

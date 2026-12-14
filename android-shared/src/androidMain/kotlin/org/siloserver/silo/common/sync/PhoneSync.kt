@@ -6,7 +6,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.channels.Channel
@@ -40,6 +39,7 @@ data class PhoneSyncState(
     val unavailable: Boolean = false,
     val reviewAgain: Boolean = false,
     val logoutPending: Boolean = false,
+    val signOuts: List<PendingSignOut> = emptyList(),
     val backupPending: Boolean = false,
     val savedLogins: List<SavedSyncLogin> = emptyList(),
     val access: Map<SyncAccount, AccountAccess> = emptyMap(),
@@ -158,6 +158,7 @@ class PhoneSync(
             deletePending = "pending_delete" in local,
             unavailable = "unavailable" in local,
             reviewAgain = "review_again" in local,
+            signOuts = local.pendingSignOuts(),
             logoutPending = local.rows("departures").isNotEmpty() || local.rows("device_removals").isNotEmpty() || doc.pendingCleanup(),
             backupPending = "backup_pending" in local,
             access = accounts.mapNotNull { account ->
@@ -213,10 +214,6 @@ class PhoneSync(
                 show(latest)
                 if (latest != local && (latest.book().pendingCleanup() || latest.rows("departures").isNotEmpty())) {
                     cleanup.trySend(Unit)
-                    if (latest.rows("edits").any { it.str("type") == "leave" }) background.launch {
-                        delay(60_000)
-                        cleanup.trySend(Unit)
-                    }
                 }
             }
         }
@@ -443,10 +440,10 @@ class PhoneSync(
                     val member = target.restored
                     val server = saved.book().server(member.serverId) ?: return@run
                     val row = server.account(member.accountId) ?: return@run
-                    if (row.text("added_at") != target.restoredJoin) return@run
+                    if (row.joinAt() != target.restoredJoin) return@run
                     // A regular login supplies no person-key proof. Ask before linking it.
                     val request = if (server.text("sign_in") == "password") {
-                        current.forRestoredAccount(member, row.text("added_at"))
+                        current.forRestoredAccount(member, row.joinAt())
                     } else current
                     panel.compareAndSet(null, SyncPanelRequest(enrollment = request))
                 }
@@ -461,7 +458,7 @@ class PhoneSync(
         val state = beforeJoin(local)
         val server = requireNotNull(state.book().server(account.serverId))
         val row = requireNotNull(server.account(account.accountId))
-        if (row.text("added_at") != target.restoredJoin || server.text("sign_in") != "password") throw SyncReviewChanged()
+        if (row.joinAt() != target.restoredJoin || server.text("sign_in") != "password") throw SyncReviewChanged()
         require(target.matches(enrollmentLogin()) && target.user == account.accountId && target.verifiedServer == account.serverId)
         val scope = requireNotNull(tokens.snapshotCurrentScope())
         require(scope.accountId == target.account && scope.serverId == target.server)
@@ -470,7 +467,7 @@ class PhoneSync(
         val me = route.request(route.base + "/api/v2/account/me", headers = bearer).body
         require(me.str("id") == account.accountId && (me["impersonation"] == null || me["impersonation"] == kotlinx.serialization.json.JsonNull) && target.matches(enrollmentLogin()))
         val owner = emptyBody.set("server", target.server).set("account", target.account)
-            .set("join", row.text("added_at")).set("login", requireNotNull(tokens.savedLoginId(target.server, target.account)))
+            .set("join", row.joinAt()).set("login", requireNotNull(tokens.savedLoginId(target.server, target.account)))
         vault.write(state.with("accounts" to state.value("accounts").with(account.key() to owner))
             .accessStatus(account, AccountAccess.Connected))
     }
@@ -523,7 +520,7 @@ class PhoneSync(
         require(saved?.localAccountId !in shared && !tokens.hasTemporaryScope())
         requireNotNull(accountAuth).switchToAccount(id, saved?.takeUnless { it.needsSignIn }?.localAccountId)
         renewal.send(EnrollmentLogin(id, saved?.localAccountId.orEmpty(), account.accountId, account.serverId,
-            "", account.name, account.server, restored = account, restoredJoin = membership.text("added_at")))
+            "", account.name, account.server, restored = account, restoredJoin = membership.joinAt()))
         hidePanel()
     }
 
@@ -726,7 +723,7 @@ class PhoneSync(
             put("server_id", serverId)
             put("account_id", session.accountId)
             put("at", local.book().joinStamp(serverId, session.accountId, System.currentTimeMillis()))
-            old?.optional("added_at")?.let { put("join", it) }
+            old?.let { put("join", it.joinAt()) }
             if (old != null && !signIn) put("reviewed", old.fingerprint())
             if (replace) put("replace", true)
             put("server_name", serverName)
@@ -761,7 +758,7 @@ class PhoneSync(
             login.expiresIn, fence, serverId, login.user, savedServerId))
         lastSignIn = SyncAccount(serverId, session.accountId, serverName, login.user.username)
         val registered = requireNotNull(current.account(session.accountId))
-        val row = saved.set("join", registered.str("added_at")).set("server", committed.serverId)
+        val row = saved.set("join", registered.joinAt()).set("server", committed.serverId)
             .set("account", committed.accountId).let { owner ->
             tokens.savedLoginId(committed.serverId, committed.accountId)?.let { owner.set("login", it) } ?: owner
         }

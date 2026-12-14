@@ -378,7 +378,18 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                     }
                     Step.Home -> {
                         Text(stringResource(CommonR.string.sync_description))
-                        if (state.logoutPending) Text(stringResource(CommonR.string.sync_logoutPending))
+                        if (state.logoutPending) {
+                            Text(stringResource(CommonR.string.sync_logoutPending))
+                            for (job in state.signOuts) {
+                                val tasks = listOfNotNull(
+                                    if (job.televisions) stringResource(CommonR.string.sync_pendingTvSessions) else null,
+                                    if (job.players) stringResource(CommonR.string.sync_connectedApps) else null,
+                                    if (job.keys) stringResource(CommonR.string.sync_pendingServerKeys) else null,
+                                    if (job.logout) stringResource(CommonR.string.common_signOut) else null,
+                                )
+                                Text((listOf(job.account, job.server) + tasks).joinToString(" · "))
+                            }
+                        }
                         if (state.recoveryPending) Text(stringResource(CommonR.string.sync_recoveryUncertain))
                         if (state.deletePending) Text(stringResource(CommonR.string.sync_deleteUncertain))
                         if (state.unavailable) Text(stringResource(CommonR.string.sync_hostUnavailable))

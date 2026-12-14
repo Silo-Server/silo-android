@@ -140,7 +140,40 @@ internal suspend fun PhoneSync.settleDeviceKeys(doc: JsonObject, record: JsonObj
     return JsonObject(record.value("settled") + settled)
 }
 
-/** Local exit work stores only the verified route, affected key IDs, and the exact login marker to detach. */
+/** Enrich an already queued departure after a conflict. Never attach keys belonging to a rejoin. */
+private fun JsonObject.withEvidence(doc: JsonObject): JsonObject {
+    val join = optional("join_id") ?: value("saved").optional("join") ?: EARLIEST
+    val live = doc.server(str("server_id"))?.account(str("account_id"))
+    if (live != null && live.joinAt() != join) return this
+    val devices = doc.rows("devices") + doc.value("removed").rows("devices")
+    val keys = devices.flatMap { it.rows("keys") + it.rows("past_keys") }
+        .filter { it.accountKey() == accountKey() }.map { it.str("kid") }
+    var tvs = value("tv_history")
+    for (device in devices.filter { it.isTvRecord() }) {
+        val id = device.str("id")
+        val old = tvs.value(id)
+        val exact = device.rows("tv_bindings").filter { it.accountKey() == accountKey() && it.text("join_id") == join }
+        val row = emptyBody.with(
+            "ids" to (old.stringList("ids") + device.stringList("tv_device_ids")).asStrings(),
+            "bindings" to (old.stringList("bindings") + exact.map { it.str("binding") }).asStrings(),
+        )
+        tvs = tvs.with(id to row)
+    }
+    val pairs = tvs.keys.map { tvs.value(it) }
+    val legacy = pairs.filter { it.stringList("bindings").isEmpty() }
+    var result = with("tv_history" to tvs,
+        "keys" to (stringList("keys") + keys).asStrings(),
+        "bindings" to (stringList("bindings") + pairs.flatMap { it.stringList("bindings") }).asStrings(),
+        "legacy_ids" to legacy.flatMap { it.stringList("ids") }.asStrings(),
+        "unknown_tv" to JsonPrimitive(legacy.any { it.stringList("ids").isEmpty() }))
+    if (result["tv_history"] != get("tv_history")) result = JsonObject(result - "tv_done")
+    if (result["keys"] != get("keys")) result = JsonObject(result - "keys_done")
+    if (doc.value("removed").rows("apps").any { app ->
+            app.rows("revocations").any { it.accountKey() == accountKey() && it.appPending() }
+        }) result = JsonObject(result - "apps_done")
+    return result
+}
+
 internal fun JsonObject.departures(previous: JsonObject, previousId: String = str("id")): JsonObject {
     val doc = book()
     var state = this
@@ -148,122 +181,149 @@ internal fun JsonObject.departures(previous: JsonObject, previousId: String = st
         val sid = account.serverId
         val uid = account.accountId
         val original = requireNotNull(previous.server(sid))
-        val join = original.account(uid)?.optional("added_at") ?: continue
-        if (doc.server(sid)?.account(uid)?.optional("added_at") == join) continue
-        val membership = "$sid/$uid"
+        val join = requireNotNull(original.account(uid)).joinAt()
+        if (doc.server(sid)?.account(uid)?.joinAt() == join) continue
+        val membership = account.key()
         val history = doc.value("removed").member("accounts", membership) ?: continue
         if (history.str("at") < join) continue
         val saved = value("accounts").value(membership)
-        if ("login" !in saved || saved.optional("join")?.let { it != join } == true) continue
-        val affected = previous.rows("devices").flatMap { device ->
-            (device.rows("keys") + device.rows("past_keys")).filter { it.accountKey() == membership }.map { it.str("kid") }
-        }
-        val refs = previous.rows("devices").flatMap { device ->
-            device.rows("tv_bindings").filter { it.accountKey() == membership && it.str("join_id") == join }.map { it.str("binding") }
-        }
+        if ("login" !in saved || saved.optional("join")?.let { it.ifEmpty { EARLIEST } != join } == true) continue
         val mine = previous.publicDevice(previousId).rows("keys").firstOrNull { it.accountKey() == membership }
         val job = buildJsonObject {
             put("id", JsonArray(listOf(sid, uid, join).map(::JsonPrimitive)).canonical())
             put("server_id", sid)
             put("account_id", uid)
+            put("join_id", join)
+            put("name", account.name)
+            put("server_name", account.server)
             put("saved", JsonObject(saved - "alias"))
-            put("created", stamp())
-            put("removed_at", history.str("at"))
+            put("removed_at", history.departureAt())
             put("server", JsonObject(original.filterKeys { it in setOf("server_id", "tls_pin", "addresses") }))
-            put("keys", affected.asStrings())
-            put("bindings", refs.asStrings())
             if (mine != null) put("own", mine.str("kid"))
-        }
+        }.withEvidence(previous)
         state = state.replaceRow("departures", job).with("accounts" to JsonObject(state.value("accounts") - membership))
+    }
+    for (job in state.rows("departures")) {
+        val updated = job.withEvidence(doc)
+        if (updated != job) state = state.replaceRow("departures", updated)
     }
     return state
 }
 
-internal suspend fun PhoneSync.drainDepartures(initial: JsonObject): JsonObject {
+internal suspend fun PhoneSync.detachDepartures(initial: JsonObject): JsonObject {
     var state = initial
     for (original in state.rows("departures")) {
         val saved = original.value("saved")
         val localServer = saved.str("server")
         val localAccount = saved.str("account")
         val marker = saved.str("login")
-        val target = SyncAccount(original.str("server_id"), original.str("account_id"), "", "")
         var job = original
+        if ("detached" in job) continue
         if ("auth" !in job && tokens.savedLoginId(localServer, localAccount) == marker) {
             job = captureDeparture(job) ?: continue
             state = state.replaceRow("departures", job).also(vault::write)
         }
         if (tokens.savedLoginId(localServer, localAccount) == marker &&
             !tokens.signOutSavedLogin(localServer, localAccount, marker)) continue
-        profiles.forgetSession(target.serverId, target.accountId)
-        if ("auth" !in job) continue
-        // Wait for publication before leaving on behalf of other installations.
-        val pending = state.rows("edits").any { it.str("type") == "leave" && it.accountKey() == job.accountKey() }
-        if (pending && Instant.parse(job.str("created")).plusSeconds(60).isAfter(Instant.now())) continue
-        if (pending && state.book().value("removed").rows("apps").any { app ->
-            app.rows("revocations").any { it.accountKey() == job.accountKey() && it.appPending() }
-        }) continue
-        var connection: SyncRoute? = null
-        if (!finishSessionWork { connection = http.selectRoute(job.value("server"), job.str("address"), true, consent) }) continue
-        val route = requireNotNull(connection)
-        var headers = mapOf("Authorization" to job.str("auth"))
-        val bindings = job.stringList("bindings").toSet()
-        val base = route.base + "/api/v2/auth"
-        suspend fun complete(field: String, work: suspend () -> Unit) {
-            if (field in job) return
-            if (finishSessionWork {
+        profiles.forgetSession(job.str("server_id"), job.str("account_id"))
+        state = state.replaceRow("departures", job.set("detached", stamp())).also(vault::write)
+    }
+    return state
+}
+
+internal fun JsonObject.published(job: JsonObject): Boolean = "record" !in this ||
+    rows("edits").none { it.str("type") == "leave" && it.accountKey() == job.accountKey() }
+
+internal fun JsonObject.departureComplete() = listOf("tv_done", "apps_done", "keys_done", "logout_done").all { it in this }
+
+/** A retryable failure preserves authority. A definitive refusal still needs a separate logout. */
+internal suspend fun SyncRoute.finishDeparture(
+    initial: JsonObject,
+    published: Boolean,
+    save: (JsonObject) -> Unit,
+    settleApps: suspend (Map<String, String>) -> Boolean,
+): JsonObject {
+    if (!published) return initial
+    var job = initial
+    var headers = mapOf("Authorization" to job.str("auth"))
+    val base = "${this.base}/api/v2/auth"
+    suspend fun complete(field: String, work: suspend () -> Unit): Boolean {
+        if (field in job) return true
+        var refused = false
+        val success = finishSessionWork {
+            try {
                 try {
                     work()
                 } catch (expired: SyncProblem) {
                     val token = job.optional("refresh")
                     if (expired.status != 401 || token == null || "logout_done" in job) throw expired
-                    val renewed = route.request("$base/refresh", "POST", emptyBody.set("refresh_token", token)).body
+                    val renewed = request("$base/refresh", "POST", emptyBody.set("refresh_token", token)).body
                     job = job.set("auth", "Bearer ${renewed.str("access_token")}").set("refresh", renewed.str("refresh_token"))
-                    state = state.replaceRow("departures", job).also(vault::write)
+                    save(job)
                     headers = mapOf("Authorization" to job.str("auth"))
                     work()
                 }
-            }) {
-                job = job.set(field, stamp())
-                state = state.replaceRow("departures", job).also(vault::write)
+            } catch (failure: SyncProblem) {
+                refused = failure.status == 403
+                throw failure
             }
         }
-        if (!pending) {
-            complete("tv_done") { if (bindings.isNotEmpty()) endVerifiedSessions(route, headers, bindings) }
-            complete("apps_done") {
-                val (next, finished) = finishDepartureApps(state, job, route, headers)
-                state = next
-                check(finished)
-            }
-            // Unredeemed grants may still arrive. Keep authority to revoke them until settled.
-            if ("apps_done" !in job) continue
+        if (success) {
+            job = job.set(field, stamp())
+            save(job)
         }
-        complete("keys_done") {
-            val known = if (pending) listOfNotNull(job.optional("own")) else job.stringList("keys")
-            val devices = route.request("$base/keys", headers = headers).body.objects("devices")
+        return success || refused
+    }
+    if (!complete("tv_done") {
+            endVerifiedSessions(this, headers, job.stringList("bindings").toSet(),
+                job.stringList("legacy_ids").toSet(), job["unknown_tv"] == JsonPrimitive(true))
+        }) return job
+    if (!complete("apps_done") { check(settleApps(headers)) }) return job
+    if (!complete("keys_done") {
+            val known = job.stringList("keys")
+            val devices = request("$base/keys", headers = headers).body.objects("devices")
             for (key in devices.filter { it.str("kid") in known && it.str("kind") == "device" }
                 .sortedBy { it.str("kid") == job.optional("own") }) {
                 val id = UUID.fromString(key.str("id"))
-                require(route.request("$base/keys/devices/$id", "DELETE", headers = headers).status == 204)
+                require(request("$base/keys/devices/$id", "DELETE", headers = headers).status == 204)
+            }
+        }) return job
+    complete("logout_done") {
+        try {
+            require(request("$base/logout", "POST", emptyBody, headers).status == 204)
+        } catch (e: SyncProblem) {
+            if (e.status != 401 || e.problem != "session_expired") throw e
+        }
+    }
+    return job
+}
+
+internal suspend fun PhoneSync.drainDepartures(initial: JsonObject): JsonObject {
+    var state = detachDepartures(initial)
+    for (original in state.rows("departures")) {
+        if ("auth" !in original || "detached" !in original || !state.published(original)) continue
+        var job = original
+        if (!job.departureComplete()) {
+            var connection: SyncRoute? = null
+            if (!finishSessionWork { connection = http.selectRoute(job.value("server"), job.str("address"), true, consent) }) continue
+            val route = requireNotNull(connection)
+            job = route.finishDeparture(job, state.published(job), { updated ->
+                state = state.replaceRow("departures", updated).also(vault::write)
+            }) { headers ->
+                val (next, finished) = finishDepartureApps(state, original, route, headers)
+                state = next
+                finished
             }
         }
-        // A refused key deletion does not settle an independent password session.
-        complete("logout_done") {
-            try {
-                require(route.request("$base/logout", "POST", emptyBody, headers).status == 204)
-            } catch (e: SyncProblem) {
-                if (e.status != 401 || e.problem != "session_expired") throw e
-            }
+        if (!job.departureComplete()) continue
+        val doc = state.book()
+        val removed = doc.value("removed")
+        val old = removed.member("accounts", job.accountKey())
+        if (old != null && old.owesSignOut() && old.departureAt() == job.optional("removed_at")) {
+            val next = removed.replaceRow("accounts", old.set("server_signout_at", stamp()))
+            state = store.commitList(state, doc.with("removed" to next), revoking = true)
         }
-        if ("logout_done" in job && "keys_done" in job && "tv_done" in job && "apps_done" in job) {
-            val doc = state.book()
-            val removed = doc.value("removed")
-            val old = removed.member("accounts", job.accountKey())
-            if (old != null && "server_signout_at" !in old && old.str("at") == job.optional("removed_at")) {
-                val next = removed.replaceRow("accounts", old.set("server_signout_at", stamp()))
-                state = store.commitList(state, doc.with("removed" to next), revoking = true)
-            }
-            state = state.dropRow("departures", job.str("id")).also(vault::write)
-        }
+        state = state.dropRow("departures", job.str("id")).also(vault::write)
     }
     return state
 }

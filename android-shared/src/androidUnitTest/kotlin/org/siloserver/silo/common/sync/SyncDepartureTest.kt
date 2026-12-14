@@ -1,0 +1,187 @@
+package org.siloserver.silo.common.sync
+
+import java.io.IOException
+import java.util.UUID
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+
+class SyncDepartureTest {
+    private val own = random(16).b64()
+    private val ownKey = random(16).b64()
+    private val peerKey = random(16).b64()
+    private val start = stamp(1_000)
+    private val member = SyncAccount("a", "1", "Home", "Jamie")
+    private val edit = emptyBody.set("server_id", "a").set("account_id", "1").set("device_kid", ownKey)
+        .set("address", "https://home.test").set("tls_pin", random().b64()).set("server_name", "Home")
+        .set("name", "Jamie").set("at", start).set("person_key", SyncKey.scalar().b64())
+    private val doc = initialList(own, "Phone", start).applyAccount(edit, own)
+    private val login = emptyBody.set("server", "local").set("account", "saved").set("login", "marker").set("join", start)
+    private val state = emptyBody.set("id", own).set("record", "record")
+        .with("doc" to doc, "accounts" to emptyBody.with("a/1" to login))
+    private val binding = random().b64()
+    private fun tv(id: String, server: String, join: String = start) = emptyBody.set("id", id).set("kind", "tv").with(
+        "tv_device_ids" to listOf(id).asStrings(), "servers" to listOf(server).asStrings(),
+        "tv_bindings" to JsonArray(listOf(emptyBody.set("server_id", server).set("account_id", "1")
+            .set("binding", binding).set("join_id", join))))
+    private fun JsonObject.restart() = toString().encodeToByteArray().json()
+    private fun JsonObject.job() = objects("departures").single().set("auth", "Bearer synthetic")
+
+    private inner class Server {
+        var offline = false
+        var deny = false
+        var logout = false
+        var requests = 0
+        val keys = mutableMapOf(UUID.randomUUID().toString() to ownKey, UUID.randomUUID().toString() to peerKey)
+        val sessions = mutableMapOf("manual" to emptyBody.set("id", "manual").set("device_id", "old"),
+            "paired" to emptyBody.set("id", "paired").set("device_id", "new").set("binding", binding))
+        val route = SyncRoute("https://home.test", "a", true, null, SyncTransport { call ->
+            requests++
+            val path = call.url.encodedPath.substringAfter("/api/v2/auth/")
+            fun rows(items: Collection<JsonObject>, field: String = "items") = SyncResponse(emptyBody.with(field to JsonArray(items.toList())), 200, null)
+            when {
+                path == "device/preapprovals" -> rows(emptyList())
+                path == "sessions" -> if (offline) throw IOException() else rows(sessions.values)
+                path == "keys" -> rows(keys.map { (id, kid) -> emptyBody.set("kind", "device").set("kid", kid).set("id", id) }, "devices")
+                else -> {
+                    when {
+                        path.startsWith("sessions/") -> check(sessions.remove(path.substringAfterLast("/")) != null)
+                        path.startsWith("keys/devices/") -> {
+                            if (deny) throw SyncProblem(403, "permission_denied", null)
+                            check(keys.remove(path.substringAfterLast("/")) != null)
+                        }
+                        path == "logout" -> logout = true
+                        else -> error(path)
+                    }
+                    SyncResponse(emptyBody, 204, null)
+                }
+            }
+        })
+    }
+
+    @Test
+    fun missingJoinStampMatchesTvAndSavedLoginAndNeverAnActualRejoin() {
+        val server = doc.server("a")!!
+        val row = JsonObject(server.account("1")!! - "added_at")
+        val old = doc.replaceRow("servers", server.with("accounts" to JsonArray(listOf(row)))) { it.str("server_id") }
+            .replaceRow("devices", tv("new", "a", EARLIEST).with("inbox" to emptyBody.set("id", "reader")))
+        val saved = state.with("doc" to old, "accounts" to emptyBody.with("a/1" to login.set("join", EARLIEST)))
+        val queued = saved.requestLeave(member, stamp(2_000)).restart()
+        assertEquals(EARLIEST, queued.job().str("join_id"))
+        assertEquals(listOf(binding), queued.job().stringList("bindings"))
+        val removal = queued.book().value("removed").objects("accounts").single()
+        assertEquals(EARLIEST, removal.objects("tv_notices").single().str("join_id"))
+        assertEquals(listOf(member), queued.with("doc" to doc).book().members())
+    }
+
+    @Test
+    fun mixedPairingHistoryKeepsAmbiguousManualLoginAndPendingReceipt() = runTest {
+        for (includeNew in listOf(false, true)) {
+            var base = doc.with("removed" to doc.value("removed").replaceRow("devices", tv("old", "b")))
+            if (includeNew) base = base.replaceRow("devices", tv("new", "a"))
+            val queued = state.with("doc" to base).requestLeave(member, stamp(2_000)).restart()
+            val job = queued.job()
+            assertEquals(listOf("old"), job.stringList("legacy_ids"))
+            val server = Server()
+            val pending = server.route.finishDeparture(job, true, {}) { true }
+            assertFalse(pending.departureComplete())
+            assertFalse(server.logout)
+            assertTrue("manual" in server.sessions)
+            assertEquals(!includeNew, "paired" in server.sessions)
+            assertTrue(queued.pendingSignOuts().single().televisions)
+            assertTrue(queued.book().pagePending(emptyList()).isNotEmpty())
+        }
+    }
+
+    @Test
+    fun offlineRemovalAddsNewPeerKeysAndBindingsOnConflictBeforeLogout() = runTest {
+        val queued = state.requestLeave(member, stamp(2_000)).restart()
+        val old = queued.job().set("created", stamp(System.currentTimeMillis() - 61_000))
+        val server = Server()
+        assertEquals(old, server.route.finishDeparture(old, queued.published(old), {}) { true })
+        assertEquals(0, server.requests)
+        val peer = newDevice(random(16).b64(), "Other", start)
+            .with("keys" to JsonArray(listOf(emptyBody.set("server_id", "a").set("account_id", "1").set("kid", peerKey))))
+        val remote = doc.replaceRow("devices", peer).replaceRow("devices", tv("new", "a"))
+        val merged = queued.with("doc" to remote).departures(queued.book()).restart()
+        val published = merged.with("doc" to merged.book(), "edits" to noItems)
+        val job = published.job()
+        assertEquals(setOf(ownKey, peerKey), job.stringList("keys").toSet())
+        assertEquals(setOf(binding), job.stringList("bindings").toSet())
+        server.offline = true
+        val pending = server.route.finishDeparture(job, published.published(job), {}) { true }
+        assertFalse(server.logout)
+        assertEquals(2, server.keys.size)
+        server.offline = false
+        val finished = server.route.finishDeparture(pending.restart(), true, {}) { true }
+        assertTrue(finished.departureComplete())
+        assertTrue(server.logout)
+        assertTrue(server.keys.isEmpty())
+        assertEquals(setOf("manual"), server.sessions.keys)
+    }
+
+    @Test
+    fun keyRefusalStillAttemptsIndependentLogoutWithoutPublishingSuccess() = runTest {
+        val job = state.requestLeave(member, stamp(2_000)).job()
+        val server = Server().apply { deny = true }
+        val pending = server.route.finishDeparture(job, true, {}) { true }
+        assertTrue(server.logout)
+        assertFalse(pending.departureComplete())
+        assertFalse("keys_done" in pending)
+    }
+
+    @Test
+    fun removingTvIncludesUnlistedServerAndRequiresReviewWithoutBinding() = runTest {
+        val removed = doc.replaceRow("devices", tv("old", "b")).withoutDevice("old", stamp(2_000))
+        val record = removed.value("removed").objects("devices").single()
+        assertEquals(listOf("a"), record.pendingTvServers(removed))
+        assertTrue(removed.pendingCleanup())
+        assertTrue(removed.pagePending(emptyList()).isNotEmpty())
+        val server = Server()
+        assertFailsWith<IllegalStateException> { endVerifiedSessions(server.route, emptyMap(), emptySet(), setOf("old")) }
+        assertTrue("manual" in server.sessions)
+        assertFailsWith<IllegalStateException> { endVerifiedSessions(server.route, emptyMap(), emptySet(), unknownTv = true) }
+    }
+
+    @Test
+    fun laterServerFloorPreservesOnlyActualDepartureReceiptInEitherOrder() {
+        val both = doc.applyAccount(edit.set("account_id", "2").set("person_key", SyncKey.scalar().b64()), own)
+        val first = both.withoutAccount("a", "1", stamp(2_000))
+        val receipt = first.value("removed").objects("accounts").single().set("server_signout_at", stamp(2_100))
+        val confirmed = first.with("removed" to first.value("removed").replaceRow("accounts", receipt))
+        val last = confirmed.withoutAccount("a", "2", stamp(3_000))
+        for (merged in listOf(last, mergeOffline(confirmed, last), mergeOffline(last, confirmed))) {
+            val old = merged.value("removed").member("accounts", "a/1")!!
+            assertEquals(stamp(3_000), old.str("at"))
+            assertEquals(stamp(2_000), old.departureAt())
+            assertEquals(stamp(2_100), old.str("server_signout_at"))
+            assertFalse(old.owesSignOut())
+        }
+        val new = last.applyAccount(last.fenceJoin(edit.set("at", stamp(4_000)).set("person_key", SyncKey.scalar().b64())), own)
+            .withoutAccount("a", "1", stamp(5_000)).value("removed").member("accounts", "a/1")!!
+        assertNull(new["departure_at"])
+        assertNull(new["server_signout_at"])
+        assertTrue(new.owesSignOut())
+    }
+
+    @Test
+    fun lostRecordAllowsLocalExitWithoutDroppingOutstandingServerWork() {
+        val player = emptyBody.set("id", "player").set("account_id", "1").with("servers" to listOf("a").asStrings())
+        val base = doc.replaceRow("apps", player).replaceRow("devices", tv("old", "a"))
+        val pending = state.with("doc" to base).requestLeave(member, stamp(2_000))
+            .replaceRow("device_removals", emptyBody.set("id", "old").set("join", "").set("at", stamp(2_000)))
+        assertFailsWith<SyncExitPending> { pending.detached() }
+        val detached = pending.set("unavailable", 1).restart().detached()
+        assertFalse("record" in detached)
+        assertTrue(detached.book().members().isEmpty())
+        assertEquals(pending.job(), detached.job())
+        assertTrue(detached.book().value("removed").objects("apps").single().objects("revocations").single().appPending())
+        assertTrue(detached.pendingSignOuts().any { it.keys && it.players })
+    }
+}

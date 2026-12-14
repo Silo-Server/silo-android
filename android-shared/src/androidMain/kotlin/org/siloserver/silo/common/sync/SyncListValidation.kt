@@ -257,7 +257,9 @@ internal fun JsonObject.validateList(): JsonObject {
             if (name == "devices") record.checkDevice(removed = true)
             if (name == "accounts") {
                 if ("person_key_ids" in record) record.strings("person_key_ids")
-                record.checkTimes("server_signout_at")
+                record.checkTimes("server_signout_at", "departure_at")
+                if ("departure_at" in record) require(record.str("departure_at") < record.str("at"))
+                require("server_signout_at" !in record || record.departureAt() != EARLIEST)
                 record.rows("tv_notices").forEach { job ->
                     if ("delivered_position" in job) require(job.number("delivered_position") in 1..9_007_199_254_740_991)
                 }

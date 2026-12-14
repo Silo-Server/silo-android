@@ -16,11 +16,18 @@ class SyncReviewChanged internal constructor() : Exception()
 class SyncExitPending internal constructor() : Exception()
 
 internal fun JsonObject.detached(keepKeys: Boolean = true, stop: Boolean = false): JsonObject {
-    if (rows("device_removals").isNotEmpty() || rows("edits").any { it.str("type") in setOf("leave", "disconnect") }) throw SyncExitPending()
+    val queued = rows("device_removals").isNotEmpty() || rows("edits").any { it.str("type") in setOf("leave", "disconnect") }
+    if (queued && "unavailable" !in this) throw SyncExitPending()
     val jobs = only(setOf("departures", "invitations"))
     val leaving = jobs.with("invitations" to JsonArray(jobs.rows("invitations").map { it.set("withdraw", stamp()) }))
     val id = str("id")
-    val list = book()
+    var list = book()
+    // A missing record cannot accept an upload. Materialize the local requests
+    // before leaving, retaining every server job and its existing authority.
+    for (job in rows("device_removals")) {
+        val device = list.member("devices", job.str("id")) ?: continue
+        if (device.text("added_at") == job.text("join")) list = list.withoutDevice(device.str("id"), job.str("at"))
+    }
     val own = JsonObject(list.publicDevice(id) - "token_hash" - "wrap_key")
     if (!keepKeys) {
         val fresh = random(16).b64()

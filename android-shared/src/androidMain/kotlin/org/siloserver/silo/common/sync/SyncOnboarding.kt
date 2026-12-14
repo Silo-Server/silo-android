@@ -20,11 +20,11 @@ internal fun JsonObject.introductions(previous: JsonObject? = null): JsonObject 
         val row = requireNotNull(doc.server(sid)?.account(uid))
         val saved = value("accounts").value(key)
         val prior = value("introductions").value(key)
-        val join = row.text("added_at")
+        val join = row.joinAt()
         val status = when {
             prior.text("join") == join && "status" in prior -> prior.str("status")
             "unverified" in saved -> AccountAccess.SignIn.name
-            "login" in saved || previous?.server(sid)?.account(uid)?.text("added_at") == join -> continue
+            "login" in saved || previous?.server(sid)?.account(uid)?.joinAt() == join -> continue
             "person_key" !in row && "alias" !in saved -> AccountAccess.SignIn.name
             else -> AccountAccess.Waiting.name
         }
@@ -35,7 +35,7 @@ internal fun JsonObject.introductions(previous: JsonObject? = null): JsonObject 
 
 internal fun JsonObject.accessStatus(account: SyncAccount, result: AccountAccess): JsonObject {
     val row = book().server(account.serverId)?.account(account.accountId) ?: return this
-    val entry = emptyBody.set("join", row.text("added_at")).set("status", result.name)
+    val entry = emptyBody.set("join", row.joinAt()).set("status", result.name)
     return with("introductions" to value("introductions").with(account.key() to entry))
 }
 

@@ -66,7 +66,7 @@ internal fun JsonObject.applyAccount(edit: JsonObject, deviceId: String): JsonOb
     val previous = server(serverId)
     val prior = previous?.account(accountId)
     val originalJoin = edit.optional("join")
-    if (originalJoin != null && prior?.optional("added_at") != originalJoin) return this
+    if (originalJoin != null && prior?.joinAt() != originalJoin) return this
     if ("reviewed" in edit && prior?.fingerprint() != edit.str("reviewed")) return this
     if ("server_join" in edit && previous?.optional("added_at") != edit.optional("server_join")) return this
     if ("replace" in edit) {
@@ -180,7 +180,7 @@ internal fun JsonObject.replay(operations: List<JsonObject>, deviceId: String): 
             "leave" -> {
                 val sid = edit.str("server_id")
                 val uid = edit.str("account_id")
-                if (doc.server(sid)?.account(uid)?.text("added_at") != edit.str("join")) doc
+                if (doc.server(sid)?.account(uid)?.joinAt() != edit.str("join").ifEmpty { EARLIEST }) doc
                 else doc.withoutAccount(sid, uid, edit.str("at"))
             }
             "disconnect" -> {

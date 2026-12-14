@@ -89,7 +89,7 @@ private fun JsonObject.withLatestTimes(rows: List<JsonObject>, keys: Set<String>
 internal fun removal(a: JsonObject, b: JsonObject, kind: String): JsonObject {
     val skip = when (kind) {
         "devices" -> combined
-        "accounts" -> setOf("person_key_ids", "tv_notices", "server_signout_at")
+        "accounts" -> setOf("person_key_ids", "tv_notices", "server_signout_at", "departure_at")
         "apps" -> setOf("revocations")
         else -> emptySet()
     }
@@ -105,7 +105,10 @@ internal fun removal(a: JsonObject, b: JsonObject, kind: String): JsonObject {
     val rows = listOf(a,b)
     if (kind == "accounts") {
         winner = rows.unionSets(winner, listOf("person_key_ids"))
-        if (a["at"] == b["at"]) winner = winner.withLatestTimes(rows, setOf("server_signout_at"))
+        val departure = maxOf(a.departureAt(), b.departureAt())
+        winner = JsonObject(winner - "server_signout_at" - "departure_at")
+        if (departure < winner.str("at")) winner = winner.set("departure_at", departure)
+        if (departure != EARLIEST) winner = winner.withLatestTimes(rows.filter { it.departureAt() == departure }, setOf("server_signout_at"))
     }
     if (kind == "accounts" || kind == "apps") {
         val field = if (kind == "accounts") "tv_notices" else "revocations"
