@@ -30,18 +30,18 @@ object TvDeviceName {
         } else {
             null
         }
-        return named?.let(::fitted)?.takeIf { it.isNotEmpty() } ?: FALLBACK
+        return named?.let { fitted(it) }?.takeIf { it.isNotEmpty() } ?: FALLBACK
     }
 
-    /** [name] trimmed and cut to [MAX_UTF8_BYTES] without splitting a character. */
-    internal fun fitted(name: String): String {
+    /** [name] trimmed and cut to [maxBytes] without splitting a character. */
+    internal fun fitted(name: String, maxBytes: Int = MAX_UTF8_BYTES): String {
         val trimmed = name.trim()
         var bytes = 0
         var end = 0
         while (end < trimmed.length) {
             val codePoint = trimmed.codePointAt(end)
             val size = String(Character.toChars(codePoint)).toByteArray(Charsets.UTF_8).size
-            if (bytes + size > MAX_UTF8_BYTES) break
+            if (bytes + size > maxBytes) break
             bytes += size
             end += Character.charCount(codePoint)
         }

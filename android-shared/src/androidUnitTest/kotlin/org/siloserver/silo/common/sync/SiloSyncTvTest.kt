@@ -56,14 +56,20 @@ class SiloSyncTvTest {
         val edit = emptyBody.set("server_id", "s").set("account_id", "a").set("device_kid", random(16).b64())
             .set("tls_pin", random().b64()).set("address", "https://media.example.com").set("server_name", "Media").set("at", now)
         val both = doc.applyAccount(edit, id).applyAccount(edit.set("account_id", "b"), id)
-        val withTv = both.replaceRow("devices", emptyBody.set("id", random(16).b64()).set("kind", "tv")
-            .with("inbox" to emptyBody.set("id", random().b64())))
+        val inboxes = List(2) { random().b64() }
+        val withTv = inboxes.fold(both) { book, inbox ->
+            book.replaceRow("devices", emptyBody.set("id", random(16).b64()).set("kind", "tv")
+                .with("inbox" to emptyBody.set("id", inbox)))
+        }
         val result = withTv.withoutAccount("s", "a", now)
         assertEquals("b", result.server("s")!!.objects("accounts").single().str("account_id"))
-        val notice = result.value("removed").member("accounts", "s/a")!!.objects("tv_notices").single()
-        assertEquals(now, notice.str("join_id"))
-        assertEquals("a", notice.str("account_id"))
-        assertFalse(notice.containsKey("settled_at"))
+        val notices = result.value("removed").member("accounts", "s/a")!!.objects("tv_notices")
+        assertEquals(inboxes.sorted(), notices.map { it.str("inbox_id") }.sorted())
+        for (notice in notices) {
+            assertEquals(now, notice.str("join_id"))
+            assertEquals("a", notice.str("account_id"))
+            assertFalse(notice.containsKey("settled_at"))
+        }
         assertEquals(result, result.applyAccount(edit, id))
     }
 
@@ -166,6 +172,32 @@ class SiloSyncTvTest {
         val retired = delayed.closeReader()
         assertTrue(retired.rows("retiredSecrets").isEmpty())
         assertTrue(retired.rows("offers").isEmpty() && retired.rows("secrets").isEmpty() && "inbox" !in retired)
+    }
+
+    @Test
+    fun retirementAtCapacityResumesOnEmptyReadsAndKeepsOnlyOutstandingStock() = runTest {
+        val reader = emptyBody.set("inboxId", random().b64()).set("inboxKey", random().b64())
+            .set("readerToken", random().b64()).set("storeURL", "https://store.example.com")
+        val slot = tvSlot("tv").with("inbox" to reader).addSecrets()
+        val now = System.currentTimeMillis()
+        val retired = List(64) { emptyBody.set("id", random().b64()).set("until", stamp(now + 60_000)) }
+        val spent = slot.rows("secrets").take(2).map { it.str("id") }
+        val original = slot.with("retiredSecrets" to JsonArray(retired),
+            "refresh" to (spent + random().b64() + retired[0].str("id")).asStrings())
+        val inbox = TvInbox { SyncResponse(emptyBody.with("entries" to noItems), 200, null) }
+        var durable = original
+        inbox.read(original) { durable = it }
+        assertEquals(spent.sorted(), durable.stringList("refresh"))
+        assertEquals(64, durable.rows("retiredSecrets").size)
+        assertFalse("refresh" in durable.closeReader())
+        val expired = retired.mapIndexed { i, row -> if (i < 2) row.set("until", stamp(now - 1)) else row }
+        inbox.read(durable.with("retiredSecrets" to JsonArray(expired))) { durable = it }
+        assertFalse("refresh" in durable)
+        assertEquals(64, durable.rows("retiredSecrets").size)
+        for (hash in spent) {
+            assertTrue(durable.member("retiredSecrets", hash) != null)
+            assertEquals(null, durable.member("secrets", hash))
+        }
     }
 
     @Test

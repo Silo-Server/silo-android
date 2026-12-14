@@ -1,6 +1,9 @@
 package org.siloserver.silo.common.sync
 
 import java.io.IOException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -64,38 +67,47 @@ internal class SyncTvSender(
                 put("servers", JsonArray(sent.sorted().map(::JsonPrimitive)))
                 put("tv_bindings", JsonArray(memberships.sortedBy { it.str("binding") }))
                 put("added_at", added)
-                if (inbox != null) put("inbox", inbox)
+                if (inbox != null) {
+                    put("inbox", inbox)
+                    put("changed", emptyBody.set("inbox", added))
+                }
                 if (openingHash != null) put("past_reader_token_hashes", listOf(openingHash).asStrings())
             }
             checkpoint(emptyBody.set("type", "tv").with("device" to tv))
         }
-        for (choice in choices) {
+        var waitingForResult: String? = null
+        var withdraw: (suspend () -> Unit)? = null
+        suspend fun push(choice: CompanionPairingDestination) {
             val address = runCatching { httpsAddress(choice.server.url.removeSuffix("/")) }.getOrNull()
             val registered = registry.entries.value.singleOrNull { it.id == choice.server.id }
             if (address == null || registered == null || registered.url.removeSuffix("/") != address) {
                 outcome(choice, "unreachable")
-                continue
+                return
             }
             val serverId = try {
                 SyncSignIn(http, "").identity(address)
             } catch (_: IOException) {
                 outcome(choice, "unreachable")
-                continue
+                return
             }
             val expected = request.hello.optional("serverIdentity")
             if ((registered.verifiedServerId != null && registered.verifiedServerId != serverId) ||
                 (expected != null && expected != serverId)) {
                 outcome(choice, "identity_mismatch")
-                continue
+                return
             }
             val user = registry.accounts.value.singleOrNull { it.localAccountId == choice.account.id && it.serverId == registered.id }
             val accountId = user?.serverUserId
             if (accountId == null || user.needsSignIn) {
                 outcome(choice, "auth_failed")
-                continue
+                return
             }
             val server = local.book().server(serverId)
             val account = server?.account(accountId)
+            if (account == null && registered.verifiedServerId != serverId) {
+                outcome(choice, "identity_mismatch")
+                return
+            }
             val join = account?.optional("added_at") ?: "0000-01-01T00:00:00.000Z"
             val push = buildJsonObject {
                 put("serverURL", address)
@@ -117,25 +129,31 @@ internal class SyncTvSender(
             require(started.str("serverURL") == address)
             if (started.str("type") == "serverResult" && started.str("status") == "failed") {
                 outcome(choice, started.optional("error") ?: "auth_failed")
-                continue
+                return
             }
             require(started.str("type") == "deviceStarted")
+            waitingForResult = address
             val binding = started.str("binding").also { it.raw(32) }
             require(usedBindings.add(binding))
             val code = started.str("userCode")
-            val lookup = (approver.lookup(choice, code) as? ApiResult.Success)?.data ?: error("TV lookup failed")
-            require(lookup.binding == binding && lookup.matchCode == started.str("matchCode"))
-            require(lookup.serverId == null || lookup.serverId == serverId)
-            if (!confirm(choice, started)) {
-                approver.deny(choice, code)
-                relay.send("cancel", emptyBody.set("reason", "user-cancelled"))
-                error("Cancelled")
+            suspend fun verified(): Boolean {
+                val lookup = (approver.lookup(choice, code) as? ApiResult.Success)?.data ?: return false
+                return lookup.binding == binding && lookup.matchCode == started.str("matchCode") &&
+                    (lookup.serverId == null || lookup.serverId == serverId)
             }
+            // A temporary lookup failure leaves the TV polling. A second
+            // lookup may identify the request for denial, never approval.
+            if (signedIn && "record" in local) withdraw = { if (verified()) approver.deny(choice, code) }
+            check(verified()) { "TV lookup failed" }
+            withdraw = { approver.deny(choice, code) }
+            if (!confirm(choice, started)) error("Cancelled")
             sent.add(serverId)
             memberships.add(emptyBody.set("server_id", serverId).set("account_id", accountId).set("join_id", join).set("binding", binding))
             save()
             require(approver.approve(choice, code) is ApiResult.Success)
+            withdraw = null
             val result = relay.receive()
+            waitingForResult = null
             require(result.str("type") == "serverResult" && result.str("serverURL") == address)
             when (result.str("status")) {
                 "signedIn" -> {
@@ -146,8 +164,40 @@ internal class SyncTvSender(
                 else -> error("Invalid server result")
             }
         }
-        if (signedIn && "record" in local) http.handoffInbox(local, relay, ::save)
-        relay.finish()
+        suspend fun finish() {
+            if (signedIn && "record" in local) http.handoffInbox(local, relay, ::save)
+            relay.finish()
+        }
+        for ((index, choice) in choices.withIndex()) {
+            try {
+                push(choice)
+            } catch (failure: Exception) {
+                // The final inbox belongs to every successful push. A cancel
+                // frame ends the channel, so finish the pending result first.
+                try {
+                    withContext(NonCancellable) {
+                        withTimeoutOrNull(15_000) {
+                            withdraw?.invoke()
+                            if (signedIn && "record" in local) {
+                                waitingForResult?.let { address ->
+                                    val result = relay.receive()
+                                    require(result.str("type") == "serverResult" && result.str("serverURL") == address)
+                                    require(result.str("status") in setOf("signedIn", "failed"))
+                                }
+                                finish()
+                            } else {
+                                relay.send("cancel", emptyBody.set("reason", "user-cancelled"))
+                            }
+                        }
+                    }
+                } catch (cleanup: Exception) {
+                    failure.addSuppressed(cleanup)
+                }
+                choices.drop(index).forEach { outcome(it, "auth_failed") }
+                throw failure
+            }
+        }
+        finish()
     }
 }
 

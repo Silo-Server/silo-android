@@ -2,6 +2,7 @@ package org.siloserver.silo.common.sync
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -9,6 +10,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.filterNotNull
@@ -17,13 +19,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonObject
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.siloserver.silo.common.pairing.CompanionDeviceLoginApprover
+import org.siloserver.silo.common.pairing.CompanionPairingAccount
 import org.siloserver.silo.common.pairing.CompanionPairingDestination
+import org.siloserver.silo.common.pairing.CompanionPairingServer
 import org.siloserver.silo.common.pairing.RegistryCompanionPairingServerStore
 import org.siloserver.silo.common.pairing.RegistryPairingAuthPort
+import org.siloserver.silo.model.auth.DeviceLoginDecisionResponse
+import org.siloserver.silo.model.auth.DeviceLoginLookupResponse
+import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AccountSignIn
 import org.siloserver.silo.network.AndroidServerRegistry
 import org.siloserver.silo.network.CleartextOriginConsent
@@ -80,6 +89,174 @@ class TabletRenewalTest {
             }
         } finally {
             reader.cancelAndJoin()
+        }
+    }
+
+    private fun pendingSlot(): JsonObject {
+        val now = System.currentTimeMillis()
+        val reader = emptyBody.set("inboxId", random().b64()).set("inboxKey", random().b64())
+            .set("readerToken", random().b64()).set("storeURL", "https://store.example.com")
+        val initial = tvSlot("shared").with("inbox" to reader).addSecrets()
+        val add = emptyBody.set("type", "addServer").set("serverId", "verified").set("accountId", "invitee")
+            .set("joinId", stamp(now)).set("issuedAt", stamp(now)).set("expiresAt", stamp(now + 300_000))
+            .set("deviceCode", "code").set("fingerprint", initial.rows("secrets").first().str("id"))
+            .with("endpoints" to JsonArray(listOf(emptyBody.set("url", "https://media.example.com"))))
+        return initial.mail(add, 1, 1, Instant.now())
+    }
+
+    @Test
+    fun unansweredNoticeYieldsToAnOfferAndSurvivesUntilDismissal() = runTest {
+        val app = App()
+        val notice = emptyBody.set("id", "old").set("label", "Removed")
+        state = state.replaceRow("slots", pendingSlot().replaceRow("notices", notice))
+        val receiver = TvSync(context, app.registry, app.tokens, app.auth, vault) {
+            SyncResponse(emptyBody.with("entries" to noItems), 200, null)
+        }
+        val reader = launch { receiver.readForeground() }
+        assertEquals("Removed", receiver.removal.filterNotNull().first())
+        withTimeout(61_000) { assertEquals("invitee", receiver.offerPrompt.filterNotNull().first().account) }
+        assertNull(receiver.removal.value)
+        assertEquals(notice, slot.rows("notices").single())
+        reader.cancelAndJoin()
+        val resumed = launch { receiver.readForeground() }
+        assertEquals("Removed", receiver.removal.filterNotNull().first())
+        receiver.dismissRemoval()
+        receiver.offerPrompt.filterNotNull().first()
+        assertTrue(slot.rows("notices").isEmpty())
+        resumed.cancelAndJoin()
+    }
+
+    @Test
+    fun changedIdentityAfterPollRetainsApprovalUntilTheViewerRetriesOnRestart() = runTest {
+        prefs.edit().clear().commit()
+        state = state.replaceRow("slots", pendingSlot())
+        val app = App()
+        val server = app.registry.addOrUpdate("https://media.example.com")
+        app.registry.setVerifiedServerId(server, "verified")
+        app.login(server, "before")
+        val rejected = CompletableDeferred<Unit>()
+        val acked = CompletableDeferred<Unit>()
+        var polls = 0
+        val http = SyncTransport { request ->
+            when (request.url.pathSegments.last()) {
+                "identity" -> SyncResponse(emptyBody.set("server_id", "verified"), 200, null)
+                "capability" -> SyncResponse(emptyBody.set("state", "available").with("session_binding" to JsonPrimitive(true)), 200, null)
+                "poll" -> {
+                    polls++
+                    app.login(server, "intervening")
+                    val user = emptyBody.set("id", "invitee").set("username", "Jo").set("email", "jo@example.com").set("role", "user")
+                    val tokens = emptyBody.set("access_token", "issued").set("refresh_token", "renew")
+                        .set("expires_in", 3600).with("user" to user)
+                    SyncResponse(emptyBody.set("status", "approved").with("tokens" to tokens), 200, null)
+                }
+                "ack" -> {
+                    acked.complete(Unit)
+                    SyncResponse(emptyBody, 204, null)
+                }
+                else -> {
+                    if (slot.rows("received").isNotEmpty()) rejected.complete(Unit)
+                    SyncResponse(emptyBody.with("entries" to noItems), 200, null)
+                }
+            }
+        }
+        fun App.reader() = TvSync(context, registry, tokens, auth, vault, http)
+        val first = app.reader()
+        val before = launch { first.readForeground() }
+        first.offerPrompt.filterNotNull().first().answer(true)
+        withTimeout(10_000) { rejected.await() }
+        before.cancelAndJoin()
+        assertFalse(acked.isCompleted)
+        assertEquals("intervening", app.tokens.getAccessToken())
+        assertEquals(0, slot.ackThrough())
+        val declined = slot.retireOffer(slot.rows("offers").single(), declined = true)
+        assertEquals("issued", declined.rows("logouts").single().str("access"))
+        assertTrue(declined.rows("received").isEmpty())
+        val restarted = App()
+        val second = restarted.reader()
+        val retry = launch { second.readForeground() }
+        second.offerPrompt.filterNotNull().first().answer(true)
+        withTimeout(10_000) { acked.await() }
+        retry.cancelAndJoin()
+        assertEquals(1, polls)
+        assertEquals("issued", restarted.tokens.getAccessToken())
+        assertEquals("invitee", slot.rows("accounts").single().str("accountId"))
+        assertTrue(slot.rows("received").isEmpty() && slot.rows("logouts").isEmpty() && slot.rows("offers").isEmpty())
+        assertEquals(1, slot.number("acked"))
+    }
+
+    @Test
+    fun laterAccountFailureFinishesTheInboxForTheSuccessfulAccount() = runTest {
+        for (failure in listOf("lookup", "decline", "cancel")) {
+            prefs.edit().clear().commit()
+            val app = App()
+            val url = "https://media.example.com"
+            val server = app.registry.addOrUpdate(url)
+            app.registry.setVerifiedServerId(server, "verified")
+            val choices = listOf("a", "b", "c").map { name ->
+                app.tokens.replaceAccountSession(serverId = server, accessToken = name, refreshToken = "refresh-$name",
+                    expiresIn = 3600, account = AccountSignIn(name, name))
+                CompanionPairingDestination(CompanionPairingServer(server, url, "Media"),
+                    CompanionPairingAccount(app.active.localAccountId, name))
+            }
+            val id = random(16).b64()
+            val local = emptyBody.set("id", id).set("record", random(16).b64()).set("token", random().b64())
+                .set("store", "https://store.example.com").with("doc" to initialList(id, "Phone", stamp()))
+            val http = SyncTransport { request ->
+                if (request.method == "POST") SyncResponse(emptyBody.set("inbox_id", random().b64()), 201, null)
+                else SyncResponse(emptyBody.set("server_id", "verified"), 200, null)
+            }
+            val first = random().b64()
+            val second = random().b64()
+            val answers = ArrayDeque<JsonObject>()
+            val sent = mutableListOf<String>()
+            val relay = object : SyncChannel {
+                override suspend fun send(type: String, fields: JsonObject) {
+                    sent += type
+                    if (type == "pushServer") {
+                        val code = fields.str("accountId")
+                        answers.add(emptyBody.set("type", "deviceStarted").set("serverURL", url).set("userCode", code)
+                            .set("matchCode", "match").set("binding", if (code == "a") first else second))
+                        if (code == "a") answers.add(emptyBody.set("type", "serverResult").set("serverURL", url)
+                            .set("status", "signedIn"))
+                    } else {
+                        assertTrue(answers.isEmpty())
+                        answers.add(emptyBody.set("type", "tvFingerprints").with("fingerprints" to listOf(random().b64()).asStrings()))
+                    }
+                }
+                override suspend fun receive() = answers.removeFirst()
+                override suspend fun finish() { sent += "done" }
+            }
+            var failedLookup = false
+            val approver = object : CompanionDeviceLoginApprover {
+                override suspend fun lookup(destination: CompanionPairingDestination, code: String) =
+                    if (code == "b" && failure == "lookup" && !failedLookup) {
+                        failedLookup = true
+                        ApiResult.Error(503, "unreachable", "unreachable")
+                    } else ApiResult.Success(DeviceLoginLookupResponse(status = "pending", userCode = code,
+                        matchCode = "match", binding = if (code == "a") first else second))
+                override suspend fun approve(destination: CompanionPairingDestination, code: String) =
+                    ApiResult.Success(DeviceLoginDecisionResponse("approved"))
+                override suspend fun deny(destination: CompanionPairingDestination, code: String): ApiResult<DeviceLoginDecisionResponse> {
+                    assertEquals("b", code)
+                    answers.add(emptyBody.set("type", "serverResult").set("serverURL", url).set("status", "failed"))
+                    return ApiResult.Success(DeviceLoginDecisionResponse("denied"))
+                }
+            }
+            val request = TvPairingRequest(relay, emptyBody.set("tvName", "TV").set("tvDeviceId", "tv"))
+            val outcomes = mutableListOf<Boolean>()
+            var saved = emptyBody
+            val result = assertFailsWith<Exception> {
+                SyncTvSender(http, app.registry, approver).send(local, request, choices, { saved = it.value("device") },
+                    { choice, _ ->
+                        if (choice == choices[1] && failure == "cancel") throw CancellationException("cancelled")
+                        choice == choices.first()
+                    }) { _, error -> outcomes.add(error == null) }
+            }
+            if (failure == "cancel") assertTrue(result is CancellationException)
+            assertEquals(listOf(true, false, false), outcomes)
+            assertEquals(listOf("pushServer", "pushServer", "tvInbox", "done"), sent)
+            assertEquals(1, saved.value("inbox").stringList("fingerprints").size)
+            assertEquals(saved.str("added_at"), saved.value("changed").str("inbox"))
         }
     }
 

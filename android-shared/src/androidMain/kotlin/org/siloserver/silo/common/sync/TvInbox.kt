@@ -89,14 +89,28 @@ internal fun JsonObject.mail(item: JsonObject, counter: Long, position: Long, no
 
 internal fun JsonObject.retireOffer(offer: JsonObject, declined: Boolean = false): JsonObject {
     val fingerprint = offer.str("fingerprint")
-    val next = withoutOffer(offer).dropRow("secrets", fingerprint).dropRow("retiredSecrets", fingerprint)
+    val next = discardUninstalled(offer).withoutOffer(offer).dropRow("secrets", fingerprint).dropRow("retiredSecrets", fingerprint)
     if (!declined) return next
     val history = (stringList("declined") - fingerprint + fingerprint).takeLast(16)
     return next.with("declined" to JsonArray(history.map(::JsonPrimitive))).set("publish", 1)
 }
 
-internal fun JsonObject.closeReader(): JsonObject =
-    JsonObject(this - "inbox" - "pendingNote" - "pendingThrough" - "declined" - "publish" - "retiredSecrets").with("offers" to noItems, "secrets" to noItems)
+// A single-use approval may have been collected but not installed. A
+// withdrawal, expiry or decline must clean up that server session too.
+private fun JsonObject.discardUninstalled(offer: JsonObject): JsonObject {
+    val id = offer.str("fingerprint")
+    val received = member("received", id) ?: return this
+    val login = received.value("tokens")
+    val logout = emptyBody.set("id", id).set("serverId", offer.str("serverId")).set("url", offer.str("url"))
+        .set("access", login.str("access_token")).set("refresh", login.str("refresh_token"))
+    return dropRow("received", id).replaceRow("logouts", logout)
+}
+
+internal fun JsonObject.closeReader(): JsonObject {
+    val closing = rows("offers").fold(this) { slot, offer -> slot.discardUninstalled(offer) }
+    return JsonObject(closing - "inbox" - "pendingNote" - "pendingThrough" - "declined" - "publish" - "retiredSecrets" - "refresh")
+        .with("offers" to noItems, "secrets" to noItems)
+}
 
 internal fun JsonObject.addSecrets(): JsonObject {
     val current = rows("secrets")
@@ -166,7 +180,12 @@ internal class TvInbox(private val http: SyncTransport) {
             slot = slot.with("secrets" to JsonArray(spares - retiring.toSet()),
                 "retiredSecrets" to JsonArray(retired + retiring.map { it.set("until", until) }))
         }
-        if ("refresh" in slot) slot = JsonObject(slot - "refresh")
+        if ("refresh" in slot) {
+            // Only retain blocked requests for current stock. Delayed offers
+            // get first claim before each retry, including on an empty read.
+            val waiting = slot.rows("secrets").map { it.str("id") }.filter { it in requested }
+            slot = if (waiting.isEmpty()) JsonObject(slot - "refresh") else slot.with("refresh" to waiting.asStrings())
+        }
         if (slot != original) save(slot)
         return slot
     }
