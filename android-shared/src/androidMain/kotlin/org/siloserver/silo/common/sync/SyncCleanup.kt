@@ -185,15 +185,23 @@ internal suspend fun JsonObject.settleTvSessions(
         for (account in accounts) {
             val uid = account.str("account_id")
             // Another join's binding cannot authorize deletion or rule out a legacy login.
-            val exact = refs.filter { it.str("account_id") == uid && it.str("join_id") == account.joinAt() }
-                .map { it.str("binding") }.toSet()
+            val owned = refs.filter { it.str("account_id") == uid }
+            val exact = owned.filter { it.str("join_id") == account.joinAt() }.map { it.str("binding") }.toSet()
             val legacy = if (exact.isEmpty()) stringList("tv_device_ids").toSet() else emptySet()
+            val unknown = exact.isEmpty() && legacy.isEmpty()
             val ok = finishSessionWork {
                 val (route, headers) = authorize(SyncAccount(sid, uid, "", ""))
-                endVerifiedSessions(route, headers, exact, legacy, exact.isEmpty() && legacy.isEmpty())
+                check(route.serverId == sid)
+                endVerifiedSessions(route, headers, exact, legacy, unknown)
             }
-            if (!ok) confirmed = false
-            else for (binding in exact) settled = settled.set("$sid/binding/$binding", stamp())
+            if (!ok) {
+                confirmed = false
+                continue
+            }
+            // A clean account-wide review proves older bindings absent too.
+            // Those bindings never authorize a delete on the current join.
+            val absent = if (unknown) owned.map { it.str("binding") } else exact
+            for (binding in absent) settled = settled.set("$sid/binding/$binding", stamp())
         }
         if (confirmed && bindingsSettled()) for (mark in tvMarks(sid)) settled = settled.set(mark, stamp())
     }
@@ -273,18 +281,42 @@ internal suspend fun endVerifiedSessions(
     if (bindings.isEmpty() && legacyIds.isEmpty() && !unknownTv) return
     bindings.forEach { it.raw(32) }
     if (bindings.isNotEmpty()) withdrawTvApprovals(route, headers, bindings)
-    var review = unknownTv
     val base = route.base + "/api/v2/auth"
+    var review = false
+    if (unknownTv) {
+        // With no identifier we can only prove absence. Check the bounded invitation
+        // list first so a redemption racing this read is covered by the session scan.
+        val pending = route.request("$base/device/preapprovals", headers = headers)
+        check(pending.status == 200 && "page" !in pending.body)
+        review = pending.body.objects("items").isNotEmpty()
+    }
     suspend fun sessions(): Set<String> {
         val ids = mutableSetOf<String>()
+        var currentId: String? = null
+        var sawCurrent = false
         route.sessionPages(headers) { page ->
+            if (unknownTv) {
+                val current = page.value("current_session")
+                check(current["current"] == JsonPrimitive(true) && "binding" !in current)
+                val id = current.str("id")
+                check(currentId == null || currentId == id)
+                currentId = id
+            }
             for (item in page.objects("items")) {
                 val id = item.str("id")
                 val binding = if ("binding" in item) item.str("binding").also { it.raw(32) } else null
-                if (binding in bindings) ids.add(id)
-                else if ("device_id" in item && item.str("device_id") in legacyIds) review = true
+                if (id == currentId) {
+                    check(!sawCurrent && item["current"] == JsonPrimitive(true) && binding == null)
+                    sawCurrent = true
+                } else if (binding in bindings) {
+                    if (unknownTv) check(item["current"] == JsonPrimitive(false))
+                    ids.add(id)
+                } else if (unknownTv || "device_id" in item && item.str("device_id") in legacyIds) {
+                    review = true
+                }
             }
         }
+        if (unknownTv) check(sawCurrent)
         return ids
     }
     val ids = sessions()
