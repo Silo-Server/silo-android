@@ -757,7 +757,12 @@ class PhoneSync(
         }
         // Keep the existing owner and its list key together until the fenced auth commit succeeds.
         val registered = requireNotNull(current.account(session.accountId))
-        val pending = if (old == null) updated else vault.read()
+        // A reviewed change of person must stay quarantined if the auth fence rejects the new login.
+        val pending = when {
+            old == null -> updated
+            replace -> vault.read()
+            else -> local
+        }
         vault.write(pending.stageAlias(key, alias, registered.joinAt()))
         rememberPin(current, route)
         val destination = verifiedEntry(registry.entries.value, registry.accounts.value, serverId, session.accountId, address)
