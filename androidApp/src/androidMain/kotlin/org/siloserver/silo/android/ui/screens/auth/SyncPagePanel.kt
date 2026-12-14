@@ -198,7 +198,7 @@ private fun PlayerPrompt(access: PagePrompt.Access, answer: (List<PageTarget>) -
             }
         }
         if (tooMany) Text(stringResource(CommonR.string.sync_pageKeyLimit), color = MaterialTheme.colorScheme.error)
-        if (reviewing && chosen.any { it.accountId != null }) Text(stringResource(CommonR.string.sync_pagePermissions))
+        if (reviewing && chosen.any { it.accountId != null }) Text(stringResource(CommonR.string.sync_pagePlayerPermissions))
         if (access.targets.isNotEmpty()) {
             Button(onClick = { if (reviewing) answer(chosen) else reviewing = true },
                 enabled = chosen.isNotEmpty() && !tooMany && (!access.fromBrowser || chosen == access.targets)) {

@@ -52,11 +52,48 @@ private fun JsonObject.eligible(account: JsonObject) = optional("sign_in") == "k
     !account.optional("person_public_key").isNullOrBlank()
 
 /** Project scalars individually, including every nested record. */
-internal fun JsonObject.pageView(currentId: String): JsonObject {
+internal fun JsonObject.pagePending(departures: List<JsonObject>): JsonArray {
+    val removed = value("removed")
+    val pending = mutableListOf<JsonObject>()
+    fun add(kind: String, row: JsonObject, name: String? = null) {
+        val server = row.optional("server_id")?.let { server(it) }
+        val account = row.optional("account_id")?.let { server?.account(it) }
+        pending += buildJsonObject {
+            put("kind", kind)
+            name?.let { put("name", it) }
+            (server?.optional("name") ?: row.optional("server_id"))?.let { put("server", it) }
+            (account?.optional("name") ?: row.optional("account_id"))?.let { put("account", it) }
+        }
+    }
+    for (app in removed.rows("apps")) {
+        for (job in app.rows("revocations")) if (job.appPending()) add("app", job, app.str("id"))
+    }
+    for (job in departures) add("account", job)
+    for (job in removed.rows("accounts").flatMap { it.rows("tv_notices") }) {
+        if ("settled_at" !in job) add("notice", job, member("devices", job.str("tv_id"))?.optional("name"))
+    }
+    for (device in removed.rows("devices")) {
+        val settled = device.value("settled")
+        val reopened = device.value("reopened")
+        val name = device.optional("name")
+        for (key in device.rows("keys")) {
+            val id = key.str("kid")
+            if ((settled.optional(id) ?: "") <= (reopened.optional(id) ?: "")) add("device", key, name)
+        }
+        for (ref in device.rows("tv_bindings")) {
+            if ("${ref.str("server_id")}/binding/${ref.str("binding")}" !in settled) add("tv", ref, name)
+        }
+    }
+    return JsonArray(pending)
+}
+
+internal fun JsonObject.pageView(currentId: String, departures: List<JsonObject> = emptyList()): JsonObject {
     val doc = this
     val profiles = value("profiles")
     return buildJsonObject {
         put("version", doc.number("version"))
+        val pending = doc.pagePending(departures)
+        if (pending.isNotEmpty()) put("pending", pending)
         put("servers", JsonArray(doc.objects("servers").map { s ->
             buildJsonObject {
                 put("serverId", s.str("server_id"))
@@ -70,6 +107,8 @@ internal fun JsonObject.pageView(currentId: String): JsonObject {
                         a.optional("name")?.let { put("name", it) }
                         a.optional("role")?.let { put("role", it) }
                         put("canGrant", s.eligible(a))
+                        put("usesProfiles", a["uses_profiles"] == JsonPrimitive(true) && a["profile_detach"] != JsonPrimitive(true))
+                        if ("profile_selection" in a) put("profileSelection", a.pageStrings("profile_selection").strings())
                     }
                 }))
             }
@@ -351,7 +390,7 @@ private suspend fun PhoneSync.browser(relay: SyncRelay, review: PageReview, orig
         val doc = state.book()
         require(state["record"] == original["record"] && state["id"] == original["id"] &&
             state["store"] == original["store"])
-        sent += relay.sendView(doc.pageView(state.str("id")))
+        sent += relay.sendView(doc.pageView(state.str("id"), state.rows("departures")))
         val frame = relay.receive()
         require(frame.number("ack") == sent)
         val id = frame.str("id")
@@ -388,8 +427,16 @@ private suspend fun PhoneSync.browser(relay: SyncRelay, review: PageReview, orig
         } catch (_: Exception) {
             "failed"
         }
-        if (grants == null) relay.send("pageChangeResult", emptyBody.set("id", id).set("status", status))
-        else relay.send("grants", grants.set("id", id))
+        if (grants == null) {
+            val pending = status == "done" && !deleted && run { local ->
+                local.book().pagePending(local.rows("departures")).isNotEmpty()
+            }
+            relay.send("pageChangeResult", buildJsonObject {
+                put("id", id)
+                put("status", status)
+                if (pending) put("pending", true)
+            })
+        } else relay.send("grants", grants.set("id", id))
         sent++
         if (grants != null || deleted) {
             val last = relay.receive()
