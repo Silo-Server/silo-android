@@ -46,6 +46,7 @@ import org.siloserver.silo.common.sync.PagePrompt
 import org.siloserver.silo.common.sync.PageReview
 import org.siloserver.silo.common.sync.PageTarget
 import org.siloserver.silo.common.sync.PhoneSync
+import org.siloserver.silo.common.sync.WrongPairPurpose
 import org.siloserver.silo.common.sync.openPage
 
 internal class Approval<T>(val prompt: PagePrompt, private val onAnswer: (T) -> Unit) {
@@ -102,7 +103,7 @@ internal fun SyncPagePanel(
     var link by remember(initialLink) { mutableStateOf(initialLink) }
     var input by remember { mutableStateOf("") }
     var scanning by remember { mutableStateOf(false) }
-    var failed by remember(link) { mutableStateOf(false) }
+    var failure by remember(link) { mutableStateOf<Int?>(null) }
     val review = remember(link) { SyncPageReview() }
     LaunchedEffect(link, connected) {
         if (link == null && connected == null) return@LaunchedEffect
@@ -119,8 +120,8 @@ internal fun SyncPagePanel(
         } catch (cancel: CancellationException) {
             if (currentCoroutineContext().isActive) onClose()
             throw cancel
-        } catch (_: Exception) {
-            failed = true
+        } catch (error: Exception) {
+            failure = if (error is WrongPairPurpose) CommonR.string.sync_wrongPairCode else CommonR.string.sync_retry
         } finally {
             review.changeDelivered()
         }
@@ -135,7 +136,7 @@ internal fun SyncPagePanel(
         Surface(shape = RoundedCornerShape(24.dp), tonalElevation = 4.dp) {
             val change = review.change
             val access = review.access
-            key(link, change, access, failed) {
+            key(link, change, access, failure) {
                 // PlayerPrompt scrolls its content inside the space left by the actions.
                 val panel = if (access == null) Modifier.verticalScroll(rememberScrollState()) else Modifier
                 Column(Modifier.fillMaxWidth().then(panel).padding(22.dp),
@@ -143,8 +144,8 @@ internal fun SyncPagePanel(
                     Text(stringResource(CommonR.string.sync_pageOpen), style = MaterialTheme.typography.headlineSmall)
                     when {
                         review.committing -> CircularProgressIndicator()
-                        failed -> {
-                            Text(stringResource(CommonR.string.sync_retry), color = MaterialTheme.colorScheme.error)
+                        failure != null -> {
+                            Text(stringResource(requireNotNull(failure)), color = MaterialTheme.colorScheme.error)
                             if (connected == null) TextButton(onClick = { link = null }) { Text(stringResource(CommonR.string.sync_scan)) }
                         }
                         link == null && scanning -> SyncScanner { if (link == null) { scanning = false; link = it } }

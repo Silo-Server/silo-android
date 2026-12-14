@@ -22,9 +22,9 @@ import org.siloserver.silo.common.pairing.CompanionPairingCoordinator
 import org.siloserver.silo.common.pairing.CompanionPairingNsdBrowser
 import org.siloserver.silo.common.pairing.CompanionPairingResult
 import org.siloserver.silo.common.pairing.CompanionPairingServer
-import org.siloserver.silo.common.pairing.CompanionPairingServerStore
 import org.siloserver.silo.common.pairing.CompanionPairingStatus
 import org.siloserver.silo.common.pairing.CompanionPairingTarget
+import org.siloserver.silo.common.sync.PhoneSync
 
 /**
  * A nearby TV this phone can help. [signInServer] is set for a signed-out
@@ -39,9 +39,7 @@ data class CompanionOffer(
     val signInAccounts: List<CompanionPairingAccount>
         get() = signInServer?.approvableAccounts.orEmpty()
 
-    /** The sign-in card's starting choice: the account in use on that server. */
-    val defaultSignInAccountId: String?
-        get() = (signInAccounts.firstOrNull { it.isCurrent } ?: signInAccounts.firstOrNull())?.id
+    val defaultSignInAccountId: String? get() = signInAccounts.singleOrNull()?.id
 }
 
 /**
@@ -55,16 +53,16 @@ data class CompanionOffer(
 class CompanionPairingViewModel(
     private val browser: CompanionPairingNsdBrowser,
     private val coordinator: CompanionPairingCoordinator,
-    private val serverStore: CompanionPairingServerStore,
+    sync: PhoneSync,
 ) : ViewModel() {
+    val panelRequest = sync.panelRequest
     private val dismissed = MutableStateFlow<Set<String>>(emptySet())
 
     val offers: StateFlow<List<CompanionOffer>> = combine(browser.targets, dismissed) { targets, hidden ->
         targets.filter { it.isOfferable && it.dismissalKey !in hidden }
     }.mapLatest { targets ->
         if (targets.isEmpty()) return@mapLatest emptyList()
-        val hasServers = serverStore.snapshot().servers.any { it.approvableAccounts.isNotEmpty() }
-        if (!hasServers) return@mapLatest emptyList()
+        if (!coordinator.hasAvailableLogin()) return@mapLatest emptyList()
         targets.mapNotNull { target ->
             if (target.isSignedOutTv) {
                 coordinator.serverForSignedOutTv(target)?.let { CompanionOffer(target, it) }
@@ -111,6 +109,7 @@ class CompanionPairingViewModel(
     /** [signInAccountId]: for a signed-out TV, the account chosen on its card (null: the one in use). */
     fun pair(offer: CompanionOffer, signInAccountId: String? = offer.defaultSignInAccountId) {
         if (pairingJob?.isActive == true) return
+        if (offer.signInAccounts.size > 1 && offer.signInAccounts.none { it.id == signInAccountId }) return
         val target = offer.target
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val self = kotlin.coroutines.coroutineContext[Job]

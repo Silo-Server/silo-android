@@ -98,18 +98,20 @@ fun CompanionPairingHost(
     enabled: Boolean,
     viewModel: CompanionPairingViewModel = org.koin.compose.viewmodel.koinViewModel(),
 ) {
-    LaunchedEffect(enabled) { viewModel.setActive(enabled) }
+    // A scanned request owns the approval surface and its connection.
+    val panel by viewModel.panelRequest.collectAsState()
+    val available = enabled && panel == null
+    LaunchedEffect(available) { viewModel.setActive(available) }
     val offers by viewModel.offers.collectAsState()
     val status by viewModel.status.collectAsState()
     val approval by viewModel.pendingApproval.collectAsState()
     val accountChoice by viewModel.accountChoice.collectAsState()
     var presented by remember { mutableStateOf<CompanionOffer?>(null) }
-    // The sign-in card's account, the one in use on that server to start with.
-    var signInAccountId by remember(presented?.target?.dismissalKey) { mutableStateOf(presented?.defaultSignInAccountId) }
-    LaunchedEffect(offers, status, enabled) {
+    var signInAccountId by remember(presented?.target?.dismissalKey, presented?.signInAccounts) { mutableStateOf(presented?.defaultSignInAccountId) }
+    LaunchedEffect(offers, status, available) {
         // A route that hides the offer hides it mid-pairing too; the view
         // model cancels that pairing (setActive).
-        if (!enabled) {
+        if (!available) {
             presented = null
             return@LaunchedEffect
         }
@@ -124,6 +126,7 @@ fun CompanionPairingHost(
             offers.firstOrNull { it.target.deviceId == current.target.deviceId } ?: offers.firstOrNull()
         }
     }
+    if (!available) return
     CompanionPairingBottomOverlay(
         target = presented?.target,
         signInServerName = presented?.signInServer?.displayName,
@@ -622,9 +625,7 @@ private fun DiscoveryStep(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
-        // A sign-in screen takes one account; with two or more on that
-        // server the person picks which, the one in use to start with.
-        if (signIn && signInAccounts.size >= 2) {
+        if (signIn && signInAccounts.isNotEmpty()) {
             val tablet = isTablet()
             Text(
                 text = stringResource(CommonR.string.companion_offerSigninAs),
@@ -651,6 +652,7 @@ private fun DiscoveryStep(
                 if (signIn) CommonR.string.companion_offerSigninAction else CommonR.string.companion_offerSetupAction,
             ),
             onClick = onPair,
+            enabled = signInAccounts.size <= 1 || signInAccounts.any { it.id == signInAccountId },
             modifier = Modifier.padding(top = 14.dp),
         )
         TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
@@ -834,9 +836,11 @@ private fun PrimaryAction(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     Button(
         onClick = onClick,
+        enabled = enabled,
         modifier = modifier
             .fillMaxWidth()
             .height(48.dp),

@@ -108,8 +108,12 @@ class NearbySetupRoutingTest {
             source, approver, barrier, object : CleartextOriginConsent {
                 override suspend fun isApproved(origin: String) = consented && origin == local.url
             }, vault = vault, http = SyncTransport { request ->
-                check(request.url.toString() == "$secure/api/v2/system/identity")
-                SyncResponse(emptyBody.set("server_id", "home"), 200, null)
+                when (request.url.toString()) {
+                    "$secure/api/v2/system/identity" -> SyncResponse(emptyBody.set("server_id", "home"), 200, null)
+                    "$secure/api/v2/auth/device/capability" -> SyncResponse(emptyBody.set("state", "available")
+                        .with("session_binding" to kotlinx.serialization.json.JsonPrimitive(true)), 200, null)
+                    else -> error("Unexpected request")
+                }
             })
         received.send(PairingMessage.Hello("TV", "tv", PairingReceiverState.Setup, listOf(1, 2), "androidtv"))
         CompanionPairingCoordinator(source, approver, { transport }, identities, phone).pair(

@@ -130,6 +130,17 @@ internal class SyncTvSender(
                 outcome(choice, "auth_failed")
                 return
             }
+            // Check the device sign-in contract before disclosing the account to the TV.
+            val capability = try {
+                http.request("$address/api/v2/auth/device/capability").body
+            } catch (_: IOException) {
+                outcome(choice, "unreachable")
+                return
+            }
+            if (capability.optional("state") != "available" || capability["session_binding"] != JsonPrimitive(true)) {
+                outcome(choice, "auth_failed")
+                return
+            }
             // An upgraded login may predate cached deployment identities. The
             // live HTTPS probe above must also agree with the scoped lookup below.
             val account = member(serverId, accountId, user.localAccountId)
@@ -162,12 +173,16 @@ internal class SyncTvSender(
             val binding = started.str("binding").also { it.raw(32) }
             require(usedBindings.add(binding))
             val code = started.str("userCode")
+            var displayCode = code
             suspend fun verified(): Boolean {
                 val lookup = (approver.lookup(choice, code) as? ApiResult.Success)?.data ?: return false
                 val known = registered.verifiedServerId == serverId || account != null
-                return lookup.status == "pending" && lookup.binding == binding && lookup.matchCode == started.str("matchCode") &&
+                displayCode = lookup.userCode ?: code
+                return lookup.status == "pending" && lookup.temporary != true &&
+                    (lookup.clientPurpose == null || lookup.clientPurpose == "device_login") &&
+                    lookup.binding == binding && lookup.matchCode == started.str("matchCode") &&
                     (lookup.serverId == serverId || known && lookup.serverId == null) &&
-                    (lookup.userCode == null || DeviceCodeFormat.normalize(requireNotNull(lookup.userCode)) == DeviceCodeFormat.normalize(code))
+                    DeviceCodeFormat.normalize(displayCode) == DeviceCodeFormat.normalize(code)
             }
             // A temporary lookup failure leaves the TV polling. A second
             // lookup may identify the request for denial, never approval.
@@ -178,7 +193,7 @@ internal class SyncTvSender(
             // Cancelling a direct socket read would close the connection.
             val response = async(start = CoroutineStart.UNDISPATCHED) { relay.receive() }
             pendingRead = response
-            val prompt = async { confirm(choice, started) }
+            val prompt = async { confirm(choice, started.set("userCode", displayCode)) }
             val accepted = try {
                 select {
                     response.onAwait { false }

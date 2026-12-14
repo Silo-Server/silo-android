@@ -1067,6 +1067,8 @@ class CompanionPairingCoordinator(
         }
     }
 
+    suspend fun hasAvailableLogin() = availableServers().servers.any { it.approvableAccounts.isNotEmpty() }
+
     private suspend fun availableServers() = serverStore.snapshot().let { sync?.personalServers(it) ?: it }
 
     private fun CompanionPairingServerSnapshot.orderedServers(): List<CompanionPairingServer> {

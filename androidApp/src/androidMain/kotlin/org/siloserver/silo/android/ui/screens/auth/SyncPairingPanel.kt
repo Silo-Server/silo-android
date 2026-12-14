@@ -56,6 +56,7 @@ private sealed interface PairReview {
     class Personal(val name: String) : PairReview {
         val accepted = CompletableDeferred<Unit>()
     }
+    data object SendingDevice : PairReview
     class Page(val request: PagePairRequest) : PairReview
     class Waiting(val name: String) : PairReview
     class Results(val chosen: List<CompanionPairingDestination>, val outcomes: Map<String, Boolean>) : PairReview
@@ -82,6 +83,12 @@ internal fun SyncPairingPanel(
             try {
                 when (request) {
                     is PagePairRequest -> {
+                        sync.reload()
+                        val state = sync.state.value
+                        if (!state.enabled && !state.canEnroll) {
+                            review = PairReview.Failed(CommonR.string.sync_pageUnavailable)
+                            return@LaunchedEffect
+                        }
                         review = PairReview.Page(request)
                         awaitCancellation()
                     }
@@ -94,7 +101,7 @@ internal fun SyncPairingPanel(
                         val prompt = PairReview.Personal(request.name)
                         review = prompt
                         prompt.accepted.await()
-                        review = null
+                        review = PairReview.SendingDevice
                         sync.sendDevice(request)
                         onClose()
                     }
@@ -144,6 +151,7 @@ internal fun SyncPairingPanel(
     fun close() {
         when {
             scanning -> scanning = false
+            current is PairReview.SendingDevice -> Unit
             current is PairReview.Compare -> current.accepted.complete(false)
             else -> onClose()
         }
@@ -170,6 +178,7 @@ internal fun SyncPairingPanel(
                             Text(stringResource(CommonR.string.sync_addDevice))
                         }
                     }
+                    PairReview.SendingDevice -> CircularProgressIndicator()
                     is PairReview.Waiting -> {
                         Text(stringResource(CommonR.string.companion_setupProgressAllow, current.name))
                         CircularProgressIndicator()
@@ -208,7 +217,7 @@ internal fun SyncPairingPanel(
                     }
                     else -> Unit
                 }
-                if (current !is PairReview.Compare) {
+                if (current !is PairReview.Compare && current !is PairReview.SendingDevice) {
                     TextButton(onClick = ::close) {
                         Text(stringResource(if (current is PairReview.Results) CommonR.string.common_done else CommonR.string.common_cancel))
                     }

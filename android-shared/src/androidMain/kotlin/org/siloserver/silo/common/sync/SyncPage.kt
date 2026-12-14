@@ -586,13 +586,7 @@ suspend fun PhoneSync.openPage(link: String, review: PageReview): String? {
     if (link.startsWith("https://siloserver.org/pair#")) {
         val code = PairCode.parse(link)
         require(code.link == link)
-        val original = snapshot()
-        if (review.confirm(PagePrompt.Change(PageAction.Share))) {
-            conversation(SyncRelay(http, code, receiver = false)) {
-                it.select("page")
-                browser(it, review, original)
-            }
-        }
+        openPage(preparePairing(link, PairPurpose.Page) as PagePairRequest, review)
         return null
     }
     val request = parsePageLink(link, SyncDefaults.page, SyncDefaults.relay)
