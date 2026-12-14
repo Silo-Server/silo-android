@@ -40,7 +40,7 @@ import org.siloserver.silo.network.TokenManager
 
 data class SyncAccount(val serverId: String, val accountId: String, val server: String, val name: String)
 data class SyncDevice(val id: String, val name: String, val tv: Boolean, val app: Boolean = false,
-    val memberships: List<String> = emptyList(), val inboxPending: Boolean = false)
+    val memberships: List<String> = emptyList(), val inboxPending: Boolean = false, val sharedTv: Boolean = tv || inboxPending)
 data class PhoneSyncState(
     val enabled: Boolean = false,
     val version: Long = 0,
@@ -53,6 +53,7 @@ data class PhoneSyncState(
     val logoutPending: Boolean = false,
     val signOuts: List<PendingSignOut> = emptyList(),
     val backupPending: Boolean = false,
+    val hasProfiles: Boolean = false,
     val savedLogins: List<SavedSyncLogin> = emptyList(),
     val access: Map<SyncAccount, AccountAccess> = emptyMap(),
     val pending: Boolean = false,
@@ -74,6 +75,9 @@ class SyncPanelRequest internal constructor(
     val join: SyncJoin? = null,
     val page: String? = null,
     val pairing: String? = null,
+    val entry: SyncEntry = SyncEntry.Settings,
+    val login: SavedSyncLogin? = null,
+    val account: SyncAccount? = null,
 ) {
     companion object {
         internal fun fromLink(url: String, page: String): SyncPanelRequest = when {
@@ -187,7 +191,9 @@ class PhoneSync internal constructor(
         panel.value = SyncPanelRequest.fromLink(url, services.page)
     }
 
-    fun showPanel() { panel.value = SyncPanelRequest() }
+    fun showPanel(entry: SyncEntry = SyncEntry.Settings, login: SavedSyncLogin? = null, account: SyncAccount? = null) {
+        panel.value = SyncPanelRequest(entry = entry, login = login, account = account)
+    }
 
     fun hidePanel() { panel.value = null }
 
@@ -204,7 +210,7 @@ class PhoneSync internal constructor(
         val saved = registry.accounts.value.mapNotNull { row ->
             val server = registry.entries.value.singleOrNull { it.id == row.serverId } ?: return@mapNotNull null
             val user = row.serverUserId ?: return@mapNotNull null
-            if (row.needsSignIn || row.localAccountId in shared || row == registry.activeAccount.value ||
+            if (row.needsSignIn || row.localAccountId in shared ||
                 accounts.any { it.accountId == user && it.serverId == server.verifiedServerId }) return@mapNotNull null
             SavedSyncLogin(row.localAccountId, row.username ?: user, server.displayName)
         }
@@ -227,6 +233,7 @@ class PhoneSync internal constructor(
                 }) return@mapNotNull null
                 account to access
             }.toMap(),
+            hasProfiles = doc.value("profiles").objects("items").isNotEmpty(),
             savedLogins = saved,
             enabled = "record" in local,
             openerLost = "opener_lost" in local,
@@ -243,7 +250,8 @@ class PhoneSync internal constructor(
             devices = doc.objects("devices").filter { it.str("id") != local.str("id") }.map {
                 val pending = local.tvRecoveryLabels(it)
                 SyncDevice(it.str("id"), it.optional("name") ?: it.str("id"), "inbox" in it && pending.isEmpty(),
-                    memberships = pending, inboxPending = pending.isNotEmpty())
+                    memberships = pending.ifEmpty { it.tvMemberships(doc, accounts) }, inboxPending = pending.isNotEmpty(),
+                    sharedTv = it.optional("kind") == "tv" || "inbox" in it || pending.isNotEmpty())
             } + doc.objects("apps").map { app ->
                 val memberships = accounts.filter { account ->
                     account.serverId in app.stringList("servers") &&
@@ -289,7 +297,9 @@ class PhoneSync internal constructor(
             drainDepartures(load())
             throw e
         }
-        val connected = introduceAccounts(current)
+        // Introducing a login commits a new active session. Never replace an
+        // existing viewer during a foreground refresh or a playback resume.
+        val connected = if (registry.activeAccount.value?.needsSignIn == false) current else introduceAccounts(current)
         show(profiles.refresh(refreshConnections(connected)))
     }
 
@@ -492,11 +502,11 @@ class PhoneSync internal constructor(
             requireNotNull(tokens.savedLoginId(server.id, account.localAccountId)), account.username ?: user, server.displayName)
     }
 
-    suspend fun renewEnrollment(target: EnrollmentLogin) {
+    suspend fun renewEnrollment(target: EnrollmentLogin, enableSync: Boolean = false) {
         require(target.matches(enrollmentLogin(target.account)))
         if (registry.activeAccountId.value != target.account) requireNotNull(accountAuth).switchToAccount(target.server, target.account)
         require(target.matches(enrollmentLogin()))
-        renewal.send(target)
+        renewal.send(if (enableSync) target.forSyncSetup() else target)
         hidePanel()
     }
 
@@ -525,7 +535,8 @@ class PhoneSync internal constructor(
             }
             return
         }
-        if (target.matches(current, renewed = true)) panel.compareAndSet(null, SyncPanelRequest(enrollment = current))
+        if (target.matches(current, renewed = true)) panel.compareAndSet(null,
+            SyncPanelRequest(enrollment = current, entry = if (target.enableSync) SyncEntry.Enroll else SyncEntry.Settings))
     }
 
     suspend fun confirmRestoredLogin(target: EnrollmentLogin) = run { local ->
@@ -602,12 +613,22 @@ class PhoneSync internal constructor(
     }
 
     internal suspend fun introduceAccounts(initial: JsonObject): JsonObject {
+        val previous = registry.activeAccount.value?.takeUnless { it.needsSignIn }
+        val connected = mutableListOf<org.siloserver.silo.model.server.AccountEntry>()
         for (account in initial.book().members()) {
             val local = load()
             if (local.access(account) !in setOf(AccountAccess.Waiting, AccountAccess.Offline)) continue
             val result = withTimeoutOrNull(20_000) { attemptAccount(local, account) }
             if (result == null) vault.write(load().accessStatus(account, AccountAccess.Offline))
+            if (result == AccountAccess.Connected) {
+                registry.activeAccount.value?.let { connected.add(it) }
+            }
             show(load())
+        }
+        val preferred = restoreSelection(previous, connected, registry.activeAccount.value, registry.accounts.value)
+        if (preferred != null && !tokens.hasTemporaryScope() &&
+            tokens.savedLoginId(preferred.serverId, preferred.localAccountId) != null) {
+            accountAuth?.switchToAccount(preferred.serverId, preferred.localAccountId)
         }
         return load()
     }
