@@ -46,6 +46,11 @@ internal fun JsonObject.pendingSignOuts(): List<PendingSignOut> {
         add(id, PendingSignOut(id.substringAfter('/'), doc.server(sid)?.optional("name") ?: sid, logout = true))
     }
     for (tv in removed.rows("devices")) {
+        for (ref in tv.pendingSavedPairings(doc)) {
+            val sid = ref.str("server_id")
+            add(ref.accountKey(), PendingSignOut(ref.str("account_id"), doc.server(sid)?.optional("name") ?: sid,
+                televisions = true))
+        }
         for (sid in tv.pendingTvServers(doc)) {
             val server = requireNotNull(doc.server(sid))
             for (row in server.rows("accounts")) {

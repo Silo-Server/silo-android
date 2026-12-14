@@ -129,12 +129,37 @@ internal suspend fun PhoneSync.finishRemovals(state: JsonObject): JsonObject {
             }
             if (result?.status == 204) settled = settled.set(hash, stamp())
         }
-        settled = device.settleTvSessions(doc, settled) { account -> authenticatedRoute(account, key = false) }
+        settled = device.settleTvSessions(doc, settled) { account ->
+            if (doc.server(account.serverId)?.account(account.accountId) != null) authenticatedRoute(account, key = false)
+            else savedTvSession(account)
+        }
         if (settled.isNotEmpty()) pending = pending.replaceRow("devices", device.with("settled" to settled))
     }
     doc = doc.with("removed" to pending)
     val next = if (doc != base) store.commitList(state, doc, revoking = true) else state
     return drainDepartures(reconcileInvitations(next))
+}
+
+// Pairings made from the saved-login picker may have no list membership.
+// Use only that verified account's saved HTTPS origin, never a TV address.
+private suspend fun PhoneSync.savedTvSession(account: SyncAccount): Pair<SyncRoute, Map<String, String>> {
+    val (url, headers) = requireNotNull(session(account))
+    val address = emptyBody.set("url", httpsAddress(url)).set("source", "reached")
+    val server = emptyBody.set("server_id", account.serverId).with("addresses" to JsonArray(listOf(address)))
+    val route = http.selectRoute(server, url, false, consent, credentials = true)
+    val bearer = mapOf("Authorization" to headers.getValue("Authorization"))
+    val who = route.request("${route.base}/api/v2/account/me", headers = bearer)
+    require(who.status == 200 && who.body.str("id") == account.accountId)
+    return route to bearer
+}
+
+internal fun JsonObject.pendingSavedPairings(doc: JsonObject): List<JsonObject> {
+    val paid = effectiveMarks()
+    return rows("tv_bindings").filter { ref ->
+        val sid = ref.str("server_id")
+        ref.text("join_id") == EARLIEST && doc.server(sid)?.account(ref.str("account_id")) == null &&
+            "$sid/binding/${ref.str("binding")}" !in paid
+    }
 }
 
 internal suspend fun JsonObject.settleTvSessions(
@@ -143,12 +168,17 @@ internal suspend fun JsonObject.settleTvSessions(
     authorize: suspend (SyncAccount) -> Pair<SyncRoute, Map<String, String>>,
 ): JsonObject {
     var settled = initial
-    for (sid in stringList("servers")) {
-        val accounts = doc.server(sid)?.objects("accounts") ?: continue
+    val saved = pendingSavedPairings(doc).groupBy { it.str("server_id") }
+    for (sid in (stringList("servers") + saved.keys).distinct()) {
+        val members = doc.server(sid)?.objects("accounts").orEmpty()
+        val savedOnly = saved[sid].orEmpty().map { it.str("account_id") }.distinct()
+            .map { emptyBody.set("account_id", it) }
+        val accounts = members + savedOnly
+        if (accounts.isEmpty()) continue
         val refs = rows("tv_bindings").filter { it.str("server_id") == sid }
         fun bindingsSettled() = refs.all { "$sid/binding/${it.str("binding")}" in settled }
         if (tvMarks(sid).all { it in settled } && bindingsSettled()) continue
-        var confirmed = accounts.isNotEmpty()
+        var confirmed = members.isNotEmpty()
         for (account in accounts) {
             val uid = account.str("account_id")
             // Another join's binding cannot authorize deletion or rule out a legacy login.

@@ -165,6 +165,27 @@ class SyncDepartureTest {
     }
 
     @Test
+    fun exactBindingOnSavedServerWithoutMembershipRemainsRemovableAfterRestart() = runTest {
+        val list = initialList(own, "Phone", start)
+        val removed = list.replaceRow("devices", tv("new", "a", EARLIEST)).withoutDevice("new", stamp(2_000)).restart()
+        val record = removed.value("removed").objects("devices").single()
+        val server = Server()
+        server.sessions["manual"] = server.sessions.getValue("manual").set("device_id", "new")
+        assertTrue(state.with("doc" to removed).pendingSignOuts().single().televisions)
+        val marks = record.settleTvSessions(removed, emptyBody) { target ->
+            assertEquals("a/1", target.key())
+            server.route to emptyMap()
+        }
+        assertEquals(setOf("manual"), server.sessions.keys)
+        assertEquals(setOf("a/binding/$binding"), marks.keys)
+        val paid = record.with("settled" to marks)
+        assertEquals(marks, paid.settleTvSessions(removed, marks) { error("already paid") })
+        val unrelated = list.replaceRow("devices", tv("new", "a")).withoutDevice("new", stamp(2_000))
+        val old = unrelated.value("removed").objects("devices").single()
+        assertTrue(old.settleTvSessions(unrelated, emptyBody) { error("membership required") }.isEmpty())
+    }
+
+    @Test
     fun tvRemovalChecksLaterPagesAndNeverUsesAPreviousJoinToClearTheCurrentOne() = runTest {
         for (join in listOf(start, stamp(500))) {
             val removed = doc.replaceRow("devices", tv("new", "a", join)).withoutDevice("new", stamp(2_000)).restart()
