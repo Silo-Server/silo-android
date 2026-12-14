@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -126,7 +127,9 @@ internal fun SyncPagePanel(sync: PhoneSync, initialLink: String?, onClose: () ->
             val change = review.change
             val access = review.access
             key(link, change, access, failed) {
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(22.dp),
+                // PlayerPrompt scrolls its content inside the space left by the actions.
+                val panel = if (access == null) Modifier.verticalScroll(rememberScrollState()) else Modifier
+                Column(Modifier.fillMaxWidth().then(panel).padding(22.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(stringResource(CommonR.string.sync_pageOpen), style = MaterialTheme.typography.headlineSmall)
                     when {
@@ -188,34 +191,39 @@ private fun ChangePrompt(change: PagePrompt.Change, answer: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun PlayerPrompt(access: PagePrompt.Access, answer: (List<PageTarget>) -> Unit) {
+private fun ColumnScope.PlayerPrompt(access: PagePrompt.Access, answer: (List<PageTarget>) -> Unit) {
     var selected by remember { mutableStateOf(emptySet<PageTarget>()) }
     var reviewing by remember { mutableStateOf(false) }
     val chosen = access.targets.filter(selected::contains)
     val tooMany = chosen.count { it.accountId != null } > access.keys
-    Text(stringResource(CommonR.string.sync_pageThirdParty), color = MaterialTheme.colorScheme.primary)
-    Text(access.name, style = MaterialTheme.typography.titleLarge)
-    Text(stringResource(CommonR.string.sync_pageAccess))
-    access.destination?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     key(reviewing) {
-        if (access.targets.isEmpty()) Text(stringResource(CommonR.string.sync_pageUnavailable))
-        if (reviewing) Text(stringResource(CommonR.string.sync_pageReview), style = MaterialTheme.typography.titleMedium)
-        for (target in if (reviewing) chosen else access.targets) {
-            Row {
-                if (!reviewing) {
-                    Checkbox(target in selected, onCheckedChange = {
-                        selected = if (it) selected + target else selected - target
-                    })
-                }
-                Column {
-                    Text(target.server, style = MaterialTheme.typography.titleMedium)
-                    Text(target.account?.let { "$it · ${target.accountId}" } ?: stringResource(CommonR.string.sync_pageAddress))
-                    target.addresses.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+        Column(
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(stringResource(CommonR.string.sync_pageThirdParty), color = MaterialTheme.colorScheme.primary)
+            Text(access.name, style = MaterialTheme.typography.titleLarge)
+            Text(stringResource(CommonR.string.sync_pageAccess))
+            access.destination?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            if (access.targets.isEmpty()) Text(stringResource(CommonR.string.sync_pageUnavailable))
+            if (reviewing) Text(stringResource(CommonR.string.sync_pageReview), style = MaterialTheme.typography.titleMedium)
+            if (reviewing && chosen.any { it.accountId != null }) Text(stringResource(CommonR.string.sync_pagePlayerPermissions))
+            for (target in if (reviewing) chosen else access.targets) {
+                Row {
+                    if (!reviewing) {
+                        Checkbox(target in selected, onCheckedChange = {
+                            selected = if (it) selected + target else selected - target
+                        })
+                    }
+                    Column {
+                        Text(target.server, style = MaterialTheme.typography.titleMedium)
+                        Text(target.account?.let { "$it · ${target.accountId}" } ?: stringResource(CommonR.string.sync_pageAddress))
+                        target.addresses.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    }
                 }
             }
         }
         if (tooMany) Text(stringResource(CommonR.string.sync_pageKeyLimit), color = MaterialTheme.colorScheme.error)
-        if (reviewing && chosen.any { it.accountId != null }) Text(stringResource(CommonR.string.sync_pagePlayerPermissions))
         if (access.targets.isNotEmpty()) {
             Button(onClick = { if (reviewing) answer(chosen) else reviewing = true },
                 enabled = chosen.isNotEmpty() && !tooMany && (!access.fromBrowser || chosen == access.targets)) {
