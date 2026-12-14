@@ -2,6 +2,7 @@ package org.siloserver.silo.android.ui.screens.servers
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,12 +50,15 @@ enum class ChangeAccountDestination {
     SignIn,
 }
 
+data class FailedAccountSwitch(val serverId: String, val accountId: String?)
+
 data class ChangeAccountUiState(
     /** Saved servers, the active one first and then by last use, each with its accounts. */
     val groups: List<AccountServerGroup> = emptyList(),
     /** A switch is running: rows ignore taps. */
     val isWorking: Boolean = false,
     val destination: ChangeAccountDestination? = null,
+    val failedSwitch: FailedAccountSwitch? = null,
 )
 
 /**
@@ -124,12 +128,21 @@ class ChangeAccountViewModel(
     /** "Add an account" / "Sign in on {server}": the server becomes active with no account, and sign-in adds one. */
     fun onAddAccount(serverId: String) = switchTo(serverId, accountId = null)
 
+    fun dismissSwitchFailure() {
+        _uiState.update { it.copy(failedSwitch = null) }
+    }
+
+    fun retrySwitch() {
+        val failed = _uiState.value.failedSwitch ?: return
+        switchTo(failed.serverId, failed.accountId)
+    }
+
     private fun switchTo(serverId: String, accountId: String?) {
         if (_uiState.value.isWorking || accountSwitch.isLocked) return
-        _uiState.update { it.copy(isWorking = true) }
+        _uiState.update { it.copy(isWorking = true, failedSwitch = null) }
         viewModelScope.launch {
             try {
-                switchActiveAccount(
+                val switched = switchActiveAccount(
                     registry, authRepository, serverId, accountId, flushPendingSettings, clearProfileCaches,
                 ) {
                     val signedIn = accountId != null && !tokenManager.getAccessToken().isNullOrBlank()
@@ -142,6 +155,11 @@ class ChangeAccountViewModel(
                         _uiState.update { it.copy(destination = ChangeAccountDestination.Picker) }
                     }
                 }
+                if (!switched) _uiState.update { it.copy(failedSwitch = FailedAccountSwitch(serverId, accountId)) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                _uiState.update { it.copy(failedSwitch = FailedAccountSwitch(serverId, accountId)) }
             } finally {
                 _uiState.update { it.copy(isWorking = false) }
             }

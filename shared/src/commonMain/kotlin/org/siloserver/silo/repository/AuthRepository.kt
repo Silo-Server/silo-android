@@ -495,8 +495,16 @@ class AuthRepository(
         }
         val ready = CompletableDeferred<Unit>()
         val job = scope.launch {
-            select(registry)
-            tokenManager.switchActiveServer(serverId)
+            try {
+                select(registry)
+                tokenManager.switchActiveServer(serverId)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                // This job outlives the picker. Deliver a failed activation to its waiting caller.
+                ready.completeExceptionally(failure)
+                return@launch
+            }
             probeContractWithFallback(serverId) {
                 // Launch before releasing the caller so a test joining the
                 // scope's children after the switch returns sees this job.
