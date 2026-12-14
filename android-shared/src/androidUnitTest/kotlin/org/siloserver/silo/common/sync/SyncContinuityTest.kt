@@ -109,15 +109,13 @@ class SyncContinuityTest {
             assertEquals(state["record"], restart["record"])
             assertEquals(state["accounts"], restart["accounts"])
             assertTrue("unavailable" in restart)
-            assertEquals(replyLost, "pending_delete" in restart)
-            if (replyLost) {
-                assertEquals(JsonPrimitive(true), restart.value("pending_delete")["stop"])
-                assertEquals(JsonPrimitive(false), restart.value("pending_delete")["keep"])
-            }
+            assertEquals(JsonPrimitive(true), restart.value("pending_delete")["stop"])
+            assertEquals(JsonPrimitive(false), restart.value("pending_delete")["keep"])
             assertFailsWith<SyncProblem> { store.refresh(restart) }
             store.turnOff(vault.read())
             assertFalse("record" in vault.read() || "pending_delete" in vault.read())
-            assertEquals(replyLost, vault.read().book().members().isEmpty())
+            assertTrue(vault.read().book().members().isEmpty())
+            assertTrue(vault.read().value("accounts").isEmpty())
             assertEquals(1, deletes)
         }
         val vault = Vault().also { it.write(state) }
@@ -127,6 +125,35 @@ class SyncContinuityTest {
         val done = store.delete(state, 4, keepKeys = false, stop = true)
         assertTrue("record" !in done && "pending_delete" !in done && done.book().members().isEmpty())
         assertEquals(done, vault.read())
+    }
+
+    @Test
+    fun localExitUsesTheLastReviewedKeepAndProfileChoicesWhenDeleteLosesAccess() = runTest {
+        for (stop in listOf(true, false)) {
+            val vault = Vault().also { it.write(state) }
+            var deletes = 0
+            val store = SyncStore(vault, SyncTransport { request ->
+                if (request.method == "DELETE") {
+                    deletes++
+                    throw SyncProblem(404, "not_found", null)
+                }
+                SyncResponse(emptyBody, 304, null)
+            }, "Test")
+            assertFailsWith<SyncProblem> { store.delete(state, 4, keepKeys = false, stop = true) }
+            // The store is reachable again. The person reviews the same version with a new choice.
+            assertFailsWith<SyncProblem> { store.delete(vault.read(), 4, keepKeys = true, stop = stop) }
+            val restart = vault.read().toString().encodeToByteArray().json()
+            assertTrue("unavailable" in restart)
+            assertEquals(JsonPrimitive(true), restart.value("pending_delete")["keep"])
+            assertEquals(JsonPrimitive(stop), restart.value("pending_delete")["stop"])
+            store.turnOff(restart)
+            val retained = vault.read()
+            assertEquals(saved, retained.value("accounts").value(member.key()))
+            val account = retained.book().server(member.serverId)!!.account(member.accountId)!!
+            assertTrue("person_key" in account)
+            assertEquals(!stop, "uses_profiles" in account)
+            assertEquals(2, deletes)
+        }
     }
 
     @Test

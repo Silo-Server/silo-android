@@ -143,10 +143,7 @@ internal class SyncStore(
     private suspend fun reconcileMutation(before: JsonObject, intent: JsonObject, failure: Exception): JsonObject {
         if (failure is CancellationException) throw failure
         if (failure is SyncProblem && failure.status in 400..499 && failure.status != 408) {
-            // A DELETE can lose access between the reviewed GET and the conditional write.
-            // The store intentionally uses the same 404 for withdrawn authority and absence.
-            if (failure.status == 404 && "pending_delete" in intent) vault.write(before.set("unavailable", 1))
-            else vault.write(before)
+            vault.write(before)
             if (failure.status == 412 && "record" in before) {
                 fetch(before)
                 throw SyncReviewChanged()
@@ -543,6 +540,12 @@ internal class SyncStore(
         try {
             require(http.request(state.recordPath(), "DELETE", headers = headers).status == 204)
         } catch (failure: Exception) {
+            // Absence and withdrawn access both return 404. Keep the latest reviewed
+            // choices for explicit local exit without claiming the record was deleted.
+            if (failure is SyncProblem && failure.status == 404) {
+                vault.write(staged.set("unavailable", 1))
+                throw failure
+            }
             return reconcileMutation(state, staged, failure)
         }
         vault.write(detached)
