@@ -4419,6 +4419,13 @@ class PlayerViewModel(
     enum class RoomSuspensionReason { AudioFocus, TransientAudioFocus, SleepTimer, Background }
 
     private var currentRoomContext: WatchPartyPlaybackContext? = null
+
+    suspend fun confirmPartyPlayback(sessionId: String) {
+        if (_uiState.value.sessionId != sessionId) return
+        val prepared = currentRoomContext ?: return
+        sessionLifecycle.confirmPartyPlayback(sessionId)
+        if (currentRoomContext === prepared) currentRoomContext = prepared.copy(preparation = null)
+    }
     private val inRoom: Boolean get() = inWatchTogetherRoom || currentRoomContext != null
     private val roomSuspensions = mutableSetOf<RoomSuspensionReason>()
     private val _roomSuspended = MutableStateFlow(false)
@@ -4994,6 +5001,8 @@ class PlayerViewModel(
             sampledAtMs = roomEngineSampledAtMs,
             playbackSpeed = roomEngineSpeed,
             mountGeneration = state.mediaMountGeneration,
+            preparingParty = room.preparation != null,
+            bufferedAheadSeconds = (roomEngineBufferedPlayerSec - roomEnginePlayerSec).coerceAtLeast(0.0),
         )
     }
 

@@ -1272,6 +1272,13 @@ class TvPlayerViewModel(
     /** The room playback epoch this player is prepared for; every room restart reuses it. */
     private var roomContext: WatchPartyPlaybackContext? = null
 
+    suspend fun confirmPartyPlayback(sessionId: String) {
+        if (_uiState.value.sessionId != sessionId) return
+        val prepared = roomContext ?: return
+        sessionLifecycle.confirmPartyPlayback(sessionId)
+        if (roomContext === prepared) roomContext = prepared.copy(preparation = null)
+    }
+
     /** The selection revision of the published session, or -1 before one. */
     private var roomPreparedRevision = -1L
 
@@ -5394,6 +5401,10 @@ class TvPlayerViewModel(
             sampledAtMs = sample?.sampledAtMs?.takeIf { sampled },
             playbackSpeed = sample?.playbackSpeed?.takeIf { sampled },
             mountGeneration = roomMountGeneration,
+            preparingParty = roomContext?.preparation != null && roomContext?.selectionRevision == roomPreparedRevision,
+            bufferedAheadSeconds = if (sample != null && sampled) {
+                (sample.bufferedPositionMs - sample.positionMs).coerceAtLeast(0) / 1000.0
+            } else null,
         )
     }
 

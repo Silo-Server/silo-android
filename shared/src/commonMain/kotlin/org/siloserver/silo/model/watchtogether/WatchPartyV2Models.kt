@@ -24,6 +24,7 @@ data class WatchTogetherCapabilitiesV2(
     @SerialName("stop_playback") val stopPlayback: Boolean = false,
     @SerialName("max_member_state_ids") val maxMemberStateIds: Int = 0,
     @SerialName("socket_protocol") val socketProtocol: String = "",
+    @SerialName("party_upgrades") val partyUpgrades: Boolean = false,
 )
 
 /** One member's watch state for one content id (`POST .../member-state`). */
@@ -78,16 +79,19 @@ data class PickerEntry(
     val item: BrowseItem,
     val members: List<PickerMember> = emptyList(),
     @SerialName("next_up") val nextUp: PickerNextUp? = null,
+    @SerialName("resume_position_seconds") val resumePositionSeconds: Double? = null,
 )
 
 /**
  * `GET .../picker`: shared rows resolved through the caller's catalog access.
- * Continue Together lists only items two or more connected members are part
- * way through, so it is empty in a party of one.
+ * A missing shared_history indicates the original overlap-based picker.
+ * An empty history is authoritative, including after hiding a shared pick.
  */
 @Serializable
 data class PickerResponse(
     val members: List<RoomMember> = emptyList(),
     @SerialName("continue_together") val continueTogether: List<PickerEntry> = emptyList(),
     @SerialName("watchlist_union") val watchlistUnion: List<PickerEntry> = emptyList(),
+    @SerialName("shared_history") val sharedHistory: List<PickerEntry>? = null,
+    @SerialName("hidden_personal") val hiddenPersonal: List<String> = emptyList(),
 )

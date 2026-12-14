@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.stringResourceWithNames
@@ -796,7 +797,7 @@ fun TvPlayerScreen(
         if (watchParty != null) {
             if (!watchParty.canSeek()) return true
             val target = viewModel.onSelectIntroPrompt() ?: return false
-            watchParty.seek(target)
+            watchParty.seek(target, RoomTransportIntent.SkipIntro)
         } else {
             val soloTarget = viewModel.onSelectIntroPrompt() ?: return false
             viewModel.seekImmediate(soloTarget)
@@ -888,7 +889,8 @@ fun TvPlayerScreen(
         if (watchParty != null) {
             if (!watchParty.canSeek()) return true
             val target = viewModel.onSelectSegmentPrompt() ?: return false
-            watchParty.seek(target)
+            val intent = if (manualSkipTarget?.kind == ManualMarkerKind.Recap) RoomTransportIntent.SkipRecap else RoomTransportIntent.Seek
+            watchParty.seek(target, intent)
         } else {
             val target = viewModel.onSelectSegmentPrompt() ?: return false
             viewModel.seekImmediate(target)
@@ -3043,6 +3045,18 @@ fun TvPlayerScreen(
             qualityOfferLabel = lowerQuality?.label?.takeIf { qualityOfferVisible },
         )
         if (watchParty != null) {
+            if (state.error == null && !showPartyPanel) {
+                WatchPartyOverlay(
+                    party = watchParty.playback,
+                    room = roomSnapshot,
+                    title = if (state.contentId == roomSnapshot?.selectedContentId && roomSnapshot?.upNext != null) {
+                        listOfNotNull(tvPlayerEyebrow(state), state.title.takeIf { it.isNotBlank() }).joinToString(" · ")
+                    } else null,
+                    playing = state.isPlaying,
+                    onGuestBack = { showPartyPanel = true },
+                    tv = true,
+                )
+            }
             TvWatchPartyPlayerOverlays(
                 watchParty = watchParty,
                 panelOpen = showPartyPanel,

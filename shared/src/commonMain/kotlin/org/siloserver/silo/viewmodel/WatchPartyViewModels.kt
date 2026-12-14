@@ -1,5 +1,11 @@
 package org.siloserver.silo.viewmodel
 
+import org.siloserver.silo.model.watchtogether.PickerNextUp
+import org.siloserver.silo.model.watchtogether.PickerEntry
+import org.siloserver.silo.model.watchtogether.WsPartyAction
+import org.siloserver.silo.repository.CatalogRepository
+import org.siloserver.silo.model.catalog.initialSeasonForDisplay
+import org.siloserver.silo.network.getOrNull
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.model.catalog.BrowseItem
@@ -392,8 +398,19 @@ class WatchPartyLobbyViewModel(
 
     fun setMode(mode: RoomSelectionMode) = act(SharedString.WatchPartyErrorMode) { repository.setSelectionMode(mode) }
 
-    fun setGuestPolicy(policy: GuestControlPolicy) = act(SharedString.WatchPartyErrorPolicy) {
-        repository.updatePolicy(policy)
+    fun setGuestPolicy(policy: GuestControlPolicy) {
+        val room = state.value.room ?: return
+        act(SharedString.WatchPartyErrorPolicy) { repository.setPlaybackControls(room, policy) }
+    }
+
+    fun setAutoAdvance(enabled: Boolean) {
+        val room = state.value.room ?: return
+        act(SharedString.WatchPartyErrorPolicy) { repository.setAutoAdvance(room, enabled) }
+    }
+
+    fun resumePlayback() {
+        val room = state.value.room ?: return
+        act(SharedString.WatchPartyErrorStart) { repository.resumePlayback(room) }
     }
 
     fun setLobbyReady(ready: Boolean) {
@@ -512,8 +529,11 @@ private fun WatchTogetherConnectionState.status(): WatchPartyConnectionStatus =
 class WatchPartyPickerViewModel(
     private val repository: WatchTogetherRepository,
     private val availability: WatchPartyAvailabilityRepository,
+    private val catalog: CatalogRepository? = null,
     private val search: suspend (String) -> ApiResult<List<BrowseItem>>,
 ) : ViewModel() {
+
+    data class Dismissal(val contentId: String, val personal: Boolean)
 
     data class PickerState(
         val rows: PickerResponse? = null,
@@ -522,7 +542,19 @@ class WatchPartyPickerViewModel(
         val results: List<BrowseItem> = emptyList(),
         val searching: Boolean = false,
         val error: UiText? = null,
-    )
+        val canHide: Boolean = false,
+        val hidden: Set<Dismissal> = emptySet(),
+        val undo: Dismissal? = null,
+    ) {
+        val together: List<PickerEntry> get() = rows?.continueTogether.orEmpty().filter {
+            Dismissal(it.item.contentId, false) !in hidden
+        }
+
+        fun personalVisible(id: String, position: Double?): Boolean {
+            if (rowsLoading || id in rows?.hiddenPersonal.orEmpty() || Dismissal(id, true) in hidden) return false
+            return together.none { it.item.contentId == id && (it.resumePositionSeconds ?: 0.0) == (position ?: 0.0) }
+        }
+    }
 
     private val _state = MutableStateFlow(PickerState())
     val state: StateFlow<PickerState> = _state.asStateFlow()
@@ -541,21 +573,79 @@ class WatchPartyPickerViewModel(
         }
     }
 
+    private var rowsRequest = 0L
+
+    fun hide(contentId: String, personal: Boolean) = dismiss(Dismissal(contentId, personal), hide = true)
+
+    fun undoHide() {
+        dismiss(state.value.undo ?: return, hide = false)
+    }
+
+    private fun dismiss(entry: Dismissal, hide: Boolean) {
+        val room = repository.roomSnapshot.value ?: return
+        val request = rowsRequest
+        if (!state.value.canHide) return
+        viewModelScope.launch {
+            val sent = repository.partyAction(
+                room,
+                WsPartyAction(
+                    type = if (entry.personal) "hide_personal" else "hide_together",
+                    contentId = entry.contentId, hidden = hide,
+                ),
+            )
+            if (request != rowsRequest) return@launch
+            _state.update {
+                if (sent) it.copy(
+                    hidden = if (hide) it.hidden + entry else it.hidden - entry,
+                    undo = entry.takeIf { hide },
+                    error = null,
+                ) else it.copy(error = UiText.Key(SharedString.WatchPartyReconnecting))
+            }
+        }
+    }
+
+    /** A shared bookmark wins over a solo season. A series without one
+     * starts at the same episode as its ordinary detail screen. */
+    suspend fun suggestedEpisode(seriesId: String): PickerNextUp? {
+        state.value.together.forEach { entry ->
+            val card = entry.item
+            if (card.seriesId == seriesId && card.type == "episode" &&
+                card.seasonNumber != null && card.episodeNumber != null
+            ) return PickerNextUp(card.contentId, card.seasonNumber, card.episodeNumber, card.title)
+            if (card.contentId == seriesId && entry.nextUp != null) return entry.nextUp
+        }
+        val catalog = catalog ?: return null
+        val season = catalog.getSeasons(seriesId).getOrNull()?.seasons?.initialSeasonForDisplay(null) ?: return null
+        val episodes = catalog.getEpisodes(seriesId, season.seasonNumber).getOrNull()
+            ?.episodes?.sortedBy { it.episodeNumber } ?: return null
+        val next = episodes.firstOrNull { it.userData?.isInProgress == true }
+            ?: episodes.firstOrNull { it.userData?.played != true }
+            ?: episodes.firstOrNull() ?: return null
+        return PickerNextUp(next.contentId, next.seasonNumber, next.episodeNumber, next.title.orEmpty())
+    }
+
     /** Load the shared rows when the server offers them; otherwise search alone. */
     fun loadRows() {
+        val request = ++rowsRequest
+        _state.update { it.copy(rows = null, rowsLoading = true, hidden = emptySet(), undo = null, canHide = false) }
         viewModelScope.launch {
             val features = (availability.refresh() as? WatchPartyAvailability.Available)?.features
+            if (request != rowsRequest) return@launch
             if (features?.picker != true) {
                 _state.update { it.copy(rows = null, rowsLoading = false) }
                 return@launch
             }
-            _state.update { it.copy(rowsLoading = true) }
-            when (val result = repository.picker()) {
+            val result = repository.picker()
+            if (request != rowsRequest) return@launch
+            when (result) {
                 // The picker reads profile catalog access, which can include
                 // ebooks and other non-video items; a party plays video only,
                 // and TV never shows reading items.
                 is ApiResult.Success -> _state.update {
-                    it.copy(rows = result.data.playableOnly(), rowsLoading = false, error = null)
+                    it.copy(
+                        rows = result.data.playableOnly(), rowsLoading = false, error = null,
+                        canHide = features.partyUpgrades && result.data.sharedHistory != null,
+                    )
                 }
                 else -> _state.update {
                     it.copy(rowsLoading = false, error = watchPartyErrorText(result, SharedString.WatchPartyErrorLoadSuggestions))
@@ -590,7 +680,7 @@ class WatchPartyPickerViewModel(
     }
 
     private fun PickerResponse.playableOnly(): PickerResponse = copy(
-        continueTogether = continueTogether.filter { it.item.type in PLAYABLE_TYPES },
+        continueTogether = (sharedHistory ?: continueTogether).filter { it.item.type in PLAYABLE_TYPES },
         watchlistUnion = watchlistUnion.filter { it.item.type in PLAYABLE_TYPES },
     )
 

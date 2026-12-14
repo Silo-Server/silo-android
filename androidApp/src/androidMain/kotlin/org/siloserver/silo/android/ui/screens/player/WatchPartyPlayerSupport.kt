@@ -29,6 +29,8 @@ internal class MobileRoomPlayerPort(private val viewModel: PlayerViewModel) : Ro
     override fun setCorrectionRate(rate: Double?) = viewModel.setRoomCorrectionRate(rate)
 
     override fun isBuffered(sourceSeconds: Double): Boolean = viewModel.isRoomPositionBuffered(sourceSeconds)
+
+    override suspend fun confirmPartyPlayback(sessionId: String) = viewModel.confirmPartyPlayback(sessionId)
 }
 
 /**

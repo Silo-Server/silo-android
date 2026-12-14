@@ -830,6 +830,7 @@ val androidModule = module {
     viewModel {
         val catalog = get<org.siloserver.silo.repository.CatalogRepository>()
         org.siloserver.silo.viewmodel.WatchPartyPickerViewModel(
+            catalog = catalog,
             repository = get(),
             availability = get(),
             search = { query ->

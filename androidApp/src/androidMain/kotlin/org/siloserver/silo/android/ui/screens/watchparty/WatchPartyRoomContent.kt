@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.watchparty
 
+import org.siloserver.silo.common.watchparty.watchPartyTime
 import org.siloserver.silo.watchtogether.WatchPartyReconnectingBanner
 import org.siloserver.silo.common.i18n.text
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -133,6 +134,8 @@ internal interface WatchPartyRoomActions {
     fun chooseTitle() {}
     fun suggest() {}
     fun start() {}
+    fun resume() {}
+    fun setAutoAdvance(enabled: Boolean)
     fun setLobbyReady(ready: Boolean) {}
     fun returnToPlayback()
     fun setMode(mode: RoomSelectionMode) {}
@@ -546,12 +549,27 @@ private fun PrimaryButton(
         is WatchPartyPrimaryAction.Start -> {
             // A voting room starts its leader; a host-pick room its staged title.
             val vote = room.selectionMode == RoomSelectionMode.Vote
+            val resume = room.resumePositionSeconds?.takeIf { !vote && it > 0 }
             WatchPartyButton(
-                text = primary.title?.let { stringResourceWithNames(CommonR.string.watchParty_button_startWinner, it) }
+                text = resume?.let { stringResource(CommonR.string.watchParty_next_resume, watchPartyTime(it)) }
+                    ?: primary.title?.let { stringResourceWithNames(CommonR.string.watchParty_button_startWinner, it) }
                     ?: stringResource(CommonR.string.watchParty_button_startForEveryone),
                 icon = Icons.Filled.PlayArrow,
                 enabled = connected && if (vote) eligibility.canPromote && winner != null else eligibility.canStart,
-                onClick = { if (vote) winner?.let(actions::promote) else actions.start() },
+                onClick = {
+                    when {
+                        vote -> winner?.let(actions::promote)
+                        resume != null -> actions.resume()
+                        else -> actions.start()
+                    }
+                },
+                modifier = full,
+            )
+            if (resume != null) WatchPartyButton(
+                text = stringResource(CommonR.string.watchParty_next_restart),
+                kind = WatchPartyButtonKind.Secondary,
+                enabled = connected && eligibility.canStart,
+                onClick = actions::start,
                 modifier = full,
             )
         }
@@ -628,9 +646,10 @@ private fun WatchPartyOptionsMenu(
             val whoChooses = stringResource(CommonR.string.watchParty_options_whoChooses)
             val everyoneVotes = stringResource(CommonR.string.watchParty_options_everyoneVotes)
             val hostLabel = stringResource(CommonR.string.watchParty_options_host)
-            val playPause = stringResource(CommonR.string.watchParty_options_playPause)
+            val upgrades = features?.partyUpgrades == true
+            val playPause = stringResource(if (upgrades) CommonR.string.watchParty_next_controls else CommonR.string.watchParty_options_playPause)
             val hostOnly = stringResource(CommonR.string.watchParty_options_hostOnly)
-            val hostAndGuests = stringResource(CommonR.string.watchParty_options_hostAndGuests)
+            val hostAndGuests = stringResource(if (upgrades) CommonR.string.watchParty_next_everyone else CommonR.string.watchParty_options_hostAndGuests)
             val vote = room.selectionMode == RoomSelectionMode.Vote
             val guestsControl = room.guestControlPolicy == GuestControlPolicy.GuestPlayPause
             when (page) {
@@ -647,9 +666,23 @@ private fun WatchPartyOptionsMenu(
                         OptionRow(
                             playPause,
                             icon = Icons.Outlined.SmartDisplay,
-                            value = if (guestsControl) hostAndGuests else hostOnly,
+                            value = when {
+                                !guestsControl -> hostOnly
+                                upgrades && !room.guestsCanSeek -> stringResource(CommonR.string.watchParty_next_legacy)
+                                else -> hostAndGuests
+                            },
                             enabled = eligibility.canSetPolicy,
                         ) { page = OptionsPage.Policy }
+                        if (upgrades && !vote) {
+                            OptionRow(
+                                stringResource(CommonR.string.watchParty_next_auto),
+                                checked = room.autoAdvance,
+                                enabled = eligibility.canSetPolicy,
+                            ) {
+                                close()
+                                actions.setAutoAdvance(!room.autoAdvance)
+                            }
+                        }
                         if (room.phase == RoomPhase.Playing && features?.stopPlayback == true) {
                             OptionRow(
                                 stringResource(CommonR.string.watchParty_options_returnToLobby),
@@ -695,9 +728,14 @@ private fun WatchPartyOptionsMenu(
                         close()
                         if (guestsControl) actions.setPolicy(GuestControlPolicy.HostOnly)
                     }
-                    OptionRow(hostAndGuests, checked = guestsControl, enabled = eligibility.canSetPolicy) {
+                    val allControls = guestsControl && (!upgrades || room.guestsCanSeek)
+                    OptionRow(
+                        if (upgrades) stringResource(CommonR.string.watchParty_next_sharedControls) else hostAndGuests,
+                        checked = allControls,
+                        enabled = eligibility.canSetPolicy,
+                    ) {
                         close()
-                        if (!guestsControl) actions.setPolicy(GuestControlPolicy.GuestPlayPause)
+                        if (!allControls) actions.setPolicy(GuestControlPolicy.GuestPlayPause)
                     }
                 }
             }

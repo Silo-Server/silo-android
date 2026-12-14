@@ -1,5 +1,9 @@
 package org.siloserver.silo.repository
 
+import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.i18n.SharedString
+import org.siloserver.silo.model.watchtogether.PartyActivity
+import org.siloserver.silo.model.watchtogether.WsPartyAction
 import org.siloserver.silo.model.watchtogether.AddSuggestionRequest
 import org.siloserver.silo.model.watchtogether.CreateRoomRequest
 import org.siloserver.silo.model.watchtogether.JoinRoomRequest
@@ -168,6 +172,7 @@ class WatchTogetherRepository(
     private val wallClockMs: () -> Long = ::wallClockMillis,
     private val timing: WatchPartyTiming = WatchPartyTiming(),
     private val random: Random = Random.Default,
+    private val supportsPartyUpgrades: () -> Boolean = { false },
 ) : RoomSessionRepository, RoomPlaybackRoom {
     /** Successful delivery state follows the process connection, not a UI controller. */
     val roomDeliveryLatch = RoomDeliveryLatch()
@@ -227,6 +232,12 @@ class WatchTogetherRepository(
 
     /** Suggestions in vote order, with this profile's own votes merged in. */
     val suggestions: StateFlow<List<Suggestion>> = _suggestions.asStateFlow()
+
+    // Handoff and reconnect can replay a delivered event. Keep identities for
+    // this membership only and never replay a card into a new player.
+    private val recentActivity = linkedSetOf<String>()
+    private val _activity = MutableSharedFlow<PartyActivity>(extraBufferCapacity = 16)
+    val activity: SharedFlow<PartyActivity> = _activity.asSharedFlow()
 
     /**
      * False until an authenticated suggestion read has told this profile which
@@ -328,6 +339,8 @@ class WatchTogetherRepository(
                 authScope = scope,
                 generation = ++nextGeneration,
             )
+            recentActivity.clear()
+            pendingPicker = null
             binding = installed
             proof = RoomProof(data.roomAccessToken, roomProofExpiryMs(data.roomAccessToken))
             terminalGeneration = null
@@ -371,6 +384,31 @@ class WatchTogetherRepository(
     /** Direct selection: starts playback. Never use it to stage. */
     suspend fun setSelection(request: SetSelectionRequest): ApiResult<RoomResponse> =
         roomAction(WatchPartyPendingAction.Select) { lease, _ -> api.setSelection(lease.roomId, request, lease.authScope) }
+
+    suspend fun setPlaybackControls(room: RoomSnapshot, policy: GuestControlPolicy): ApiResult<Unit> {
+        if (supportsPartyUpgrades()) return sendOption(
+            room, WsPartyAction(
+                type = "party_options",
+                guestControlPolicy = policy.wire,
+                guestsCanSeek = policy == GuestControlPolicy.GuestPlayPause,
+            ),
+        )
+        return when (val result = updatePolicy(policy)) {
+            is ApiResult.Success -> ApiResult.Success(Unit)
+            is ApiResult.Error -> result
+            is ApiResult.NetworkError -> result
+        }
+    }
+
+    suspend fun setAutoAdvance(room: RoomSnapshot, enabled: Boolean): ApiResult<Unit> =
+        sendOption(room, WsPartyAction("party_options", autoAdvance = enabled))
+
+    suspend fun resumePlayback(room: RoomSnapshot): ApiResult<Unit> =
+        sendOption(room, WsPartyAction("party_start", resume = true))
+
+    private suspend fun sendOption(room: RoomSnapshot, frame: WsPartyAction): ApiResult<Unit> =
+        if (partyAction(room, frame)) ApiResult.Success(Unit)
+        else ApiResult.Error(0, "party_unavailable", "", text = UiText.Key(SharedString.WatchPartyReconnecting))
 
     suspend fun updatePolicy(policy: GuestControlPolicy): ApiResult<RoomResponse> =
         roomAction(WatchPartyPendingAction.Policy) { lease, _ ->
@@ -802,7 +840,63 @@ class WatchTogetherRepository(
             action = action,
             positionSeconds = positionSeconds,
             isPaused = isPaused,
+            marker = intent.marker.takeIf { supportsPartyUpgrades() },
         )
+    }
+
+    private data class PendingPicker(val membership: Long, val lobbyRevision: Long, val expiresAt: Long)
+    private var pendingPicker: PendingPicker? = null
+
+    /** Change title cancels the countdown first. Only the host who asked
+     * should open the picker when the server confirms the staged lobby. */
+    suspend fun takeCountdownPicker(snapshot: RoomSnapshot): Boolean = stateMutex.withLock {
+        val request = pendingPicker ?: return false
+        val current = binding ?: return false
+        if (snapshot.phase != RoomPhase.Lobby || snapshot.roomId != current.roomId ||
+            snapshot.selectionRevision != _roomSnapshot.value?.selectionRevision
+        ) return false
+        pendingPicker = null
+        current.generation == request.membership && isCurrentLocked(current) && snapshot.selfCanManageRoom &&
+            snapshot.selectionRevision == request.lobbyRevision && monotonicNowMs() < request.expiresAt
+    }
+
+    /** Hold the membership and connection identity through the socket handoff. */
+    suspend fun partyAction(
+        expected: RoomSnapshot,
+        message: WsPartyAction,
+        changeTitle: Boolean = false,
+    ): Boolean {
+        if (!supportsPartyUpgrades()) return false
+        var picker: PendingPicker? = null
+        val (client, connection) = stateMutex.withLock {
+            val room = _roomSnapshot.value ?: return false
+            val binding = binding ?: return false
+            if (!isCurrentLocked(binding) || !_connectionState.value.writable ||
+                realtimeGeneration != binding.generation || room.roomId != expected.roomId ||
+                room.selectionRevision != expected.selectionRevision || room.selectedContentId != expected.selectedContentId ||
+                room.upNext?.transitionId != expected.upNext?.transitionId
+            ) return false
+            val target = (realtime ?: return false) to (realtimeConnectionId ?: return false)
+            if (message.type == "advance_action") {
+                if (!room.selfCanManageRoom || room.upNext == null || room.upNext.transitionId != message.transitionId) return false
+                if (changeTitle && message.action == "cancel") {
+                    picker = PendingPicker(binding.generation, room.selectionRevision + 1, monotonicNowMs() + 15_000L)
+                }
+                pendingPicker = picker
+            }
+            target
+        }
+        val sent = client.partyAction(connection, message)
+        if (!sent && picker != null) stateMutex.withLock {
+            if (pendingPicker === picker) pendingPicker = null
+        }
+        return sent
+    }
+
+    override suspend fun partyStarted(sessionId: String): Boolean {
+        val snapshot = _roomSnapshot.value ?: return false
+        if (snapshot.attachedSessionId != sessionId) return false
+        return partyAction(snapshot, WsPartyAction("party_started", sessionId = sessionId))
     }
 
     override suspend fun stateReport(
@@ -899,7 +993,11 @@ class WatchTogetherRepository(
                         RoomRealtimeEvent.Opened -> {
                             openedAtMs = monotonicNowMs()
                             stateMutex.withLock { connectionClockSamples = 0 }
-                            markOpened(lease, owner, client.currentConnectionId())
+                            val connection = client.currentConnectionId()
+                            if (connection != null && supportsPartyUpgrades()) {
+                                client.partyAction(connection, WsPartyAction("party_features", preparation = true))
+                            }
+                            markOpened(lease, owner, connection)
                             pings?.cancel()
                             if (timing.backgroundWork) pings = scope.launch { pingLoop(lease, owner, client) }
                             // Suggestions that predate this socket are not replayed on
@@ -1188,6 +1286,14 @@ class WatchTogetherRepository(
                         }
                     refreshTransportAuthorizationLocked()
                 }
+                is RoomRealtimeEvent.Activity -> {
+                    val room = _roomSnapshot.value ?: return
+                    if (room.phase != RoomPhase.Playing || room.upNext != null) return
+                    if (recentActivity.add(event.value.eventId)) {
+                        if (recentActivity.size > 64) recentActivity.remove(recentActivity.first())
+                        _activity.tryEmit(event.value)
+                    }
+                }
                 is RoomRealtimeEvent.SuggestionsEvent -> {
                     socketSuggestionsSeq++
                     rawSuggestions = event.suggestions.filter { it.roomId.isBlank() || it.roomId == lease.roomId }
@@ -1248,6 +1354,8 @@ class WatchTogetherRepository(
     /** Clear all room state on leave or identity change. The connect() loop ends via scope cancellation. */
     override suspend fun reset() {
         stateMutex.withLock {
+            recentActivity.clear()
+            pendingPicker = null
             nextGeneration++
             latestRoomRequest++
             binding = null

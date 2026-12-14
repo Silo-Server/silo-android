@@ -177,6 +177,11 @@ data class RoomSnapshot(
     @SerialName("attached_session_id") val attachedSessionId: String? = null,
     @SerialName("invite_path") val invitePath: String? = null,
     val members: List<RoomMember> = emptyList(),
+    @SerialName("self_can_seek") val selfCanSeek: Boolean? = null,
+    @SerialName("guests_can_seek") val guestsCanSeek: Boolean = false,
+    @SerialName("auto_advance") val autoAdvance: Boolean = true,
+    @SerialName("resume_position_seconds") val resumePositionSeconds: Double? = null,
+    @SerialName("up_next") val upNext: PartyTransition? = null,
 ) {
     /** This viewer's own member entry, when the server listed one. */
     val selfMember: RoomMember? get() = members.firstOrNull { it.isSelf }
@@ -191,6 +196,22 @@ data class RoomSnapshot(
             (playbackState == RoomPlaybackState.Playing || playbackState == RoomPlaybackState.Paused) &&
             (selfIgnoreWait || selfMember?.isBuffering == true)
 }
+
+@Serializable
+data class PartyTransition(
+    @SerialName("transition_id") val transitionId: String,
+    @SerialName("starts_at") val startsAt: String,
+    @SerialName("ready_count") val readyCount: Int = 0,
+    @SerialName("participant_count") val participantCount: Int = 0,
+)
+
+@Serializable
+data class PartyActivity(
+    @SerialName("event_id") val eventId: String,
+    @SerialName("actor_name") val actorName: String,
+    val action: String,
+    @SerialName("position_seconds") val positionSeconds: Double? = null,
+)
 
 /** A content suggestion (vote-mode room). In WS broadcasts [votedByMe] is forced false. */
 @Serializable
@@ -352,11 +373,27 @@ data class WsAttachSession(
 )
 
 @Serializable
+data class WsPartyAction(
+    val type: String,
+    val preparation: Boolean? = null,
+    @SerialName("transition_id") val transitionId: String? = null,
+    val action: String? = null,
+    @SerialName("guest_control_policy") val guestControlPolicy: String? = null,
+    @SerialName("guests_can_seek") val guestsCanSeek: Boolean? = null,
+    @SerialName("auto_advance") val autoAdvance: Boolean? = null,
+    @SerialName("content_id") val contentId: String? = null,
+    val hidden: Boolean? = null,
+    val resume: Boolean? = null,
+    @SerialName("session_id") val sessionId: String? = null,
+)
+
+@Serializable
 data class WsTransportRequest(
     val type: String = "transport_request",
     val action: String,
     @SerialName("position_seconds") val positionSeconds: Double? = null,
     @SerialName("is_paused") val isPaused: Boolean,
+    val intent: String? = null,
 )
 
 /**

@@ -205,8 +205,27 @@ fun TvWatchPartyLobbyScreen(
         initialFocusClaimed = true
     }
 
+    // Keep the next Select on Start after queueing a suggestion, unless
+    // the viewer has already moved on before the server confirmed the pick.
+    var queuedCard by remember { mutableStateOf<Suggestion?>(null) }
+    LaunchedEffect(room?.selectedContentId, modalOpen) {
+        val queued = queuedCard ?: return@LaunchedEffect
+        if (modalOpen || room?.selectedContentId != queued.contentId) return@LaunchedEffect
+        queuedCard = null
+        if (focus.isFocused(tvPartySuggestionKey(queued.id))) {
+            focus.requester(PARTY_KEY_PRIMARY).requestFocus()
+        }
+    }
+
     // Modals return focus to the control that opened them.
     var opener by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(room?.selectionRevision, room?.phase, state.features?.stagedSelection) {
+        if (room != null && state.features?.stagedSelection == true && repository.takeCountdownPicker(room)) {
+            opener = PARTY_KEY_PRIMARY
+            pickerPurpose = PICK_SELECT
+        }
+    }
+
     fun openModal(open: () -> Unit) {
         opener = focus.focusedKey
         open()
@@ -277,13 +296,19 @@ fun TvWatchPartyLobbyScreen(
                     onStart = {
                         if (room.selectionMode == RoomSelectionMode.Vote) {
                             roomVoteWinner(suggestions)?.let(viewModel::promote)
+                        } else if ((room.resumePositionSeconds ?: 0.0) > 0) {
+                            viewModel.resumePlayback()
                         } else {
                             viewModel.start()
                         }
                     },
+                    onRestart = { viewModel.start() },
                     onReady = viewModel::setLobbyReady,
                     onVote = viewModel::vote,
-                    onQueue = { suggestion -> queue(viewModel, suggestion) },
+                    onQueue = { suggestion ->
+                        queuedCard = suggestion
+                        queue(viewModel, suggestion)
+                    },
                     onSuggestionMenu = { suggestion ->
                         if (suggestionMenuRows(room, suggestion, state.features).isNotEmpty()) {
                             openModal { menuSuggestionId = suggestion.id }
@@ -305,7 +330,10 @@ fun TvWatchPartyLobbyScreen(
             onPick = { item ->
                 pickerPurpose = null
                 TvWatchPartyPreviews.put(item)
-                if (stages) viewModel.stage(item) else viewModel.suggest(item)
+                if (stages) {
+                    opener = PARTY_KEY_PRIMARY
+                    viewModel.stage(item)
+                } else viewModel.suggest(item)
             },
             onOpenSeries = { contentId ->
                 pickerPurpose = null
@@ -322,6 +350,7 @@ fun TvWatchPartyLobbyScreen(
             eligibility = eligibility,
             onSetMode = viewModel::setMode,
             onSetPolicy = viewModel::setGuestPolicy,
+            onSetAutoAdvance = viewModel::setAutoAdvance,
             // The lobby is never playing; the player's panel owns this row.
             onStopPlayback = { optionsOpen = false },
             onEnd = {
@@ -372,7 +401,10 @@ fun TvWatchPartyLobbyScreen(
                         menuSuggestionId = null
                         when (row) {
                             SuggestionMenuRow.StartThisOne -> viewModel.promote(menuSuggestion)
-                            SuggestionMenuRow.Queue -> queue(viewModel, menuSuggestion)
+                            SuggestionMenuRow.Queue -> {
+                                opener = PARTY_KEY_PRIMARY
+                                queue(viewModel, menuSuggestion)
+                            }
                             SuggestionMenuRow.Remove -> viewModel.remove(menuSuggestion)
                         }
                     },

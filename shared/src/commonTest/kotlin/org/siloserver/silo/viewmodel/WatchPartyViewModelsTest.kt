@@ -295,6 +295,33 @@ class WatchPartyViewModelsTest {
     }
 
     @Test
+    fun `shared history replaces overlaps even when empty and only matching bookmarks collapse`() = runTest(dispatcher) {
+        val f = Fixture(this)
+        f.repository.createRoom(CreateRoomRequest(roomId = "room-1"))
+        val personal = PickerEntry(BrowseItem("movie:a", "movie", "Movie"))
+        val episode = PickerEntry(
+            BrowseItem("e", "episode", "Test", seriesId = "series", seasonNumber = 2, episodeNumber = 4),
+            resumePositionSeconds = 82.0,
+        )
+        f.api.pickerResponse = PickerResponse(
+            continueTogether = listOf(personal), sharedHistory = listOf(episode), hiddenPersonal = listOf("movie:a"),
+        )
+        val picker = WatchPartyPickerViewModel(f.repository, f.availability) { ApiResult.Success(emptyList()) }
+        picker.loadRows()
+        runCurrent()
+        val state = picker.state.value
+        assertEquals(listOf(episode), state.together)
+        assertEquals("e", picker.suggestedEpisode("series")?.contentId)
+        assertTrue(!state.personalVisible("e", 82.0))
+        assertTrue(state.personalVisible("e", 25.0))
+        assertTrue(!state.personalVisible("movie:a", 25.0))
+        f.api.pickerResponse = PickerResponse(continueTogether = listOf(personal), sharedHistory = emptyList())
+        picker.loadRows()
+        runCurrent()
+        assertTrue(picker.state.value.together.isEmpty())
+    }
+
+    @Test
     fun `shared picker rows exclude nonvideo titles`() = runTest(dispatcher) {
         val f = Fixture(this)
         f.repository.createRoom(CreateRoomRequest(roomId = "room-1"))

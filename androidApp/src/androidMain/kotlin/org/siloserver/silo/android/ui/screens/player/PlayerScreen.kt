@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
 import org.siloserver.silo.common.i18n.uiText
 import org.siloserver.silo.common.i18n.text
 import android.app.Activity
@@ -2187,6 +2188,7 @@ fun PlayerScreen(
                         state = uiState.withPlaybackClock(clock),
                         viewModel = viewModel,
                         roomSnapshot = roomSnapshot,
+                        onRoomMarker = { seconds, kind -> watchParty?.requestSeek(seconds, kind) },
                         inRoom = inRoom,
                         roomSuspended = roomSuspended,
                         roomStatus = roomStatus,
@@ -2243,8 +2245,7 @@ fun PlayerScreen(
                             }
                         },
                         onSeek = { position ->
-                            // Host seeks round-trip through the room and land with
-                            // its command; guests' seek controls are disabled.
+                            // Authorized seeks land only through the room's command.
                             val party = watchParty
                             if (party != null) party.requestSeek(position) else viewModel.onSeek(position)
                         },
@@ -2355,6 +2356,18 @@ fun PlayerScreen(
                 )
             }
         }
+    }
+
+    if (watchParty != null && uiState.error == null && !partyPanelVisible) {
+        WatchPartyOverlay(
+            party = watchParty,
+            room = roomSnapshot,
+            title = if (uiState.contentId == roomSnapshot?.selectedContentId && roomSnapshot?.upNext != null) {
+                listOfNotNull(uiState.displaySubtitle().takeIf { it.isNotBlank() }, uiState.title.takeIf { it.isNotBlank() }).joinToString(" · ")
+            } else null,
+            playing = uiState.isPlaying,
+            onGuestBack = { partyPanelVisible = true },
+        )
     }
 
     // The party panel (D2) over the retained player. Dismissing it never
