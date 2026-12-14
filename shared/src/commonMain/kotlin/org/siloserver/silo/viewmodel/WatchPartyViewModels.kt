@@ -22,6 +22,7 @@ import org.siloserver.silo.model.watchtogether.Suggestion
 import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.repository.WatchPartyEnded
 import org.siloserver.silo.repository.WatchPartyPendingAction
 import org.siloserver.silo.repository.WatchTogetherConnectionState
@@ -535,6 +536,7 @@ class WatchPartyPickerViewModel(
     data class Dismissal(val contentId: String, val personal: Boolean)
 
     data class PickerState(
+        val membership: Long? = null,
         val rows: PickerResponse? = null,
         val rowsLoading: Boolean = false,
         val query: String = "",
@@ -566,45 +568,72 @@ class WatchPartyPickerViewModel(
     private val queries = MutableStateFlow("")
     private var generation = 0L
     private var rowsRequest = 0L
-    private var rowsOwner: Long? = null
+    private var pickerOpen = false
 
     init {
         viewModelScope.launch {
-            repository.connectionState.map { it.generation }.distinctUntilChanged().collect { membership ->
-                if (rowsOwner != null && rowsOwner != membership) {
-                    rowsRequest++
-                    rowsOwner = null
-                    onQuery("")
-                    _state.value = PickerState(rowsLoading = true)
-                }
+            combine(repository.connectionState, repository.roomSnapshot) { connection, room ->
+                connection.generation.takeIf { room != null }
+            }.distinctUntilChanged().collect { membership ->
+                if (pickerOpen && state.value.membership != membership) loadRows()
             }
         }
         viewModelScope.launch {
             queries.collectLatest { query ->
                 val ticket = generation
+                val membership = state.value.membership ?: repository.connectionState.value.generation
                 if (query.length >= MIN_QUERY) {
                     delay(SEARCH_DEBOUNCE_MS)
-                    runSearch(query, ticket)
+                    runSearch(query, ticket, membership)
                 }
             }
         }
     }
 
-    fun hide(contentId: String, personal: Boolean) = dismiss(Dismissal(contentId, personal), hide = true)
+    fun ownsMembership(membership: Long): Boolean =
+        state.value.membership == membership && repository.connectionState.value.generation == membership &&
+            repository.roomSnapshot.value != null
 
-    fun undoHide() {
-        dismiss(state.value.undo ?: return, hide = false)
+    /** The Home read and room picker use separate requests. Both owners must still match. */
+    suspend fun <T> loadHome(
+        membership: Long,
+        owner: AuthScopeSnapshot?,
+        stillCurrent: suspend (AuthScopeSnapshot) -> Boolean,
+        empty: T,
+        read: suspend (AuthScopeSnapshot) -> T,
+    ): T {
+        if (owner == null || !ownsMembership(membership)) return empty
+        val shelves = read(owner)
+        return if (stillCurrent(owner) && ownsMembership(membership)) shelves else empty
     }
 
-    private fun dismiss(entry: Dismissal, hide: Boolean) {
+    fun closePicker() {
+        pickerOpen = false
+        rowsRequest++
+        clearMembership()
+    }
+
+    private fun clearMembership() {
+        generation++
+        queries.value = ""
+        _state.value = PickerState()
+    }
+
+    fun hide(membership: Long, contentId: String, personal: Boolean) =
+        dismiss(membership, Dismissal(contentId, personal), hide = true)
+
+    fun undoHide(membership: Long) {
+        dismiss(membership, state.value.undo ?: return, hide = false)
+    }
+
+    private fun dismiss(membership: Long, entry: Dismissal, hide: Boolean) {
         val room = repository.roomSnapshot.value ?: return
         val request = rowsRequest
-        val membership = rowsOwner ?: return
-        if (!state.value.canHide) return
+        if (!state.value.canHide || !ownsMembership(membership)) return
         _state.update { it.copy(canHide = false) }
         viewModelScope.launch {
             val saved = repository.setPickerHidden(room, membership, entry.contentId, entry.personal, hide)
-            if (request != rowsRequest || repository.connectionState.value.generation != membership) return@launch
+            if (request != rowsRequest || !ownsMembership(membership)) return@launch
             _state.update {
                 if (saved) it.withDismissal(entry, hide).copy(canHide = true)
                 else it.copy(canHide = true, error = UiText.Key(SharedString.WatchPartyReconnecting))
@@ -615,6 +644,8 @@ class WatchPartyPickerViewModel(
     /** A shared bookmark wins over a solo season. A series without one
      * starts at the same episode as its ordinary detail screen. */
     suspend fun suggestedEpisode(seriesId: String): PickerNextUp? {
+        val membership = state.value.membership ?: return null
+        if (!ownsMembership(membership)) return null
         state.value.together.forEach { entry ->
             val card = entry.item
             if (card.seriesId == seriesId && card.type == "episode" &&
@@ -624,8 +655,10 @@ class WatchPartyPickerViewModel(
         }
         val catalog = catalog ?: return null
         val season = catalog.getSeasons(seriesId).getOrNull()?.seasons?.initialSeasonForDisplay(null) ?: return null
+        if (!ownsMembership(membership)) return null
         val episodes = catalog.getEpisodes(seriesId, season.seasonNumber).getOrNull()
             ?.episodes?.sortedBy { it.episodeNumber } ?: return null
+        if (!ownsMembership(membership)) return null
         val next = episodes.firstOrNull { it.userData?.isInProgress == true }
             ?: episodes.firstOrNull { it.userData?.played != true }
             ?: episodes.firstOrNull() ?: return null
@@ -634,31 +667,45 @@ class WatchPartyPickerViewModel(
 
     /** Load the shared rows when the server offers them; otherwise search alone. */
     fun loadRows() {
+        pickerOpen = true
         val request = ++rowsRequest
-        rowsOwner = repository.connectionState.value.generation
-        _state.update { it.copy(rows = null, rowsLoading = true, hidden = emptySet(), undo = null, canHide = false) }
+        val membership = repository.connectionState.value.generation
+        if (repository.roomSnapshot.value == null) {
+            clearMembership()
+            return
+        }
+        if (state.value.membership != membership) clearMembership()
+        _state.update {
+            it.copy(
+                membership = membership, rows = null, rowsLoading = true,
+                hidden = emptySet(), undo = null, canHide = false, error = null,
+            )
+        }
+        // The observer can run after a pending continuation. Check the live
+        // membership directly before starting work and publishing results.
+        fun current() = request == rowsRequest && ownsMembership(membership)
         viewModelScope.launch {
+            if (!current()) return@launch
             val features = (availability.refresh() as? WatchPartyAvailability.Available)?.features
-            if (request != rowsRequest) return@launch
+            if (!current()) return@launch
             if (features?.picker != true) {
-                _state.update { it.copy(rows = null, rowsLoading = false) }
+                _state.update { if (current()) it.copy(rowsLoading = false) else it }
                 return@launch
             }
             val result = repository.picker()
-            if (request != rowsRequest) return@launch
-            when (result) {
-                // The picker reads profile catalog access, which can include
-                // ebooks and other non-video items; a party plays video only,
-                // and TV never shows reading items.
-                is ApiResult.Success -> _state.update {
-                    it.copy(
+            if (!current()) return@launch
+            _state.update {
+                if (!current()) return@update it
+                when (result) {
+                    is ApiResult.Success -> it.copy(
                         rows = result.data.playableOnly(), rowsLoading = false, error = null,
                         canHide = features.partyUpgrades && result.data.sharedHistory != null,
                         hidden = result.data.hiddenPersonal.mapTo(mutableSetOf()) { id -> Dismissal(id, true) },
                     )
-                }
-                else -> _state.update {
-                    it.copy(rowsLoading = false, error = watchPartyErrorText(result, SharedString.WatchPartyErrorLoadSuggestions))
+                    else -> it.copy(
+                        rowsLoading = false,
+                        error = watchPartyErrorText(result, SharedString.WatchPartyErrorLoadSuggestions),
+                    )
                 }
             }
         }
@@ -677,10 +724,11 @@ class WatchPartyPickerViewModel(
         queries.value = normalized
     }
 
-    private suspend fun runSearch(query: String, ticket: Long) {
-        if (ticket != generation) return
+    private suspend fun runSearch(query: String, ticket: Long, membership: Long) {
+        fun current() = ticket == generation && membership == repository.connectionState.value.generation
+        if (!current()) return
         val result = search(query)
-        if (ticket != generation) return
+        if (!current()) return
         when (result) {
             is ApiResult.Success -> _state.update {
                 it.copy(results = result.data.filter { item -> item.type in PLAYABLE_TYPES }, searching = false, error = null)

@@ -41,6 +41,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -170,6 +172,29 @@ internal fun TvWatchPartyPicker(
     viewModel: WatchPartyPickerViewModel = koinViewModel(key = "tv-watch-party-picker"),
 ) {
     val state by viewModel.state.collectAsState()
+    DisposableEffect(viewModel) {
+        viewModel.loadRows()
+        onDispose { viewModel.closePicker() }
+    }
+    val membership = state.membership ?: return
+    // Drop remembered choices, focus and in-flight lookups when the room is replaced.
+    key(membership) {
+        TvWatchPartyPickerContent(stages, members, memberState, onPick, onOpenSeries, onDismiss, viewModel, state, membership)
+    }
+}
+
+@Composable
+private fun TvWatchPartyPickerContent(
+    stages: Boolean,
+    members: List<RoomMember>,
+    memberState: (suspend (String) -> ItemMemberState?)?,
+    onPick: (WatchPartyItem) -> Unit,
+    onOpenSeries: (String) -> Unit,
+    onDismiss: () -> Unit,
+    viewModel: WatchPartyPickerViewModel,
+    state: WatchPartyPickerViewModel.PickerState,
+    membership: Long,
+) {
     var searchOpen by remember { mutableStateOf(false) }
     var choice by remember { mutableStateOf<TvPickerChoice?>(null) }
     var choiceShelf by remember { mutableStateOf<String?>(null) }
@@ -180,15 +205,15 @@ internal fun TvWatchPartyPicker(
     val shelfFocus = remember { mutableStateMapOf<String, Boolean>() }
     val shelfRequesters = remember { mutableMapOf<String, FocusRequester>() }
 
-    LaunchedEffect(viewModel) { viewModel.loadRows() }
-
     val sections: SectionRepository = koinInject()
     val personal by produceState<List<BrowseItem>>(emptyList(), sections) {
-        val owner = sections.captureHomeAuthority() ?: return@produceState
-        val home = sections.getHomeSections(owner).getOrNull() ?: return@produceState
-        if (sections.captureHomeAuthority() != owner) return@produceState
-        value = home.sections.firstOrNull { it.sectionType == "continue_watching" || it.sectionType == "in_progress" }
-            ?.items.orEmpty().filter { it.type == "movie" || it.type == "episode" }.map { it.toBrowseItem() }
+        value = viewModel.loadHome(
+            membership, sections.captureHomeAuthority(), sections::isHomeAuthorityCurrent, emptyList(),
+        ) { owner ->
+            val home = sections.getHomeSections(owner).getOrNull() ?: return@loadHome emptyList()
+            home.sections.firstOrNull { it.sectionType == "continue_watching" || it.sectionType == "in_progress" }
+                ?.items.orEmpty().filter { it.type == "movie" || it.type == "episode" }.map { it.toBrowseItem() }
+        }
     }
     val scope = rememberCoroutineScope()
     var pendingSeries by remember { mutableStateOf<Job?>(null) }
@@ -355,7 +380,7 @@ internal fun TvWatchPartyPicker(
                     TvPartyButton(
                         label = stringResource(CommonR.string.watchParty_next_undo),
                         kind = TvPartyButtonKind.Secondary,
-                        onClick = viewModel::undoHide,
+                        onClick = { viewModel.undoHide(membership) },
                         height = TvSkyline.barIconSize,
                         fontSize = 14.sp,
                     )
@@ -432,7 +457,7 @@ internal fun TvWatchPartyPicker(
                                 pendingSeries = scope.launch {
                                     val next = viewModel.suggestedEpisode(contentId)
                                     ensureActive()
-                                    open(shelf, contentId, next)
+                                    if (viewModel.ownsMembership(membership)) open(shelf, contentId, next)
                                 }
                             } else open(shelf, contentId)
                         },
@@ -441,7 +466,7 @@ internal fun TvWatchPartyPicker(
                                 {
                                     hidingWithRemote = true
                                     pendingSeries?.cancel()
-                                    viewModel.hide(item.contentId, personal = shelf.key == "resume")
+                                    viewModel.hide(membership, item.contentId, personal = shelf.key == "resume")
                                 }
                             } else null
                         },
@@ -489,15 +514,15 @@ internal fun TvWatchPartyPicker(
             memberState = memberState,
             onConfirm = {
                 choice = null
-                onPick(current.item)
+                if (viewModel.ownsMembership(membership)) onPick(current.item)
             },
             onHide = if (state.canHide && (choiceShelf == "resume" || choiceShelf == "together")) {
                 {
-                    viewModel.hide(current.sourceContentId, personal = choiceShelf == "resume")
+                    viewModel.hide(membership, current.sourceContentId, personal = choiceShelf == "resume")
                     choice = null
                 }
             } else null,
-            onOpenSeries = current.seriesId?.let { id -> { onOpenSeries(id) } },
+            onOpenSeries = current.seriesId?.let { id -> { if (viewModel.ownsMembership(membership)) onOpenSeries(id) } },
             onDismiss = { choice = null },
         )
     }

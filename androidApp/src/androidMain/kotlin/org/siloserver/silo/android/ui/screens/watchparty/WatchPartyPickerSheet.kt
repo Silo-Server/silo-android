@@ -54,6 +54,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -76,7 +78,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.android.ui.components.BackdropCard
@@ -140,7 +141,6 @@ internal enum class WatchPartyPickMode(
  * series offers the resolved episode and a link to all episodes. Choosing
  * the episode stages or suggests it.
  */
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun WatchPartyPicker(
     mode: WatchPartyPickMode,
@@ -152,9 +152,32 @@ internal fun WatchPartyPicker(
     viewModel: WatchPartyPickerViewModel = koinViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
-    val shelves by rememberPickerHomeShelves()
+    DisposableEffect(viewModel) {
+        viewModel.loadRows()
+        onDispose { viewModel.closePicker() }
+    }
+    val membership = state.membership ?: return
+    // Drop remembered choices, focus and in-flight lookups when the room is replaced.
+    key(membership) {
+        WatchPartyPickerContent(mode, roomMembers, memberState, onPick, onOpenSeries, onDismiss, viewModel, state, membership)
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun WatchPartyPickerContent(
+    mode: WatchPartyPickMode,
+    roomMembers: List<RoomMember>,
+    memberState: suspend (String) -> ItemMemberState?,
+    onPick: (WatchPartyItem) -> Unit,
+    onOpenSeries: (String) -> Unit,
+    onDismiss: () -> Unit,
+    viewModel: WatchPartyPickerViewModel,
+    state: WatchPartyPickerViewModel.PickerState,
+    membership: Long,
+) {
+    val shelves by rememberPickerHomeShelves(viewModel, membership)
     var choice by remember { mutableStateOf<WatchPartyChoice?>(null) }
-    LaunchedEffect(Unit) { viewModel.loadRows() }
 
     val scope = rememberCoroutineScope()
     var pendingSeries by remember { mutableStateOf<Job?>(null) }
@@ -162,6 +185,7 @@ internal fun WatchPartyPicker(
     val positions = rememberSaveableStateHolder()
 
     fun openSeriesPage(seriesId: String) {
+        if (!viewModel.ownsMembership(membership)) return
         onDismiss()
         onOpenSeries(seriesId)
     }
@@ -174,6 +198,7 @@ internal fun WatchPartyPicker(
             "series" -> pendingSeries = scope.launch {
                 val nextUp = viewModel.suggestedEpisode(item.contentId)
                 ensureActive()
+                if (!viewModel.ownsMembership(membership)) return@launch
                 if (nextUp != null) choice = WatchPartyChoice.nextUp(item, nextUp) else openSeriesPage(item.contentId)
             }
             else -> choice = WatchPartyChoice.title(item)
@@ -197,8 +222,8 @@ internal fun WatchPartyPicker(
                         roomMembers = roomMembers,
                         onQuery = { pendingSeries?.cancel(); viewModel.onQuery(it) },
                         onOpen = ::open,
-                        onHide = viewModel::hide,
-                        onUndo = viewModel::undoHide,
+                        onHide = { id, personal -> viewModel.hide(membership, id, personal) },
+                        onUndo = { viewModel.undoHide(membership) },
                         onClose = onDismiss,
                     )
                 }
@@ -209,13 +234,15 @@ internal fun WatchPartyPicker(
                     roomMembers = roomMembers,
                     memberState = memberState,
                     onConfirm = {
-                        onPick(current.lobbyItem)
-                        onDismiss()
+                        if (viewModel.ownsMembership(membership)) {
+                            onPick(current.lobbyItem)
+                            onDismiss()
+                        }
                     },
                     onSeeAllEpisodes = current.seriesId?.let { id -> { openSeriesPage(id) } },
                     onHide = if (state.canHide && (fromShelf == "resume" || fromShelf == "together")) {
                         {
-                            viewModel.hide(current.sourceContentId, fromShelf == "resume")
+                            viewModel.hide(membership, current.sourceContentId, fromShelf == "resume")
                             choice = null
                         }
                     } else null,
@@ -405,7 +432,10 @@ private val skippedHomeSectionTypes = setOf(
 private const val MAX_HOME_SECTIONS = 4
 
 @Composable
-private fun rememberPickerHomeShelves(): androidx.compose.runtime.State<PickerHomeShelves> {
+private fun rememberPickerHomeShelves(
+    viewModel: WatchPartyPickerViewModel,
+    membership: Long,
+): androidx.compose.runtime.State<PickerHomeShelves> {
     val sections: SectionRepository = koinInject()
     val catalog: CatalogRepository = koinInject()
     val context = LocalContext.current
@@ -415,13 +445,14 @@ private fun rememberPickerHomeShelves(): androidx.compose.runtime.State<PickerHo
                 is ApiResult.Success -> result.data.items.filter { it.type in playableTypes }.map { it.toSectionItem() }
                 else -> emptyList()
             }
-        val owner = sections.captureHomeAuthority() ?: return@produceState
-        coroutineScope {
+        value = viewModel.loadHome(
+            membership, sections.captureHomeAuthority(), sections::isHomeAuthorityCurrent, PickerHomeShelves(loading = false),
+        ) { owner ->
             val home = async { (sections.getHomeSections(owner) as? ApiResult.Success)?.data?.sections }
             val movies = async { recent("movie") }
             val series = async { recent("series") }
             val homeSections = home.await().orEmpty()
-            val shelves = PickerHomeShelves(
+            PickerHomeShelves(
                 loading = false,
                 resume = homeSections
                     .firstOrNull { it.sectionType == "continue_watching" || it.sectionType == "in_progress" }
@@ -436,7 +467,6 @@ private fun rememberPickerHomeShelves(): androidx.compose.runtime.State<PickerHo
                 recentMovies = movies.await(),
                 recentSeries = series.await(),
             )
-            if (sections.isHomeAuthorityCurrent(owner)) value = shelves
         }
     }
 }

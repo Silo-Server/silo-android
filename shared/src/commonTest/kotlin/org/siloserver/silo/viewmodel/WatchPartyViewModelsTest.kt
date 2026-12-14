@@ -45,6 +45,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -83,6 +84,7 @@ class WatchPartyViewModelsTest {
         var room = RoomSnapshot(roomId = "room-1", code = "K7PQ2M4X", phase = RoomPhase.Lobby, selectionMode = RoomSelectionMode.HostPick, selfRole = MemberRole.Host, selfCanManageRoom = true)
         var createGate: CompletableDeferred<Unit>? = null
         var pickerResponse = PickerResponse()
+        var pickerGate: CompletableDeferred<Unit>? = null
 
         private fun ok(snapshot: RoomSnapshot = room) = ApiResult.Success(RoomResponse(snapshot, "proof"))
 
@@ -118,7 +120,12 @@ class WatchPartyViewModelsTest {
             ok().also { calls += "promote" }
         override suspend fun memberState(roomId: String, roomToken: String, request: MemberStateRequest, scope: AuthScopeSnapshot) =
             ApiResult.Success(MemberStateResponse())
-        override suspend fun picker(roomId: String, roomToken: String, scope: AuthScopeSnapshot) = ApiResult.Success(pickerResponse)
+        override suspend fun picker(roomId: String, roomToken: String, scope: AuthScopeSnapshot): ApiResult<PickerResponse> {
+            calls += "picker"
+            val response = pickerResponse
+            pickerGate?.await()
+            return ApiResult.Success(response)
+        }
     }
 
     private class Storage : RecentWatchPartyStorage {
@@ -127,7 +134,7 @@ class WatchPartyViewModelsTest {
         override fun write(value: String?) { this.value = value }
     }
 
-    private inner class Fixture(testScope: TestScope) {
+    private inner class Fixture(testScope: TestScope, capabilityGate: CompletableDeferred<Unit>? = null) {
         val api = Api()
         val repository = WatchTogetherRepository(
             api = api,
@@ -137,6 +144,7 @@ class WatchPartyViewModelsTest {
         val session = RoomSession(repository, testScope.backgroundScope, DefaultIdentityTransitionBarrier())
         val availability = WatchPartyAvailabilityRepository(
             roomCapabilities = {
+                capabilityGate?.await()
                 ApiResult.Success(
                     WatchTogetherCapabilitiesV2(
                         state = "available", allowed = true, stagedSelection = true, connectionReplaced = true,
@@ -324,11 +332,81 @@ class WatchPartyViewModelsTest {
         runCurrent()
         assertTrue(picker.state.value.together.isEmpty())
 
-        // The same room code with a new membership no longer owns these rows.
+        // The same room code with a new membership must load the replacement rows.
+        f.api.pickerResponse = PickerResponse(sharedHistory = listOf(episode))
         f.repository.createRoom(CreateRoomRequest(roomId = "room-1"))
         runCurrent()
+        assertFalse(picker.state.value.rowsLoading)
+        assertEquals(listOf(episode), picker.state.value.together)
+        assertTrue(picker.state.value.personalVisible("movie:a", 25.0))
+    }
+
+    @Test
+    fun `a capability probe cannot load rows for a replacement before its membership collector runs`() = runTest(dispatcher) {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val gate = CompletableDeferred<Unit>()
+        val f = Fixture(this, capabilityGate = gate)
+        f.repository.createRoom(CreateRoomRequest(roomId = "room-1"))
+        val picker = WatchPartyPickerViewModel(f.repository, f.availability) { ApiResult.Success(emptyList()) }
+        picker.loadRows()
+        runCurrent()
+        // Queue the old continuation first and then change the membership synchronously.
+        gate.complete(Unit)
+        f.repository.createRoom(CreateRoomRequest(roomId = "room-2"))
+        runCurrent()
+        assertEquals(1, f.api.calls.count { it == "picker" })
+        assertFalse(picker.state.value.rowsLoading)
+        assertNotNull(picker.state.value.rows)
+    }
+
+    @Test
+    fun `a late picker response cannot replace the new membership or leave the picker loading`() = runTest(dispatcher) {
+        val f = Fixture(this)
+        f.repository.createRoom(CreateRoomRequest(roomId = "room-1"))
+        val gate = CompletableDeferred<Unit>()
+        f.api.pickerGate = gate
+        f.api.pickerResponse = PickerResponse(hiddenPersonal = listOf("old"))
+        val picker = WatchPartyPickerViewModel(f.repository, f.availability) { ApiResult.Success(emptyList()) }
+        picker.loadRows()
+        runCurrent()
+        f.api.pickerGate = null
+        f.api.pickerResponse = PickerResponse(hiddenPersonal = listOf("new"))
+        f.repository.createRoom(CreateRoomRequest(roomId = "room-2"))
+        runCurrent()
+        assertFalse(picker.state.value.rowsLoading)
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("new"), picker.state.value.rows?.hiddenPersonal)
+        assertNull(picker.state.value.error)
+        f.repository.reset()
+        runCurrent()
+        assertFalse(picker.state.value.rowsLoading)
         assertNull(picker.state.value.rows)
-        assertFalse(picker.state.value.personalVisible("movie:a", 25.0))
+    }
+
+    @Test
+    fun `Home finishes empty without authority and discards responses after a profile or room change`() = runTest(dispatcher) {
+        val f = Fixture(this)
+        f.repository.createRoom(CreateRoomRequest(roomId = "room-1"))
+        val picker = WatchPartyPickerViewModel(f.repository, f.availability) { ApiResult.Success(emptyList()) }
+        picker.loadRows()
+        val owner = assertNotNull(picker.state.value.membership)
+        val empty = emptyList<String>()
+        assertEquals(empty, picker.loadHome(owner, null, { true }, empty) { error("No authority") })
+        assertEquals(empty, picker.loadHome(owner, scope, { false }, empty) { listOf("old profile") })
+        assertEquals(empty, picker.loadHome(owner, scope, { true }, empty) {
+            f.repository.createRoom(CreateRoomRequest(roomId = "room-2"))
+            listOf("old membership")
+        })
+        runCurrent()
+        val replacement = assertNotNull(picker.state.value.membership)
+        assertEquals(listOf("current"), picker.loadHome(replacement, scope, { true }, empty) { listOf("current") })
+        picker.closePicker()
+        val requests = f.api.calls.count { it == "picker" }
+        f.repository.createRoom(CreateRoomRequest(roomId = "room-3"))
+        runCurrent()
+        assertEquals(requests, f.api.calls.count { it == "picker" })
+        assertNull(picker.state.value.membership)
     }
 
     @Test
