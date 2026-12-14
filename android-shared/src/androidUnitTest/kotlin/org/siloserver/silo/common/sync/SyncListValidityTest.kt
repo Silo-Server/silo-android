@@ -9,13 +9,13 @@ import kotlin.test.assertTrue
 import kotlinx.serialization.json.JsonPrimitive
 
 /** silo-sync/vectors/v1/list-validity.json, compressed with gzip -n -9.
- * SHA-256 of the source file c0528730198b87fbd745fb4955622e2a13e36e3875e1635a2a1d4a55daabcf65. */
+ * SHA-256 of the source file f68a51c38666b2c6309ce477f3c6973313997ad518e73a02f665fd50fa1148e2. */
 class SyncListValidityTest {
     @Test
     fun sharedValidityVectorsThroughRecordReader() {
         val stream = checkNotNull(javaClass.getResourceAsStream("/silo-sync/list-validity.json.gz"))
         val vectors = GZIPInputStream(stream).use { it.readBytes().json().objects("cases") }
-        assertEquals(148, vectors.size)
+        assertEquals(152, vectors.size)
         val key = ByteArray(32)
         val record = ByteArray(16)
         val failures = mutableListOf<String>()
