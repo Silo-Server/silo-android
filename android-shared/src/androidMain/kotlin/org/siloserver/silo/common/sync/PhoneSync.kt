@@ -249,7 +249,7 @@ class PhoneSync(
                 session(SyncAccount(sid, it.str("account_id"), "", ""))
             } ?: continue
             try {
-                val route = http.selectRoute(server, session.first, false, consent)
+                val route = http.selectRoute(server, session.first, false, consent, credentials = true)
                 route.pinSighting(server)?.let { state = state.queue(it).also(vault::write) }
                 val capability = try {
                     route.request(route.base + "/api/v2/auth/keys/capability").body
@@ -293,7 +293,7 @@ class PhoneSync(
         val (url, headers) = requireNotNull(session(account))
         val server = requireNotNull(vault.read().book().server(account.serverId))
         requireNotNull(server.account(account.accountId))
-        return http.selectRoute(server, url, key, consent) to headers
+        return http.selectRoute(server, url, key, consent, credentials = true) to headers
     }
 
     internal suspend fun session(account: SyncAccount): Pair<String, Map<String, String>>? {
@@ -301,17 +301,20 @@ class PhoneSync(
         if ("unverified" in vault.read().value("accounts").value("${account.serverId}/${account.accountId}")) return null
         val generation = identities.generation.value
         val owner = vault.read().value("accounts").value(account.key())
-        val server = verifiedEntry(registry.entries.value, registry.accounts.value, account.serverId, account.accountId,
-            null, owner.optional("account")) ?: return null
-        val saved = registry.accounts.value.singleOrNull {
-            it.serverId == server.id && !it.needsSignIn && it.serverUserId == account.accountId && it.localAccountId !in shared
+        val slot = owner.optional("account")
+        val accounts = registry.accounts.value
+        val server = verifiedEntry(registry.entries.value, accounts, account.serverId, account.accountId,
+            null, slot) ?: return null
+        val saved = accounts.singleOrNull {
+            it.serverId == server.id && (slot == null || it.localAccountId == slot) &&
+                !it.needsSignIn && it.serverUserId == account.accountId && it.localAccountId !in shared
         } ?: return null
         val active = tokens.snapshotCurrentScope()
         val scope = active?.takeIf { it.serverId == server.id && it.accountId == saved.localAccountId }
             ?: org.siloserver.silo.network.AuthScopeSnapshot.profileless(server.id, server.url, generation, saved.localAccountId)
         val token = tokens.getAccessTokenForScope(scope) ?: return null
         if (identities.generation.value != generation) return null
-        return serverAddress(server.url.removeSuffix("/")) to buildMap {
+        return server.url.savedSyncAddress() to buildMap {
             put("Authorization", "Bearer $token")
             scope.profileId?.let { put("X-Profile-Id", it) }
             scope.profileToken?.let { put("X-Profile-Token", it) }
@@ -330,7 +333,7 @@ class PhoneSync(
         val token = tokens.getAccessTokenForScope(scope) ?: return null
         val refresh = tokens.getRefreshTokenForScope(scope)
         if (tokens.savedLoginId(sid, uid) != saved.str("login")) return null
-        val result = job.set("address", server.url.removeSuffix("/")).set("auth", "Bearer $token")
+        val result = job.set("address", server.url.savedSyncAddress()).set("auth", "Bearer $token")
         return if (refresh == null) result else result.set("refresh", refresh)
     }
 
@@ -462,7 +465,7 @@ class PhoneSync(
         require(target.matches(enrollmentLogin()) && target.user == account.accountId && target.verifiedServer == account.serverId)
         val scope = requireNotNull(tokens.snapshotCurrentScope())
         require(scope.accountId == target.account && scope.serverId == target.server)
-        val route = http.selectRoute(server, scope.serverUrl.removeSuffix("/"), true, consent)
+        val route = http.selectRoute(server, scope.serverUrl.savedSyncAddress(), true, consent, credentials = true)
         val bearer = mapOf("Authorization" to "Bearer ${requireNotNull(tokens.getAccessTokenForScope(scope))}")
         val me = route.request(route.base + "/api/v2/account/me", headers = bearer).body
         require(me.str("id") == account.accountId && (me["impersonation"] == null || me["impersonation"] == kotlinx.serialization.json.JsonNull) && target.matches(enrollmentLogin()))
@@ -482,14 +485,16 @@ class PhoneSync(
         val server = registry.entries.value.single { it.id == target.server }
         val scope = active?.takeIf { it.serverId == target.server && it.accountId == target.account }
             ?: org.siloserver.silo.network.AuthScopeSnapshot.profileless(server.id, server.url, identities.generation.value, target.account)
-        val token = requireNotNull(tokens.getAccessTokenForScope(scope))
-        val headers = buildMap {
-            put("Authorization", "Bearer $token")
-            scope.profileId?.let { put("X-Profile-Id", it) }
-            scope.profileToken?.let { put("X-Profile-Token", it) }
-        }
-        connect(state, scope.serverUrl.removeSuffix("/"), useProfiles, review = review,
-            expectedServer = target.verifiedServer, expectedAccount = target.user, enrollment = { route ->
+        require(server.url.savedSyncAddress() == scope.serverUrl.savedSyncAddress())
+        connect(state, server.url.savedSyncAddress(), useProfiles, review = review,
+            expectedServer = target.verifiedServer, expectedAccount = target.user, enrollmentOrigin = server.url,
+            enrollment = { route ->
+                val token = requireNotNull(tokens.getAccessTokenForScope(scope))
+                val headers = buildMap {
+                    put("Authorization", "Bearer $token")
+                    scope.profileId?.let { put("X-Profile-Id", it) }
+                    scope.profileToken?.let { put("X-Profile-Token", it) }
+                }
                 val approved = route.enrollmentHeaders(headers, pinProfile, pin)
                 require(scope.identityGeneration == identities.generation.value && target.matches(enrollmentLogin(target.account)))
                 approved
@@ -543,10 +548,11 @@ class PhoneSync(
         val status = try {
             val sharedLogin = registry.accounts.value.any { it.localAccountId in shared && it.serverId == entry?.id &&
                 it.serverUserId == account.accountId }
-            if (sharedLogin || "unverified" in existing || "alias" !in existing && "person_key" !in row) AccountAccess.SignIn
+            val alias = local.signInAlias(account.key(), row.joinAt())
+            if (sharedLogin || "unverified" in existing || alias == null && "person_key" !in row) AccountAccess.SignIn
             else {
-                val introduce = "alias" !in existing || "device_failed" in existing
-                val route = http.selectRoute(server, entry?.url?.removeSuffix("/"), key = introduce, consent)
+                val introduce = alias == null
+                val route = http.selectRoute(server, entry?.url?.savedSyncAddress(), key = introduce, consent)
                 val capability = route.request(route.base + "/api/v2/auth/keys/capability").body
                 require(capability.str("server_id") == account.serverId)
                 val available = capability.str("state") == "available"
@@ -598,7 +604,7 @@ class PhoneSync(
             val device = vault.signingKey(saved.str("alias"), false)
             if (doc.publicDevice(local.str("id")).rows("keys").none { it.accountKey() == "$sid/$uid" && it.str("kid") == device.kid })
                 return@withContext null
-            val route = http.selectRoute(server, scope.serverUrl.removeSuffix("/"), false, consent)
+            val route = http.selectRoute(server, scope.serverUrl.savedSyncAddress(), false, consent)
             route.pinSighting(server)?.let { vault.write(local.queue(it)) }
             val session = SyncSignIn(route, name).authenticate(route.base, sid, device, null,
                 expectedAccount = uid, expectedPin = server.optional("tls_pin"))
@@ -627,7 +633,8 @@ class PhoneSync(
             // An interactive introduction can still prove continuity with the person key.
             val accounts = current.value("accounts")
             val saved = accounts.value(key).with("device_failed" to JsonPrimitive(true))
-            vault.write(current.with("accounts" to accounts.with(key to saved)))
+            vault.write(current.with("accounts" to accounts.with(key to saved),
+                "pending_aliases" to JsonObject(current.value("pending_aliases") - key)))
         } else {
             profiles.forgetSession(sid, uid)
             vault.write(current.unverified(key))
@@ -640,6 +647,7 @@ class PhoneSync(
         useProfiles: Boolean?,
         join: SyncJoin? = null,
         enrollment: (suspend (SyncRoute) -> Map<String, String>)? = null,
+        enrollmentOrigin: String? = null,
         expectedServer: String? = null,
         expectedAccount: String? = null,
         selected: SyncRoute? = null,
@@ -652,19 +660,18 @@ class PhoneSync(
         }
         var route = selected ?: http.route(address, known, true, true, consent)
         val serverId = route.serverId
-        require(registry.entries.value.none { it.url.removeSuffix("/") == address &&
-            it.verifiedServerId != null && it.verifiedServerId != serverId })
+        require(registry.entries.value.none { entry -> entry.verifiedServerId != null && entry.verifiedServerId != serverId &&
+            runCatching { entry.url.savedSyncAddress() }.getOrNull() == address })
         require(expectedServer == null || expectedServer == serverId)
         val server = local.book().server(serverId)
         if (known == null && server != null) route = http.route(address, server, true, true, consent)
         val prior = expectedAccount?.let { server?.account(it) }
-        val existing = expectedAccount?.let { local.value("accounts").value("$serverId/$it") }
-        if (route.presented != null && server?.optional("tls_pin") == null && enrollment != null) throw SyncPinMismatch()
+        if (enrollment != null && !route.permitsCredential(address, server?.optional("tls_pin"))) throw SyncPinMismatch()
         val client = SyncSignIn(route, name)
         val capability = if (enrollment != null) client.enrollmentCapability(address, serverId) else null
         val headers = enrollment?.invoke(route).orEmpty()
         val signIn = join == null && enrollment == null
-        val savedAlias = existing?.optional("alias")?.takeIf { signIn && "device_failed" !in existing }
+        val savedAlias = if (signIn && prior != null) local.signInAlias("$serverId/$expectedAccount", prior.joinAt()) else null
         val alias = savedAlias ?: random(16).b64()
         val device = vault.signingKey(alias, savedAlias == null)
         val person = when {
@@ -688,7 +695,7 @@ class PhoneSync(
         val saved = emptyBody.set("alias", alias)
         val login = session.login
         if (login == null) {
-            vault.write(local.with("accounts" to local.value("accounts").with(key to saved)))
+            vault.write(local.stageAlias(key, alias, requireNotNull(old).joinAt()))
             return false
         }
         if (route.endpoint.startsWith("http://") && session.tlsPin != null && server?.optional("tls_pin") == null) {
@@ -748,22 +755,20 @@ class PhoneSync(
         } catch (_: java.io.IOException) {
             // The authenticated session already succeeded. Discovery can retry on foreground.
         }
-        // Save the enrolled device before crossing the app's account boundary.
-        val pending = updated.with("accounts" to updated.value("accounts").with(key to saved))
-        vault.write(pending)
-        rememberPin(requireNotNull(pending.book().server(serverId)), route)
+        // Keep the existing owner and its list key together until the fenced auth commit succeeds.
+        val registered = requireNotNull(current.account(session.accountId))
+        val pending = if (old == null) updated else vault.read()
+        vault.write(pending.stageAlias(key, alias, registered.joinAt()))
+        rememberPin(current, route)
         val destination = verifiedEntry(registry.entries.value, registry.accounts.value, serverId, session.accountId, address)
-        val savedServerId = destination?.takeIf { it.url.removeSuffix("/") != address }?.id
-        val committed = requireNotNull(auth.commitSyncSession(address, serverName, login.accessToken, login.refreshToken,
+        val savedServerId = destination?.takeIf { enrollmentOrigin == null && it.url.removeSuffix("/") != address }?.id
+        val committed = requireNotNull(auth.commitSyncSession(enrollmentOrigin ?: address, serverName, login.accessToken, login.refreshToken,
             login.expiresIn, fence, serverId, login.user, savedServerId))
         lastSignIn = SyncAccount(serverId, session.accountId, serverName, login.user.username)
-        val registered = requireNotNull(current.account(session.accountId))
         val row = saved.set("join", registered.joinAt()).set("server", committed.serverId)
-            .set("account", committed.accountId).let { owner ->
-            tokens.savedLoginId(committed.serverId, committed.accountId)?.let { owner.set("login", it) } ?: owner
-        }
-        val next = pending.with("accounts" to pending.value("accounts").with(key to row),
-            "introductions" to JsonObject(pending.value("introductions") - key))
+            .set("account", committed.accountId)
+            .set("login", requireNotNull(tokens.savedLoginId(committed.serverId, committed.accountId)))
+        val next = updated.commitOwner(key, row)
         vault.write(next)
         try {
             store.refresh(next)

@@ -131,12 +131,34 @@ class SyncContinuityTest {
         assertEquals(lan, verifiedEntry(listOf(lan, wan), saved, "deployment", "7", wan.url))
         assertEquals(wan, verifiedEntry(listOf(lan, wan), saved, "deployment", "8", lan.url))
         assertNull(verifiedEntry(listOf(lan), saved, "different", "7", lan.url))
+        assertNull(verifiedEntry(listOf(lan, wan), saved, "deployment", "7", lan.url, "missing"))
+        assertNull(verifiedEntry(listOf(lan), saved, "deployment", "7", lan.url, "other"))
+        val explicit = lan.copy(url = "https://lan.test:443/")
+        assertEquals(explicit, verifiedEntry(listOf(explicit, wan), saved, "deployment", "7", lan.url, "slot"))
+        assertEquals(lan.url, explicit.url.savedSyncAddress())
+        assertFailsWith<IllegalArgumentException> { serverAddress("https://lan.test:443") }
         val grouped = buildAccountGroups(listOf(lan, wan), saved, "wan", "other").groupVerifiedServers()
         assertEquals(wan.id, grouped.single().server.id)
         assertEquals(setOf("slot", "other"), grouped.single().accounts.map { it.account.localAccountId }.toSet())
         assertEquals(wan.id, grouped.single().accounts.single { it.isCurrent }.account.serverId)
         assertEquals(2, buildAccountGroups(listOf(lan, wan.copy(verifiedServerId = null)), saved, null, null)
             .groupVerifiedServers().size)
+    }
+
+    @Test
+    fun stagedAliasPreservesRecoveryAndDepartureUntilSuccessfulCommit() {
+        val owner = saved.set("alias", "old")
+        val local = state.with("accounts" to emptyBody.with(member.key() to owner))
+        val staged = local.stageAlias(member.key(), "new", time).toString().encodeToByteArray().json()
+        assertEquals(owner, staged.value("accounts").value(member.key()))
+        assertEquals("new", staged.signInAlias(member.key(), time))
+        assertNull(staged.signInAlias(member.key(), stamp(0)))
+        val leaving = staged.requestLeave(member, time)
+        assertTrue(leaving.value("pending_aliases").isEmpty())
+        assertEquals("original", leaving.objects("departures").single().value("saved").str("login"))
+        val committed = staged.commitOwner(member.key(), saved.set("alias", "new").set("login", "new-login"))
+        assertTrue(committed.value("pending_aliases").isEmpty())
+        assertEquals("new-login", committed.value("accounts").value(member.key()).str("login"))
     }
 
     @Test

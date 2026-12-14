@@ -147,7 +147,7 @@ private suspend fun PhoneSync.withdraw(item: JsonObject, account: SyncAccount) {
     val leaving = vault.read().rows("departures").singleOrNull { it.accountKey() == item.accountKey() }
     val (route, headers) = if (leaving == null) authenticatedRoute(account, key = false) else {
         val (base, credentials) = requireNotNull(session(account))
-        http.selectRoute(leaving.value("server"), base, false, consent) to credentials
+        http.selectRoute(leaving.value("server"), base, false, consent, credentials = true) to credentials
     }
     withdrawTvApprovals(route, headers, setOf(item.str("binding")))
 }

@@ -42,6 +42,9 @@ internal fun JsonObject.accessStatus(account: SyncAccount, result: AccountAccess
 internal fun JsonObject.access(account: SyncAccount): AccountAccess? =
     value("introductions").value(account.key()).optional("status")?.let { AccountAccess.valueOf(it) }
 
+/** Registry URLs can predate canonical wire addresses. Preserve their local storage IDs. */
+internal fun String.savedSyncAddress() = normalizedServerAddress(this, typed = true)
+
 /** Preserve the account's local credential and download namespace when its public URL changes. */
 internal fun verifiedEntry(
     servers: List<ServerEntry>, accounts: List<AccountEntry>, sid: String, uid: String, address: String?,
@@ -52,8 +55,8 @@ internal fun verifiedEntry(
         accounts.any { it.serverId == server.id && it.serverUserId == uid &&
             (localAccountId == null || it.localAccountId == localAccountId) }
     }
-    val choices = matching.ifEmpty { verified }
-    return choices.singleOrNull { it.url.removeSuffix("/") == address } ?: choices.singleOrNull()
+    val choices = if (localAccountId == null) matching.ifEmpty { verified } else matching
+    return choices.singleOrNull { address != null && runCatching { it.url.savedSyncAddress() }.getOrNull() == address } ?: choices.singleOrNull()
 }
 
 /** Group verified aliases visually. Keep each card's actual server and download slot. */
@@ -64,3 +67,23 @@ fun List<AccountServerGroup>.groupVerifiedServers(): List<AccountServerGroup> =
     }.values.map { aliases ->
         aliases.first().copy(accounts = aliases.flatMap { it.accounts }.sortedBy { it.account.addedAtEpochMs })
     }
+
+/** A pending introduction must not take ownership of an existing saved login. */
+internal fun JsonObject.stageAlias(key: String, alias: String, join: String): JsonObject {
+    val staged = emptyBody.set("alias", alias).set("join", join)
+    return with("pending_aliases" to value("pending_aliases").with(key to staged))
+}
+
+internal fun JsonObject.signInAlias(key: String, join: String): String? {
+    val staged = value("pending_aliases").value(key)
+    if (staged.optional("join") == join) return staged.str("alias")
+    val owner = value("accounts").value(key)
+    return owner.optional("alias")?.takeIf {
+        "device_failed" !in owner && owner.optional("join")?.let { it.ifEmpty { EARLIEST } == join } != false
+    }
+}
+
+internal fun JsonObject.commitOwner(key: String, owner: JsonObject) =
+    with("accounts" to value("accounts").with(key to owner),
+        "pending_aliases" to JsonObject(value("pending_aliases") - key),
+        "introductions" to JsonObject(value("introductions") - key))

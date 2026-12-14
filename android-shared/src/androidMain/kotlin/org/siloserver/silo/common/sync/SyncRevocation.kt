@@ -183,6 +183,10 @@ internal fun JsonObject.departures(previous: JsonObject, previousId: String = st
         val membership = account.key()
         val history = doc.value("removed").member("accounts", membership) ?: continue
         if (history.str("at") < join) continue
+        val aliases = state.value("pending_aliases")
+        if (aliases.value(membership).optional("join") == join) {
+            state = state.with("pending_aliases" to JsonObject(aliases - membership))
+        }
         val saved = value("accounts").value(membership)
         if ("login" !in saved || saved.optional("join")?.let { it.ifEmpty { EARLIEST } != join } == true) continue
         val mine = previous.publicDevice(previousId).rows("keys").firstOrNull { it.accountKey() == membership }

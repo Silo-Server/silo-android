@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.siloserver.silo.common.network.TestCertificate
 import org.siloserver.silo.network.CleartextOriginConsent
 import org.siloserver.silo.network.CleartextOriginNotApprovedException
@@ -80,6 +81,49 @@ class SyncTransportTest {
         assertEquals(url, transport.route(url, null, true, true, consent).endpoint)
         assertFailsWith<IllegalArgumentException> { httpsAddress(url) }
         Unit
+    }
+
+    @Test
+    fun savedCredentialsRequireOriginalValidatedAddressOrMatchingDeploymentPin() = runBlocking {
+        val preferred = "https://home.test"
+        val other = "https://alternate.test"
+        val pin = random().b64()
+        val transport = SyncTransport { SyncResponse(emptyBody.set("server_id", "home"), 200, null) }
+        val server = server(other, pin, reached = false)
+        assertEquals(other, transport.selectRoute(server, other, false, null, credentials = true).base)
+        assertFailsWith<IOException> { transport.selectRoute(server, preferred, false, null, credentials = true) }
+        assertTrue(SyncRoute(other, "home", false, pin, transport).permitsCredential(preferred, pin))
+        assertTrue(!SyncRoute(preferred, "home", true, pin, transport).permitsCredential(preferred, null))
+    }
+
+    @Test
+    fun refusedOrFailedTlsAllowsConsentedDiscoveryButNeverSavedCredentials() = runBlocking {
+        val consent = object : CleartextOriginConsent {
+            override suspend fun isApproved(origin: String) = true
+        }
+        val seen = mutableListOf<String>()
+        val discovery = SyncTransport { request ->
+            assertEquals(null, request.header("Authorization"))
+            seen += request.url.encodedPath
+            SyncResponse(emptyBody.set("server_id", "home"), 200, null)
+        }
+        MockWebServer().use { listener ->
+            listener.useHttps(TestCertificate("home").serverSocketFactory(), false)
+            listener.start(InetAddress.getByName("127.0.0.1"), 0)
+            val url = "http://127.0.0.1:" + listener.port
+            val server = server(url, random().b64())
+            for (refused in listOf(false, true)) {
+                if (refused) listener.shutdown()
+                else listener.enqueue(MockResponse().setSocketPolicy(SocketPolicy.FAIL_HANDSHAKE))
+                val route = discovery.route(url, server, false, false, consent)
+                assertTrue(!route.permitsCredential(url, server.str("tls_pin")))
+                assertEquals(null, route.connections(server, "synthetic"))
+                assertFailsWith<IOException> {
+                    route.request("$url/api/v2/auth/sessions", headers = mapOf("Authorization" to "Bearer synthetic"))
+                }
+            }
+            assertEquals(listOf("/api/v2/system/identity", "/api/v2/system/identity"), seen)
+        }
     }
 
     @Test

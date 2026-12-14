@@ -70,6 +70,10 @@ internal class SyncRoute(
         .build().toString().removeSuffix("/")
     val mayReplacePin get() = presented != null || (reached && base.startsWith("https://"))
 
+    /** Saved credentials require a validated original address or the deployment's known key. */
+    fun permitsCredential(saved: String?, pin: String?): Boolean =
+        if (presented != null) presented == pin else base == saved && endpoint.startsWith("https://")
+
     fun pinSighting(server: JsonObject): JsonObject? {
         if (presented == null || presented != server.optional("tls_pin")) return null
         val row = server.rows("addresses").singleOrNull { it.str("url") == base } ?: return null
@@ -82,6 +86,8 @@ internal class SyncRoute(
     override suspend fun execute(request: Request): SyncResponse {
         val url = request.url.toString()
         require(url.startsWith("$base/api/v2/"))
+        if (!endpoint.startsWith("https://") && (request.header("Authorization") != null ||
+                request.header("X-Profile-Token") != null || url == "$base/api/v2/auth/refresh")) throw IOException()
         return client.execute(request.newBuilder().url(endpoint + url.removePrefix(base)).build())
     }
 }
@@ -138,13 +144,16 @@ internal suspend fun SyncTransport.selectRoute(
     preferred: String?,
     key: Boolean,
     consent: CleartextOriginConsent?,
+    credentials: Boolean = false,
 ): SyncRoute {
     var failure: Exception? = null
     val candidates = server.rows("addresses").sortedWith(compareByDescending<JsonObject> { it.str("url") == preferred }
         .thenByDescending { it.optional("source") == "reached" })
     for (row in candidates) {
         try {
-            return route(row.str("url"), server, false, key, consent)
+            val candidate = route(row.str("url"), server, false, key, consent)
+            if (!credentials || candidate.permitsCredential(preferred, server.optional("tls_pin"))) return candidate
+            failure = IOException()
         } catch (e: SyncPinMismatch) {
             throw e
         } catch (e: CleartextOriginNotApprovedException) {
@@ -165,6 +174,7 @@ internal fun String.routePin(): String {
 /** Record the evidence for a rotation with the queued operation so a 412 cannot reapply it to another join. */
 internal suspend fun SyncRoute.connections(server: JsonObject, bearer: String): JsonObject? {
     val current = server.optional("tls_pin") ?: return null
+    if (!endpoint.startsWith("https://") || presented != null && presented != current) return null
     val body = request("$base/api/v2/system/connections", headers = mapOf("Authorization" to "Bearer $bearer")).body
     if (body.optional("state") != "available" || body["allowed"] == kotlinx.serialization.json.JsonPrimitive(false)) return null
     require(body.str("server_id") == serverId)
