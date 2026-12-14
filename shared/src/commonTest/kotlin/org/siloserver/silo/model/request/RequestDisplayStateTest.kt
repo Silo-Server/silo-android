@@ -16,6 +16,20 @@ import org.siloserver.silo.repository.RequestDetailCache
 class RequestDisplayStateTest {
 
     @Test
+    fun aClosedLastCopyRemainsInMyRequestsWhileOwnWithdrawalsDisappear() {
+        val withdrawn = record(id = "gone", outcome = RequestOutcome.Cancelled, state = RequestUserState.Cancelled)
+        val closed = withdrawn.copy(
+            id = "closed",
+            targets = listOf(RequestTarget(id = "copy", requestId = "closed", status = RequestStatus.Failed,
+                quality = "2160p", closed = true, createdAt = "", updatedAt = "")),
+        )
+        val buckets = MyRequestsBucket.bucket(listOf(withdrawn, closed))
+        assertEquals(listOf(MyRequestsBucket.NeedsAttention to listOf(closed)), buckets)
+        assertEquals("Cancelled", RequestProgress.of(closed).shortText.english())
+        assertEquals(closed, RequestDetailCache.currentRecord(listOf(closed)))
+    }
+
+    @Test
     fun serverStateDecidesBeforeStatus() {
         // A finished download the library hasn't picked up yet: `completed`
         // alone would read as in library.

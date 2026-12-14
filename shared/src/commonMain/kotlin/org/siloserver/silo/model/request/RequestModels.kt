@@ -257,6 +257,8 @@ data class MediaRequest(
     @SerialName("completed_at") val completedAt: String? = null,
 ) {
     val isActive: Boolean get() = outcome == RequestOutcome.Active
+    val isClosed: Boolean get() = outcome == RequestOutcome.Cancelled && targets.any { it.closed }
+    val isWithdrawn: Boolean get() = outcome == RequestOutcome.Cancelled && !isClosed
     val canWithdraw: Boolean get() = isActive && ((status == RequestStatus.Queued && canWithdrawPrepared) ||
         (status == RequestStatus.Pending && RequestDisplayState.of(this).isCancelable))
 

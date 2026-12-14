@@ -89,7 +89,7 @@ import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.RequestMediaType
-import org.siloserver.silo.model.request.withoutLibraryTitles
+import org.siloserver.silo.model.request.visibleRequestResults
 import org.siloserver.silo.tv.ui.components.TvHideStockImeOnDispose
 import org.siloserver.silo.tv.ui.components.TvCatalogGrid
 import org.siloserver.silo.tv.ui.components.TvFilterChip
@@ -141,6 +141,7 @@ fun TvSearchScreen(
     val requestState by requestSearchViewModel.uiState.collectAsState()
     val requestsFeatureStore: RequestsFeatureStore = koinInject()
     val requestsEnabled by requestsFeatureStore.isEnabled.collectAsState()
+    val requestStatus by requestsFeatureStore.status.collectAsState()
     val firstResultFocusRequester = remember { FocusRequester() }
     val firstRequestResultFocusRequester = remember { FocusRequester() }
     val firstPersonFocusRequester = remember { FocusRequester() }
@@ -248,7 +249,7 @@ fun TvSearchScreen(
         .filterTvRequestResults()
         .filter { state.mediaType.allowsRequestResult(it) }
         .filter { state.showAudiobooks || it.mediaType != RequestMediaType.Audiobook }
-    val visibleRequestResults = matchingRequestResults.withoutLibraryTitles()
+    val visibleRequestResults = matchingRequestResults.visibleRequestResults(requestStatus?.selectionsSupported == true)
     // Every match is already in the library results, so there is nothing to say here.
     val onlyLibraryRequestMatches = matchingRequestResults.isNotEmpty() && visibleRequestResults.isEmpty()
     val canSearchRequests = requestsEnabled && state.query.trim().length >= 2

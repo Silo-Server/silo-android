@@ -188,6 +188,14 @@ private fun VersionChoices(draft: RequestDraft, viewModel: RequestDetailViewMode
         }
     }
     if (!draft.titleOffer.explicitOnly || draft.version != null) {
+        if (!draft.titleOffer.upgrade && draft.availableSeasons.isNotEmpty()) {
+            Choice(
+                stringResource(R.string.detail_type_season) + " · " + stringResource(R.string.detail_auto),
+                checked = draft.seasons.isEmpty(),
+            ) {
+                if (draft.seasons.isNotEmpty()) viewModel.chooseVersion(draft.version)
+            }
+        }
         for (number in draft.availableSeasons) {
             Choice(seasonLabels(listOf(number)), checked = number in draft.seasons) { viewModel.toggleSeason(number) }
         }

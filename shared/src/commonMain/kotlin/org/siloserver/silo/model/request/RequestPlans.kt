@@ -85,9 +85,7 @@ data class RequestDraft(
         val current = offer ?: return null
         if (editingId != null && fields.isEmpty()) return null
         if (!automatic && selected == null) return null
-        if (request.mediaType == RequestMediaType.Series &&
-            (availableSeasons.isNotEmpty() || titleOffer.upgrade) && seasons.isEmpty()
-        ) return null
+        if (request.mediaType == RequestMediaType.Series && titleOffer.upgrade && seasons.isEmpty()) return null
         val token = (selected?.offer ?: current.offer).takeIf { it.isNotBlank() }
         if (token == null && (!automatic || fields.isNotEmpty())) return null
         val values = fields.associate { field ->

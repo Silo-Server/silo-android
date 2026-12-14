@@ -14,7 +14,6 @@ import org.siloserver.silo.model.request.RequestDisplayState
 import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.RequestMediaType
 import org.siloserver.silo.model.request.RequestMutationFailure
-import org.siloserver.silo.model.request.RequestOutcome
 import org.siloserver.silo.model.request.applyingFollowUpdate
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.model.feature.RequestsFeatureStore
@@ -203,9 +202,9 @@ class RequestsViewModel(
         _uiState.update { state ->
             val index = state.myRequests.indexOfFirst { it.id == record.id }
             val mine = when {
-                event.removed || record.outcome == RequestOutcome.Cancelled -> state.myRequests.filterNot { it.id == record.id }
+                event.removed || record.isWithdrawn -> state.myRequests.filterNot { it.id == record.id }
                 index >= 0 -> state.myRequests.toMutableList().also { it[index] = record }
-                record.outcome == RequestOutcome.Active -> listOf(record) + state.myRequests
+                record.isActive || record.isClosed -> listOf(record) + state.myRequests
                 else -> state.myRequests
             }
             state.copy(
@@ -502,7 +501,11 @@ class MyRequestsViewModel(
         if (!state.canCancel(record)) return
         _uiState.update { it.copy(cancellingId = record.id, actionErrorMessage = null) }
         viewModelScope.launch {
-            val result = if (state.selectionsSupported) repository.cancelSelection(record.id) else repository.cancel(record.id)
+            val result = if (state.selectionsSupported && record.requestedByProfileId.isNotEmpty()) {
+                repository.cancelSelection(record.id)
+            } else {
+                repository.cancel(record.id)
+            }
             when {
                 result is ApiResult.Success -> {
                     _uiState.update { it.copy(cancellingId = null) }

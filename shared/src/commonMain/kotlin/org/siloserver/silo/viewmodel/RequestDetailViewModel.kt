@@ -249,7 +249,11 @@ data class RequestDetailUiState(
         RequestDisplayState.InLibrary -> UiText.Key(SharedString.RequestTitleInLibrary)
         is RequestDisplayState.NeedsAttention -> {
             val title = UiText.Key(
-                if (attention == RequestAttention.Declined) SharedString.RequestTitleDeclined else SharedString.RequestTitleFailed,
+                when (attention) {
+                    RequestAttention.Declined -> SharedString.RequestTitleDeclined
+                    RequestAttention.Failed -> SharedString.RequestTitleFailed
+                    RequestAttention.Closed -> SharedString.OverlayCancelled
+                },
             )
             requestReasonText(reason)?.let { requestStatusWithDetail(title, it) } ?: title
         }
@@ -446,13 +450,15 @@ class RequestDetailViewModel(
                 return@launch
             }
             val offer = if (status.versionsSupported) result.data else result.data.copy(versions = emptyList())
+            val seasons = detail.seasons.filter {
+                status.seasonsSupported && !it.requested && it.availability != "available" && it.number > 0
+            }.map { it.number }
+            // A playable series can still accept automatic requests for missing seasons.
+            val canRequest = state.primaryAction == RequestPrimaryAction.Request ||
+                (detail.mediaType == RequestMediaType.Series && detail.request.requestable && seasons.isNotEmpty())
             val draft = RequestDraft(
-                titleOffer = if (explicitOnly || state.primaryAction != RequestPrimaryAction.Request) {
-                    offer.copy(automaticUnavailable = true)
-                } else offer,
-                seasonChoices = detail.seasons.filter {
-                    status.seasonsSupported && !it.requested && it.availability != "available" && it.number > 0
-                }.map { it.number },
+                titleOffer = if (explicitOnly || !canRequest) offer.copy(automaticUnavailable = true) else offer,
+                seasonChoices = seasons,
                 stale = stale,
             )
             val defaults = draft.applyTo(detail.toCreateMediaRequest())
@@ -552,10 +558,13 @@ class RequestDetailViewModel(
         if (state.isSubmitting || number !in draft.availableSeasons) return
         val seasons = if (number in draft.seasons) draft.seasons - number else (draft.seasons + number).sorted()
         if (seasons.size > 200) return
+        if (seasons.isEmpty()) {
+            chooseVersion(draft.version)
+            return
+        }
         optionsJob?.cancel()
         val next = draft.copy(seasons = seasons, picks = emptyMap(), offer = null)
-        _uiState.update { it.copy(draft = next, optionsLoading = seasons.isNotEmpty(), actionErrorMessage = null) }
-        if (seasons.isEmpty()) return
+        _uiState.update { it.copy(draft = next, optionsLoading = true, actionErrorMessage = null) }
         optionsJob = viewModelScope.launch {
             val result = repository.options(mediaType, tmdbId, seasons)
             if (_uiState.value.draft !== next) return@launch

@@ -9,6 +9,13 @@ import kotlin.test.assertTrue
 class RequestPresentationTest {
 
     @Test
+    fun librarySearchShowsPlayableResultsOnlyWhenSelectionsAreSupported() {
+        val owned = result(availability = RequestAvailability.Available)
+        assertEquals(listOf(owned), listOf(owned).visibleRequestResults(selectionsSupported = true))
+        assertTrue(listOf(owned).visibleRequestResults(selectionsSupported = false).isEmpty())
+    }
+
+    @Test
     fun `poster url builds tmdb w500 path for relative paths`() {
         assertEquals("https://image.tmdb.org/t/p/w500/poster.jpg", requestPosterUrl("/poster.jpg"))
     }

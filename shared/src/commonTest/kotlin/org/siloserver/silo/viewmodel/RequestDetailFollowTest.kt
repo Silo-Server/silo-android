@@ -70,6 +70,7 @@ class RequestDetailFollowTest {
         var followSupported: Boolean = true,
         var detail: String,
         val plans: Boolean = false,
+        val versions: Boolean = plans,
         val type: String = RequestMediaType.Series,
         val mine: String = "",
         var respondTo: suspend (HttpRequestData) -> Pair<HttpStatusCode, String>,
@@ -91,7 +92,7 @@ class RequestDetailFollowTest {
                 server.calls += "${request.method.value} $path"
                 when {
                     path == "/api/v2/requests/status" -> respond(
-                        """{"requests_enabled":${server.followSupported},"allowed":true,"state":"available","follow_supported":${server.followSupported},"request_options_supported":${server.plans},"request_versions_supported":${server.plans},"request_selections_supported":${server.plans},"season_requests_supported":${server.plans}}""",
+                        """{"requests_enabled":${server.followSupported},"allowed":true,"state":"available","follow_supported":${server.followSupported},"request_options_supported":${server.plans},"request_versions_supported":${server.versions},"request_selections_supported":${server.plans},"season_requests_supported":${server.plans}}""",
                         headers = json,
                     )
                     path == "/api/v2/requests/mine" -> respond("""{"items":[${server.mine}],"page":{"has_more":false}}""", headers = json)
@@ -126,6 +127,100 @@ class RequestDetailFollowTest {
 
     private val movie = """{"media_type":"movie","tmdb_id":1399,"title":"Film","request":{"requestable":true}}"""
     private val accepted = """{"id":"r1","media_type":"movie","tmdb_id":1399,"title":"Film","status":"pending","outcome":"active","created_at":"now","updated_at":"now"}"""
+
+    @Test
+    fun seriesUpgradeRequiresAnExplicitVersionAndNamedSeasonEvenWhenSettingsAreEmpty() = runTest {
+        val detail = """{"media_type":"series","tmdb_id":1399,"title":"Show","availability":"available","library_content_id":"lib","request":{"requestable":true},"seasons":[{"season_number":1}]}"""
+        val server = Server(detail = detail, plans = true) {
+            HttpStatusCode.OK to """{"upgrade":true,"offer":"","options":[],"versions":[{"version":"uhd","offer":"exact","options":[],"available_seasons":[1]}]}"""
+        }
+        val (_, _, vm) = ready(server)
+        vm.openOptions()
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.canConfirmOptions)
+        vm.chooseVersion("uhd")
+        assertFalse(vm.uiState.value.canConfirmOptions)
+        vm.toggleSeason(1)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.canConfirmOptions)
+        vm.toggleSeason(1)
+        assertFalse(vm.uiState.value.canConfirmOptions)
+    }
+
+    @Test
+    fun newSeriesCanUseAutomaticSeasonsAndClearingNamedSeasonsRestoresTheTitleOffer() = runTest {
+        val detail = """{"media_type":"series","tmdb_id":1399,"title":"Show","request":{"requestable":true},"seasons":[{"season_number":1},{"season_number":2}]}"""
+        val bodies = mutableListOf<String>()
+        val server = Server(detail = detail, plans = true) { request ->
+            if (request.method == HttpMethod.Get) {
+                val token = request.url.parameters["seasons"] ?: "unscoped"
+                HttpStatusCode.OK to """{"offer":"scope-$token","options":[]}"""
+            } else {
+                bodies += request.body.toByteArray().decodeToString()
+                HttpStatusCode.Created to accepted
+            }
+        }
+        val (_, _, vm) = ready(server)
+        vm.submitRequest()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.canConfirmOptions)
+        vm.toggleSeason(1)
+        advanceUntilIdle()
+        vm.toggleSeason(1)
+        vm.confirmOptions()
+        advanceUntilIdle()
+        assertFalse(bodies.single().contains("seasons"))
+        assertTrue(bodies.single().contains(""""options_offer":"scope-unscoped""""))
+    }
+
+    @Test
+    fun myRequestsCancelsAnAccountRequestByIdEvenWhenSelectionsAreAvailable() = runTest {
+        val server = Server(detail = movie, plans = true, type = "movie", mine = accepted) { request ->
+            if (request.url.encodedPath == "/api/v2/requests/r1/cancel") {
+                HttpStatusCode.OK to accepted.replace("active", "cancelled")
+            } else {
+                HttpStatusCode.Forbidden to "{}"
+            }
+        }
+        val (repository, store, _) = ready(server)
+        val mine = MyRequestsViewModel(repository, featureStore = store).also { viewModels.put("mine", it) }
+        advanceUntilIdle()
+        val record = mine.uiState.value.requests.single()
+        assertTrue(mine.uiState.value.canCancel(record))
+        mine.cancel(record)
+        advanceUntilIdle()
+        assertNull(mine.uiState.value.actionErrorMessage)
+        assertEquals(listOf("POST /api/v2/requests/r1/cancel"), server.calls.filter { it.startsWith("POST") })
+    }
+
+    @Test
+    fun playableSeriesOffersMissingSeasonsWithoutExplicitVersionPermission() = runTest {
+        val detail = """{"media_type":"series","tmdb_id":1399,"title":"Show","availability":"available","library_content_id":"lib","request":{"requestable":true},"seasons":[{"season_number":1,"availability":"available"},{"season_number":2,"availability":"missing"}]}"""
+        val bodies = mutableListOf<String>()
+        val scopes = mutableListOf<String?>()
+        val server = Server(detail = detail, plans = true, versions = false) { request ->
+            if (request.method == HttpMethod.Get) {
+                scopes += request.url.parameters["seasons"]
+                HttpStatusCode.OK to """{"offer":"","options":[]}"""
+            } else {
+                bodies += request.body.toByteArray().decodeToString()
+                HttpStatusCode.Created to accepted
+            }
+        }
+        val (_, _, vm) = ready(server)
+        assertEquals(RequestPrimaryAction.OpenInLibrary("lib"), vm.uiState.value.primaryAction)
+        vm.openOptions()
+        advanceUntilIdle()
+        assertEquals(listOf(2), vm.uiState.value.draft?.availableSeasons)
+        vm.toggleSeason(2)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.canConfirmOptions)
+        vm.confirmOptions()
+        advanceUntilIdle()
+        assertEquals(listOf(null, "2"), scopes)
+        assertTrue(bodies.single().contains(""""seasons":[2]"""))
+        assertFalse(bodies.single().contains("intent"))
+    }
 
     @Test
     fun anEmptyOfferOnAPlayableTitleDoesNotAuthorizeAutomaticCreation() = runTest {

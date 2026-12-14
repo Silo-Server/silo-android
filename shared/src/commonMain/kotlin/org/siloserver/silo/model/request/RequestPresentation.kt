@@ -33,9 +33,11 @@ fun MediaRequest.libraryItemToOpen(): String? =
     RequestDisplayState.of(this).libraryItemToOpen(libraryContentId)
 
 /**
- * What a library search's "Available to request" row offers: titles the
- * library doesn't have. The library results above the row already show the
- * rest. The Apple and Roku clients filter the row the same way.
+ * Only selection-capable servers can offer a different copy of a playable title.
+ * Older servers keep these matches in the library row alone.
  */
-fun List<RequestMediaResult>.withoutLibraryTitles(): List<RequestMediaResult> =
-    filter { it.availability != RequestAvailability.Available }
+fun List<RequestMediaResult>.visibleRequestResults(selectionsSupported: Boolean): List<RequestMediaResult> =
+    filter {
+        it.availability != RequestAvailability.Available ||
+            (selectionsSupported && (it.mediaType == RequestMediaType.Movie || it.mediaType == RequestMediaType.Series))
+    }
