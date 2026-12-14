@@ -45,25 +45,37 @@ class SyncProfilesTest {
         val writes = mutableListOf<JsonObject>()
         val patches = mutableListOf<JsonObject>()
         var second: Fake? = null
+        var third: Fake? = null
+        var staleDestination = false
+        var staleList = false
         var reads = 0
         var failPut = false
         var offline = false
         var capable = true
         val sync = SyncProfiles(this, SyncStore(this, this, "test", "https://store.test")) {
             if (it.serverId == "second" && second != null) return@SyncProfiles "https://other.test" to mapOf("Authorization" to "Bearer other")
+            if (it.serverId == "third" && third != null) return@SyncProfiles "https://third.test" to mapOf("Authorization" to "Bearer third")
             require(it == target)
             if (offline) return@SyncProfiles null
             "https://home.test" to mapOf("Authorization" to "Bearer test")
         }
 
-        override fun write(doc: JsonObject) { saved = doc }
+        override fun write(doc: JsonObject) {
+            if (staleList) throw SyncProblem(412, null, null)
+            saved = doc
+        }
         override fun lockAppKey(item: String) = error("unexpected")
         override fun newWrapKey() = error("unexpected")
         override fun wrapKey(info: JsonObject) = error("unexpected")
 
         override suspend fun execute(request: Request): SyncResponse {
             if (request.url.host == "other.test" && second != null) return requireNotNull(second).execute(request)
-            val serverId = if (request.url.host == "other.test") "second" else "server"
+            if (request.url.host == "third.test" && third != null) return requireNotNull(third).execute(request)
+            val serverId = when (request.url.host) {
+                "other.test" -> "second"
+                "third.test" -> "third"
+                else -> "server"
+            }
             reads++
             val body = when (request.url.encodedPath.removePrefix("/api/v2")) {
                 "/system/identity" -> json("""{"server_id":"$serverId"}""")
@@ -90,6 +102,7 @@ class SyncProfilesTest {
                     val change = Buffer().also { requireNotNull(request.body).writeTo(it) }.readByteArray().json()
                     writes.add(change)
                     if (failPut) throw IOException()
+                    if (staleDestination) throw SyncProblem(412, null, null)
                     val set = change.value("set")
                     val members = set.objects("selected").mapIndexed { index, p ->
                         p.set("id", (3 + index).toString()).with("has_pin" to JsonPrimitive("set" in p.value("pin")))
@@ -458,13 +471,95 @@ class SyncProfilesTest {
         assertEquals("", saved.optional("max_content_rating"))
     }
 
-    private fun twoAccounts(): JsonObject {
-        val state = state(version = 1)
+    private fun twoAccounts(state: JsonObject = state(version = 1)): JsonObject {
         val doc = state.book()
         val server = requireNotNull(doc.server("server"))
         val second = server.set("server_id", "second").set("name", "Other")
             .with("addresses" to JsonArray(listOf(emptyBody.set("url", "https://other.test"))))
         return state.with("doc" to doc.with("servers" to JsonArray(listOf(server, second))))
+    }
+
+    @Test
+    fun staleDestinationAllowsOtherDeliveriesButStaleListStopsThem() = runBlocking {
+        val start = twoAccounts(state())
+        val other = Fake(both)
+        val fake = Fake(both).also {
+            it.second = other
+            it.staleDestination = true
+        }
+        val next = fake.sync.refresh(start)
+        assertEquals(1, other.writes.size)
+        assertEquals(listOf(target), SyncProfiles.pendingProfiles(next.book()))
+
+        val blocked = Fake(both).also {
+            it.second = Fake(both)
+            it.staleList = true
+        }
+        assertTrue(assertFails { blocked.sync.refresh(start) } is SyncProblem)
+        assertTrue(requireNotNull(blocked.second).writes.isEmpty())
+    }
+
+    @Test
+    fun offlineUndeliveredProfileIsOutsideDeletionScope() = runBlocking {
+        val fake = Fake(both).also { it.offline = true }
+        val initial = state(enabled.with("profile_matches" to emptyBody.set(main, "3")))
+        assertTrue(fake.sync.deletion(initial, kid).accounts.isEmpty())
+        assertTrue(fake.sync.deletion(state(), kid).accounts.single().offline)
+    }
+
+    @Test
+    fun restoredFaceRequiresProofFromEachRemainingProtectedMember() = runBlocking {
+        val restored = child.with("pin" to json("""{"keep":true}"""), "pin_recovery_required" to JsonPrimitive(true))
+        val doc = twoAccounts(state(items = listOf(shared, restored))).book()
+        val face = doc.profileFaces("server", "1").last()
+        assertTrue(face.hasPin)
+        val member = both.objects("items").last().with("has_pin" to JsonPrimitive(true))
+        val other = Fake(both.with("items" to JsonArray(listOf(both.objects("items").first(), member))))
+        val fake = Fake(both).also { it.second = other }
+        assertFails { fake.sync.proofs(doc, face, null, null) }
+        assertTrue(fake.sync.proofs(doc, face, "1111", null).isEmpty())
+        assertEquals("second", fake.sync.proofs(doc, face, "9876", null).single().account.serverId)
+        val current = doc.with("servers" to JsonArray(listOf(requireNotNull(doc.server("second")))))
+        val proof = fake.sync.proofs(current, face, "9876", null).single()
+        assertEquals("verified", proof.token)
+        assertTrue(proof.matchesSession("other"))
+        assertFalse(proof.matchesSession("test"))
+    }
+
+    @Test
+    fun recoveryTriesAnotherProtectedOriginWhenTheFirstIsOffline() = runBlocking {
+        val restored = child.with("pin" to json("""{"keep":true}"""))
+        val initial = twoAccounts(state(items = listOf(shared, restored)))
+        val doc = initial.book()
+        val home = requireNotNull(doc.server("server"))
+        val third = home.set("server_id", "third").with(
+            "addresses" to JsonArray(listOf(emptyBody.set("url", "https://third.test"))),
+            "accounts" to JsonArray(listOf(emptyBody.set("account_id", "1").set("name", "Sam"))))
+        val start = initial.with("doc" to doc.with("servers" to JsonArray(doc.objects("servers") + third)))
+        val member = both.objects("items").last().with("has_pin" to JsonPrimitive(true))
+        val destination = Fake(inactive)
+        val fake = Fake(both).also {
+            it.offline = true
+            it.second = Fake(both.with("items" to JsonArray(listOf(both.objects("items").first(), member))))
+            it.third = destination
+        }
+        val review = fake.sync.review(start, target.copy(serverId = "third"))
+        fun choice(pin: String) = ProfileChoice(setOf(main, kid), mapOf(kid to "4"), emptySet(), pins = mapOf(kid to pin))
+        assertFails { fake.sync.apply(start, review, choice("1111")) }
+        assertTrue(destination.writes.isEmpty())
+        fake.sync.apply(start, review, choice("9876"))
+        assertEquals("9876", destination.writes.single().value("set").objects("selected").last().value("pin").str("set"))
+    }
+
+    @Test
+    fun automaticAvatarCopiesStayOnTheVerifiedHttpsOrigin() {
+        val base = "https://home.test/api/v2"
+        assertEquals("https://home.test/avatar", profileAvatarUrl(base, "/avatar").toString())
+        assertEquals("https://home.test/avatar?v=2", profileAvatarUrl(base, "https://home.test:443/avatar?v=2").toString())
+        for (path in listOf("https://other.test/avatar", "//other.test/avatar", "https://home.test:8443/avatar",
+                "http://home.test/avatar", "https://user@home.test/avatar")) {
+            assertEquals(null, profileAvatarUrl(base, path))
+        }
     }
 
     @Test

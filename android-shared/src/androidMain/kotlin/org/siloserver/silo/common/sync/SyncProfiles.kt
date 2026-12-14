@@ -300,6 +300,14 @@ internal fun profileBody(doc: JsonObject, target: SyncAccount, held: JsonObject,
     }
 }
 
+// Automatic copies have no separate grant for an external artwork host.
+internal fun profileAvatarUrl(base: String, path: String?) = base.toHttpUrl().let { origin ->
+    path?.let(origin::resolve)?.takeIf {
+        origin.isHttps && it.isHttps && it.host == origin.host && it.port == origin.port &&
+            it.username.isEmpty() && it.password.isEmpty() && it.fragment == null
+    }
+}
+
 private class Destination(
     val http: SyncTransport,
     val account: SyncAccount, val base: String, val headers: Map<String, String>,
@@ -363,7 +371,7 @@ internal class SyncProfiles(
         val (address, headers) = session(target) ?: throw IOException()
         val server = requireNotNull(doc.server(target.serverId))
         val row = doc.row(target)
-        val route = http.selectRoute(server, address, key = false, consent)
+        val route = http.selectRoute(server, address, key = false, consent, credentials = true)
         val base = route.base + "/api/v2"
         val response = route.request("$base/auth/keys/capability")
         val cap = response.body
@@ -408,6 +416,31 @@ internal class SyncProfiles(
         if ("pin" in member.changeFields(dest.held)) return null
         val token = if (member.flag("has_pin")) verify(dest, id, pin ?: return null) else null
         return ProfileAccess(account, id, token, dest.headers.getValue("Authorization").encodeToByteArray().hash().b64())
+    }
+
+    private suspend fun tryAccess(doc: JsonObject, account: SyncAccount, syncId: String, id: String, pin: String?) = try {
+        access(doc, account, syncId, id, pin)
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Exception) {
+        // An offline account or a different PIN on one server cannot prove or block another membership.
+        null
+    }
+
+    suspend fun proofs(doc: JsonObject, face: ProfileFace, pin: String?, only: SyncAccount?): List<ProfileAccess> {
+        val item = doc.profiles().items().single { it.sid() == face.id }
+        val recovering = item.needsRecovery()
+        if (recovering) require(pin != null && pinPattern.matches(pin))
+        else if (only == null) require(pin == item.value("pin").optional("set"))
+        return buildList {
+            for ((account, id) in face.members) {
+                if (only != null && only != account) continue
+                val row = doc.server(account.serverId)?.account(account.accountId) ?: continue
+                if (!row.selects(face.id) || row.value("profile_matches").optional(face.id) != id) continue
+                val proof = tryAccess(doc, account, face.id, id, pin) ?: continue
+                if (!recovering || proof.token != null) add(proof)
+            }
+        }
     }
 
     private suspend fun main(dest: Destination, pin: String?): Map<String, String> {
@@ -550,13 +583,12 @@ internal class SyncProfiles(
                     if (source?.yes("has_pin") == true && (member != null || existing == null)) {
                         if (source.str("id") != held.main().str("id") || pin != choice.pin) verify(dest, source.str("id"), pin)
                     } else {
-                        val origin = doc.targets().first { candidate ->
-                            doc.row(candidate).selects(id) && doc.row(candidate).value("profile_matches").optional(id) != null
-                        }
-                        val original = read(doc, origin)
-                        val profile = original.held.items().single { it.sid() == id && it.flag("has_pin") &&
-                            it.str("id") == doc.row(origin).value("profile_matches").str(id) }
-                        verify(original, profile.str("id"), pin)
+                        // A saved match alone cannot establish that a server still protects this profile.
+                        require(doc.targets().any { candidate ->
+                            val row = doc.row(candidate)
+                            val matchId = row.value("profile_matches").optional(id) ?: return@any false
+                            row.selects(id) && tryAccess(doc, candidate, id, matchId, pin)?.token != null
+                        })
                     }
                 }
                 if (pin != null || clear) {
@@ -674,7 +706,7 @@ internal class SyncProfiles(
             }
             if (held != null && (!held.flag("participating") || syncId in held.ids("hidden_by_owner") ||
                     deleted?.optional("by") == "owner")) continue
-            val id = if (held == null) row.value("profile_matches").str(syncId)
+            val id = if (held == null) row.value("profile_matches").optional(syncId)
                 else held.items().singleOrNull { it.sid() == syncId }?.str("id")
             if (id == null && deleted == null) continue
             if (photo == null && dest != null && id != null && profile.optional("picture")?.startsWith("sha256:") == true &&
@@ -731,8 +763,7 @@ internal class SyncProfiles(
             if (source.held.rows("overrides").any { it.sid() == id && it.str("field") == "picture" }) continue
             val info = localDetails(source)[member.str("id")] ?: continue
             if (info.optional("sync_id") != id || info.optional("avatar_source") != "upload") continue
-            val url = requireNotNull(source.base.toHttpUrl().resolve(info.str("avatar_url")))
-            require(url.isHttps && url.username.isEmpty() && url.password.isEmpty())
+            val url = profileAvatarUrl(source.base, info.optional("avatar_url")) ?: continue
             // The artwork host receives no login headers, cookies or profile credentials.
             val file = artwork.newCall(Request.Builder().url(url).build()).execute().use { response ->
                 require(response.isSuccessful)
@@ -763,6 +794,13 @@ internal class SyncProfiles(
         state: JsonObject, dest: Destination, auth: Map<String, String>? = null, excluded: Set<String>? = null,
     ): JsonObject {
         val doc = state.book()
+        val updated = deliver(doc, dest, auth, excluded)
+        return if (updated == doc) state else store.commitProfiles(state, updated)
+    }
+
+    private suspend fun deliver(
+        doc: JsonObject, dest: Destination, auth: Map<String, String>?, excluded: Set<String>?,
+    ): JsonObject {
         val row = doc.row(dest.account)
         val held = dest.held
         val version = doc.profiles().version()
@@ -811,7 +849,7 @@ internal class SyncProfiles(
             }
         }
         if (awaitingLibraries && !detach) outstanding.add(dest.account) else outstanding.remove(dest.account)
-        val updated = doc.update(dest.account, buildJsonObject {
+        return doc.update(dest.account, buildJsonObject {
             put("profile_base_version", if (done) held.version() else version)
             if ("profile_reviewed_edits" in row) put("profile_reviewed_edits", "")
             put("profile_detach", false)
@@ -820,7 +858,6 @@ internal class SyncProfiles(
                 for (p in ids) if (row.selects(p.sid())) put(p.sid(), p.str("id"))
             })
         })
-        return if (updated == doc) state else store.commitProfiles(state, updated)
     }
 
     private fun JsonObject.strOrEmptyToken() = requireNotNull(optional("edits_token"))
@@ -866,15 +903,17 @@ internal class SyncProfiles(
         }
         if (doc != state.book()) state = store.commitProfiles(state, doc)
         for ((dest, excluded) in ready) {
-            try {
-                state = send(state, dest, auth.takeIf { dest.account == verified }, excluded)
+            val current = state.book()
+            val updated = try {
+                deliver(current, dest, auth.takeIf { dest.account == verified }, excluded)
             } catch (cancel: CancellationException) {
                 throw cancel
-            } catch (problem: SyncProblem) {
-                if (problem.status == 412) throw problem
             } catch (_: Exception) {
-                // The conditional list write precedes delivery, so a retry can reconcile a lost reply.
+                // A stale destination snapshot leaves only this account pending.
+                continue
             }
+            // A list conflict invalidates the remaining deliveries. Let the caller refresh.
+            if (updated != current) state = store.commitProfiles(state, updated)
         }
         return state
     }
@@ -905,37 +944,20 @@ internal fun JsonObject.profileFaces(serverId: String, userId: String): List<Pro
             if (id != null && row.selects(p.sid())) account to id else null
         }.toMap()
         if (members.isEmpty()) null else ProfileFace(p.sid(), p.str("name"), p.optional("picture"),
-            p.yes("is_child"), "set" in p.value("pin"), members)
+            p.yes("is_child"), p.needsRecovery() || "set" in p.value("pin"), members)
     }
 }
 
 suspend fun PhoneSync.profileFaces(serverId: String, userId: String): List<ProfileFace> =
     run { it.book().profileFaces(serverId, userId) }
 
-class ProfileAccess internal constructor(val account: SyncAccount, val id: String, internal val token: String?, internal val session: String)
+class ProfileAccess internal constructor(val account: SyncAccount, val id: String, internal val token: String?, internal val session: String) {
+    fun matchesSession(accessToken: String): Boolean = "Bearer $accessToken".encodeToByteArray().hash().b64() == session
+}
 
 /** The caller keeps these proofs only while this picker is open. Never copy a proof across accounts. */
 suspend fun PhoneSync.profileAccess(face: ProfileFace, pin: String?, only: SyncAccount? = null): List<ProfileAccess> =
-    run { local ->
-        val doc = store.refresh(local).book()
-        val item = doc.profiles().items().single { it.sid() == face.id }
-        val sharedPin = item.value("pin").optional("set")
-        if (only == null) require(pin == sharedPin)
-        val results = mutableListOf<ProfileAccess>()
-        for ((account, id) in face.members) {
-            if (only != null && only != account) continue
-            val row = doc.row(account)
-            if (!row.selects(face.id) || row.value("profile_matches").optional(face.id) != id) continue
-            try {
-                profiles.access(doc, account, face.id, id, pin)?.let(results::add)
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (_: Exception) {
-                // An offline account or a different PIN on one server doesn't unlock or block another.
-            }
-        }
-        results
-    }
+    run { local -> profiles.proofs(store.refresh(local).book(), face, pin, only) }
 
 suspend fun PhoneSync.useProfileAccess(face: ProfileFace, access: ProfileAccess, select: suspend (String, String?) -> Unit) =
     run { local ->
