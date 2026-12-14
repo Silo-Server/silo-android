@@ -251,12 +251,18 @@ class TvProfileSelectionViewModel(
             val skipSingle = skipsSingleProfile ?: consumeSkipsSingleProfile().also { skipsSingleProfile = it }
             val user = (authRepository?.getCurrentUser() as? ApiResult.Success)?.data
             val listed = profileRepository.listProfiles()
-            // Two separate reasons to drop this response: a newer load
-            // superseded it, or the identity it was fetched under is gone.
-            if (load != loadAttempt) return@launch
-            if (!profileRepository.identityScopeUnchanged(scope)) {
-                // The displayed grid is gone, so its scope must go with it.
+
+            // Both fetching and recording can suspend across an account switch.
+            suspend fun staleLoad(): Boolean {
+                if (load != loadAttempt) return true
+                val sameScope = profileRepository.identityScopeUnchanged(scope)
+                if (load != loadAttempt) return true
+                val accountChanged = serverRegistry?.activeAccountId?.value != loadAccountId
+                if (!accountChanged && sameScope) return false
+
                 gridScope = null
+                pinAttempt++
+                addAfterUnlock = false
                 profileRepository.householdManagement.end()
                 _uiState.update {
                     it.copy(
@@ -265,13 +271,20 @@ class TvProfileSelectionViewModel(
                         canManageProfiles = false,
                         isManageMode = false,
                         deleteCandidate = null,
+                        pinProfile = null,
+                        pinForManagement = false,
+                        pinError = null,
+                        isVerifyingPin = false,
                     )
                 }
-                // A pick committed while this load was in flight also moves
-                // the identity; its offer is still current.
                 dropStaleRememberOffer()
-                return@launch
+                // A profile selection also moves the scope. Only a different
+                // account needs a new grid (or NoAccountOpen on sign-out).
+                if (accountChanged && load == loadAttempt) loadProfiles()
+                return true
             }
+
+            if (staleLoad()) return@launch
             when (val result = listed) {
                 is ApiResult.Success -> {
                     // The account's offline copy (and Change Account's profile count).
@@ -282,37 +295,7 @@ class TvProfileSelectionViewModel(
                     } catch (_: Exception) {
                         // The cached tiles stay as they were.
                     }
-                    // Recording suspended: a newer load or another account
-                    // may have taken over meanwhile, so this grid is stale.
-                    if (load != loadAttempt) return@launch
-                    val accountChanged = serverRegistry?.activeAccountId?.value != loadAccountId
-                    if (accountChanged || !profileRepository.identityScopeUnchanged(scope)) {
-                        // Drop the old grid, as the pre-record check does.
-                        // Nothing else reloads this picker on an account
-                        // change, so load the open account then (or reach
-                        // NoAccountOpen if it was removed). A PIN prompt or
-                        // check still in flight belongs to that grid too.
-                        gridScope = null
-                        pinAttempt++
-                        addAfterUnlock = false
-                        profileRepository.householdManagement.end()
-                        _uiState.update {
-                            it.copy(
-                                isLoading = false,
-                                profiles = emptyList(),
-                                canManageProfiles = false,
-                                isManageMode = false,
-                                deleteCandidate = null,
-                                pinProfile = null,
-                                pinForManagement = false,
-                                pinError = null,
-                                isVerifyingPin = false,
-                            )
-                        }
-                        dropStaleRememberOffer()
-                        if (accountChanged) loadProfiles()
-                        return@launch
-                    }
+                    if (staleLoad()) return@launch
                     // The scope moves with the grid, and ONLY with it. See the
                     // phone ViewModel: assigning it before the result meant a
                     // failed reload under a NEW identity left the OLD grid

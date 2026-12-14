@@ -2,7 +2,11 @@ package org.siloserver.silo.android.ui.screens.servers
 
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.ServerRegistry
@@ -19,7 +23,7 @@ import kotlin.test.assertTrue
 class ChangeAccountSwitchTest {
     @Test
     fun retryActivatesMatchingAccountAndExcludesAnotherSwitchUntilNavigation() = runTest {
-        val registry = Registry()
+        val registry = Registry(failFirst = true)
         val client = HttpClient(MockEngine { error("Unexpected request") })
         try {
             val auth = AuthRepository(AuthApi(client, ApiV2Gate.Unrestricted), TokenManagerImpl(), registry)
@@ -30,29 +34,70 @@ class ChangeAccountSwitchTest {
 
             assertFailsWith<IllegalStateException> { switch("saved") }
             assertEquals("saved", registry.activeAccountId.value)
-            var opened = false
-            assertTrue(switch("saved") {
-                assertFalse(switch(null))
-                opened = true
-            })
-            assertTrue(opened)
+            val navigating = CompletableDeferred<Unit>()
+            val finish = CompletableDeferred<Unit>()
+            val retry = async {
+                switch("saved") {
+                    navigating.complete(Unit)
+                    finish.await()
+                }
+            }
+            navigating.await()
+            val addAccount = async(start = CoroutineStart.UNDISPATCHED) { switch(null) }
+            assertFalse(addAccount.isCompleted)
             assertEquals(2, registry.activations)
             assertEquals(1, flushes)
             assertEquals(1, clears)
-            assertTrue(switch(null))
+            finish.complete(Unit)
+            assertTrue(retry.await())
+            assertTrue(addAccount.await())
             assertEquals(null, registry.activeAccountId.value)
         } finally {
             client.close()
         }
     }
 
-    private class Registry : ServerRegistry {
+    @Test
+    fun cancelledCallerClearsCachesAfterBackgroundActivationWithoutNavigating() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val registry = Registry {
+            started.complete(Unit)
+            finish.await()
+        }
+        val client = HttpClient(MockEngine { error("Unexpected request") })
+        try {
+            val auth = AuthRepository(
+                AuthApi(client, ApiV2Gate.Unrestricted), TokenManagerImpl(), registry, backgroundScope = backgroundScope,
+            )
+            var clears = 0
+            var opened = false
+            val caller = launch {
+                switchActiveAccount(registry, auth, "server", "saved", {}, { clears++ }) { opened = true }
+            }
+            started.await()
+            caller.cancel()
+            finish.complete(Unit)
+            caller.join()
+            assertEquals("saved", registry.activeAccountId.value)
+            assertEquals(1, clears)
+            assertFalse(opened)
+        } finally {
+            client.close()
+        }
+    }
+
+    private class Registry(
+        private val failFirst: Boolean = false,
+        private val beforeSelection: suspend () -> Unit = {},
+    ) : ServerRegistry {
         var activations = 0
         override val activeServerId = MutableStateFlow<String?>("server")
         override val activeAccountId = MutableStateFlow<String?>("old")
         override suspend fun switchToAccount(serverId: String, accountId: String?) {
+            beforeSelection()
             activeAccountId.value = accountId
-            if (++activations == 1) error("Interrupted after selection")
+            if (++activations == 1 && failFirst) error("Interrupted after selection")
         }
         override val entries = MutableStateFlow(emptyList<ServerEntry>())
         override val activeEntry = MutableStateFlow<ServerEntry?>(null)

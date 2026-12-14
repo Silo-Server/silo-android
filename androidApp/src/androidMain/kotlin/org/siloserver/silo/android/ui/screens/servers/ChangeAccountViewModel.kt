@@ -180,7 +180,7 @@ internal suspend fun switchActiveAccount(
     clearProfileCaches: () -> Unit,
     switched: suspend () -> Unit = {},
 ): Boolean {
-    if (!accountSwitch.tryLock()) return false
+    accountSwitch.lock()
     try {
         val previousServer = registry.activeServerId.value
         val previousAccount = registry.activeAccountId.value
