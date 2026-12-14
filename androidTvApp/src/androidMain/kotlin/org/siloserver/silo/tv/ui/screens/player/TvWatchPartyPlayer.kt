@@ -365,7 +365,7 @@ internal fun TvWatchPartyEffects(
     // party leaves the player.
     LaunchedEffect(watchParty) {
         watchParty.playback.room.collect { room ->
-            if (room?.phase == RoomPhase.Lobby) latestReturnToLobby()
+            if (room?.roomId == roomId && room.confirmedLobby) latestReturnToLobby()
         }
     }
     LaunchedEffect(watchParty) {

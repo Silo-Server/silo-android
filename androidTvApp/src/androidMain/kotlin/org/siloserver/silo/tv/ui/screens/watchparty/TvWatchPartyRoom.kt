@@ -140,7 +140,7 @@ internal fun tvPartyAnchorKey(room: RoomSnapshot, features: WatchPartyFeatures?,
 
 /** Whether a suggestion card is shown and has something to do for this member. */
 internal fun tvPartySuggestionFocusable(room: RoomSnapshot, suggestion: Suggestion): Boolean = when {
-    room.phase != RoomPhase.Lobby -> false
+    !room.confirmedLobby -> false
     room.selectionMode == RoomSelectionMode.Vote -> true
     room.selectionMode == RoomSelectionMode.HostPick ->
         room.isManagedBySelf || canRemoveSuggestion(room, suggestion)
@@ -186,7 +186,7 @@ internal fun TvWatchPartyRoomView(
     val secondary = watchPartySecondaryAction(room, primary)
     val hero = watchPartyLobbyHero(room, suggestions)
     val hint = watchPartyLobbyHint(room, suggestions)?.text()
-    val voting = room.selectionMode == RoomSelectionMode.Vote && room.phase == RoomPhase.Lobby
+    val voting = room.selectionMode == RoomSelectionMode.Vote && room.confirmedLobby
     val winner = if (room.selectionMode == RoomSelectionMode.Vote) roomVoteWinner(suggestions) else null
     val warning = watchPartyLobbyBanner(room, selectionUnavailable = false, reconnecting = false)?.text()
     val resume = room.resumePositionSeconds?.takeIf { it > 0 && !voting && primary is WatchPartyPrimaryAction.Start }
@@ -310,7 +310,7 @@ internal fun TvWatchPartyRoomView(
                             }
                             RoomBanner(warning = warning, notice = notice, footer = footer)
                         }
-                        if (room.phase == RoomPhase.Lobby && room.selectionMode == RoomSelectionMode.HostPick &&
+                        if (room.confirmedLobby && room.selectionMode == RoomSelectionMode.HostPick &&
                             suggestions.isNotEmpty()
                         ) {
                             Spacer(modifier = Modifier.weight(1f))
@@ -881,7 +881,7 @@ internal fun TvWatchPartyOptionsOverlay(
 ) {
     TvPartyMenuOverlay(title = stringResource(CommonR.string.watchParty_options_title), onDismiss = onDismiss) {
         if (room.isManagedBySelf) {
-            if (room.phase == RoomPhase.Lobby && features?.selectionModeSwitch == true) {
+            if (room.confirmedLobby && features?.selectionModeSwitch == true) {
                 val vote = room.selectionMode == RoomSelectionMode.Vote
                 TvPartyOptionRow(
                     title = stringResource(CommonR.string.watchParty_options_whoChooses),

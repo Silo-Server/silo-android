@@ -110,6 +110,7 @@ class WatchTogetherRepositoryTest {
         var voteResponse: ApiResult<Unit> = ApiResult.Success(Unit)
         var pickerResponse = PickerResponse()
         var pickerOffline = false
+        var pickerError: ApiResult.Error? = null
         var listSuggestionPages: MutableList<ApiResult<SuggestionsResponse>> = mutableListOf()
         var listSuggestionsResponse: ApiResult<SuggestionsResponse> = ApiResult.Success(SuggestionsResponse())
         var listSuggestionsResult: CompletableDeferred<ApiResult<SuggestionsResponse>>? = null
@@ -211,6 +212,7 @@ class WatchTogetherRepositoryTest {
         ) = ApiResult.Success(MemberStateResponse()).also { record("memberState", roomId, roomToken, scope) }
         override suspend fun picker(roomId: String, roomToken: String, scope: AuthScopeSnapshot): ApiResult<PickerResponse> {
             record("picker", roomId, roomToken, scope)
+            pickerError?.let { return it }
             return if (pickerOffline) ApiResult.NetworkError(IllegalStateException("offline")) else ApiResult.Success(pickerResponse)
         }
     }
@@ -892,6 +894,74 @@ class WatchTogetherRepositoryTest {
             assertTrue(pending.await())
         }
         assertEquals(listOf(true, false), realtime.partyFrames.filter { it.type == "hide_personal" }.map { it.hidden })
+        connection.cancel()
+    }
+
+    @Test
+    fun `dismissal reconciliation stops on permanent errors and retries transient reads`() = runTest {
+        val realtime = FakeRealtime()
+        val api = FakeApi()
+        val repository = repo(api, realtime, upgrades = true)
+        repository.createRoom(create())
+        val connection = launch { repository.connect("room-1") }
+        runCurrent()
+        realtime.events.emit(RoomRealtimeEvent.Opened)
+        runCurrent()
+        val room = requireNotNull(repository.roomSnapshot.value)
+        val owner = requireNotNull(repository.membershipGeneration())
+        api.pickerResponse = PickerResponse(sharedHistory = emptyList(), hiddenPersonal = listOf("a"))
+        for (code in listOf(403, 404, 501, 408, 429, 503)) {
+            api.pickerError = ApiResult.Error(code, "error", "Unavailable")
+            val before = api.count("picker")
+            val action = async { repository.setPickerHidden(room, owner, "a", personal = true, hidden = true) }
+            advanceTimeBy(3_000)
+            assertEquals(before + 1, api.count("picker"))
+            val retry = code in setOf(408, 429, 503)
+            assertEquals(!retry, action.isCompleted, "HTTP $code")
+            api.pickerError = null
+            advanceTimeBy(1_000)
+            assertEquals(retry, action.await())
+            assertEquals(before + (if (retry) 2 else 1), api.count("picker"))
+        }
+        connection.cancel()
+    }
+
+    @Test
+    fun `a reconnect during episode advancement waits for the new negotiated selection`() = runTest {
+        val outgoing = snapshot(phase = RoomPhase.Playing, attachedSessionId = "old").copy(selectedContentId = "one")
+        val provisional = snapshot(revision = 2, generation = 2).copy(selectedContentId = "two", preparationPending = true)
+        val negotiated = provisional.copy(
+            phase = RoomPhase.Playing, preparationPending = false,
+            upNext = PartyTransition("next", "2032-03-02T12:30:45.000Z"),
+        )
+        val api = FakeApi(room(outgoing))
+        val realtime = FakeRealtime()
+        val repository = repo(api, realtime, upgrades = true)
+        repository.createRoom(create())
+        val connection = launch { repository.connect("room-1") }
+        runCurrent()
+        realtime.events.emit(RoomRealtimeEvent.Opened)
+        realtime.events.emit(RoomRealtimeEvent.SnapshotEvent(outgoing))
+        realtime.events.emit(RoomRealtimeEvent.TransportTerminated())
+        advanceTimeBy(firstBackoff + 1)
+        runCurrent()
+        api.roomReadResponse = room(provisional, "renewed")
+        repository.refreshRoom()
+        assertEquals(outgoing, repository.roomSnapshot.value)
+        realtime.events.emit(RoomRealtimeEvent.Opened)
+        realtime.events.emit(RoomRealtimeEvent.SnapshotEvent(provisional))
+        runCurrent()
+        assertEquals(outgoing, repository.roomSnapshot.value)
+        realtime.events.emit(RoomRealtimeEvent.SnapshotEvent(negotiated))
+        runCurrent()
+        assertEquals(negotiated, repository.roomSnapshot.value)
+        assertNull(repository.roomDeliveryEcho.value)
+
+        val stopped = provisional.copy(preparationPending = false)
+        realtime.events.emit(RoomRealtimeEvent.SnapshotEvent(stopped))
+        runCurrent()
+        assertEquals(stopped, repository.roomSnapshot.value)
+        assertTrue(stopped.confirmedLobby)
         connection.cancel()
     }
 

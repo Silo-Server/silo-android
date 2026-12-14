@@ -258,7 +258,7 @@ internal fun WatchPartyRoomContent(
     modifier: Modifier = Modifier,
     extraBanner: (@Composable () -> Unit)? = null,
 ) {
-    val lobby = room.phase == RoomPhase.Lobby
+    val lobby = room.confirmedLobby
     val voteLobby = lobby && room.selectionMode == RoomSelectionMode.Vote
     val unavailable = staged?.unavailable == true
     val winner = roomVoteWinner(suggestions)
@@ -655,7 +655,7 @@ private fun WatchPartyOptionsMenu(
             when (page) {
                 OptionsPage.Main -> {
                     if (host) {
-                        if (room.phase == RoomPhase.Lobby && features?.selectionModeSwitch == true) {
+                        if (room.confirmedLobby && features?.selectionModeSwitch == true) {
                             OptionRow(
                                 whoChooses,
                                 icon = Icons.Outlined.PanTool,

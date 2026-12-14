@@ -393,7 +393,7 @@ private fun TvWatchPartyPickerContent(
                         kind = TvPartyButtonKind.Secondary,
                         onClick = {
                             pendingSeries?.cancel()
-                            viewModel.onQuery("")
+                            if (viewModel.ownsMembership(membership)) viewModel.onQuery("")
                         },
                         height = TvSkyline.barIconSize,
                         fontSize = 14.sp,
@@ -496,7 +496,7 @@ private fun TvWatchPartyPickerContent(
             initialValue = state.query,
             allowBlank = true,
             onConfirm = { text ->
-                viewModel.onQuery(text)
+                if (viewModel.ownsMembership(membership)) viewModel.onQuery(text)
                 searchOpen = false
             },
             onDismiss = { searchOpen = false },

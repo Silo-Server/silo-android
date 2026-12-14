@@ -220,7 +220,10 @@ private fun WatchPartyPickerContent(
                         state = state,
                         shelves = shelves,
                         roomMembers = roomMembers,
-                        onQuery = { pendingSeries?.cancel(); viewModel.onQuery(it) },
+                        onQuery = {
+                            pendingSeries?.cancel()
+                            if (viewModel.ownsMembership(membership)) viewModel.onQuery(it)
+                        },
                         onOpen = ::open,
                         onHide = { id, personal -> viewModel.hide(membership, id, personal) },
                         onUndo = { viewModel.undoHide(membership) },

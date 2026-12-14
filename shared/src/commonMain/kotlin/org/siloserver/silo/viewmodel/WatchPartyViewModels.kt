@@ -582,7 +582,7 @@ class WatchPartyPickerViewModel(
         viewModelScope.launch {
             queries.collectLatest { query ->
                 val ticket = generation
-                val membership = state.value.membership ?: repository.connectionState.value.generation
+                val membership = state.value.membership ?: return@collectLatest
                 if (query.length >= MIN_QUERY) {
                     delay(SEARCH_DEBOUNCE_MS)
                     runSearch(query, ticket, membership)
@@ -716,6 +716,8 @@ class WatchPartyPickerViewModel(
     }
 
     fun onQuery(query: String) {
+        val membership = state.value.membership ?: return
+        if (!ownsMembership(membership)) return
         val normalized = query.trim()
         _state.update { it.copy(query = query) }
         if (normalized == queries.value) return
@@ -729,15 +731,18 @@ class WatchPartyPickerViewModel(
     }
 
     private suspend fun runSearch(query: String, ticket: Long, membership: Long) {
-        fun current() = ticket == generation && membership == repository.connectionState.value.generation
+        fun current() = ticket == generation && ownsMembership(membership)
         if (!current()) return
         val result = search(query)
         if (!current()) return
-        when (result) {
-            is ApiResult.Success -> _state.update {
-                it.copy(results = result.data.filter { item -> item.type in PLAYABLE_TYPES }, searching = false, error = null)
+        _state.update {
+            if (!current()) return@update it
+            when (result) {
+                is ApiResult.Success -> it.copy(
+                    results = result.data.filter { item -> item.type in PLAYABLE_TYPES }, searching = false, error = null,
+                )
+                else -> it.copy(searching = false, error = watchPartyErrorText(result, SharedString.WatchPartyErrorSearch))
             }
-            else -> _state.update { it.copy(searching = false, error = watchPartyErrorText(result, SharedString.WatchPartyErrorSearch)) }
         }
     }
 

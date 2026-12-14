@@ -127,7 +127,6 @@ import org.siloserver.silo.model.playback.SubtitleIdentity
 import org.siloserver.silo.model.playback.executableMedia3ClientTransformations
 import org.siloserver.silo.model.playback.activeOriginalHttpClaims
 import org.siloserver.silo.model.watchtogether.MemberRole
-import org.siloserver.silo.model.watchtogether.RoomPhase
 import org.siloserver.silo.model.watchtogether.RoomPlaybackState
 import org.siloserver.silo.android.cast.SiloCastState
 import org.siloserver.silo.android.ui.navigation.Route
@@ -546,7 +545,7 @@ fun PlayerScreen(
             when {
                 // An ended party is explained by the effect below.
                 snapshot == null || snapshot.roomId != id -> if (party.ended.value == null) exitPlayer()
-                snapshot.phase == RoomPhase.Lobby -> {
+                snapshot.confirmedLobby -> {
                     if (snapshot.selfRole != MemberRole.Host) {
                         Toast.makeText(context, context.getString(CommonR.string.player_watchParty_hostStoppedPlayback), Toast.LENGTH_SHORT).show()
                     }

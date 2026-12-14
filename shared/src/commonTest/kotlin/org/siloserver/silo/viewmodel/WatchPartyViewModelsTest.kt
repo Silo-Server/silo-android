@@ -44,6 +44,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -433,8 +434,42 @@ class WatchPartyViewModelsTest {
     }
 
     @Test
+    fun `a closing room with the same generation cannot start or publish a late search`() = runTest(dispatcher) {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        for (inFlight in listOf(false, true)) {
+            val f = Fixture(this)
+            f.repository.createRoom(CreateRoomRequest(roomId = "room-1"))
+            val original = f.repository.connectionState.value.generation
+            val response = CompletableDeferred<Unit>()
+            var calls = 0
+            val picker = WatchPartyPickerViewModel(f.repository, f.availability) {
+                calls++
+                response.await()
+                ApiResult.Success(listOf(BrowseItem("old", "movie", "Old")))
+            }
+            picker.loadRows()
+            runCurrent()
+            val visible = mutableListOf<BrowseItem>()
+            backgroundScope.launch(dispatcher) { picker.state.collect { visible += it.results } }
+            picker.onQuery("old")
+            // Resume either the debounce or the suspended response just before
+            // the observer notices a terminal room with the same generation.
+            advanceTimeBy(if (inFlight) 301 else 300)
+            response.complete(Unit)
+            f.api.room = f.api.room.copy(phase = RoomPhase.Ended)
+            f.repository.refreshRoom()
+            assertNull(f.repository.roomSnapshot.value)
+            assertEquals(original, f.repository.connectionState.value.generation)
+            runCurrent()
+            assertEquals(if (inFlight) 1 else 0, calls)
+            assertTrue(visible.isEmpty())
+        }
+    }
+
+    @Test
     fun `new picker input rejects the previous result before debounce expires`() = runTest(dispatcher) {
         val f = Fixture(this)
+        f.repository.createRoom(CreateRoomRequest(roomId = "room-1"))
         val oldResult = CompletableDeferred<ApiResult<List<BrowseItem>>>()
         val newItem = BrowseItem("movie:new", "movie", "New")
         val calls = mutableListOf<String>()
@@ -443,6 +478,7 @@ class WatchPartyViewModelsTest {
             if (query == "old") withContext(NonCancellable) { oldResult.await() }
             else ApiResult.Success(listOf(newItem))
         }
+        picker.loadRows()
         picker.onQuery("old")
         advanceTimeBy(301)
         runCurrent()
@@ -464,6 +500,7 @@ class WatchPartyViewModelsTest {
     @Test
     fun `new picker input cancels an unfinished search`() = runTest(dispatcher) {
         val f = Fixture(this)
+        f.repository.createRoom(CreateRoomRequest(roomId = "room-1"))
         var cancelled = false
         val calls = mutableListOf<String>()
         val picker = WatchPartyPickerViewModel(f.repository, f.availability) { query ->
@@ -477,6 +514,7 @@ class WatchPartyViewModelsTest {
             }
             ApiResult.Success(emptyList())
         }
+        picker.loadRows()
         picker.onQuery("old")
         advanceTimeBy(301)
         runCurrent()
@@ -494,11 +532,13 @@ class WatchPartyViewModelsTest {
     @Test
     fun `clearing picker input removes results and ignores a pending failure`() = runTest(dispatcher) {
         val f = Fixture(this)
+        f.repository.createRoom(CreateRoomRequest(roomId = "room-1"))
         val lateResult = CompletableDeferred<ApiResult<List<BrowseItem>>>()
         val picker = WatchPartyPickerViewModel(f.repository, f.availability) { query ->
             if (query == "first") ApiResult.Success(listOf(BrowseItem("movie:first", "movie", "First")))
             else withContext(NonCancellable) { lateResult.await() }
         }
+        picker.loadRows()
         picker.onQuery("first")
         advanceTimeBy(301)
         runCurrent()

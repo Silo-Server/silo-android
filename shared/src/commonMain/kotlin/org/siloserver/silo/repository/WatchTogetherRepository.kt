@@ -661,12 +661,10 @@ class WatchTogetherRepository(
         if (isCurrentLocked(lease)) proof?.token else null
     }
 
-    // A new socket initially sees the countdown as a lobby until party_features
-    // reaches the server. Both players dismiss on a real lobby, so keep the
-    // active preparation until a negotiated snapshot, release or cancellation.
+    // The party may advance while disconnected. Retain the mounted player
+    // until the new socket negotiates the actual selection or confirms a stop.
     private fun RoomSnapshot.hidesActivePreparation(current: RoomSnapshot?): Boolean =
-        preparationPending && phase == RoomPhase.Lobby &&
-            current?.phase == RoomPhase.Playing && current.selectionRevision == selectionRevision
+        preparationPending && phase == RoomPhase.Lobby && current?.phase == RoomPhase.Playing
 
     private suspend fun publishRoomResponse(
         lease: RoomBinding,
@@ -923,6 +921,7 @@ class WatchTogetherRepository(
                 else history.none { it.item.contentId == contentId }
                 return isHidden == hidden
             }
+            if (result is ApiResult.Error && result.code !in TRANSIENT_PICKER_STATUSES) return false
             // A reconnect wakes the read immediately. If only HTTP failed,
             // back off while the same socket remains writable.
             if (before.writable) {
@@ -1465,6 +1464,7 @@ class WatchTogetherRepository(
 
     companion object {
         private const val INVALID_RESPONSE = "invalid_response"
+        private val TRANSIENT_PICKER_STATUSES = setOf(408, 429, 500, 502, 503, 504)
 
         /** Refusals that may mean the room ended or this membership lapsed; the room read decides. */
         private val RECONCILE_STATUSES = setOf(403, 404, 409)
