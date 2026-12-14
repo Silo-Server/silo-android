@@ -41,7 +41,7 @@ internal data class SyncLanEndpoint(val host: String, val port: Int) {
             val port = text.substringAfterLast(':').toInt()
             require(port in 1..65535)
             val host = text.substringBeforeLast(':')
-            val url = httpsAddress("https://$host").toHttpUrl()
+            val url = httpsAddress("https://${host.lowercase()}").toHttpUrl()
             val endpoint = SyncLanEndpoint(url.host, port)
             require(endpoint.address == text.lowercase())
             if (':' in endpoint.host) {

@@ -122,7 +122,7 @@ internal object SyncRecord {
     fun open(sealed: String, key: ByteArray, record: ByteArray, epoch: Long): JsonObject {
         val data = sealed.raw(if (sealed.length == 87_382) 65_536 else SIZE)
         val plain = key.open(data, aad("silo-sync-v1.list", record, epoch))
-        return readListBytes(unpad(plain)).also { if ("format" in it) it.validateList() }
+        return readListBytes(unpad(plain)).validateList()
     }
 
     fun unpad(plain: ByteArray): ByteArray {

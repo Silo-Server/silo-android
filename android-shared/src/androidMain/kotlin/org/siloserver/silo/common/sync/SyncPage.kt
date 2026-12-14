@@ -20,7 +20,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.bouncycastle.crypto.ec.CustomNamedCurves
 
 enum class PageAction { Share, RemoveAccount, RemoveServer, RemoveDevice, RemoveApp, Rename, Picture, Delete }
@@ -41,31 +40,6 @@ sealed interface PagePrompt {
 interface PageReview {
     suspend fun confirm(change: PagePrompt.Change): Boolean
     suspend fun choose(access: PagePrompt.Access): List<PageTarget>
-}
-
-// Compare the exact wire spelling. OkHttp also checks canonical IPv6 and port spelling.
-private val pathSegment = Regex("(?:[A-Za-z0-9._~!$&'()*+,;=:@-]|%[0-9A-F]{2})++")
-private val hostLabel = Regex("[a-z0-9_-]{1,63}")
-private val numeric = Regex("[0-9]+|0x[0-9a-f]*")
-
-internal fun pageOrigin(address: String): String? {
-    val url = runCatching { address.toHttpUrl() }.getOrNull() ?: return null
-    val origin = url.newBuilder().encodedPath("/").query(null).fragment(null).build().toString().removeSuffix("/")
-    if (url.username.isNotEmpty() || url.password.isNotEmpty() || !address.startsWith(origin)) return null
-    if (':' !in url.host) {
-        val labels = url.host.split('.')
-        if (url.host.length > 253 || labels.any { !hostLabel.matches(it) }) return null
-        if (numeric.matches(labels.last()) && (labels.size != 4 || labels.any {
-                it.toIntOrNull() !in 0..255 || it.toInt().toString() != it
-            })) return null
-    }
-    if (address != origin) {
-        val path = address.removePrefix(origin)
-        if (!path.startsWith("/") || path.drop(1).split('/').any {
-                !pathSegment.matches(it) || it.replace("%2E", ".") in setOf(".", "..")
-            }) return null
-    }
-    return origin
 }
 
 private fun List<String>.strings() = JsonArray(map(::JsonPrimitive))

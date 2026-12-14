@@ -9,7 +9,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -20,51 +19,37 @@ import okhttp3.Response
 /** Refuse paths that the transport would resolve differently from the signed address. */
 internal fun httpsAddress(value: String): String = serverAddress(value).also { require(it.startsWith("https://")) }
 
-private val addressSegment = Regex("(?:[A-Za-z0-9._~!$&'()*+,;=:@-]|%[0-9A-F]{2})+")
-
-internal fun serverAddress(value: String): String {
-    require(value.length in 8..2048 && value.all { it.code in 33..126 })
-    val u = value.toHttpUrl()
-    require(u.username.isEmpty() && u.password.isEmpty() && u.query == null && u.fragment == null)
-    require(!u.host.endsWith('.') && !u.host.contains('%') && u.host.length <= 253)
-    if (':' !in u.host) {
-        val labels = u.host.split('.')
-        require(labels.all { it.length in 1..63 && it.matches(Regex("[a-z0-9_-]+")) })
-        if (labels.last().matches(Regex("(?:[0-9]+|0x[0-9a-f]*)"))) {
-            require(labels.size == 4 && labels.all { it.toIntOrNull() in 0..255 && it.toInt().toString() == it })
-        }
-    }
-    require(u.encodedPath == "/" || u.encodedPathSegments.all(addressSegment::matches))
-    val canonical = u.toString().removeSuffix("/")
-    val authority = value.substringAfter("://").substringBefore("/")
-    require(value == canonical.replaceFirst("://${authority.lowercase()}", "://$authority"))
-    return canonical
-}
-
 class SyncJoin private constructor(val address: String, internal val code: String) {
     companion object {
         fun parse(text: String, address: String? = null): SyncJoin {
-            val input = text.trim()
-            require(input.length <= 4096)
-            val (url, code) = when {
-                input.startsWith("SILOSCANA ") -> {
-                    val parts = input.split(" ")
-                    require(parts.size == 3 && parts[1].length == 64 && parts[2].length in 2..256)
-                    fun decode(value: String): ByteArray {
-                        require(value.length % 2 == 0 && value.all { it in 'A'..'P' })
-                        return ByteArray(value.length / 2) { ((value[it * 2] - 'A') * 16 + (value[it * 2 + 1] - 'A')).toByte() }
-                    }
-                    decode(parts[2]).decodeToString(throwOnInvalidSequence = true) to decode(parts[1]).b64()
-                }
-                input.startsWith("https://siloserver.org/join#v1.") || input.startsWith("silo://join#v1.") -> {
-                    val parts = input.substringAfter("#v1.").split(".")
+            require(text.length <= 4096)
+            return when {
+                text.startsWith("SILOSCANA ") -> scan(text)
+                text.startsWith("https://siloserver.org/join#v1.") || text.startsWith("silo://join#v1.") -> {
+                    val parts = text.substringAfter("#v1.").split(".")
                     require(parts.size == 2)
-                    parts[0].raw().decodeToString(throwOnInvalidSequence = true) to parts[1]
+                    val url = parts[0].raw().decodeToString(throwOnInvalidSequence = true)
+                    parts[1].raw(32)
+                    SyncJoin(serverAddress(url), parts[1])
                 }
-                else -> requireNotNull(address).trim().removeSuffix("/") to input
+                else -> {
+                    val code = text.trim()
+                    code.raw(32)
+                    SyncJoin(normalizedServerAddress(requireNotNull(address), typed = true), code)
+                }
             }
-            code.raw(32)
-            return SyncJoin(serverAddress(url), code)
+        }
+
+        internal fun scan(text: String): SyncJoin {
+            require(text.length <= 331)
+            val parts = text.split(" ")
+            require(parts.size == 3 && parts[0] == "SILOSCANA" && parts[1].length == 64 && parts[2].length in 2..256)
+            fun decode(value: String): ByteArray {
+                require(value.length % 2 == 0 && value.all { it in 'A'..'P' })
+                return ByteArray(value.length / 2) { ((value[it * 2] - 'A') * 16 + (value[it * 2 + 1] - 'A')).toByte() }
+            }
+            val url = decode(parts[2]).decodeToString(throwOnInvalidSequence = true)
+            return SyncJoin(serverAddress(url), decode(parts[1]).b64())
         }
     }
 }
