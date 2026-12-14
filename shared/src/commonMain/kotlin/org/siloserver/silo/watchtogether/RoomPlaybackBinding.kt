@@ -700,7 +700,8 @@ class RoomPlaybackBinding(
         // Ordinary reports: only positions that are decisions.
         val readinessPending = readiness != null || (catchingUp && snapshot.selfMember?.isReady != true)
         val quiet = pending?.let { abs(expectedLocalExecuteMs(it) - now) <= timing.commandQuietMs } ?: false
-        if (!obs.suspended && !stalled && !obs.seekPending && !(readinessPending && !playable) && !quiet &&
+        if (!needsConfirmation && !obs.suspended && !stalled && !obs.seekPending &&
+            !(readinessPending && !playable) && !quiet &&
             !holdingReportsFor(now, obs, paused) && now - lastReportMs >= timing.reportIntervalMs
         ) {
             lastReportMs = now

@@ -266,13 +266,18 @@ class RoomPlaybackBindingTest {
         advanceTimeBy(600)
         assertTrue(player.playing.last())
         assertTrue(room.starts.isEmpty())
+        // Play intent can precede the first frame by longer than the normal report hold.
+        player.update { copy(playWhenReady = true) }
+        advanceTimeBy(4_000)
+        assertTrue(room.sent.none { it.kind == "report" })
         // An old player sample cannot prove this command has started the prepared item.
-        player.update { copy(playWhenReady = true, isPlaying = true, sourcePositionSeconds = 0.15) }
+        player.update { copy(isPlaying = true, sourcePositionSeconds = 0.15) }
         advanceTimeBy(250)
         assertTrue(room.starts.isEmpty())
         player.update { copy(sampledAtMs = testScheduler.currentTime, sourcePositionSeconds = 0.4) }
         advanceTimeBy(2_000)
         assertEquals(listOf("ps-1"), room.starts)
+        assertTrue(room.sent.any { it.kind == "report" && it.commandId == "release" })
     }
 
     @Test

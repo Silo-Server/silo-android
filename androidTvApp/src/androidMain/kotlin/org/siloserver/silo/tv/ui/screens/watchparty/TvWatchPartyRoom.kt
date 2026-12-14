@@ -860,6 +860,11 @@ private fun TvPartySuggestCard(
 
 // ---- Options -----------------------------------------------------------------
 
+// Revoke a saved play/pause grant before offering the wider controls.
+internal fun tvToggledGuestPolicy(room: RoomSnapshot): GuestControlPolicy =
+    if (room.guestControlPolicy == GuestControlPolicy.HostOnly) GuestControlPolicy.GuestPlayPause
+    else GuestControlPolicy.HostOnly
+
 /**
  * Party options behind the "···" button, so settings never share a row with
  * Start. Hosts get the mode, the playback policy, Return everyone to lobby
@@ -892,18 +897,17 @@ internal fun TvWatchPartyOptionsOverlay(
             }
             val guestsPlay = room.guestControlPolicy == GuestControlPolicy.GuestPlayPause
             val upgrades = features?.partyUpgrades == true
-            val everyone = guestsPlay && (!upgrades || room.guestsCanSeek)
             TvPartyOptionRow(
                 title = stringResource(CommonR.string.watchParty_options_playbackControls),
                 value = stringResource(
                     when {
                         !guestsPlay -> CommonR.string.watchParty_options_hostOnly
-                        upgrades && everyone -> CommonR.string.watchParty_next_everyone
+                        upgrades && room.guestsCanSeek -> CommonR.string.watchParty_next_everyone
                         else -> CommonR.string.watchParty_options_guestsPlayPause
                     },
                 ),
                 state = TvControlState.transient(eligibility.canSetPolicy),
-                onClick = { onSetPolicy(if (everyone) GuestControlPolicy.HostOnly else GuestControlPolicy.GuestPlayPause) },
+                onClick = { onSetPolicy(tvToggledGuestPolicy(room)) },
             )
             if (upgrades && room.selectionMode == RoomSelectionMode.HostPick) {
                 TvPartyOptionRow(
