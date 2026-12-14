@@ -187,7 +187,10 @@ fun ServerSetupScreen(
         topBar = { MarqueeWordmark() },
     ) {
         if (landing) {
-            MarqueeHeadline(title = stringResource(CommonR.string.common_signIn))
+            MarqueeHeadline(
+                title = stringResource(if (transferred) CommonR.string.siloSync_welcomeBack else CommonR.string.siloSync_welcomeTitle),
+                lead = stringResource(if (transferred) CommonR.string.siloSync_transferredHelp else CommonR.string.siloSync_welcomeBody),
+            )
             if (transferred) {
                 MarqueeButton(
                     text = stringResource(CommonR.string.sync_continueScreenLock),
@@ -211,7 +214,6 @@ fun ServerSetupScreen(
                 onClick = { sync.showPanel(SyncEntry.More) },
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             ) { Text(stringResource(CommonR.string.sync_moreSignInOptions), color = MarqueeColors.Ink) }
-            SharedTabletSetup(onSignedIn = onNavigateToProfiles)
             return@MarqueeStage
         }
         MarqueeHeadline(title = stringResource(CommonR.string.setup_connectHeadline), lead = stringResource(CommonR.string.setup_body))

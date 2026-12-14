@@ -490,6 +490,7 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                     Step.More -> {
                         SyncKeyControls(sync, state, ::confirm, ::work, onDone = ::restored)
                         SyncLink(CommonR.string.sync_useRecovery) { step = Step.Restore }
+                        if (!state.enabled) SharedTabletSetup { signed(true) }
                         SyncLink(CommonR.string.sync_selectService) { step = Step.Services }
                     }
                     Step.Accounts -> {

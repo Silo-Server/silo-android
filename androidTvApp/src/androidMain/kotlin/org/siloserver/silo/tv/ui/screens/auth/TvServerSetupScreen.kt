@@ -289,7 +289,6 @@ private fun PhoneFirst(onEnterAddress: () -> Unit) {
                 focusRequester = enterAddressFocus,
                 modifier = Modifier.padding(top = 26.dp).onFocusChanged { enterAddressFocused = it.isFocused },
             )
-            TvSyncSettings()
         },
         card = { TvSyncCode() },
     )
@@ -388,6 +387,7 @@ private fun AddressEntry(
                     compact = true,
                     modifier = Modifier.padding(top = 12.dp),
                 )
+                TvSyncSettings()
             }
         },
     )
