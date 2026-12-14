@@ -23,6 +23,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -124,6 +126,9 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
     var selected by remember { mutableStateOf(emptySet<String>()) }
     var scanning by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
+    // Keep the exit form mounted while its own checks run. Hiding it would
+    // cancel the in-flight password update when Compose disposes its scope.
+    val exitWork = remember(step) { mutableIntStateOf(0) }
     var notice by remember { mutableStateOf<Int?>(null) }
     var failure by remember { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
@@ -238,6 +243,7 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
 
     @Suppress("DEPRECATION")
     fun confirm(task: suspend () -> Unit) {
+        if (working || afterUnlock != null || exitWork.intValue > 0) return
         val manager = context.getSystemService(KeyguardManager::class.java)
         val intent = manager?.createConfirmDeviceCredentialIntent(context.getString(CommonR.string.sync_locked), null)
         if (intent == null) failure = CommonR.string.sync_screenLock
@@ -249,7 +255,7 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
 
     fun back() {
         identity?.let { it.second.complete(IdentityChoice.Cancel); return }
-        if (working) return
+        if (working || exitWork.intValue > 0 || afterUnlock != null) return
         when {
             step == Step.NextProfile -> afterJoin()
             step == Step.Offer -> signed(true)
@@ -314,7 +320,11 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
     val secret = pinProfile != null || step in setOf(Step.Receive, Step.Send, Step.Share, Step.Stop) || scanning || step in setOf(Step.Save, Step.Recovery, Step.Restore, Step.Tv, Step.Choose, Step.Join)
     Dialog(
         onDismissRequest = ::back,
-        properties = DialogProperties(securePolicy = if (secret) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit),
+        properties = DialogProperties(
+            dismissOnBackPress = exitWork.intValue == 0 && afterUnlock == null,
+            dismissOnClickOutside = exitWork.intValue == 0 && afterUnlock == null,
+            securePolicy = if (secret) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit,
+        ),
     ) {
         Surface(shape = RoundedCornerShape(24.dp), tonalElevation = 4.dp) {
             Column(
@@ -514,7 +524,7 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                         SyncLink(CommonR.string.sync_fromDevice) { confirm { step = Step.Receive } }
                         SyncKeyControls(sync, state, ::confirm, ::work, imports) { home(CommonR.string.sync_finished) }
                     }
-                    Step.Stop -> SyncExitPanel(sync, state.accounts, reviewedVersion, ::confirm) { home(CommonR.string.sync_finished) }
+                    Step.Stop -> SyncExitPanel(sync, state.accounts, reviewedVersion, exitWork, ::confirm) { home(CommonR.string.sync_finished) }
                     Step.NextProfile -> {
                         Text(stringResource(CommonR.string.sync_reviewAfterSignIn))
                         SyncButton(CommonR.string.companion_continue) { afterJoin() }
@@ -785,7 +795,7 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                         }
                     }
                 }
-                if (!working && step !in setOf(Step.Offer, Step.Results)) SyncLink(if (step == Step.Home) CommonR.string.common_done else CommonR.string.common_cancel, ::back)
+                if (!working && exitWork.intValue == 0 && afterUnlock == null && step !in setOf(Step.Offer, Step.Results)) SyncLink(if (step == Step.Home) CommonR.string.common_done else CommonR.string.common_cancel, ::back)
             }
         }
     }
@@ -812,6 +822,7 @@ private fun SyncExitPanel(
     sync: PhoneSync,
     accounts: List<SyncAccount>,
     reviewedVersion: Long,
+    exitWork: MutableIntState,
     confirm: (suspend () -> Unit) -> Unit,
     finished: () -> Unit,
 ) {
@@ -820,7 +831,7 @@ private fun SyncExitPanel(
     var confirmed by remember(accounts) { mutableStateOf(emptySet<SyncExitReview>()) }
     var failed by remember(accounts) { mutableStateOf(emptySet<SyncAccount>()) }
     var keep by remember { mutableStateOf(true) }
-    var busy by remember(accounts) { mutableStateOf(true) }
+    val busy = exitWork.intValue > 0
 
     suspend fun check(account: SyncAccount, pin: String? = null, password: String? = null) {
         confirmed = confirmed.filterNot { it.account == account }.toSet()
@@ -835,8 +846,9 @@ private fun SyncExitPanel(
         }
     }
     LaunchedEffect(accounts) {
-        accounts.forEach { check(it) }
-        busy = false
+        exitWork.intValue++
+        try { accounts.forEach { check(it) } }
+        finally { exitWork.intValue-- }
     }
     Text(stringResource(CommonR.string.sync_stopCheck))
     for (account in accounts) androidx.compose.runtime.key(account) {
@@ -856,12 +868,13 @@ private fun SyncExitPanel(
         if (review?.needsPin == true || review?.canAddPassword == true || account in failed) {
             val add = review?.canAddPassword == true && password.isNotEmpty()
             SyncButton(if (add) CommonR.string.sync_addPassword else CommonR.string.common_tryAgain, !busy) {
-                busy = true
+                if (exitWork.intValue > 0) return@SyncButton
+                exitWork.intValue++
                 scope.launch {
                     try {
                         check(account, pin, password.takeIf { add })
                         password = ""
-                    } finally { busy = false }
+                    } finally { exitWork.intValue-- }
                 }
             }
         }

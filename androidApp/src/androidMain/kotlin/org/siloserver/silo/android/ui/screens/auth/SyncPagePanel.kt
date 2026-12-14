@@ -37,6 +37,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.sync.PageAction
 import org.siloserver.silo.common.sync.PagePrompt
@@ -45,19 +46,28 @@ import org.siloserver.silo.common.sync.PageTarget
 import org.siloserver.silo.common.sync.PhoneSync
 import org.siloserver.silo.common.sync.openPage
 
-private class Approval<T>(val prompt: PagePrompt) {
+internal class Approval<T>(val prompt: PagePrompt, private val onAnswer: (T) -> Unit) {
     private val result = CompletableDeferred<T>()
-    fun answer(value: T) { result.complete(value) }
+    fun answer(value: T) {
+        if (result.isCompleted) return
+        onAnswer(value)
+        result.complete(value)
+    }
     suspend fun await() = result.await()
 }
 
-private class Review : PageReview {
+internal class SyncPageReview : PageReview {
     var change by mutableStateOf<Approval<Boolean>?>(null)
     var access by mutableStateOf<Approval<List<PageTarget>>?>(null)
     var waiting by mutableStateOf(false)
 
+    var committing by mutableStateOf(false)
+        private set
+
+    override fun changeDelivered() { committing = false }
+
     override suspend fun confirm(change: PagePrompt.Change): Boolean {
-        val request = Approval<Boolean>(change)
+        val request = Approval<Boolean>(change) { committing = it && change.action != PageAction.Share }
         this.change = request
         try {
             val answer = request.await()
@@ -69,7 +79,7 @@ private class Review : PageReview {
     }
 
     override suspend fun choose(access: PagePrompt.Access): List<PageTarget> {
-        val request = Approval<List<PageTarget>>(access)
+        val request = Approval<List<PageTarget>>(access) { committing = it.isNotEmpty() }
         this.access = request
         try {
             return request.await()
@@ -86,7 +96,7 @@ internal fun SyncPagePanel(sync: PhoneSync, initialLink: String?, onClose: () ->
     var input by remember { mutableStateOf("") }
     var scanning by remember { mutableStateOf(false) }
     var failed by remember(link) { mutableStateOf(false) }
-    val review = remember(link) { Review() }
+    val review = remember(link) { SyncPageReview() }
     LaunchedEffect(link) {
         val code = link ?: return@LaunchedEffect
         try {
@@ -96,16 +106,22 @@ internal fun SyncPagePanel(sync: PhoneSync, initialLink: String?, onClose: () ->
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(reply)).addCategory(Intent.CATEGORY_BROWSABLE))
             }
             onClose()
-        } catch (_: CancellationException) {
-            currentCoroutineContext().ensureActive()
-            failed = true
+        } catch (cancel: CancellationException) {
+            if (currentCoroutineContext().isActive) onClose()
+            throw cancel
         } catch (_: Exception) {
             failed = true
+        } finally {
+            review.changeDelivered()
         }
     }
 
     val secure = if (scanning || link != null || input.isNotEmpty()) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(securePolicy = secure)) {
+    Dialog(onDismissRequest = { if (!review.committing) onClose() }, properties = DialogProperties(
+        securePolicy = secure,
+        dismissOnBackPress = !review.committing,
+        dismissOnClickOutside = !review.committing,
+    )) {
         Surface(shape = RoundedCornerShape(24.dp), tonalElevation = 4.dp) {
             val change = review.change
             val access = review.access
@@ -114,6 +130,7 @@ internal fun SyncPagePanel(sync: PhoneSync, initialLink: String?, onClose: () ->
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(stringResource(CommonR.string.sync_pageOpen), style = MaterialTheme.typography.headlineSmall)
                     when {
+                        review.committing -> CircularProgressIndicator()
                         failed -> {
                             Text(stringResource(CommonR.string.sync_retry), color = MaterialTheme.colorScheme.error)
                             TextButton(onClick = { link = null }) { Text(stringResource(CommonR.string.sync_scan)) }
@@ -134,7 +151,7 @@ internal fun SyncPagePanel(sync: PhoneSync, initialLink: String?, onClose: () ->
                         review.waiting -> Text(stringResource(CommonR.string.sync_pageWaiting))
                         else -> CircularProgressIndicator()
                     }
-                    if (change == null && access == null) {
+                    if (change == null && access == null && !review.committing) {
                         TextButton(onClick = { if (scanning) scanning = false else onClose() }) {
                             Text(stringResource(CommonR.string.common_cancel))
                         }

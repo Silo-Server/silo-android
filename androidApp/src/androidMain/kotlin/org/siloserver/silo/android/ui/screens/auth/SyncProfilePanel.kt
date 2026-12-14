@@ -166,7 +166,7 @@ internal fun SyncProfilePanel(sync: PhoneSync, account: SyncAccount, deleteId: S
                         }
                     }
                 }
-                TextButton(onClick = onClose, enabled = !busy) { Text(stringResource(CommonR.string.common_cancel)) }
+                TextButton(onClick = { if (!busy) onClose() }, enabled = !busy) { Text(stringResource(CommonR.string.common_cancel)) }
             }
         }
     }
@@ -234,6 +234,11 @@ private fun profileFieldText(change: ProfileField): String {
     return "$label · $value"
 }
 
+internal fun conflictingProfileMatches(active: Map<String, String>): Set<String> {
+    val counts = active.values.groupingBy { it }.eachCount()
+    return active.filterValues { counts.getValue(it) > 1 }.keys
+}
+
 @Composable
 private fun ReviewProfiles(
     review: ProfileReview, pin: String, save: (ProfileChoice) -> Unit, detach: () -> Unit, remove: (String) -> Unit,
@@ -256,6 +261,7 @@ private fun ReviewProfiles(
         if (localId != null) bring = bring - localId
     }
     val active = matches.filterKeys { it in selected }
+    val conflicts = conflictingProfileMatches(active)
     fun needsPinChoice(p: SyncProfile) = p.needsClear &&
         (if (p.fixed) p.hasPin else review.local.any { it.id == active[p.id] && it.hasPin })
     val additions = order.count { it.id in selected && it.id !in active && !it.owner }
@@ -282,6 +288,11 @@ private fun ReviewProfiles(
             OutlinedTextField(names[p.id] ?: p.name, { value ->
                 if (value.codePointCount(0, value.length) <= 64) names = names + (p.id to value)
             }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(CommonR.string.profiles_form_name)) })
+            if (p.id in conflicts) {
+                val localName = review.local.firstOrNull { it.id == active[p.id] }?.name
+                val match = localName?.let { stringResource(CommonR.string.sync_profileMatch, it) } ?: p.name
+                Text("$match · " + stringResource(CommonR.string.error_field_duplicate), color = MaterialTheme.colorScheme.error)
+            }
             if (!p.fixed) {
                 ProfileOption(stringResource(CommonR.string.sync_profileCreate), p.id !in active, true) { match(p.id, null) }
                 for (item in review.local) {
@@ -339,10 +350,10 @@ private fun ReviewProfiles(
     val clearsConfirmed = order.none { p ->
         p.id in selected && needsPinChoice(p) && p.id !in clear && p.id !in values
     }
-    val valid = fits && clearsConfirmed && (!review.mainPin || pin.length == 4) && values.values.all { it.length == 4 } &&
+    val valid = conflicts.isEmpty() && fits && clearsConfirmed && (!review.mainPin || pin.length == 4) && values.values.all { it.length == 4 } &&
         (accept != null || (review.sensitive.isEmpty() && review.shared.none { it.deleted })) && bring.none { it in active.values }
     Button(enabled = valid, onClick = {
-        save(ProfileChoice(selected, active, bring, pin.ifBlank { null }, values, clear.intersect(selected), accept, order.map { it.id }, names, adopt))
+        if (valid) save(ProfileChoice(selected, active, bring, pin.ifBlank { null }, values, clear.intersect(selected), accept, order.map { it.id }, names, adopt))
     }) { Text(stringResource(CommonR.string.common_save)) }
     if (review.enabled) TextButton(onClick = detach) { Text(stringResource(CommonR.string.sync_profileSeparate)) }
 }
@@ -358,15 +369,16 @@ internal fun SharedProfileDestinations(
     var failed by remember { mutableStateOf(false) }
     var verified by remember { mutableStateOf<List<ProfileAccess>?>(null) }
     fun checkAccess(only: SyncAccount? = null) {
+        if (busy) return
         busy = true
+        failed = false
         scope.launch {
             try {
                 val result = sync.profileAccess(face, pin.ifBlank { null }, only)
                 verified = result
                 failed = result.isEmpty()
                 if (only != null && result.size == 1) {
-                    accounts.openSharedProfile(sync, face, result.single())
-                    opened()
+                    accounts.openSharedProfile(sync, face, result.single(), opened)
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -387,24 +399,27 @@ internal fun SharedProfileDestinations(
                     CircularProgressIndicator()
                 } else {
                     if (failed) Text(stringResource(CommonR.string.sync_profileRetry), color = MaterialTheme.colorScheme.error)
+                    if (failed && !face.hasPin && verified == null) {
+                        Button(onClick = { checkAccess() }) { Text(stringResource(CommonR.string.common_retry)) }
+                    }
                     if (face.hasPin && verified.isNullOrEmpty()) {
                         ProfilePin(stringResource(CommonR.string.profiles_form_pin), pin) { pin = it }
                         Button(enabled = pin.length == 4, onClick = { checkAccess() }) { Text(stringResource(CommonR.string.common_signIn)) }
                     }
                     if (verified != null && (!face.hasPin || !verified.isNullOrEmpty())) {
-                        if (verified.orEmpty().size < face.members.size) {
+                        if (face.hasPin && verified.orEmpty().size < face.members.size) {
                             ProfilePin(stringResource(CommonR.string.profiles_form_pin), pin) { pin = it }
                         }
                         for (account in face.members.keys) {
                             val access = verified?.singleOrNull { it.account == account }
                             TextButton(onClick = {
+                                if (busy) return@TextButton
                                 if (access == null) checkAccess(account)
                                 else {
                                     busy = true
                                     scope.launch {
                                         try {
-                                            accounts.openSharedProfile(sync, face, access)
-                                            opened()
+                                            accounts.openSharedProfile(sync, face, access, opened)
                                         } catch (cancel: CancellationException) {
                                             throw cancel
                                         } catch (_: Exception) {
@@ -418,7 +433,7 @@ internal fun SharedProfileDestinations(
                             }) { Text("${account.name} · ${account.server}" + if (access == null) " · " + stringResource(CommonR.string.common_retry) else "") }
                         }
                     }
-                    TextButton(onClick = dismiss) { Text(stringResource(CommonR.string.common_cancel)) }
+                    TextButton(onClick = { if (!busy) dismiss() }) { Text(stringResource(CommonR.string.common_cancel)) }
                 }
             }
         }

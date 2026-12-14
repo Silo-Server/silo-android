@@ -462,8 +462,13 @@ class MainActivity : ComponentActivity() {
                 link?.startsWith("https://siloserver.org/join#") == true || link?.startsWith("silo://join#") == true)) {
             intent.putExtra(EXTRA_EXTERNAL_ROUTE_CONSUMED, true)
             intent.data = null
-            runCatching { sync.receiveLink(requireNotNull(link)) }
-                .onFailure { android.widget.Toast.makeText(this, org.siloserver.silo.common.R.string.sync_retry, android.widget.Toast.LENGTH_LONG).show() }
+            try {
+                sync.receiveLink(requireNotNull(link))
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                android.widget.Toast.makeText(this, org.siloserver.silo.common.R.string.sync_retry, android.widget.Toast.LENGTH_LONG).show()
+            }
             return
         }
 
