@@ -12,6 +12,17 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 class PairExpired : IOException()
+class WrongPairPurpose : IllegalArgumentException()
+
+enum class PairPurpose(internal val wire: String) { Tv("tv"), Device("device"), Page("page") }
+
+sealed interface PairRequest {
+    fun disconnect()
+}
+
+class PagePairRequest internal constructor(internal val relay: SyncRelay) : PairRequest {
+    override fun disconnect() = relay.disconnect()
+}
 
 internal class PairCode(val id: ByteArray = random(16), val key: ByteArray = random(), val endpoint: SyncLanEndpoint? = null) {
     val link = "$PREFIX${id.b64()}.${key.b64()}.${endpoint?.address.orEmpty()}"
@@ -153,7 +164,7 @@ internal class SyncRelay(
         }
     }
 
-    suspend fun select(intent: String): JsonObject {
+    suspend fun select(intent: String?): JsonObject {
         require(!receiver)
         code.endpoint?.let { endpoint ->
             val socket = SyncLanSocket(Socket())
@@ -181,11 +192,15 @@ internal class SyncRelay(
         return handshake(intent, "relay")
     }
 
-    private suspend fun handshake(intent: String, route: String): JsonObject {
+    private suspend fun handshake(intent: String?, route: String): JsonObject {
         val nonce = random(16).b64()
         send("select", emptyBody.set("version", 2).set("route", route).set("nonce", nonce))
         val hello = receive()
-        require(hello.str("type") == "hello" && hello.str("intent") == intent && hello.str("selectNonce") == nonce && acknowledged == 1L)
+        require(hello.str("type") == "hello" && hello.str("selectNonce") == nonce && acknowledged == 1L)
+        val purpose = hello.str("intent")
+        // App grants require the player and key material in a separate /allow link.
+        val allowed = if (intent == null) PairPurpose.entries.any { it.wire == purpose } else purpose == intent
+        if (!allowed) throw WrongPairPurpose()
         return hello
     }
 

@@ -24,10 +24,15 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.siloserver.silo.common.pairing.CompanionAccountChoice
+import org.siloserver.silo.common.pairing.CompanionPairingApproval
+import org.siloserver.silo.common.pairing.CompanionSelectionMode
 import org.siloserver.silo.common.pairing.CompanionDeviceLoginApprover
 import org.siloserver.silo.common.pairing.CompanionPairingDestination
+import org.siloserver.silo.common.pairing.CompanionPairingServerSnapshot
 import org.siloserver.silo.common.pairing.CompanionPairingServerStore
 import org.siloserver.silo.common.pairing.RegistryPairingAuthPort
+import org.siloserver.silo.common.pairing.supportsTvPush
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.ServerRegistry
@@ -63,7 +68,7 @@ data class PhoneSyncState(
     val pendingApps: List<String> = emptyList(),
 )
 
-/** A pairing link carries no intent. The person chooses its purpose before any connection. */
+/** A pairing link carries no intent. Only the authenticated hello identifies the requested action. */
 class SyncPanelRequest internal constructor(
     val enrollment: EnrollmentLogin? = null,
     val join: SyncJoin? = null,
@@ -882,7 +887,27 @@ class PhoneSync internal constructor(
 
     private val transfer = SyncTransfer(vault, http, store, name)
 
-    suspend fun prepareDevice(link: String) = transfer.prepare(link)
+    suspend fun preparePairing(link: String, expected: PairPurpose? = null): PairRequest {
+        val relay = SyncRelay(http, PairCode.parse(link), receiver = false)
+        try {
+            val hello = relay.select(expected?.wire)
+            return when (hello.str("intent")) {
+                "tv" -> {
+                    require(hello.str("state") in setOf("setup", "login"))
+                    require(hello.str("tvDeviceId").length <= 128)
+                    if ("serverIdentity" in hello) hello.str("serverIdentity")
+                    require(hello.str("tvName").take(128).isNotBlank())
+                    TvPairingRequest(relay, hello)
+                }
+                "device" -> transfer.selectedDevice(relay)
+                "page" -> PagePairRequest(relay)
+                else -> throw WrongPairPurpose()
+            }
+        } catch (e: Exception) {
+            relay.disconnect()
+            throw e
+        }
+    }
 
     suspend fun sendDevice(request: DevicePairRequest) = run { transfer.send(store.refresh(it), request) }
 
@@ -890,12 +915,16 @@ class PhoneSync internal constructor(
 
     private val sender = SyncTvSender(http, registry, approver)
 
-    suspend fun prepareTv(link: String) = sender.start(link)
-
-    suspend fun pairTv(request: TvPairingRequest, choices: List<CompanionPairingDestination>): Map<String, Boolean> {
+    suspend fun pairTv(
+        request: TvPairingRequest,
+        choices: List<CompanionPairingDestination>,
+        compare: suspend (CompanionPairingApproval) -> Boolean,
+    ): Map<String, Boolean> {
         val results = linkedMapOf<String, Boolean>()
         try {
-            pairTv(request, choices, { _, _ -> true }) { choice, error -> results[choice.key] = error == null }
+            pairTv(request, choices, { choice, started ->
+                compare(request.approval(choice, started, results.size, choices.size))
+            }) { choice, error -> results[choice.key] = error == null }
         } catch (e: Exception) {
             e.pairDiagnostic()
             if (e is CancellationException || results.isEmpty()) throw e
@@ -913,15 +942,55 @@ class PhoneSync internal constructor(
         confirm: suspend (CompanionPairingDestination, JsonObject) -> Boolean,
         outcome: (CompanionPairingDestination, String?) -> Unit,
     ) = run {
+        require(choices.none { it.account.id in shared } && !tokens.hasTemporaryScope())
         val local = store.refresh(it)
         var next = local
+        val logins = choices.associate { choice ->
+            choice.key to requireNotNull(tokens.savedLoginId(choice.server.id, requireNotNull(choice.account.id)))
+        }
         sender.send(local, request, choices, { edit ->
             next = local.queueTvCheckpoint(edit, request).also(vault::write)
-        }, confirm, outcome)
+        }, { choice, started ->
+            val id = requireNotNull(choice.account.id)
+            confirm(choice, started) && !tokens.hasTemporaryScope() &&
+                id !in tablet?.profileOwners()?.keys.orEmpty() &&
+                tokens.savedLoginId(choice.server.id, id) == logins.getValue(choice.key)
+        }, outcome)
         show(store.refresh(next))
     }
 
-    suspend fun tvAccounts(): List<CompanionPairingDestination> = pairingServers.snapshot().servers.flatMap { server ->
-        server.approvableAccounts.filter { it.canApproveV2 }.map { CompanionPairingDestination(server, it) }
+    internal suspend fun personalServers(snapshot: CompanionPairingServerSnapshot): CompanionPairingServerSnapshot {
+        if (tokens.hasTemporaryScope()) return snapshot.copy(servers = emptyList())
+        val excluded = tablet?.profileOwners()?.keys.orEmpty()
+        if (excluded.isEmpty()) return snapshot
+        return snapshot.copy(servers = snapshot.servers.mapNotNull { server ->
+            if (server.accounts.isEmpty()) server else {
+                val accounts = server.accounts.filterNot { it.id in excluded }
+                if (accounts.isEmpty()) null else server.copy(accounts = accounts)
+            }
+        })
+    }
+
+    suspend fun tvAccounts(): List<CompanionPairingDestination> =
+        personalServers(pairingServers.snapshot()).servers.flatMap { server ->
+            server.approvableAccounts.map { CompanionPairingDestination(server, it) }.filter { it.supportsTvPush() }
+        }
+
+    suspend fun tvChoice(request: TvPairingRequest): CompanionAccountChoice {
+        val expected = request.hello.optional("serverIdentity")
+        val login = request.hello.str("state") == "login"
+        val servers = tvAccounts().groupBy { it.server }.mapNotNull { (server, destinations) ->
+            if (expected != null) {
+                val entry = registry.entries.value.singleOrNull { it.id == server.id && it.url == server.url }
+                    ?: return@mapNotNull null
+                val identity = entry.verifiedServerId ?: try {
+                    SyncSignIn(http, "").identity(server.url.removeSuffix("/"))
+                } catch (_: java.io.IOException) { null }
+                if (identity != expected) return@mapNotNull null
+            }
+            server.copy(accounts = destinations.map { it.account })
+        }
+        return CompanionAccountChoice(request.name, servers,
+            if (login || expected != null) CompanionSelectionMode.One else CompanionSelectionMode.Several)
     }
 }

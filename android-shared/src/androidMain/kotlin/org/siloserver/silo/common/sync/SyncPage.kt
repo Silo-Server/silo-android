@@ -550,11 +550,9 @@ private suspend fun PhoneSync.browser(relay: SyncRelay, review: PageReview, orig
     }
 }
 
-private suspend fun PhoneSync.conversation(code: PairCode, intent: String, action: suspend (SyncRelay) -> Unit) {
-    val relay = SyncRelay(http, code, receiver = false)
+private suspend fun conversation(relay: SyncRelay, action: suspend (SyncRelay) -> Unit) {
     try {
         withTimeout(300_000) {
-            relay.select(intent)
             action(relay)
         }
     } catch (error: Exception) {
@@ -576,6 +574,13 @@ private suspend fun PhoneSync.conversation(code: PairCode, intent: String, actio
     }
 }
 
+suspend fun PhoneSync.openPage(request: PagePairRequest, review: PageReview) {
+    conversation(request.relay) { relay ->
+        val original = snapshot()
+        if (review.confirm(PagePrompt.Change(PageAction.Share))) browser(relay, review, original)
+    }
+}
+
 /** A callback is returned only after all approved app records are durable. */
 suspend fun PhoneSync.openPage(link: String, review: PageReview): String? {
     if (link.startsWith("https://siloserver.org/pair#")) {
@@ -583,7 +588,10 @@ suspend fun PhoneSync.openPage(link: String, review: PageReview): String? {
         require(code.link == link)
         val original = snapshot()
         if (review.confirm(PagePrompt.Change(PageAction.Share))) {
-            conversation(code, "page") { browser(it, review, original) }
+            conversation(SyncRelay(http, code, receiver = false)) {
+                it.select("page")
+                browser(it, review, original)
+            }
         }
         return null
     }
@@ -597,7 +605,8 @@ suspend fun PhoneSync.openPage(link: String, review: PageReview): String? {
         val reply = issue(state, player, selected, request.callback)
         return request.callback + "#grants=" + reply.toString().encodeToByteArray().b64()
     }
-    conversation(requireNotNull(request.relay), "app") { relay ->
+    conversation(SyncRelay(http, requireNotNull(request.relay), receiver = false)) { relay ->
+        relay.select("app")
         relay.send("grants", issue(state, player, selected, "relay"))
         relay.finish()
     }

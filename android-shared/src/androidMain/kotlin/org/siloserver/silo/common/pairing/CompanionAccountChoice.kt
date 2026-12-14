@@ -46,6 +46,9 @@ data class CompanionAccountChoice(
 
     fun initialSelection(): Set<String> = setOfNotNull(phoneDestination?.key)
 
+    /** Only a sole eligible sign-in can be suggested in the approval UI. */
+    fun approvalSelection(): Set<String> = setOfNotNull(destinations.singleOrNull { it.account.canApprove }?.key)
+
     /** The TV's limit is reached: unpicked rows are disabled, with [limit] as the reason. */
     fun limitReached(selected: Set<String>): Boolean {
         if (mode == CompanionSelectionMode.One) return false

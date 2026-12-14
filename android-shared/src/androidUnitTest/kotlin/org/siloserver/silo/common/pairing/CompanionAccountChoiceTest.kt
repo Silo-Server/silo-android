@@ -45,6 +45,15 @@ class CompanionAccountChoiceTest {
     }
 
     @Test
+    fun approvalNamesTheOnlyEligibleAccountOrRequiresAnExplicitSelection() {
+        val many = choice(CompanionSelectionMode.Several)
+        assertTrue(many.approvalSelection().isEmpty())
+        val single = many.copy(servers = listOf(work))
+        assertEquals(setOf(wsam), single.approvalSelection())
+        assertEquals("wsam", single.resolve(single.approvalSelection()).single().account.username)
+    }
+
+    @Test
     fun thePhonesAccountIsSentFirstThenListOrder() {
         val choice = choice(CompanionSelectionMode.Several)
         assertEquals(listOf(alex, sam, wsam), choice.resolve(setOf(wsam, sam, alex)).map { it.key })

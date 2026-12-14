@@ -353,13 +353,12 @@ private fun PairingCard(
 }
 
 @Composable
-private fun AccountPicker(
+internal fun AccountPicker(
     choice: CompanionAccountChoice,
     onContinue: (Set<String>) -> Unit,
     onCancel: () -> Unit,
 ) {
-    // Only the account this phone is using starts selected (D2).
-    var selected by remember(choice) { mutableStateOf(choice.initialSelection()) }
+    var selected by remember(choice) { mutableStateOf(choice.approvalSelection()) }
     val singlePerRow = choice.mode != CompanionSelectionMode.Several
     val count = choice.resolve(selected).size
     val tablet = isTablet()
@@ -661,7 +660,7 @@ private fun DiscoveryStep(
 }
 
 @Composable
-private fun MatchConfirmation(
+internal fun MatchConfirmation(
     approval: CompanionPairingApproval,
     onApprove: () -> Unit,
     onDecline: () -> Unit,

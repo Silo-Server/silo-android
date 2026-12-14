@@ -41,6 +41,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.sync.PageAction
+import org.siloserver.silo.common.sync.PagePairRequest
 import org.siloserver.silo.common.sync.PagePrompt
 import org.siloserver.silo.common.sync.PageReview
 import org.siloserver.silo.common.sync.PageTarget
@@ -91,17 +92,25 @@ internal class SyncPageReview : PageReview {
 }
 
 @Composable
-internal fun SyncPagePanel(sync: PhoneSync, initialLink: String?, onClose: () -> Unit) {
+internal fun SyncPagePanel(
+    sync: PhoneSync,
+    initialLink: String?,
+    connected: PagePairRequest? = null,
+    onClose: () -> Unit,
+) {
     val context = LocalContext.current
     var link by remember(initialLink) { mutableStateOf(initialLink) }
     var input by remember { mutableStateOf("") }
     var scanning by remember { mutableStateOf(false) }
     var failed by remember(link) { mutableStateOf(false) }
     val review = remember(link) { SyncPageReview() }
-    LaunchedEffect(link) {
-        val code = link ?: return@LaunchedEffect
+    LaunchedEffect(link, connected) {
+        if (link == null && connected == null) return@LaunchedEffect
         try {
-            val reply = sync.openPage(code, review)
+            val reply = if (connected != null) {
+                sync.openPage(connected, review)
+                null
+            } else sync.openPage(requireNotNull(link), review)
             currentCoroutineContext().ensureActive()
             if (reply != null) {
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(reply)).addCategory(Intent.CATEGORY_BROWSABLE))
@@ -117,7 +126,7 @@ internal fun SyncPagePanel(sync: PhoneSync, initialLink: String?, onClose: () ->
         }
     }
 
-    val secure = if (scanning || link != null || input.isNotEmpty()) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit
+    val secure = if (connected != null || scanning || link != null || input.isNotEmpty()) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit
     Dialog(onDismissRequest = { if (!review.committing) onClose() }, properties = DialogProperties(
         securePolicy = secure,
         dismissOnBackPress = !review.committing,
@@ -136,10 +145,10 @@ internal fun SyncPagePanel(sync: PhoneSync, initialLink: String?, onClose: () ->
                         review.committing -> CircularProgressIndicator()
                         failed -> {
                             Text(stringResource(CommonR.string.sync_retry), color = MaterialTheme.colorScheme.error)
-                            TextButton(onClick = { link = null }) { Text(stringResource(CommonR.string.sync_scan)) }
+                            if (connected == null) TextButton(onClick = { link = null }) { Text(stringResource(CommonR.string.sync_scan)) }
                         }
                         link == null && scanning -> SyncScanner { if (link == null) { scanning = false; link = it } }
-                        link == null -> {
+                        link == null && connected == null -> {
                             Text(stringResource(CommonR.string.sync_pageIntro))
                             Button(onClick = { scanning = true }) { Text(stringResource(CommonR.string.sync_scan)) }
                             OutlinedTextField(input, { input = it }, singleLine = true,

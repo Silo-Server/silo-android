@@ -11,8 +11,8 @@ import kotlinx.serialization.json.put
 class DevicePairRequest internal constructor(
     internal val channel: SyncRelay,
     internal val device: JsonObject,
-) {
-    fun disconnect() = channel.disconnect()
+) : PairRequest {
+    override fun disconnect() = channel.disconnect()
     val name = device.str("name").take(128)
 }
 
@@ -26,20 +26,20 @@ internal class SyncTransfer(
     suspend fun prepare(link: String): DevicePairRequest {
         val relay = SyncRelay(http, PairCode.parse(link), receiver = false)
         try {
-            return prepare(relay)
+            relay.select("device")
+            return selectedDevice(relay)
         } catch (e: Exception) {
             relay.disconnect()
             throw e
         }
     }
 
-    private suspend fun prepare(relay: SyncRelay): DevicePairRequest {
-        relay.select("device")
+    internal suspend fun selectedDevice(relay: SyncRelay): DevicePairRequest {
         val info = relay.receive()
         require(info.str("type") == "deviceInfo" && info.str("kind") in setOf("phone", "tablet", "computer", "desktop", "mac"))
         val token = info.str("tokenHash").also { it.raw(32) }
         val point = info.str("wrapKey").also { it.raw(65) }
-        val device = newDevice(random(16).b64(), info.str("name").take(128), stamp())
+        val device = newDevice(random(16).b64(), info.str("name").take(128).also { require(it.isNotBlank()) }, stamp())
             .set("kind", info.str("kind")).set("token_hash", token).set("wrap_key", point)
         return DevicePairRequest(relay, device)
     }

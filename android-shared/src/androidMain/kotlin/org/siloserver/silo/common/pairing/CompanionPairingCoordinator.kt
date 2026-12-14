@@ -431,7 +431,7 @@ class RegistryCompanionPairingServerStore(
                             )
                         CompanionPairingAccount(
                             id = account.localAccountId,
-                            username = account.username,
+                            username = account.username?.takeIf { it.isNotBlank() } ?: account.serverUserId,
                             isCurrent = account.localAccountId == current,
                             needsSignIn = !hasToken,
                             hasServerUserId = !account.serverUserId.isNullOrBlank(),
@@ -489,6 +489,9 @@ internal class NearbyV2(
     val blocked: List<CompanionPairingDestination>,
 )
 
+internal fun CompanionPairingDestination.supportsTvPush() =
+    account.canApproveV2 && runCatching { httpsAddress(server.url.removeSuffix("/")) }.isSuccess
+
 // Discovery shares a greeting. Only ordinary setup can choose the older
 // code comparison flow, and only before either side commits to v2.
 internal suspend fun SyncLanFound.selectNearby(
@@ -527,9 +530,7 @@ internal suspend fun SyncLanFound.selectNearby(
     if (needsLegacySetup()) return null
     // The whole connection uses one protocol. Once legacy setup is ruled
     // out, keep each unavailable destination out of the approval sequence.
-    val (eligible, blocked) = selected.partition {
-        it.account.canApproveV2 && runCatching { httpsAddress(it.server.url.removeSuffix("/")) }.isSuccess
-    }
+    val (eligible, blocked) = selected.partition { it.supportsTvPush() }
     if (eligible.isNotEmpty()) send("select", emptyBody.set("version", 2).set("route", "found"))
     return NearbyV2(this, eligible, blocked)
 }
@@ -557,7 +558,7 @@ class CompanionPairingCoordinator(
     suspend fun serverForSignedOutTv(target: CompanionPairingTarget): CompanionPairingServer? {
         val wanted = target.serverIdentity?.takeIf { target.isSignedOutTv && it.isNotBlank() } ?: return null
         val source = identitySource ?: return null
-        val candidates = serverStore.snapshot().orderedServers().filter { it.approvableAccounts.isNotEmpty() }
+        val candidates = availableServers().orderedServers().filter { it.approvableAccounts.isNotEmpty() }
         return source.serversWithIdentity(candidates, wanted).firstOrNull()
     }
 
@@ -584,7 +585,7 @@ class CompanionPairingCoordinator(
         chooseAccounts: suspend (CompanionAccountChoice) -> Set<String> = { it.initialSelection() },
         confirmMatch: suspend (CompanionPairingApproval) -> Boolean = { true },
     ): CompanionPairingResult {
-        val snapshot = serverStore.snapshot()
+        val snapshot = availableServers()
         val orderedServers = snapshot.orderedServers()
         // A signed-out TV wants exactly one server, the one it advertised:
         // skip the chooser and push only that one, as one account. It must
@@ -697,17 +698,7 @@ class CompanionPairingCoordinator(
                         withTimeout(300_000) {
                             requireNotNull(sync).pairTv(request, found.eligible, confirm = { choice, started ->
                                 val completed = outcomes.size - found.blocked.size
-                                val approval = CompanionPairingApproval(
-                                    targetName = request.name,
-                                    serverName = choice.server.displayName,
-                                    userCode = started.str("userCode"),
-                                    serverMatchCode = started.str("matchCode"),
-                                    serverHost = DeviceCodeFormat.host(choice.server.url),
-                                    accountName = choice.account.username,
-                                    position = completed + 1,
-                                    total = found.eligible.size,
-                                    isFollowUp = completed > 0,
-                                )
+                                val approval = request.approval(choice, started, completed, found.eligible.size)
                                 _status.value = CompanionPairingStatus.AwaitingMatchConfirmation(approval)
                                 coroutineScope {
                                     val answer = async { confirmMatch(approval) }
@@ -1075,6 +1066,8 @@ class CompanionPairingCoordinator(
             if (message is PairingMessage.Cancel) throw PeerCancelledException(message.reason)
         }
     }
+
+    private suspend fun availableServers() = serverStore.snapshot().let { sync?.personalServers(it) ?: it }
 
     private fun CompanionPairingServerSnapshot.orderedServers(): List<CompanionPairingServer> {
         val activeId = activeServerId

@@ -18,16 +18,32 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.siloserver.silo.common.pairing.CompanionDeviceLoginApprover
+import org.siloserver.silo.common.pairing.CompanionPairingApproval
 import org.siloserver.silo.common.pairing.CompanionPairingDestination
+import org.siloserver.silo.model.auth.DeviceCodeFormat
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ServerRegistry
 
 class TvPairingRequest internal constructor(
     internal val relay: SyncChannel,
     internal val hello: JsonObject,
-) {
-    fun disconnect() { (relay as? SyncRelay)?.disconnect() }
+) : PairRequest {
+    override fun disconnect() { (relay as? SyncRelay)?.disconnect() }
     val name = hello.str("tvName").take(128)
+
+    internal fun approval(choice: CompanionPairingDestination, started: JsonObject, completed: Int, count: Int) =
+        CompanionPairingApproval(
+            targetName = name,
+            serverName = choice.server.displayName,
+            userCode = started.str("userCode"),
+            serverMatchCode = started.str("matchCode"),
+            serverHost = DeviceCodeFormat.host(choice.server.url),
+            accountName = choice.account.username,
+            position = completed + 1,
+            total = count,
+            isFollowUp = completed > 0,
+        )
+
     // Confirmed installs that have yet to receive their shared inbox.
     internal val awaitingInbox = mutableMapOf<String, JsonObject>()
 }
@@ -37,18 +53,6 @@ internal class SyncTvSender(
     private val registry: ServerRegistry,
     private val approver: CompanionDeviceLoginApprover,
 ) {
-    suspend fun start(link: String): TvPairingRequest {
-        val relay = SyncRelay(http, PairCode.parse(link), receiver = false)
-        try {
-            val hello = relay.select("tv")
-            require(hello.str("state") in setOf("setup", "login") && hello.str("tvDeviceId").length <= 128)
-            return TvPairingRequest(relay, hello)
-        } catch (e: Exception) {
-            relay.disconnect()
-            throw e
-        }
-    }
-
     suspend fun send(
         local: JsonObject,
         request: TvPairingRequest,
@@ -64,7 +68,20 @@ internal class SyncTvSender(
         val usedBindings = mutableSetOf<String>()
         val id = random(16).b64()
         val added = stamp()
-        var signedIn = false
+        require(request.hello.optional("state") != "login" || choices.size == 1)
+        val doc = local.book()
+        // An unrelated hosted list does not authorize an inbox for a local login.
+        fun member(server: String, user: String, slot: String): JsonObject? {
+            val owner = local.value("accounts").value("$server/$user")
+            if ("unverified" in owner || owner.optional("account")?.let { it != slot } == true) return null
+            return doc.server(server)?.account(user)
+        }
+        val planInbox = "record" in local && choices.any { choice ->
+            val sid = registry.entries.value.singleOrNull { it.id == choice.server.id }?.verifiedServerId
+            val login = registry.accounts.value.singleOrNull { it.localAccountId == choice.account.id && it.serverId == choice.server.id }
+            val uid = login?.serverUserId
+            sid != null && uid != null && member(sid, uid, login.localAccountId) != null
+        }
         fun save(inbox: JsonObject? = null, openingHash: String? = null) {
             val tv = buildJsonObject {
                 put("id", id)
@@ -113,13 +130,11 @@ internal class SyncTvSender(
                 outcome(choice, "auth_failed")
                 return
             }
-            val server = local.book().server(serverId)
-            val account = server?.account(accountId)
-            if (account == null && registered.verifiedServerId != serverId) {
-                outcome(choice, "identity_mismatch")
-                return
-            }
-            val join = account?.optional("added_at") ?: "0000-01-01T00:00:00.000Z"
+            // An upgraded login may predate cached deployment identities. The
+            // live HTTPS probe above must also agree with the scoped lookup below.
+            val account = member(serverId, accountId, user.localAccountId)
+            val server = account?.let { doc.server(serverId) }
+            val join = account?.joinAt() ?: EARLIEST
             val push = buildJsonObject {
                 put("serverURL", address)
                 put("serverName", choice.server.displayName)
@@ -127,7 +142,7 @@ internal class SyncTvSender(
                 put("accountId", accountId)
                 put("joinId", join)
                 put("accountName", user.username?.takeIf { it.isNotBlank() } ?: accountId)
-                if ("record" in local) put("storeURL", httpsAddress(local.str("store")))
+                if (planInbox) put("storeURL", httpsAddress(local.str("store")))
                 val alternatives = server?.rows("addresses").orEmpty().mapNotNull { row ->
                     val url = runCatching { httpsAddress(row.str("url")) }.getOrNull() ?: return@mapNotNull null
                     emptyBody.set("url", url).set("kind", row.optional("kind") ?: "public")
@@ -149,12 +164,14 @@ internal class SyncTvSender(
             val code = started.str("userCode")
             suspend fun verified(): Boolean {
                 val lookup = (approver.lookup(choice, code) as? ApiResult.Success)?.data ?: return false
-                return lookup.binding == binding && lookup.matchCode == started.str("matchCode") &&
-                    (lookup.serverId == null || lookup.serverId == serverId)
+                val known = registered.verifiedServerId == serverId || account != null
+                return lookup.status == "pending" && lookup.binding == binding && lookup.matchCode == started.str("matchCode") &&
+                    (lookup.serverId == serverId || known && lookup.serverId == null) &&
+                    (lookup.userCode == null || DeviceCodeFormat.normalize(requireNotNull(lookup.userCode)) == DeviceCodeFormat.normalize(code))
             }
             // A temporary lookup failure leaves the TV polling. A second
             // lookup may identify the request for denial, never approval.
-            if (signedIn && "record" in local) withdraw = { if (verified()) approver.deny(choice, code) }
+            if (request.awaitingInbox.isNotEmpty()) withdraw = { if (verified()) approver.deny(choice, code) }
             check(verified()) { "TV lookup failed" }
             withdraw = { approver.deny(choice, code) }
             // Keep one read across the prompt, approval and any denial.
@@ -179,6 +196,10 @@ internal class SyncTvSender(
                 return
             }
             check(accepted) { "Cancelled" }
+            check(registry.entries.value.any { it.id == registered.id && it.url == registered.url &&
+                (it.verifiedServerId == null || it.verifiedServerId == serverId) })
+            check(registry.accounts.value.any { it.localAccountId == user.localAccountId && it.serverId == registered.id &&
+                it.serverUserId == accountId && !it.needsSignIn })
             sent.add(serverId)
             memberships.add(emptyBody.set("server_id", serverId).set("account_id", accountId).set("join_id", join).set("binding", binding))
             save()
@@ -189,8 +210,7 @@ internal class SyncTvSender(
             require(result.str("type") == "serverResult" && result.str("serverURL") == address)
             when (result.str("status")) {
                 "signedIn" -> {
-                    signedIn = true
-                    if ("record" in local) {
+                    if (planInbox && account != null) {
                         request.awaitingInbox[choice.key] = memberships.last()
                             .set("label", listOfNotNull(choice.account.username, choice.server.displayName).joinToString(" · "))
                         save()
@@ -202,7 +222,7 @@ internal class SyncTvSender(
             }
         }
         suspend fun finish() {
-            if (signedIn && "record" in local) http.handoffInbox(local, relay, ::save)
+            if (request.awaitingInbox.isNotEmpty()) http.handoffInbox(local, relay, ::save)
             relay.finish()
         }
         for ((index, choice) in choices.withIndex()) {
@@ -215,7 +235,7 @@ internal class SyncTvSender(
                     withContext(NonCancellable) {
                         withTimeoutOrNull(15_000) {
                             withdraw?.invoke()
-                            if (signedIn && "record" in local) {
+                            if (request.awaitingInbox.isNotEmpty()) {
                                 waitingForResult?.let { address ->
                                     val result = pendingRead?.await() ?: relay.receive()
                                     require(result.str("type") == "serverResult" && result.str("serverURL") == address)
