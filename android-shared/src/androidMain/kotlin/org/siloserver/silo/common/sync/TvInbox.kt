@@ -7,8 +7,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 internal fun JsonObject.sameJoin(other: JsonObject) = listOf("serverId", "accountId", "joinId").all { str(it) == other.str(it) }
@@ -51,27 +49,54 @@ internal fun JsonObject.withoutOffer(item: JsonObject) =
 /** The read cursor can pass an offer so a later removal still takes effect. Its acknowledgement must wait. */
 internal fun JsonObject.ackThrough() = rows("offers").minOfOrNull { it.number("position") - 1 } ?: number("cursor")
 
+internal fun JsonObject.offerSecret(fingerprint: String): JsonObject? =
+    member("secrets", fingerprint) ?: member("retiredSecrets", fingerprint)
+
 internal fun JsonObject.mail(item: JsonObject, counter: Long, position: Long, now: Instant): JsonObject {
     require(counter in 1..9_007_199_254_740_991)
     if (counter <= number("entry") || position <= number("cursor")) return this
     val moved = set("cursor", position).set("entry", counter)
-    val scope = runCatching { item.time("issuedAt"); item.checkedScope() }.getOrNull() ?: return moved
+    if (item.optional("type") == "refreshFingerprints" && item.validOffer(now)) {
+        val spent = item.stringList("fingerprints")
+        require(spent.size in 1..16 && spent.distinct().size == spent.size)
+        spent.forEach { it.raw(32) }
+        return moved.with("refresh" to (stringList("refresh") + spent).asStrings())
+    }
+    val scope = runCatching { item.time("issuedAt"); item.checkedScope() }.getOrNull() ?: return this
     return when (item.str("type")) {
         "addServer" -> {
             if (!item.validOffer(now) || ownedLogin(scope) != null || rows("withdrawn").any { it.sameJoin(scope) }) return moved
             val fingerprint = item.optional("fingerprint") ?: return moved
-            if (item.optional("deviceCode").isNullOrBlank() || rows("secrets").none { it.str("id") == fingerprint }) return moved
+            if (item.optional("deviceCode").isNullOrBlank() || offerSecret(fingerprint) == null) return moved
             val url = item.rows("endpoints").firstNotNullOfOrNull { runCatching { httpsAddress(it.str("url")) }.getOrNull() } ?: return moved
-            val offer = item.set("url", url).set("position", position)
-            moved.with("offers" to JsonArray(rows("offers").filterNot { it.sameJoin(scope) } + offer))
+            val accountName = item.optional("accountName")?.takeIf { it.isNotBlank() } ?: scope.str("accountId")
+            item.optional("serverName") // Validate the optional display field before saving this offer.
+            val offer = item.set("url", url).set("position", position).set("accountName", accountName)
+            val previous = rows("offers").firstOrNull { it.sameJoin(scope) }
+            if (rows("offers").any { it.str("fingerprint") == fingerprint }) return moved
+            val next = if (previous == null) moved else moved.retireOffer(previous)
+            next.with("offers" to JsonArray(next.rows("offers") + offer))
         }
         "removeServer" -> {
             val removed = rows("withdrawn").filterNot { it.sameJoin(scope) } + scope
-            moved.withoutOffer(scope).with("withdrawn" to JsonArray(removed))
+            val held = rows("offers").firstOrNull { it.sameJoin(scope) }
+            val next = if (held == null) moved else moved.retireOffer(held)
+            next.with("withdrawn" to JsonArray(removed))
         }
-        else -> moved
+        else -> this
     }
 }
+
+internal fun JsonObject.retireOffer(offer: JsonObject, declined: Boolean = false): JsonObject {
+    val fingerprint = offer.str("fingerprint")
+    val next = withoutOffer(offer).dropRow("secrets", fingerprint).dropRow("retiredSecrets", fingerprint)
+    if (!declined) return next
+    val history = (stringList("declined") - fingerprint + fingerprint).takeLast(16)
+    return next.with("declined" to JsonArray(history.map(::JsonPrimitive))).set("publish", 1)
+}
+
+internal fun JsonObject.closeReader(): JsonObject =
+    JsonObject(this - "inbox" - "pendingNote" - "pendingThrough" - "declined" - "publish" - "retiredSecrets").with("offers" to noItems, "secrets" to noItems)
 
 internal fun JsonObject.addSecrets(): JsonObject {
     val current = rows("secrets")
@@ -85,6 +110,23 @@ internal fun JsonObject.addSecrets(): JsonObject {
 internal fun JsonObject.fingerprints() = JsonArray(rows("secrets").map { JsonPrimitive(it.str("id")) })
 
 internal class TvInbox(private val http: SyncTransport) {
+    suspend fun refresh(
+        original: JsonObject,
+        save: (JsonObject) -> Unit,
+        applyRemovals: suspend (JsonObject) -> JsonObject,
+    ): JsonObject {
+        if ("inbox" !in original) return original
+        var current = original
+        try {
+            current = applyRemovals(read(original, save))
+            ack(current) { current = it; save(it) }
+        } catch (problem: SyncProblem) {
+            if (problem.status != 404) throw problem
+            current = current.closeReader().also(save)
+        }
+        return current
+    }
+
     suspend fun read(original: JsonObject, save: (JsonObject) -> Unit): JsonObject {
         val inbox = original.value("inbox")
         val id = inbox.str("inboxId")
@@ -98,35 +140,82 @@ internal class TvInbox(private val http: SyncTransport) {
         for (row in response.body.objects("entries")) {
             val position = row.number("position")
             if (position <= slot.number("cursor")) continue
-            val blob = row.str("entry").raw(2040)
-            val counter = ByteBuffer.wrap(blob).long
-            val item = frames.open(blob, counter).also { require(it.size == 1983) }.json()
-            slot = slot.mail(item, counter, position, Instant.now()).set("cursor", position)
-            save(slot)
+            // Position belongs to the store. Only an authenticated, readable entry can advance entry.
+            slot = try {
+                val blob = row.str("entry").raw(2040)
+                val counter = ByteBuffer.wrap(blob).long
+                val item = frames.open(blob, counter).also { require(it.size == 1983) }.json()
+                slot.mail(item, counter, position, Instant.now())
+            } catch (_: Exception) {
+                slot
+            }.set("cursor", position)
         }
+        // Reduce an entire response before retiring spares, including offers after a refresh request.
         val now = Instant.now()
-        slot = slot.with("offers" to JsonArray(slot.rows("offers").filter { it.validOffer(now) }))
-        save(slot)
+        for (offer in slot.rows("offers")) {
+            if (!offer.validOffer(now)) slot = slot.retireOffer(offer)
+        }
+        // Another phone can still deliver a previously reserved offer for a full invitation lifetime.
+        val held = slot.rows("offers").map { it.str("fingerprint") }.toSet()
+        val retired = slot.rows("retiredSecrets").filter { it.str("id") in held || it.time("until") > now }
+        val requested = slot.stringList("refresh").toSet() - held
+        val spares = slot.rows("secrets")
+        val retiring = spares.filter { it.str("id") in requested }.take((64 - retired.size).coerceAtLeast(0))
+        if (retiring.isNotEmpty() || "retiredSecrets" in slot) {
+            val until = stamp(now.plus(30, ChronoUnit.DAYS).toEpochMilli())
+            slot = slot.with("secrets" to JsonArray(spares - retiring.toSet()),
+                "retiredSecrets" to JsonArray(retired + retiring.map { it.set("until", until) }))
+        }
+        if ("refresh" in slot) slot = JsonObject(slot - "refresh")
+        if (slot != original) save(slot)
         return slot
     }
 
     suspend fun ack(slot: JsonObject, save: (JsonObject) -> Unit) {
         val through = slot.ackThrough()
-        if (through <= slot.number("acked") && slot.rows("secrets").size == 16 && "pendingNote" !in slot) return
+        if (through <= slot.number("acked") && slot.rows("secrets").size == 16 && "pendingNote" !in slot && "publish" !in slot) return
         val inbox = slot.value("inbox")
         val id = inbox.str("inboxId")
         val endpoint = "${httpsAddress(inbox.str("storeURL"))}/v1/inboxes/$id"
         val headers = mapOf("Sync-Inbox-Token" to inbox.str("readerToken"))
         val pending = if ("pendingNote" in slot) slot else {
-            val next = slot.addSecrets()
+            val next = JsonObject(slot - "publish").addSecrets()
             val note = next.number("note") + 1
-            val plain = emptyBody.set("type", "fingerprints").with("fingerprints" to next.fingerprints()).toString()
+            var message = emptyBody.set("type", "fingerprints").with("fingerprints" to next.fingerprints())
+            next["declined"]?.let { message = message.with("declined" to it) }
+            val plain = message.toString()
                 .padEnd(1983, ' ').encodeToByteArray()
             val blob = SyncFrames(inbox.str("inboxKey").raw(32), id.raw(32), "note").seal(note, plain)
-            next.set("note", note).set("pendingNote", blob.b64()).also(save)
+            next.set("note", note).set("pendingNote", blob.b64()).set("pendingThrough", through).also(save)
         }
-        val body = emptyBody.set("through", through).set("note", pending.str("pendingNote"))
+        val position = if ("pendingThrough" in pending) pending.number("pendingThrough") else through
+        val body = emptyBody.set("through", position).set("note", pending.str("pendingNote"))
         require(http.request("$endpoint/ack?v=2", "POST", body, headers).status == 204)
-        save(JsonObject(pending - "pendingNote").set("acked", through))
+        val confirmed = JsonObject(pending - "pendingNote" - "pendingThrough").set("acked", position)
+        save(confirmed)
+        // A decision can follow an uncertain note write. Publish the changed stock after its retry.
+        if (position < through || confirmed.rows("secrets").size < 16 || "publish" in confirmed) ack(confirmed, save)
+    }
+}
+
+/** Only the retired session may be used for its logout. Persist a rotation before another attempt. */
+internal suspend fun finishTvLogout(http: SyncTransport, job: JsonObject, save: (JsonObject) -> Unit) {
+    val base = httpsAddress(job.str("url")) + "/api/v2/auth"
+    suspend fun logout(access: String) {
+        require(http.request("$base/logout", "POST", emptyBody, mapOf("Authorization" to "Bearer $access")).status == 204)
+    }
+    try {
+        logout(job.str("access"))
+    } catch (expired: SyncProblem) {
+        if (expired.status != 401) throw expired
+        val refreshed = try {
+            http.request("$base/refresh", "POST", emptyBody.set("refresh_token", job.str("refresh"))).body
+        } catch (invalid: SyncProblem) {
+            if (invalid.status == 401) return
+            throw invalid
+        }
+        val next = job.set("access", refreshed.str("access_token")).set("refresh", refreshed.str("refresh_token"))
+        save(next)
+        logout(next.str("access"))
     }
 }

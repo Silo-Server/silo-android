@@ -182,19 +182,27 @@ class SyncLanTest {
         val receiver = SyncLanFound(transport(replies), true) { queue.receive() }
         sender.send("select", emptyBody.set("route", "found").set("version", 2))
         val first = receiver.receive()
+        assertEquals(1L to 1L, first.number("seq") to first.number("ack"))
         queue.send(PairingMessage.Found(first))
         sender.send("pushServer")
         val push = receiver.receive()
         assertEquals("pushServer", push.str("type"))
+        assertEquals(2L to 1L, push.number("seq") to push.number("ack"))
         queue.send(PairingMessage.Found(push.set("seq", 4)))
         assertFailsWith<IllegalArgumentException> { receiver.receive() }
         queue.send(PairingMessage.Found(push.set("seq", 3).set("ack", 3)))
         assertFailsWith<IllegalArgumentException> { receiver.receive() }
-        val server = async {
-            assertEquals("done", receiver.receive().str("type"))
-            receiver.send("done")
+        suspend fun frame(from: SyncLanFound, to: SyncLanFound, type: String, seq: Long, ack: Long) {
+            from.send(type)
+            val received = to.receive()
+            assertEquals(type, received.str("type"))
+            assertEquals(seq to ack, received.number("seq") to received.number("ack"))
         }
-        sender.finish()
-        server.await()
+        frame(receiver, sender, "deviceStarted", 2, 2)
+        frame(receiver, sender, "serverResult", 3, 2)
+        frame(sender, receiver, "tvInbox", 3, 3)
+        frame(receiver, sender, "tvFingerprints", 4, 3)
+        frame(sender, receiver, "done", 4, 4)
+        frame(receiver, sender, "done", 5, 4)
     }
 }

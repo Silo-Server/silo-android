@@ -13,7 +13,6 @@ internal class SyncLanFound(
 ) : SyncChannel {
     @Volatile private var sent = if (receiver) 1L else 0L
     @Volatile private var received = if (receiver) 0L else 1L
-    private var acknowledged = 0L
 
     override suspend fun send(type: String, fields: JsonObject) {
         transport.send(PairingMessage.Found(fields.set("type", type).set("v", 2).set("seq", ++sent).set("ack", received)))
@@ -26,15 +25,13 @@ internal class SyncLanFound(
             val seq = frame.number("seq")
             if (seq <= received) continue
             val ack = frame.number("ack")
-            require(seq == received + 1 && frame.number("v") == 2L && ack in acknowledged..sent)
+            require(seq == received + 1 && frame.number("v") == 2L && ack == sent)
             val type = frame.str("type")
             if (receiver && received == 0L) {
                 require(type == "select" && frame.str("route") == "found" && frame.number("version") == 2L)
             } else {
                 require(type != "select" && type != "cancel")
             }
-            if (type == "done") require(ack == sent)
-            acknowledged = ack
             received = seq
             accepted = frame
         }

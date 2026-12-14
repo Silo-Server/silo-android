@@ -274,7 +274,10 @@ class TvLoginViewModel(
     private val advertisesSignIn: Boolean = false,
     /** The name this TV starts a sign-in code with; the browser and phone approvals show it. */
     private val deviceName: () -> String = { TvDeviceName.FALLBACK },
+    private val tvSync: org.siloserver.silo.common.sync.TvSync? = null,
 ) : ViewModel(), NearbySignInCodeSource {
+
+    private val expiredAccount = serverRegistry?.activeAccount?.value?.takeIf { it.needsSignIn }
 
     private val _uiState = MutableStateFlow(TvLoginUiState(sessionExpired = sessionExpired))
     val uiState: StateFlow<TvLoginUiState> = _uiState.asStateFlow()
@@ -437,6 +440,7 @@ class TvLoginViewModel(
                         resumeDeviceSignIn()
                         return@launch
                     }
+                    expiredAccount?.let { tvSync?.renew(it, result.data.user.id, result.data.accessToken) }
                     tokenSignInWon()
                     _uiState.update { it.settled(attempt).copy(loginSuccess = true) }
                 }
@@ -735,6 +739,7 @@ class TvLoginViewModel(
             _deviceSignIn.value = TvDeviceSignInUi(status = TvSignInStatus.CouldntFinish)
             return
         }
+        expiredAccount?.let { tvSync?.renew(it, response.user?.id, accessToken) }
         _deviceSignIn.value = TvDeviceSignInUi(
             status = TvSignInStatus.SignedIn,
             accountName = response.user?.username?.takeIf { it.isNotBlank() },

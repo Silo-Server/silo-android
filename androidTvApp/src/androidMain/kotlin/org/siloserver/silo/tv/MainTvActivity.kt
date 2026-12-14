@@ -158,6 +158,14 @@ class MainTvActivity : ComponentActivity() {
             }
         }
 
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                get<org.siloserver.silo.common.sync.TvSync>(org.siloserver.silo.common.sync.TvSync::class.java).foreground {
+                    get<TvSharedProfiles>(TvSharedProfiles::class.java).refresh()
+                }
+            }
+        }
+
         // Run the SiloCast receiver while the app is started AND signed in,
         // following sign-in, profile selection and sign-out without needing a
         // background/foreground cycle. start()/stop() run here on the main
@@ -286,10 +294,6 @@ class MainTvActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        lifecycleScope.launch {
-            get<org.siloserver.silo.common.sync.TvSync>(org.siloserver.silo.common.sync.TvSync::class.java).foreground()
-            get<TvSharedProfiles>(TvSharedProfiles::class.java).refresh()
-        }
         DiagnosticsLifecycleLogger.state("foreground")
         get<ProfileAwayTracker>(ProfileAwayTracker::class.java).onForeground()
         val refresher = get<ServerDrivenConfigRefresher>(ServerDrivenConfigRefresher::class.java)

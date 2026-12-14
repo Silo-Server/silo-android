@@ -476,6 +476,7 @@ val androidTvModule = module {
     viewModel { org.siloserver.silo.tv.ui.screens.auth.TvSignupViewModel(get()) }
     viewModel { params ->
         TvLoginViewModel(
+            tvSync = get(),
             authRepository = get(),
             tokenManager = get(),
             // Per-screen device-login state; see the PairingReceiver above.

@@ -76,16 +76,32 @@ internal fun TvSyncCode(sync: TvSync = koinInject()) {
 @Composable
 internal fun TvSyncPrompt(sync: TvSync = koinInject()) {
     val request by sync.prompt.collectAsState()
-    val active = request ?: return
+    val invitation by sync.offerPrompt.collectAsState()
+    val removal by sync.removal.collectAsState()
+    if (request == null && removal != null) {
+        AlertDialog(
+            onDismissRequest = sync::dismissRemoval,
+            title = { Text(stringResource(CommonR.string.sync_tvRemoved)) },
+            text = { Text(removal.orEmpty()) },
+            confirmButton = {
+                TvMarqueeButton(text = stringResource(CommonR.string.common_done), onClick = sync::dismissRemoval)
+            },
+        )
+        return
+    }
+    val active = request ?: invitation ?: return
     AlertDialog(
-        onDismissRequest = { active.answer(false) },
-        title = { Text(stringResource(CommonR.string.sync_offer)) },
-        text = { Text(listOfNotNull(active.account, active.server).joinToString("\n")) },
+        onDismissRequest = active::dismiss,
+        title = { Text(stringResource(if (active.replacing) CommonR.string.sync_tvReplace else CommonR.string.sync_offer)) },
+        text = {
+            val store = active.store?.let { stringResource(CommonR.string.sync_serviceStore) + "\n" + it }
+            Text(listOfNotNull(active.account, active.server, store).joinToString("\n"))
+        },
         confirmButton = {
-            TvMarqueeButton(text = stringResource(CommonR.string.companion_continue), onClick = { active.answer(true) })
+            TvMarqueeButton(text = stringResource(if (active.invitation) CommonR.string.accounts_addServer else CommonR.string.companion_continue), onClick = { active.answer(true) })
         },
         dismissButton = {
-            TvMarqueeButton(text = stringResource(CommonR.string.common_cancel), onClick = { active.answer(false) },
+            TvMarqueeButton(text = stringResource(if (active.invitation) CommonR.string.sync_pageDecline else CommonR.string.common_cancel), onClick = { active.answer(false) },
                 kind = TvMarqueeButtonKind.Plain)
         },
         containerColor = Color(0xFF1C1C1E),

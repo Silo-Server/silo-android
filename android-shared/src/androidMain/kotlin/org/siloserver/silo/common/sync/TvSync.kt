@@ -23,7 +23,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -31,17 +30,25 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.siloserver.silo.common.pairing.PairingCommittedAccount
 import org.siloserver.silo.common.pairing.RegistryPairingAuthPort
 import org.siloserver.silo.model.auth.LoginResponse
+import org.siloserver.silo.model.server.AccountEntry
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 
-class TvSyncApproval internal constructor(val server: String, val account: String?) {
-    internal val response = CompletableDeferred<Boolean>()
+class TvSyncApproval internal constructor(
+    val server: String,
+    val account: String?,
+    val store: String? = null,
+    val replacing: Boolean = false,
+    val invitation: Boolean = false,
+) {
+    internal val response = CompletableDeferred<Boolean?>()
+    fun dismiss() { response.complete(null) }
     fun answer(allow: Boolean) { response.complete(allow) }
 }
 
@@ -59,6 +66,11 @@ class TvSync(
     private val inbox = TvInbox(http)
     private val lock = Mutex()
     private val approval = MutableStateFlow<TvSyncApproval?>(null)
+    private val invitation = MutableStateFlow<TvSyncApproval?>(null)
+    val offerPrompt = invitation.asStateFlow()
+    private val removed = MutableStateFlow<String?>(null)
+    val removal = removed.asStateFlow()
+    private val installed = MutableStateFlow(0)
     private val owner = MutableStateFlow<Any?>(null)
     internal fun claim(token: Any) = owner.compareAndSet(null, token)
     internal fun release(token: Any) { owner.compareAndSet(token, null) }
@@ -80,8 +92,8 @@ class TvSync(
     val prompt = approval.asStateFlow()
     val code = qr.asStateFlow()
 
-    private suspend fun ask(url: String, account: String?): Boolean {
-        val request = TvSyncApproval(url, account)
+    private suspend fun ask(url: String, account: String?, store: String? = null, replacing: Boolean = false): Boolean {
+        val request = TvSyncApproval(url, account, store, replacing)
         approval.value = request
         return try {
             withTimeoutOrNull(90_000) { request.response.await() } == true
@@ -160,6 +172,7 @@ class TvSync(
         started: (String, String, JsonObject) -> Unit = { _, _, _ -> },
     ) = coroutineScope {
         var slot = tvSlot(device)
+        var approvedStore: String? = null
         if (select != null) relay.send("hello", buildJsonObject {
             put("selectNonce", select.str("nonce"))
             put("intent", "tv")
@@ -187,18 +200,24 @@ class TvSync(
                         relay.send("serverResult", result.set("status", "failed").set("error", "identity_mismatch"))
                         continue
                     }
-                    if (!ask(url, message.optional("accountName"))) {
+                    val proposed = message.optional("storeURL")?.let(::serviceOrigin) ?: services.store
+                    require(approvedStore == null || approvedStore == proposed)
+                    val previous = pairedLogin(scope)
+                    if (!ask(url, message.optional("accountName") ?: scope.str("accountId"),
+                            proposed.takeIf { it != services.store }, previous != null)) {
                         relay.send("serverResult", result.set("status", "failed").set("error", "denied"))
                         continue
                     }
+                    approvedStore = proposed
                     accepted()
                     try {
                         val verified = verifiedAddress(url, message, scope.str("serverId"))
-                        val (saved, committed) = signIn(slot, scope, verified, message.optional("serverName"), relay, null, url) {
+                        val (saved, committed) = signIn(slot, scope, verified, message.optional("serverName"), relay, null, url, previous) {
                             started(verified, message.optional("serverName") ?: url, it)
                         }
                         slot = saved
                         signedIn.add(committed)
+                        installed.value++
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (e: Exception) {
@@ -212,12 +231,12 @@ class TvSync(
                 "tvInbox" -> {
                     require(signedIn.isNotEmpty() && "inbox" !in slot)
                     val id = message.str("inboxId").also { it.raw(32) }
-                    require(httpsAddress(message.str("storeURL")) == SyncDefaults.store)
+                    require(serviceOrigin(message.str("storeURL")) == approvedStore)
                     message.str("inboxKey").raw(32)
                     message.str("readerToken").raw(32)
                     require(vault.read().rows("slots").none { it.value("inbox").optional("inboxId") == id })
-                    slot = slot.with("inbox" to message).addSecrets()
-                    save(slot)
+                    slot = slot.with("inbox" to message.set("storeURL", requireNotNull(approvedStore))).addSecrets()
+                    save(slot.set("publish", 1))
                     relay.send("tvFingerprints", emptyBody.with("fingerprints" to slot.fingerprints()))
                 }
                 "done" -> {
@@ -248,6 +267,16 @@ class TvSync(
         throw PairFailure("unreachable")
     }
 
+    private suspend fun pairedLogin(scope: JsonObject): JsonObject? {
+        val matches = vault.read().rows("slots").flatMap { slot ->
+            slot.rows("accounts").filter { it.str("serverId") == scope.str("serverId") &&
+                it.str("accountId") == scope.str("accountId") && slot.rows("withdrawn").none { gone -> gone.sameJoin(it) } }
+        }
+        return matches.singleOrNull { tokens.savedLoginId(it.str("localServer"), it.str("localAccount")) == it.str("login") }
+    }
+
+    private class EndedOffer : IOException()
+
     private suspend fun signIn(
         slot: JsonObject,
         scope: JsonObject,
@@ -256,6 +285,7 @@ class TvSync(
         relay: SyncChannel?,
         offer: JsonObject?,
         pushedUrl: String = url,
+        replacing: JsonObject? = null,
         started: (JsonObject) -> Unit = {},
     ): Pair<JsonObject, PairingCommittedAccount> {
         val serverId = scope.str("serverId")
@@ -263,14 +293,19 @@ class TvSync(
         val fence = auth.captureExpectedIdentity()
         if (offer != null) require(SyncSignIn(http, name).identity(url) == serverId)
         val existing = registry.entries.value.filter { it.verifiedServerId == serverId || it.url.removeSuffix("/") == url }
-        require(registry.accounts.value.none { account ->
+        val live = registry.accounts.value.filter { account ->
             account.serverUserId == accountId && !account.needsSignIn && existing.any { account.serverId == it.id }
-        })
+        }
+        if (live.isNotEmpty()) {
+            val previous = requireNotNull(replacing)
+            require(live.single().localAccountId == previous.str("localAccount") && pairedLogin(scope) == previous)
+        }
+        val priorLogout = replacing?.let { logoutJob(it) }
         val headers = mapOf("X-Silo-Device-Id" to slot.str("id"), "X-Silo-Device-Platform" to "androidtv")
         val base = "$url/api/v2/auth/device"
         val capability = http.request("$base/capability", headers = headers).body
         require(capability.str("state") == "available" && capability["session_binding"]?.jsonPrimitive?.booleanOrNull == true)
-        val secret = offer?.let { slot.rows("secrets").single { it.str("id") == offer.str("fingerprint") }.str("value").raw(32) } ?: random()
+        val secret = offer?.let { requireNotNull(slot.offerSecret(it.str("fingerprint"))).str("value").raw(32) } ?: random()
         val binding = secret.hash().b64()
         val start = if (offer == null) {
             http.request("$base/start", "POST", buildJsonObject {
@@ -294,23 +329,31 @@ class TvSync(
             var interval = start?.number("interval") ?: 0L
             while (true) {
                 if (interval > 0) delay(interval.coerceAtMost(30) * 1000)
-                val poll = http.request("$base/poll", "POST", emptyBody.set("device_code", deviceCode).set("binding_secret", secret.b64()), headers).body
+                val poll = try {
+                    http.request("$base/poll", "POST",
+                        emptyBody.set("device_code", deviceCode).set("binding_secret", secret.b64()), headers).body
+                } catch (problem: SyncProblem) {
+                    if (offer != null && problem.status in setOf(404, 410)) throw EndedOffer()
+                    throw problem
+                }
                 if (poll.str("status") == "pending") {
                     interval = poll.number("poll_after").coerceAtLeast(1)
                     continue
                 }
+                if (offer != null && poll.str("status") in setOf("consumed", "denied", "expired")) throw EndedOffer()
                 require(poll.str("status") == "approved")
                 val login = wireJson.decodeFromJsonElement<LoginResponse>(poll.getValue("tokens"))
                 require(login.user.id == accountId && login.expiresIn > 0)
                 completed = true
                 return withContext(NonCancellable) {
-                    val saved = requireNotNull(auth.commitApprovedSession(url, serverName, login.accessToken, login.refreshToken,
-                        login.expiresIn, fence, serverId, login.user))
-                    val loginId = requireNotNull(tokens.savedLoginId(saved.serverId, saved.accountId))
-                    val account = scope.set("localServer", saved.serverId).set("localAccount", saved.accountId).set("login", loginId)
-                    var updated = slot.with("accounts" to JsonArray(slot.rows("accounts") + account))
-                    if (offer != null) updated = updated.dropRow("secrets", binding).withoutOffer(offer)
-                    save(updated)
+                    val pending = scope.set("url", url).set("name", login.user.username.ifBlank { accountId })
+                        .set("binding", binding).set("accessHash", login.accessToken.encodeToByteArray().hash().b64())
+                    val staged = slot.with("installing" to if (priorLogout == null) pending else pending.with("previous" to priorLogout))
+                    save(staged)
+                    val saved = requireNotNull(auth.commitSyncSession(url, serverName, login.accessToken, login.refreshToken,
+                        login.expiresIn, fence, serverId, login.user, replacing?.str("localServer")))
+                    val updated = reconcileLogin(staged)
+                    check(updated.ownedLogin(scope) != null)
                     updated to saved
                 }
             }
@@ -323,16 +366,116 @@ class TvSync(
         }
     }
 
-    private suspend fun applyRemovals(slot: JsonObject): JsonObject {
-        val keep = slot.rows("accounts").filter { account ->
-            if (slot.rows("withdrawn").none { it.sameJoin(account) }) return@filter true
+    private fun scope(server: String, account: String): AuthScopeSnapshot {
+        val entry = registry.entries.value.single { it.id == server }
+        return AuthScopeSnapshot(server, null, entry.url, null, accountId = account)
+    }
+
+    // A process may stop after the registry commit and before the ownership write.
+    private suspend fun reconcileLogin(slot: JsonObject): JsonObject {
+        if ("installing" !in slot) return slot
+        val pending = slot.value("installing")
+        var next = JsonObject(slot - "installing")
+        for (user in registry.accounts.value.filter { it.serverUserId == pending.str("accountId") && !it.needsSignIn }) {
+            val server = user.serverId
+            val account = user.localAccountId
+            val login = tokens.savedLoginId(server, account) ?: continue
+            val access = tokens.getAccessTokenForScope(scope(server, account)) ?: continue
+            if (access.encodeToByteArray().hash().b64() != pending.str("accessHash")) continue
+            check(tokens.savedLoginId(server, account) == login)
+            val owned = JsonObject(pending - "accessHash" - "previous").set("localServer", server)
+                .set("localAccount", account).set("login", login)
+            next = next.with("accounts" to JsonArray(next.rows("accounts").filterNot { it.sameJoin(owned) } + owned))
+            if ("previous" in pending) next = next.replaceRow("logouts", pending.value("previous"))
+            next.rows("offers").firstOrNull { it.str("fingerprint") == pending.str("binding") }?.let {
+                next = next.retireOffer(it)
+            }
+            break
+        }
+        save(next)
+        val replaced = pending.value("previous").optional("id")
+        if (replaced != null && next.member("logouts", replaced) != null) {
+            for (prior in vault.read().rows("slots")) {
+                if (prior.rows("accounts").any { it.str("login") == replaced }) save(prior.dropRowByLogin(replaced))
+            }
+        }
+        return next
+    }
+
+    private suspend fun logoutJob(row: JsonObject): JsonObject {
+        val server = row.str("localServer")
+        val account = row.str("localAccount")
+        val snapshot = scope(server, account)
+        val access = requireNotNull(tokens.getAccessTokenForScope(snapshot))
+        val refresh = requireNotNull(tokens.getRefreshTokenForScope(snapshot))
+        check(tokens.savedLoginId(server, account) == row.str("login"))
+        return emptyBody.set("id", row.str("login")).set("serverId", row.str("serverId"))
+            .set("url", httpsAddress(snapshot.serverUrl.removeSuffix("/"))).set("access", access).set("refresh", refresh)
+    }
+
+    private suspend fun applyRemovals(original: JsonObject): JsonObject {
+        var slot = original
+        for (account in original.rows("accounts")) {
+            if (original.rows("withdrawn").none { it.sameJoin(account) }) continue
             val server = account.str("localServer")
             val user = account.str("localAccount")
             val login = account.str("login")
-            if (tokens.savedLoginId(server, user) != login) return@filter false
-            !tokens.signOutSavedLogin(server, user, login)
+            if (tokens.savedLoginId(server, user) == login) {
+                if (slot.member("logouts", login) == null) {
+                    val job = logoutJob(account)
+                    val label = (account.optional("name") ?: account.str("accountId")) + "\n" + job.str("url")
+                    slot = slot.replaceRow("logouts", job).replaceRow("notices", emptyBody.set("id", login).set("label", label))
+                    save(slot)
+                }
+                check(tokens.signOutSavedLogin(server, user, login))
+            }
+            slot = slot.dropRowByLogin(login).also(::save)
         }
-        return slot.with("accounts" to JsonArray(keep)).also(::save)
+        return slot
+    }
+
+    private fun JsonObject.dropRowByLogin(login: String) =
+        with("accounts" to JsonArray(rows("accounts").filterNot { it.str("login") == login }))
+
+    private suspend fun drainLogouts(original: JsonObject): JsonObject {
+        var slot = original
+        for (job in original.rows("logouts")) {
+            try {
+                val url = job.str("url")
+                require(SyncSignIn(http, name).identity(url) == job.str("serverId"))
+                finishTvLogout(http, job) { rotated ->
+                    slot = slot.replaceRow("logouts", rotated).also(::save)
+                }
+                slot = slot.dropRow("logouts", job.str("id")).also(::save)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // Each job has its own session and survives reader closure.
+            }
+        }
+        return slot
+    }
+
+    /** Only an explicit renewal of the expired saved account can carry its pairing forward. */
+    suspend fun renew(expired: AccountEntry, serverUserId: String?, accessToken: String) = withContext(Dispatchers.IO) {
+        if (!expired.needsSignIn || serverUserId == null || expired.serverUserId != serverUserId) return@withContext
+        lock.withLock {
+            val server = expired.serverId
+            val id = expired.localAccountId
+            val verified = registry.entries.value.singleOrNull { it.id == server }?.verifiedServerId ?: return@withLock
+            val login = tokens.savedLoginId(server, id) ?: return@withLock
+            if (tokens.getAccessTokenForScope(scope(server, id)) != accessToken) return@withLock
+            val matches = vault.read().rows("slots").flatMap { slot ->
+                slot.rows("accounts").filter { row ->
+                    row.str("localServer") == server && row.str("localAccount") == id &&
+                        row.str("serverId") == verified && row.str("accountId") == serverUserId &&
+                        slot.rows("withdrawn").none { it.sameJoin(row) }
+                }.map { slot to it }
+            }
+            val (slot, row) = matches.singleOrNull() ?: return@withLock
+            val renewed = row.set("login", login)
+            save(slot.with("accounts" to JsonArray(slot.rows("accounts").map { if (it == row) renewed else it })))
+        }
     }
 
     /** A pairing owns exactly the saved login it installed, even if a local account ID is reused. */
@@ -354,44 +497,120 @@ class TvSync(
         owners.groupBy { it.accountId }.filterValues { it.size == 1 }.mapValues { it.value.single() }
     }
 
-    suspend fun foreground() = withContext(Dispatchers.IO) {
-        lock.withLock {
-            val slots = try { vault.read().rows("slots") } catch (_: Exception) { return@withLock }
-            for (original in slots) {
-                if ("inbox" !in original) continue
-                try {
-                    val local = applyRemovals(original)
-                    val read = inbox.read(local, ::save)
-                    val updated = applyRemovals(read)
-                    inbox.ack(updated, ::save)
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    // Keep this pairing's cursor and retry at the next foreground.
-                }
-            }
-            // Process all inboxes' removals before presenting an offer from any of them.
-            for (original in vault.read().rows("slots")) {
-                var slot = original
-                for (offer in original.rows("offers")) {
-                    try {
-                        val url = httpsAddress(offer.str("url"))
-                        val accept = offer.validOffer(Instant.now()) && ask(url, offer.optional("accountName"))
-                        if (accept && offer.validOffer(Instant.now())) {
-                            slot = withTimeoutOrNull(45_000) {
-                                signIn(slot, offer.checkedScope(), url, offer.optional("serverName"), null, offer).first
-                            } ?: break
-                        } else {
-                            slot = slot.withoutOffer(offer).dropRow("secrets", offer.str("fingerprint")).also(::save)
-                        }
-                        inbox.ack(slot) { slot = it; save(it) }
-                    } catch (cancel: CancellationException) {
-                        throw cancel
-                    } catch (_: Exception) {
-                        break
-                    }
-                }
+    private suspend fun refreshSlot(original: JsonObject): JsonObject {
+        val local = applyRemovals(reconcileLogin(original))
+        return inbox.refresh(drainLogouts(local), ::save, ::applyRemovals)
+    }
+
+    private data class Choice(val slot: String, val offer: JsonObject)
+
+    private suspend fun decide(choice: Choice, accept: Boolean) = lock.withLock {
+        val original = vault.read().member("slots", choice.slot) ?: return@withLock
+        val current = refreshSlot(original)
+        val offer = current.rows("offers").singleOrNull { it == choice.offer } ?: return@withLock
+        if (!offer.validOffer(Instant.now())) return@withLock
+        val updated = if (!accept) {
+            current.retireOffer(offer, declined = true).also(::save)
+        } else {
+            try {
+                withTimeoutOrNull(45_000) {
+                    signIn(current, offer.checkedScope(), httpsAddress(offer.str("url")),
+                        offer.optional("serverName"), null, offer).first
+                } ?: return@withLock
+            } catch (_: EndedOffer) {
+                current.retireOffer(offer).also(::save)
             }
         }
+        inbox.ack(updated, ::save)
+    }
+
+    fun dismissRemoval() { removed.value = null }
+
+    /** Lifecycle cancellation and an unanswered timer both leave the offer in the vault. */
+    suspend fun foreground(onReady: suspend () -> Unit = {}) = withContext(Dispatchers.IO) {
+        var ready = false
+        val deferred = mutableSetOf<Choice>()
+        while (true) {
+            val generation = installed.value
+            val choices = mutableListOf<Choice>()
+            var notice: Pair<String, JsonObject>? = null
+            var retry = false
+            try {
+                lock.withLock {
+                    for (original in vault.read().rows("slots")) {
+                        try {
+                            val current = refreshSlot(original)
+                            if (current.rows("logouts").isNotEmpty()) retry = true
+                            for (offer in current.rows("offers")) choices.add(Choice(current.str("id"), offer))
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            retry = true
+                        }
+                    }
+                    notice = vault.read().rows("slots").firstNotNullOfOrNull { slot ->
+                        slot.rows("notices").firstOrNull()?.let { slot.str("id") to it }
+                    }
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                retry = true
+            }
+            if (!ready) {
+                ready = true
+                onReady()
+            }
+            val pending = notice
+            if (pending != null) {
+                val (slotId, message) = pending
+                removed.value = message.str("label")
+                if (withTimeoutOrNull(60_000) { removed.first { it == null }; true } == true) {
+                    lock.withLock {
+                        vault.read().member("slots", slotId)?.let { save(it.dropRow("notices", message.str("id"))) }
+                    }
+                }
+                continue
+            }
+            val choice = choices.firstOrNull { it !in deferred }
+            if (choice == null) {
+                if (!retry && choices.isEmpty()) installed.first { it != generation }
+                else withTimeoutOrNull(60_000) { installed.first { it != generation } }
+                deferred.clear()
+                continue
+            }
+            val response = invitation.awaitOffer(choice.offer)
+            if (response == OfferDecision.Dismissed || response == OfferDecision.Timeout) {
+                deferred.add(choice)
+                if (response == OfferDecision.Timeout && choices.all { it in deferred }) deferred.clear()
+                continue
+            }
+            try {
+                decide(choice, response == OfferDecision.Accept)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // A temporary failure on one offer must not block the next viewer's invitation.
+            }
+            deferred.add(choice)
+        }
+    }
+}
+
+internal enum class OfferDecision { Accept, Decline, Dismissed, Timeout }
+
+internal suspend fun MutableStateFlow<TvSyncApproval?>.awaitOffer(offer: JsonObject): OfferDecision {
+    val request = TvSyncApproval(offer.str("url"), offer.optional("accountName") ?: offer.str("accountId"), invitation = true)
+    value = request
+    return try {
+        withTimeoutOrNull(60_000) {
+            when (request.response.await()) {
+                true -> OfferDecision.Accept
+                false -> OfferDecision.Decline
+                null -> OfferDecision.Dismissed
+            }
+        } ?: OfferDecision.Timeout
+    } finally {
+        compareAndSet(request, null)
     }
 }

@@ -54,7 +54,7 @@ internal class SyncTvSender(
         val id = random(16).b64()
         val added = stamp()
         var signedIn = false
-        fun save(inbox: JsonObject? = null) {
+        fun save(inbox: JsonObject? = null, openingHash: String? = null) {
             val tv = buildJsonObject {
                 put("id", id)
                 put("name", request.name)
@@ -65,6 +65,7 @@ internal class SyncTvSender(
                 put("tv_bindings", JsonArray(memberships.sortedBy { it.str("binding") }))
                 put("added_at", added)
                 if (inbox != null) put("inbox", inbox)
+                if (openingHash != null) put("past_reader_token_hashes", listOf(openingHash).asStrings())
             }
             checkpoint(emptyBody.set("type", "tv").with("device" to tv))
         }
@@ -102,7 +103,8 @@ internal class SyncTvSender(
                 put("serverIdentity", serverId)
                 put("accountId", accountId)
                 put("joinId", join)
-                user.username?.let { put("accountName", it) }
+                put("accountName", user.username?.takeIf { it.isNotBlank() } ?: accountId)
+                if ("record" in local) put("storeURL", httpsAddress(local.str("store")))
                 val alternatives = server?.rows("addresses").orEmpty().mapNotNull { row ->
                     val url = runCatching { httpsAddress(row.str("url")) }.getOrNull() ?: return@mapNotNull null
                     emptyBody.set("url", url).set("kind", row.optional("kind") ?: "public")
@@ -144,35 +146,43 @@ internal class SyncTvSender(
                 else -> error("Invalid server result")
             }
         }
-        if (signedIn && "record" in local) save(newInbox(local, relay))
+        if (signedIn && "record" in local) http.handoffInbox(local, relay, ::save)
         relay.finish()
     }
+}
 
-    private suspend fun newInbox(local: JsonObject, relay: SyncChannel): JsonObject {
-        val token = random()
-        val key = random()
-        val creation = http.request(local.recordPath() + "/inboxes", "POST",
-            emptyBody.set("reader_token_hash", token.hash().b64()), local.deviceHeaders())
-        val id = creation.body.str("inbox_id").also { it.raw(32) }
-        relay.send("tvInbox", buildJsonObject {
-            put("storeURL", local.str("store"))
-            put("inboxId", id)
-            put("inboxKey", key.b64())
-            put("readerToken", token.b64())
-        })
-        val response = relay.receive()
-        require(response.str("type") == "tvFingerprints")
-        val fingerprints = response.getValue("fingerprints").jsonArray
-        require(fingerprints.size in 1..16 && fingerprints.distinct().size == fingerprints.size)
-        fingerprints.forEach { it.jsonPrimitive.content.raw(32) }
-        return buildJsonObject {
-            put("id", id)
-            put("key", key.b64())
-            put("reader_token_hash", token.hash().b64())
-            put("fingerprints", fingerprints)
-            put("used_fingerprints", noItems)
-            put("last_entry", 0)
-            put("last_note", 0)
-        }
+internal suspend fun SyncTransport.handoffInbox(
+    local: JsonObject,
+    relay: SyncChannel,
+    checkpoint: (JsonObject?, String?) -> Unit,
+) {
+    val token = random()
+    val key = random()
+    // Closure by hash also works if the store creates the inbox but the reply never arrives.
+    checkpoint(null, token.hash().b64())
+    val creation = request(local.recordPath() + "/inboxes", "POST",
+        emptyBody.set("reader_token_hash", token.hash().b64()), local.deviceHeaders())
+    val id = creation.body.str("inbox_id").also { it.raw(32) }
+    val inbox = buildJsonObject {
+        put("id", id)
+        put("key", key.b64())
+        put("reader_token_hash", token.hash().b64())
+        put("fingerprints", noItems)
+        put("used_fingerprints", noItems)
+        put("last_entry", 0)
+        put("last_note", 0)
     }
+    checkpoint(inbox, null)
+    relay.send("tvInbox", buildJsonObject {
+        put("storeURL", local.str("store"))
+        put("inboxId", id)
+        put("inboxKey", key.b64())
+        put("readerToken", token.b64())
+    })
+    val response = relay.receive()
+    require(response.str("type") == "tvFingerprints")
+    val fingerprints = response.getValue("fingerprints").jsonArray
+    require(fingerprints.size in 1..16 && fingerprints.distinct().size == fingerprints.size)
+    fingerprints.forEach { it.jsonPrimitive.content.raw(32) }
+    checkpoint(inbox.with("fingerprints" to fingerprints), null)
 }
