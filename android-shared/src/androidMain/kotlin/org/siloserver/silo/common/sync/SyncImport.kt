@@ -22,7 +22,7 @@ internal fun JsonObject.adopt(incoming: JsonObject, selected: Set<SyncAccount>?)
     val id = incoming.str("id")
     require(remote.value("removed").member("devices", id) == null)
     if (previous.str("wrap_secret") == remote.str("wrap_secret")) {
-        var merged = mergeOffline(previous, remote)
+        var merged = mergeOffline(previous, remote).disconnectDepartedApps(previous, remote)
         require(merged.value("removed").member("devices", id) == null)
         if (merged.member("devices", id) == null) merged = merged.replaceRow("devices", newDevice(id, own.str("name"), stamp()))
         return incoming.with("doc" to merged, "accounts" to value("accounts"),
@@ -68,4 +68,24 @@ internal fun JsonObject.adopt(incoming: JsonObject, selected: Set<SyncAccount>?)
     }
     return result.with("departures" to (get("departures") ?: noItems),
         "invitations" to JsonArray(rows("invitations").map { it.set("withdraw", stamp()) })).introductions()
+}
+
+/** An offline issuer may have granted a player after the other copy recorded a departure.
+ * Use the membership on the issuing copy to distinguish an old grant from a deliberate rejoin. */
+private fun JsonObject.disconnectDepartedApps(vararg sources: JsonObject): JsonObject {
+    val removed = value("removed")
+    var result = this
+    val now = stamp()
+    for (app in rows("apps")) {
+        val uid = app.optional("account_id")?.takeIf { it.isNotBlank() } ?: continue
+        val sid = app.stringList("servers").singleOrNull() ?: continue
+        val cutoff = (removed.member("accounts", "$sid/$uid") ?: removed.member("servers", sid))?.str("at") ?: continue
+        if (cutoff == EARLIEST) continue
+        if (server(sid)?.account(uid) != null && sources.none { source ->
+                val prior = source.server(sid)?.account(uid) ?: return@none false
+                prior.joinAt() <= cutoff && source.member("apps", app.str("id")) != null
+            }) continue
+        result = result.withoutApp(app, now)
+    }
+    return if (result == this) this else result.bump()
 }

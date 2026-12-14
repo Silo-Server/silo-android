@@ -20,10 +20,13 @@ private fun JsonObject.tombstone(type: String, id: String, time: String, details
 internal fun JsonObject.withoutApp(app: JsonObject, requested: String): JsonObject {
     val time = maxOf(requested, app.optional("added_at") ?: requested)
     val id = app.str("id")
-    val work = app.stringList("servers").flatMap { sid ->
-        server(sid)?.objects("accounts").orEmpty().filter {
-            "account_id" !in app || it.str("account_id") == app.optional("account_id")
-        }.map { account -> emptyBody.set("id", id).set("server_id", sid).set("account_id", account.str("account_id")).set("issued_at", time) }
+    val servers = app.stringList("servers")
+    val owner = app.optional("account_id")
+    val work = servers.flatMap { sid ->
+        // A grant with one owner still identifies the account after its server has left the list.
+        val accounts = if (!owner.isNullOrBlank() && servers.size == 1 && sid.isNotBlank()) listOf(owner)
+        else server(sid)?.objects("accounts").orEmpty().map { it.str("account_id") }.filter { owner == null || it == owner }
+        accounts.map { uid -> emptyBody.set("id", id).set("server_id", sid).set("account_id", uid).set("issued_at", time) }
     }
     return dropRow("apps", id).tombstone("apps", id, time, emptyBody.with("revocations" to JsonArray(work)))
 }

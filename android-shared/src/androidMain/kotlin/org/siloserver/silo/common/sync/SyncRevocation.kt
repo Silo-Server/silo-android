@@ -168,9 +168,6 @@ private fun JsonObject.withEvidence(doc: JsonObject): JsonObject {
         "unknown_tv" to JsonPrimitive(legacy.any { it.stringList("ids").isEmpty() }))
     if (result["tv_history"] != get("tv_history")) result = JsonObject(result - "tv_done")
     if (result["keys"] != get("keys")) result = JsonObject(result - "keys_done")
-    if (doc.value("removed").rows("apps").any { app ->
-            app.rows("revocations").any { it.accountKey() == accountKey() && it.appPending() }
-        }) result = JsonObject(result - "apps_done")
     return result
 }
 
@@ -204,7 +201,11 @@ internal fun JsonObject.departures(previous: JsonObject, previousId: String = st
         state = state.replaceRow("departures", job).with("accounts" to JsonObject(state.value("accounts") - membership))
     }
     for (job in state.rows("departures")) {
-        val updated = job.withEvidence(doc)
+        var updated = job.withEvidence(doc)
+        // A newly learned grant can belong to the old join even if the account has rejoined.
+        if ("apps_done" in job && doc.value("removed").rows("apps").any { app ->
+                app.rows("revocations").any { it.accountKey() == job.accountKey() && it.appPending() }
+            }) updated = JsonObject(updated - "apps_done")
         if (updated != job) state = state.replaceRow("departures", updated)
     }
     return state

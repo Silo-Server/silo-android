@@ -232,6 +232,68 @@ class SyncDepartureTest {
         assertTrue(new.owesSignOut())
     }
 
+    private fun player(id: String, uid: String, time: String) = emptyBody.set("id", id)
+        .set("account_id", uid).set("added_at", time).with("servers" to listOf("a").asStrings())
+
+    private fun JsonObject.importCopy(remote: JsonObject): JsonObject =
+        adopt(emptyBody.set("id", own).with("doc" to remote), book().members().toSet()).restart()
+
+    @Test
+    fun offlineImportFindsLateGrantAndWaitsForRedemptionBeforeLogout() = runTest {
+        val both = doc.applyAccount(edit.set("account_id", "2").set("person_key", SyncKey.scalar().b64()), own)
+        val offline = JsonObject(state - "record").with("doc" to both).requestLeave(member, stamp(2_000))
+        val local = offline.replaceRow("departures", offline.job().set("apps_done", stamp(2_100)))
+        val late = player("late", "1", stamp(3_000))
+        val kept = player("kept", "2", stamp(3_000))
+        val merged = local.importCopy(both.replaceRow("apps", late).replaceRow("apps", kept))
+        assertEquals(listOf("kept"), merged.book().objects("apps").map { it.str("id") })
+        assertEquals("2", merged.book().members().single().accountId)
+        assertFalse("apps_done" in merged.job())
+        assertTrue(merged.pendingSignOuts().single().players)
+        val server = Server()
+        val device = UUID.randomUUID()
+        val live = mutableListOf<JsonObject>()
+        suspend fun finish(saved: JsonObject): JsonObject = server.route.finishDeparture(saved.job(), true, {}) {
+            val grant = saved.book().value("removed").objects("apps").single().objects("revocations").single()
+            assertEquals("late", grant.str("id"))
+            assertEquals("a/1", grant.accountKey())
+            !settleApp(grant, { live }, { id ->
+                assertEquals(device, id)
+                live.removeAll { it.str("id") == id.toString() }
+            }).appPending()
+        }
+        val waiting = finish(merged)
+        assertFalse(waiting.departureComplete())
+        assertFalse(server.logout)
+        assertTrue(ownKey in server.keys.values)
+        live += emptyBody.set("id", device.toString()).set("kid", "late").set("kind", "app")
+            .set("enrolled_by", "grant").set("status", "active")
+        val restarted = merged.replaceRow("departures", waiting).restart()
+        assertTrue(finish(restarted).departureComplete())
+        assertTrue(server.logout)
+        assertTrue(live.isEmpty())
+        assertFalse(ownKey in server.keys.values)
+    }
+
+    @Test
+    fun offlineImportScopesGrantsByMembershipAcrossRejoinInEitherOrder() {
+        val removed = doc.withoutAccount("a", "1", stamp(2_000))
+        val joined = removed.applyAccount(removed.fenceJoin(edit.set("at", stamp(3_000))
+            .set("person_key", SyncKey.scalar().b64())), own)
+        val stale = doc.replaceRow("apps", player("old", "1", stamp(5_000)))
+        val current = joined.replaceRow("apps", player("new", "1", stamp(4_000)))
+            .replaceRow("apps", JsonObject(player("legacy", "1", start) - "account_id"))
+        for ((left, right) in listOf(stale to current, current to stale, removed to stale, stale to removed)) {
+            val result = emptyBody.set("id", own).with("doc" to left).importCopy(right).book()
+            val expected = if (removed == left || removed == right) emptySet() else setOf("legacy", "new")
+            assertEquals(expected, result.objects("apps").map { it.str("id") }.toSet())
+            val grant = result.value("removed").objects("apps").single().objects("revocations").single()
+            assertEquals("old", grant.str("id"))
+            assertEquals("a/1", grant.accountKey())
+            assertTrue(grant.appPending())
+        }
+    }
+
     @Test
     fun lostRecordAllowsLocalExitWithoutDroppingOutstandingServerWork() {
         val player = emptyBody.set("id", "player").set("account_id", "1").with("servers" to listOf("a").asStrings())
