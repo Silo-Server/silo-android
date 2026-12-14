@@ -36,6 +36,8 @@ import org.siloserver.silo.common.profiles.profileSelectionPrompt
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.android.ui.components.rememberVideoSeekIntervals
 import org.siloserver.silo.android.cast.GOOGLE_CAST_LEGACY_SEEK_INTERVALS
+import org.siloserver.silo.android.ui.screens.auth.SyncWatchOfferDialog
+import org.siloserver.silo.android.ui.screens.auth.rememberSyncWatchOffer
 import org.siloserver.silo.android.ui.screens.auth.DevicePairingWrongServerScreen
 import org.siloserver.silo.android.ui.screens.auth.DevicePairingUnknownServerScreen
 import androidx.compose.runtime.collectAsState
@@ -792,6 +794,14 @@ fun AppNavigation(
     // hydration off the authenticated identity instead of a one-shot at app
     // start, where the user is still on Login and the settings calls 401.
     val currentEntry by navController.currentBackStackEntryAsState()
+    val syncOffer = rememberSyncWatchOffer()
+    val currentRoute = currentEntry?.destination?.route
+    val selectionRequired by profileAwayTracker.selectionRequired.collectAsState()
+    if (!profileSwitching && !selectionRequired && currentRoute != null &&
+        currentRoute !in ProfilePromptPickerRoutes && currentRoute !in ProfilePromptDeferredRoutes
+    ) {
+        SyncWatchOfferDialog(syncOffer, phoneSync, activeProfileStore)
+    }
     LaunchedEffect(currentEntry?.destination?.route) {
         DiagnosticsLifecycleLogger.route(currentEntry?.destination?.route)
     }
@@ -2288,6 +2298,11 @@ fun AppNavigation(
             ),
         ) { backStackEntry ->
             val playerViewModel = koinViewModel<PlayerViewModel>()
+            LaunchedEffect(playerViewModel) {
+                // A playback plan can report playing before the decoder presents a frame.
+                playerViewModel.presentationState.first { !it.awaitingFirstFrame && it.isPlaying && !it.isPaused }
+                if (activeProfileStore.activeProfile.value?.isChild != true) syncOffer.watched()
+            }
             DisposableEffect(backStackEntry.id, playerViewModel) {
                 val registration = PlayerTargetProviderRegistration(
                     backStackEntryId = backStackEntry.id,
@@ -2429,7 +2444,6 @@ fun AppNavigation(
         // overlay. Tab routes render it inside MainScreen's Scaffold, stacked
         // above the nav menu (iOS placement); the full remote and the local
         // player own their whole screen.
-        val currentRoute = currentEntry?.destination?.route
         val castBarInlineRoutes = setOf(
             Route.Home.route,
             Route.Libraries.route,

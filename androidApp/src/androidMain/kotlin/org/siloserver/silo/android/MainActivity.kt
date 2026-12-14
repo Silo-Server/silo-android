@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import org.siloserver.silo.common.sync.PhoneSync
+import org.siloserver.silo.android.sync.takeSyncPageLink
 import org.siloserver.silo.android.ui.screens.auth.SyncPanel
 import android.content.res.Configuration
 import android.content.pm.PackageManager
@@ -453,14 +454,15 @@ class MainActivity : ComponentActivity() {
     private suspend fun queueExternalRouteFrom(intent: Intent?) {
         if (intent?.getBooleanExtra(EXTRA_EXTERNAL_ROUTE_CONSUMED, false) == true) return
 
-        val link = intent?.dataString
-        if (link != null && (link.startsWith("https://sync.siloserver.org/allow#") ||
-                link.startsWith("https://sync.dev.siloserver.org/allow#") ||
-                link.startsWith("https://siloserver.org/pair#") ||
-                link.startsWith("https://siloserver.org/join#") || link.startsWith("silo://join#"))) {
+        val sync = get<PhoneSync>(PhoneSync::class.java)
+        val pageRequest = intent?.action == Intent.ACTION_SEND ||
+            (intent?.action == Intent.ACTION_VIEW && intent.data?.path == "/allow")
+        val link = if (pageRequest) intent?.takeSyncPageLink(sync.services.page) else intent?.dataString
+        if (intent != null && (pageRequest || link?.startsWith("https://siloserver.org/pair#") == true ||
+                link?.startsWith("https://siloserver.org/join#") == true || link?.startsWith("silo://join#") == true)) {
             intent.putExtra(EXTRA_EXTERNAL_ROUTE_CONSUMED, true)
             intent.data = null
-            runCatching { get<PhoneSync>(PhoneSync::class.java).receiveLink(link) }
+            runCatching { sync.receiveLink(requireNotNull(link)) }
                 .onFailure { android.widget.Toast.makeText(this, org.siloserver.silo.common.R.string.sync_retry, android.widget.Toast.LENGTH_LONG).show() }
             return
         }
