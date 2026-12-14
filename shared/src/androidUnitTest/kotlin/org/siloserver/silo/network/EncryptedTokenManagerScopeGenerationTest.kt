@@ -51,6 +51,34 @@ class EncryptedTokenManagerScopeGenerationTest {
     }
 
     @Test
+    fun pairedSelectionInvalidatesTheCapturedLoginOnlyWhenItSwitchesAccounts() = runTest {
+        val prefs = seededRegistryPreferences(activeServerId = "server-a")
+        val barrier = DefaultIdentityTransitionBarrier()
+        val registry = AndroidServerRegistry(prefs, barrier)
+        val tokens = EncryptedTokenManagerImpl(prefs, registry, barrier)
+        val choices = listOf("one", "two").map { user ->
+            val id = tokens.replaceAccountSession(serverId = "server-a", accessToken = "access-$user",
+                refreshToken = "refresh-$user", expiresIn = 3600, account = AccountSignIn(user, user))
+            registry.setCachedProfiles(id, listOf(CachedProfile("new", "Sam", hasPin = true, syncId = "sync")))
+            PairedProfileChoice("server-a", id, requireNotNull(tokens.savedLoginId("server-a", id)), "sync", "new", "proof-$user")
+        }
+        val before = requireNotNull(tokens.snapshotCurrentScope())
+        assertTrue(tokens.commitPairedProfiles(before, choices, choices.last().accountId) { true })
+        assertEquals("proof-two", tokens.getProfileToken())
+        assertEquals("access-two", tokens.getAccessTokenForScope(before))
+
+        val captured = requireNotNull(tokens.snapshotCurrentScope())
+        assertTrue(tokens.commitPairedProfiles(captured, choices, choices.first().accountId) { true })
+        tokens.saveTokensForScope(captured, "late-access", "late-refresh", 3600)
+        assertNull(tokens.getAccessTokenForScope(captured))
+        assertNull(tokens.getRefreshTokenForScope(captured))
+        assertEquals("access-one", tokens.getAccessToken())
+        registry.switchToAccount("server-a", captured.accountId)
+        assertEquals("access-two", tokens.getAccessToken())
+        assertEquals("refresh-two", tokens.getRefreshToken())
+    }
+
+    @Test
     fun signOutTargetUsesTheLiveRegistryServerEvenBeforeTheCacheObserverRuns() = runTest {
         val transitions = DefaultIdentityTransitionBarrier()
         val prefs = seededRegistryPreferences(activeServerId = "server-a")

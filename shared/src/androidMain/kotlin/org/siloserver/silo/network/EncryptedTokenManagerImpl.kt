@@ -66,7 +66,7 @@ class EncryptedTokenManagerImpl(
 
     /**
      * Incremented whenever the persistent identity moves: writing or clearing
-     * persistent credentials, and switching the active server.
+     * persistent credentials, and switching the active server or account.
      * Stamped onto snapshots so a scope captured before a sign-out cannot read or
      * overwrite the credentials of the login that replaced it. Overlay begin/end
      * deliberately does not move it — see [AuthScopeSnapshot.credentialEpoch].
@@ -130,9 +130,7 @@ class EncryptedTokenManagerImpl(
                     persistentCredentialEpoch != expected.credentialEpoch || profileId != expected.profileId ||
                     profileToken != expected.profileToken || !current()) return@commit false
                 if (!store.commitPairedProfiles(choices, destination, current)) return@commit false
-                activeServerId = registry.activeServerId.value
-                activeAccountId = registry.activeAccountId.value
-                reloadCacheUnsynchronized()
+                if (switching) ensureCacheMatchesRegistryLocked() else reloadCacheUnsynchronized()
                 true
             }
         }
