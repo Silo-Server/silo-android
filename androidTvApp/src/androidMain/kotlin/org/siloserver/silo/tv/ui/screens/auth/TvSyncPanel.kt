@@ -33,6 +33,7 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.pairing.PairingCommittedAccount
 import org.siloserver.silo.common.sync.TvSync
 import org.siloserver.silo.common.ui.marquee.MarqueeColors
+import org.siloserver.silo.tv.ui.components.tvOutlinedTextFieldColors
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeButton
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeButtonKind
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeSetupSteps
@@ -81,6 +82,9 @@ internal fun TvSyncPrompt(sync: TvSync = koinInject()) {
     if (request == null && removal != null) {
         AlertDialog(
             onDismissRequest = sync::dismissRemoval,
+            containerColor = Color(0xFF1C1C1E),
+            titleContentColor = MarqueeColors.Ink,
+            textContentColor = MarqueeColors.InkSecondary,
             title = { Text(stringResource(CommonR.string.sync_tvRemoved)) },
             text = { Text(removal.orEmpty()) },
             confirmButton = {
@@ -124,12 +128,17 @@ internal fun TvSyncSettings(sync: TvSync = koinInject()) {
     var invalid by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = { open = false },
+        containerColor = Color(0xFF1C1C1E),
+        titleContentColor = MarqueeColors.Ink,
+        textContentColor = MarqueeColors.InkSecondary,
         title = { Text(stringResource(CommonR.string.sync_selectService)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(store, { store = it }, singleLine = true,
+                    colors = tvOutlinedTextFieldColors(),
                     label = { Text(stringResource(CommonR.string.sync_serviceStore)) })
                 OutlinedTextField(relay, { relay = it }, singleLine = true,
+                    colors = tvOutlinedTextFieldColors(),
                     label = { Text(stringResource(CommonR.string.sync_serviceRelay)) })
                 if (invalid) Text(stringResource(CommonR.string.sync_retry))
             }
