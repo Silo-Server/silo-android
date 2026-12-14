@@ -272,9 +272,9 @@ fun TvProfileForm(
                             }
                         }
                     }
-                    val avatars = if (state.farmAvatarsSupported) rememberFarmAvatars() else null
-                    if (avatars != null) {
-                        var category by remember(avatars) { mutableStateOf(avatars.categoryFor(state.selectedAvatar)) }
+                    if (state.farmAvatarsSupported) {
+                        val avatars = rememberFarmAvatars(state.selectedAvatar)
+                        val category = avatars.category
                         val presets = category.presets
                         val columns = 6
                         val rows = (presets.size + columns - 1) / columns
@@ -288,7 +288,7 @@ fun TvProfileForm(
                                     TvChoiceChip(
                                         label = option.label.text(),
                                         isSelected = option == category,
-                                        onSelect = { category = option },
+                                        onSelect = { avatars.browse(option) },
                                     )
                                 }
                             }
@@ -309,6 +309,7 @@ fun TvProfileForm(
                                         preset = preset,
                                         isSelected = preset.ref == state.selectedAvatar,
                                         onSelect = {
+                                            avatars.browse(category)
                                             callbacks.onAvatarSelected(if (state.selectedAvatar == preset.ref) "" else preset.ref)
                                         },
                                         modifier = if (isBottomRow) {
