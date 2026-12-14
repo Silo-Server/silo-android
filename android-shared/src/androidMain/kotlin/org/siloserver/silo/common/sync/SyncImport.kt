@@ -79,13 +79,29 @@ private fun JsonObject.disconnectDepartedApps(vararg sources: JsonObject): JsonO
     for (app in rows("apps")) {
         val uid = app.optional("account_id")?.takeIf { it.isNotBlank() } ?: continue
         val sid = app.stringList("servers").singleOrNull() ?: continue
-        val cutoff = (removed.member("accounts", "$sid/$uid") ?: removed.member("servers", sid))?.str("at") ?: continue
-        if (cutoff == EARLIEST) continue
-        if (server(sid)?.account(uid) != null && sources.none { source ->
-                val prior = source.server(sid)?.account(uid) ?: return@none false
-                prior.joinAt() <= cutoff && source.member("apps", app.str("id")) != null
+        val accountAt = removed.member("accounts", "$sid/$uid")?.str("at")
+        val serverAt = removed.member("servers", sid)?.str("at")
+        if (serverAt == null && (accountAt == null || accountAt == EARLIEST)) continue
+        if (server(sid)?.account(uid) != null && sources.none {
+                it.carriedDepartedApp(app.str("id"), sid, uid, accountAt, serverAt)
             }) continue
         result = result.withoutApp(app, now)
     }
     return if (result == this) this else result.bump()
+}
+
+private fun JsonObject.carriedDepartedApp(
+    id: String, sid: String, uid: String, accountAt: String?, serverAt: String?,
+): Boolean {
+    val app = member("apps", id) ?: return false
+    if (app.optional("account_id") != uid || sid !in app.stringList("servers")) return false
+    val server = server(sid)
+    val prior = server?.account(uid)
+    if (prior == null) {
+        // Older clients could retain a grant after removing its membership.
+        val removed = value("removed")
+        return removed.member("accounts", "$sid/$uid") != null || removed.member("servers", sid) != null
+    }
+    return (accountAt != null && prior.joinAt() <= accountAt) ||
+        (serverAt != null && (prior.optional("server_joined_at") ?: server.joinAt()) <= serverAt)
 }

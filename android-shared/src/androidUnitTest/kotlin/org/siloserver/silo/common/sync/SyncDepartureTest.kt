@@ -283,10 +283,22 @@ class SyncDepartureTest {
         val stale = doc.replaceRow("apps", player("old", "1", stamp(5_000)))
         val current = joined.replaceRow("apps", player("new", "1", stamp(4_000)))
             .replaceRow("apps", JsonObject(player("legacy", "1", start) - "account_id"))
-        for ((left, right) in listOf(stale to current, current to stale, removed to stale, stale to removed)) {
-            val result = emptyBody.set("id", own).with("doc" to left).importCopy(right).book()
-            val expected = if (removed == left || removed == right) emptySet() else setOf("legacy", "new")
-            assertEquals(expected, result.objects("apps").map { it.str("id") }.toSet())
+        // An earlier client could save the removal and still keep the offline grant.
+        val orphan = mergeOffline(stale, removed).restart()
+        assertNull(orphan.server("a")?.account("1"))
+        assertEquals("old", orphan.objects("apps").single().str("id"))
+        val accountOnly = orphan.with("removed" to orphan.value("removed").with("servers" to noItems))
+        val serverOnly = orphan.with("removed" to orphan.value("removed").with("accounts" to noItems))
+        val cases = listOf(stale, accountOnly, serverOnly).flatMap { listOf(it to current, current to it) } +
+            listOf(removed to stale, stale to removed)
+        val imports = cases.map { (left, right) ->
+            emptyBody.set("id", own).with("doc" to left).importCopy(right).book()
+        }
+        val expected = cases.map { (left, right) ->
+            if (removed == left || removed == right) emptySet() else setOf("legacy", "new")
+        }
+        assertEquals(expected, imports.map { result -> result.objects("apps").map { it.str("id") }.toSet() })
+        for (result in imports) {
             val grant = result.value("removed").objects("apps").single().objects("revocations").single()
             assertEquals("old", grant.str("id"))
             assertEquals("a/1", grant.accountKey())
