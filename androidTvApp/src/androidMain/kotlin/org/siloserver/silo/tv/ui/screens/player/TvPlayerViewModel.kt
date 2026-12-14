@@ -5207,7 +5207,7 @@ class TvPlayerViewModel(
         reachedCreditsOrEnd = false
         pendingApproachingEndVideoEnded = null
         episodeSelectionHandoffSlot.invalidate()
-        _uiState.update { it.copy(contentId = newContentId, nextEpisode = null) }
+        _uiState.update { it.copy(contentId = newContentId, nextEpisode = null, isLoading = true) }
     }
 
     /** A room seek. Maps onto the mounted stream or re-anchors; never user intent. */

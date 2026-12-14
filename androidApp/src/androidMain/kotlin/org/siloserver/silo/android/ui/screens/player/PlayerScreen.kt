@@ -2362,7 +2362,9 @@ fun PlayerScreen(
         WatchPartyOverlay(
             party = watchParty,
             room = roomSnapshot,
-            title = if (uiState.contentId == roomSnapshot?.selectedContentId && roomSnapshot?.upNext != null) {
+            // A new load publishes its content ID before its title. Keep the
+            // previous episode's metadata off the countdown while it loads.
+            title = if (!uiState.isLoading && uiState.contentId == roomSnapshot?.selectedContentId) {
                 listOfNotNull(uiState.displaySubtitle().takeIf { it.isNotBlank() }, uiState.title.takeIf { it.isNotBlank() }).joinToString(" · ")
             } else null,
             playing = uiState.isPlaying,

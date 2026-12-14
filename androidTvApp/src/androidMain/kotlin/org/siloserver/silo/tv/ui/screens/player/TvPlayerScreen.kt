@@ -3049,7 +3049,9 @@ fun TvPlayerScreen(
                 WatchPartyOverlay(
                     party = watchParty.playback,
                     room = roomSnapshot,
-                    title = if (state.contentId == roomSnapshot?.selectedContentId && roomSnapshot?.upNext != null) {
+                    // A new load publishes its content ID before its title. Keep the
+                    // previous episode's metadata off the countdown while it loads.
+                    title = if (!state.isLoading && state.contentId == roomSnapshot?.selectedContentId) {
                         listOfNotNull(tvPlayerEyebrow(state), state.title.takeIf { it.isNotBlank() }).joinToString(" · ")
                     } else null,
                     playing = state.isPlaying,
