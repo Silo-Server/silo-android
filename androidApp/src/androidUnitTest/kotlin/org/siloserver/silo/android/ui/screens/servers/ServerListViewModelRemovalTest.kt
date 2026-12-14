@@ -84,13 +84,18 @@ class ServerListViewModelRemovalTest {
     fun failedSwitchCanBeRetriedAndCancellationDoesNotShowAnError() = runTest {
         Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
         var failure: Exception? = CancellationException()
-        val registry = registry { failure?.let { throw it } }
+        var failAfterSwitch = false
+        var resets = 0
+        val registry = registry(
+            beforeSwitch = { failure?.let { throw it } },
+            afterSwitch = { if (failAfterSwitch) error("activation failed") },
+        )
         val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("switch", Context.MODE_PRIVATE)
         val tokens = EncryptedTokenManagerImpl(prefs, registry)
         val api = ProfileApi(http, ApiV2Gate.Unrestricted)
         val viewModel = ChangeAccountViewModel(
             registry, AuthRepository(AuthApi(http, ApiV2Gate.Unrestricted), tokens, registry), tokens,
-            api, ProfileRepository(api, tokens), AccountProfilesRefresher(registry, api, tokens), {}, {},
+            api, ProfileRepository(api, tokens), AccountProfilesRefresher(registry, api, tokens), {}, { resets++ },
         )
         try {
             viewModel.onAddAccount("cabin")
@@ -104,9 +109,18 @@ class ServerListViewModelRemovalTest {
             assertEquals(null, viewModel.uiState.value.destination)
             assertEquals("home", registry.activeServerId.value)
 
+            assertEquals(0, resets)
             failure = null
+            failAfterSwitch = true
             viewModel.retrySwitch()
             assertEquals("cabin", registry.activeServerId.value)
+            assertEquals(FailedAccountSwitch("cabin", null), viewModel.uiState.value.failedSwitch)
+            assertEquals(null, viewModel.uiState.value.destination)
+            assertEquals(1, resets)
+
+            failAfterSwitch = false
+            viewModel.retrySwitch()
+            assertEquals(1, resets)
             assertEquals(null, viewModel.uiState.value.failedSwitch)
             assertEquals(ChangeAccountDestination.SignIn, viewModel.uiState.value.destination)
         } finally {
@@ -116,7 +130,7 @@ class ServerListViewModelRemovalTest {
     }
 
     /** "home" is active and "cabin" saved; records what is removed. */
-    private fun registry(beforeSwitch: () -> Unit = {}): ServerRegistry {
+    private fun registry(beforeSwitch: () -> Unit = {}, afterSwitch: () -> Unit = {}): ServerRegistry {
         val home = ServerEntry(id = "home", url = "https://home.example")
         val entries = MutableStateFlow(listOf(home, ServerEntry(id = "cabin", url = "https://cabin.example")))
         val active = MutableStateFlow<String?>(home.id)
@@ -131,6 +145,7 @@ class ServerListViewModelRemovalTest {
                 "switchToAccount" -> {
                     beforeSwitch()
                     active.value = args[0] as String
+                    afterSwitch()
                     Unit
                 }
                 "remove" -> {

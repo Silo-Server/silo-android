@@ -262,11 +262,19 @@ internal suspend fun switchActiveAccount(
 ): Boolean {
     var applied = false
     tryAccountSwitch {
-        if (registry.activeServerId.value != serverId || registry.activeAccountId.value != accountId) {
+        val previousServer = registry.activeServerId.value
+        val previousAccount = registry.activeAccountId.value
+        if (previousServer != serverId || previousAccount != accountId) {
             withTimeoutOrNull(ACCOUNT_SWITCH_FLUSH_TIMEOUT_MS) { flushPendingSettings() }
-            authRepository.switchToAccount(serverId, accountId)
+            try {
+                authRepository.switchToAccount(serverId, accountId)
+            } finally {
+                // The registry can move before token activation fails. A retry would skip this switch.
+                if (registry.activeServerId.value != previousServer || registry.activeAccountId.value != previousAccount) {
+                    clearProfileCaches()
+                }
+            }
             if (registry.activeServerId.value != serverId || registry.activeAccountId.value != accountId) return@tryAccountSwitch
-            clearProfileCaches()
         }
         switched()
         applied = true
