@@ -30,6 +30,11 @@ internal fun JsonObject.detached(keepKeys: Boolean = true, stop: Boolean = false
     }
     val own = JsonObject(list.publicDevice(id) - "token_hash" - "wrap_key")
     if (!keepKeys) {
+        // A published disconnect may have no remaining edit. Its server
+        // job and authority are still needed until revocation is confirmed.
+        if (list.value("removed").rows("apps").any { app ->
+                app.rows("revocations").any { it.appPending() }
+            }) throw SyncExitPending()
         val fresh = random(16).b64()
         return leaving.set("id", fresh).with("doc" to initialList(fresh, own.str("name"), stamp()))
     }

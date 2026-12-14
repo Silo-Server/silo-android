@@ -211,23 +211,47 @@ internal fun JsonObject.departures(previous: JsonObject, previousId: String = st
     return state
 }
 
+/** The durable credential must precede local sign-out. A replacement
+ * login belongs to a new session and can never stand in for this one. */
+internal suspend fun JsonObject.detachDeparture(
+    login: suspend () -> String?,
+    capture: suspend () -> JsonObject?,
+    detach: suspend () -> Boolean,
+    save: (JsonObject) -> Unit,
+) {
+    val marker = value("saved").str("login")
+    var job = this
+    if ("auth" !in job) {
+        // Older clients could write detached without capturing authority.
+        if ("detached" in job) {
+            job = JsonObject(job - "detached")
+            save(job)
+        }
+        if (login() != marker) return
+        job = capture()?.takeIf { "auth" in it } ?: return
+        save(job)
+    }
+    if ("detached" in job) return
+    if (login() == marker && !detach()) return
+    save(job.set("detached", stamp()))
+}
+
 internal suspend fun PhoneSync.detachDepartures(initial: JsonObject): JsonObject {
     var state = initial
     for (original in state.rows("departures")) {
         val saved = original.value("saved")
-        val localServer = saved.str("server")
-        val localAccount = saved.str("account")
-        val marker = saved.str("login")
-        var job = original
-        if ("detached" in job) continue
-        if ("auth" !in job && tokens.savedLoginId(localServer, localAccount) == marker) {
-            job = captureDeparture(job) ?: continue
-            state = state.replaceRow("departures", job).also(vault::write)
-        }
-        if (tokens.savedLoginId(localServer, localAccount) == marker &&
-            !tokens.signOutSavedLogin(localServer, localAccount, marker)) continue
-        profiles.forgetSession(job.str("server_id"), job.str("account_id"))
-        state = state.replaceRow("departures", job.set("detached", stamp())).also(vault::write)
+        val server = saved.str("server")
+        val account = saved.str("account")
+        original.detachDeparture(
+            login = { tokens.savedLoginId(server, account) },
+            capture = { captureDeparture(JsonObject(original - "detached")) },
+            detach = {
+                val detached = tokens.signOutSavedLogin(server, account, saved.str("login"))
+                if (detached) profiles.forgetSession(original.str("server_id"), original.str("account_id"))
+                detached
+            },
+            save = { state = state.replaceRow("departures", it).also(vault::write) },
+        )
     }
     return state
 }
@@ -306,7 +330,7 @@ internal suspend fun PhoneSync.drainDepartures(initial: JsonObject): JsonObject 
         var job = original
         if (!job.departureComplete()) {
             var connection: SyncRoute? = null
-            if (!finishSessionWork { connection = http.selectRoute(job.value("server"), job.str("address"), true, consent) }) continue
+            if (!finishSessionWork { connection = http.selectRoute(job.value("server"), job.str("address"), true, consent, credentials = true) }) continue
             val route = requireNotNull(connection)
             job = route.finishDeparture(job, state.published(job), { updated ->
                 state = state.replaceRow("departures", updated).also(vault::write)

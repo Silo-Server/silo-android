@@ -307,6 +307,56 @@ class SyncDepartureTest {
     }
 
     @Test
+    fun equalDisplayNamesKeepSeparateSignOutsAndCombineOnlyTheSameMember() {
+        val first = state.requestLeave(member, stamp(2_000)).job()
+        val second = first.set("id", "second").set("account_id", "2")
+        val both = state.with("departures" to JsonArray(listOf(first, second))).pendingSignOuts()
+        assertEquals(2, both.size)
+        assertEquals(both.first(), both.last())
+        val tvOnly = first.set("id", "third").set("keys_done", start).set("logout_done", start)
+            .with("bindings" to listOf(binding).asStrings())
+        val row = state.with("departures" to JsonArray(listOf(first, tvOnly))).pendingSignOuts().single()
+        assertTrue(row.keys && row.logout && row.televisions)
+    }
+
+    @Test
+    fun resettingKeysWaitsForPublishedAppRevocationsIncludingMissingRecords() {
+        val app = emptyBody.set("id", "player").set("account_id", "1").with("servers" to listOf("a").asStrings())
+        val published = doc.replaceRow("apps", app).withoutApp(app, stamp(2_000))
+        val local = state.with("doc" to published).restart()
+        for (source in listOf(local, local.set("unavailable", 1))) {
+            assertFailsWith<SyncExitPending> { source.detached(keepKeys = false, stop = true) }
+            assertTrue(source.detached().book().value("removed").objects("apps").single()
+                .objects("revocations").single().appPending())
+        }
+        val history = published.value("removed")
+        val record = history.objects("apps").single()
+        val paid = record.objects("revocations").single().set("settled_at", stamp(3_000))
+        val done = history.replaceRow("apps", record.with("revocations" to JsonArray(listOf(paid))))
+        val reset = state.with("doc" to published.with("removed" to done)).detached(keepKeys = false)
+        assertTrue(reset.book().members().isEmpty())
+    }
+
+    @Test
+    fun aChangedLoginCannotDetachWithoutTheOriginalCredential() = runTest {
+        val pending = state.requestLeave(member, stamp(2_000))
+        val job = pending.objects("departures").single()
+        var saved = job.set("detached", stamp())
+        saved.detachDeparture({ "replacement" }, { error("replacement capture") }, { error("replacement logout") }) { saved = it }
+        assertFalse("auth" in saved || "detached" in saved)
+        assertTrue(pending.replaceRow("departures", saved).restart().pendingSignOuts().single().logout)
+        val journal = mutableListOf<JsonObject>()
+        saved.restart().detachDeparture({ "marker" }, { job.set("auth", "Bearer synthetic") }, {
+            assertTrue("auth" in journal.single() && "detached" !in journal.single())
+            true
+        }) { journal += it }
+        assertTrue("detached" in journal.last())
+        journal.first().detachDeparture({ "replacement" }, { error("already saved") }, { error("replacement logout") }) {
+            assertTrue("auth" in it && "detached" in it)
+        }
+    }
+
+    @Test
     fun lostRecordAllowsLocalExitWithoutDroppingOutstandingServerWork() {
         val player = emptyBody.set("id", "player").set("account_id", "1").with("servers" to listOf("a").asStrings())
         val base = doc.replaceRow("apps", player).replaceRow("devices", tv("old", "a"))
