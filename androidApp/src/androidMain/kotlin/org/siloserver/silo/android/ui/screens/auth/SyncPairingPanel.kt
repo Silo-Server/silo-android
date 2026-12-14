@@ -223,7 +223,11 @@ internal fun SyncPairingPanel(
                 }
                 if (current !is PairReview.Compare && current !is PairReview.SendingDevice) {
                     TextButton(onClick = ::close) {
-                        Text(stringResource(if (current is PairReview.Results) CommonR.string.common_done else CommonR.string.common_cancel))
+                        Text(stringResource(when {
+                            scanning -> CommonR.string.tvPair_enterCode
+                            current is PairReview.Results -> CommonR.string.common_done
+                            else -> CommonR.string.common_cancel
+                        }))
                     }
                 }
             }

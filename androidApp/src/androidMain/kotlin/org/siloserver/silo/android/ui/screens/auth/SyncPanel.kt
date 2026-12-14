@@ -842,6 +842,7 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                 if (ready && !working && exitWork.intValue == 0 && afterUnlock == null && !(step == Step.Recovery && kitOffered)) {
                     val done = !scanning && (step == Step.Home || step == Step.Accounts || step == Step.Devices || step == Step.Joined)
                     val label = when {
+                        scanning -> CommonR.string.tvPair_enterCode
                         step == Step.Joined && state.hasProfiles -> CommonR.string.sync_tvLater
                         done -> CommonR.string.common_done
                         else -> CommonR.string.common_cancel

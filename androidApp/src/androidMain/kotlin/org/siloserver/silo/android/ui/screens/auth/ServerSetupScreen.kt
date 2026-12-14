@@ -119,14 +119,15 @@ fun ServerSetupScreen(
     val entries by serverRegistry.entries.collectAsState()
     val syncState by sync.state.collectAsState()
     var manual by rememberSaveable(prefillUrl) { mutableStateOf(!prefillUrl.isNullOrBlank()) }
-    val landing = !manual && entries.isEmpty() && !syncState.enabled && syncState.accounts.isEmpty()
+    val showWelcome = entries.isEmpty() && !syncState.enabled && syncState.accounts.isEmpty()
+    val landing = !manual && showWelcome
     var transferred by remember { mutableStateOf(false) }
     val panel by sync.panelRequest.collectAsState()
     LaunchedEffect(landing, panel) {
         if (landing && panel == null) transferred = sync.hasTransferredKey()
     }
-    BackHandler(enabled = manual && prefillUrl.isNullOrBlank() && entries.isEmpty() && !state.isLoading &&
-        !syncState.enabled && syncState.accounts.isEmpty()) {
+    val canReturnToWelcome = manual && prefillUrl.isNullOrBlank() && showWelcome
+    BackHandler(enabled = canReturnToWelcome && !state.isLoading) {
         manual = false
     }
     // Browse only while the screen is on: it stops in the background.
@@ -318,11 +319,11 @@ fun ServerSetupScreen(
             modifier = Modifier.padding(top = 22.dp),
         )
         androidx.compose.material3.TextButton(
-            onClick = { sync.showPanel() },
+            onClick = { if (canReturnToWelcome) manual = false else sync.showPanel() },
             enabled = !state.isLoading,
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
         ) {
-            Text(stringResource(CommonR.string.sync_title), color = MarqueeColors.Ink)
+            Text(stringResource(if (canReturnToWelcome) CommonR.string.common_back else CommonR.string.sync_title), color = MarqueeColors.Ink)
         }
     }
 }
