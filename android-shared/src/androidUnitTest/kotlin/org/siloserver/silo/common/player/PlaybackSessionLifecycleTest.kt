@@ -270,6 +270,28 @@ class PlaybackSessionLifecycleTest {
     }
 
     @Test
+    fun `a replacement replan stays prepared through cancellation but a fresh start does not inherit it`() = runTest {
+        val manager = object : FakeSessionManager() { override fun isSequenced(sessionId: String) = true }
+        val lifecycle = newLifecycle(manager)
+        val prepared = defaultStartParams().copy(preparingParty = true)
+        lifecycle.adoptActiveSession(prepared, makeSession("preload"))
+        assertTrue(lifecycle.adoptActiveSessionIfCurrent(
+            defaultStartParams(), makeSession("replacement"), replanOf = "preload", isCurrent = { true },
+        ))
+        lifecycle.reportOwnedPosition(1.0, 100.0, false)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+        assertEquals(0, manager.progressCallCount)
+        assertTrue(lifecycle.stop("replacement"))
+        assertNull(manager.lastStopFinalPosition)
+
+        lifecycle.adoptActiveSession(prepared, makeSession("next-preload"))
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("solo"))
+        lifecycle.reportOwnedPosition(12.0, 100.0, false)
+        assertTrue(lifecycle.stop("solo"))
+        assertEquals(12.0, manager.lastStopFinalPosition)
+    }
+
+    @Test
     fun `a pending confirmation cannot release a replacement party session`() = runTest {
         val manager = FakeSessionManager()
         val lifecycle = newLifecycle(manager)
@@ -279,7 +301,7 @@ class PlaybackSessionLifecycleTest {
         val proceed = CompletableDeferred<Unit>()
         val replacement = async {
             lifecycle.adoptActiveSessionIfCurrent(
-                params = params, session = makeSession("new"), isCurrent = { true },
+                params = defaultStartParams(), session = makeSession("new"), replanOf = "old", isCurrent = { true },
                 expectedMetadataOwnerCurrent = {
                     adopting.complete(Unit)
                     proceed.await()

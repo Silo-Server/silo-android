@@ -316,8 +316,16 @@ class RoomPlaybackBinding(
     private var mountSessionId: String? = null
     private var mountGeneration: Long? = null
     private var readiness: Readiness? = null
-    private var activatedSession: String? = null
-    private var pendingActivation: RoomPlayerObservation? = null
+    private data class ConfirmedStart(
+        val roomId: String,
+        val membership: Long,
+        val revision: Long,
+        val sessionId: String,
+        val mount: Long?,
+        val sentEpoch: Long? = null,
+    )
+
+    private var confirmedStart: ConfirmedStart? = null
     private var activationAttemptMs = NEVER_MS
     private var lastCatchUpAckMs = NEVER_MS
     private var stallStartedAtMs: Long? = null
@@ -510,6 +518,14 @@ class RoomPlaybackBinding(
         val snapshot = room.roomSnapshot.value
         val connection = room.connectionState.value
         val obs = player.observations.value
+        // A missing snapshot on transport loss does not undo local playback.
+        // A different membership, title or committed player does.
+        confirmedStart = confirmedStart?.takeIf { start ->
+            start.membership == connection.generation &&
+                (snapshot == null || (snapshot.roomId == start.roomId && snapshot.selectionRevision == start.revision &&
+                    (snapshot.phase == RoomPhase.Playing || snapshot.preparationPending))) &&
+                (obs.sessionId == null || obs.sessionId == start.sessionId)
+        }
         if (snapshot == null || snapshot.phase != RoomPhase.Playing) {
             resetEpoch()
             return
@@ -592,9 +608,9 @@ class RoomPlaybackBinding(
                 live.roomId == snapshot.roomId && live.phase == RoomPhase.Playing && live.upNext == null &&
                 room.connectionState.value.generation == connection.generation
         }
-        val retry = pendingActivation?.takeIf { it.sessionId == sessionId }
-        val needsConfirmation = (obs.preparingParty && activatedSession != sessionId) ||
-            (retry != null && retry.mountGeneration != obs.mountGeneration)
+        val prior = confirmedStart
+        val needsConfirmation = if (prior == null) obs.preparingParty
+        else prior.sentEpoch != connection.epoch && prior.mount != obs.mountGeneration
         if (needsConfirmation && snapshot.upNext == null && executedLatest &&
             snapshot.playbackState == RoomPlaybackState.Playing && reference?.playing == true &&
             obs.state == RoomPlayerState.Ready && obs.playWhenReady && obs.isPlaying &&
@@ -602,15 +618,18 @@ class RoomPlaybackBinding(
             !obs.suspended && !obs.seekPending && obs.sourcePositionSeconds > 0
         ) {
             if (!stillMounted() || !player.confirmPartyPlayback(sessionId) || !stillMounted()) return
-            activatedSession = sessionId
-            pendingActivation = obs
+            confirmedStart = ConfirmedStart(snapshot.roomId, connection.generation, snapshot.selectionRevision, sessionId, obs.mountGeneration)
+            activationAttemptMs = NEVER_MS
         }
-        if (pendingActivation?.sessionId == sessionId && pendingActivation?.mountGeneration == obs.mountGeneration &&
+        // Enqueue is not an acknowledgement. Reassert the idempotent start
+        // once per physical socket, only after it echoes the current attachment.
+        val start = confirmedStart
+        if (start != null && start.mount == obs.mountGeneration && start.sentEpoch != connection.epoch &&
             now - activationAttemptMs >= timing.readyRetryMs
         ) {
             if (!stillMounted() || room.connectionState.value != connection || room.roomDeliveryEcho.value != echo) return
             activationAttemptMs = now
-            if (room.partyStarted(sessionId)) pendingActivation = null
+            if (room.partyStarted(sessionId)) confirmedStart = start.copy(sentEpoch = connection.epoch)
         }
 
         // Readiness for the waiting command.
@@ -690,8 +709,6 @@ class RoomPlaybackBinding(
     }
 
     private fun resetEpoch() {
-        activatedSession = null
-        pendingActivation = null
         activationAttemptMs = NEVER_MS
         attachedKey = null
         pending = null

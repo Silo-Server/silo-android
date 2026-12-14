@@ -109,6 +109,7 @@ class WatchTogetherRepositoryTest {
         var mutationResponse: ApiResult<RoomResponse>? = null
         var voteResponse: ApiResult<Unit> = ApiResult.Success(Unit)
         var pickerResponse = PickerResponse()
+        var pickerOffline = false
         var listSuggestionPages: MutableList<ApiResult<SuggestionsResponse>> = mutableListOf()
         var listSuggestionsResponse: ApiResult<SuggestionsResponse> = ApiResult.Success(SuggestionsResponse())
         var listSuggestionsResult: CompletableDeferred<ApiResult<SuggestionsResponse>>? = null
@@ -208,8 +209,10 @@ class WatchTogetherRepositoryTest {
             request: MemberStateRequest,
             scope: AuthScopeSnapshot,
         ) = ApiResult.Success(MemberStateResponse()).also { record("memberState", roomId, roomToken, scope) }
-        override suspend fun picker(roomId: String, roomToken: String, scope: AuthScopeSnapshot) =
-            ApiResult.Success(pickerResponse).also { record("picker", roomId, roomToken, scope) }
+        override suspend fun picker(roomId: String, roomToken: String, scope: AuthScopeSnapshot): ApiResult<PickerResponse> {
+            record("picker", roomId, roomToken, scope)
+            return if (pickerOffline) ApiResult.NetworkError(IllegalStateException("offline")) else ApiResult.Success(pickerResponse)
+        }
     }
 
     private class FakeRealtime(
@@ -856,6 +859,39 @@ class WatchTogetherRepositoryTest {
         assertFalse(pending.await())
         assertFalse(repository.setPickerHidden(room, owner, "a", personal = true, hidden = false))
         assertEquals(3, api.count("picker"))
+        connection.cancel()
+    }
+
+    @Test
+    fun `a lost Hide or Undo reply remains pending until a reconnect can read the saved rows`() = runTest {
+        val realtime = FakeRealtime()
+        val api = FakeApi()
+        val repository = repo(api, realtime, upgrades = true)
+        repository.createRoom(create())
+        val connection = launch { repository.connect("room-1") }
+        runCurrent()
+        realtime.events.emit(RoomRealtimeEvent.Opened)
+        runCurrent()
+        val room = requireNotNull(repository.roomSnapshot.value)
+        val owner = requireNotNull(repository.membershipGeneration())
+        for (hide in listOf(true, false)) {
+            api.pickerOffline = true
+            val pending = async { repository.setPickerHidden(room, owner, "a", personal = true, hidden = hide) }
+            runCurrent()
+            realtime.events.emit(RoomRealtimeEvent.TransportTerminated())
+            advanceTimeBy(3_000)
+            runCurrent()
+            assertFalse(pending.isCompleted)
+            api.pickerOffline = false
+            api.pickerResponse = PickerResponse(
+                sharedHistory = emptyList(), hiddenPersonal = if (hide) listOf("a") else emptyList(),
+            )
+            realtime.events.emit(RoomRealtimeEvent.Opened)
+            runCurrent()
+            assertTrue(pending.isCompleted)
+            assertTrue(pending.await())
+        }
+        assertEquals(listOf(true, false), realtime.partyFrames.filter { it.type == "hide_personal" }.map { it.hidden })
         connection.cancel()
     }
 

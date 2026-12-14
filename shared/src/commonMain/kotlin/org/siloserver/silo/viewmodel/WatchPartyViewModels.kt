@@ -569,6 +569,7 @@ class WatchPartyPickerViewModel(
     private var generation = 0L
     private var rowsRequest = 0L
     private var pickerOpen = false
+    private var dismissal: Job? = null
 
     init {
         viewModelScope.launch {
@@ -614,6 +615,8 @@ class WatchPartyPickerViewModel(
     }
 
     private fun clearMembership() {
+        dismissal?.cancel()
+        dismissal = null
         generation++
         queries.value = ""
         _state.value = PickerState()
@@ -631,7 +634,7 @@ class WatchPartyPickerViewModel(
         val request = rowsRequest
         if (!state.value.canHide || !ownsMembership(membership)) return
         _state.update { it.copy(canHide = false) }
-        viewModelScope.launch {
+        dismissal = viewModelScope.launch {
             val saved = repository.setPickerHidden(room, membership, entry.contentId, entry.personal, hide)
             if (request != rowsRequest || !ownsMembership(membership)) return@launch
             _state.update {
@@ -668,8 +671,9 @@ class WatchPartyPickerViewModel(
     /** Load the shared rows when the server offers them; otherwise search alone. */
     fun loadRows() {
         pickerOpen = true
-        val request = ++rowsRequest
         val membership = repository.connectionState.value.generation
+        if (dismissal?.isActive == true && ownsMembership(membership)) return
+        val request = ++rowsRequest
         if (repository.roomSnapshot.value == null) {
             clearMembership()
             return

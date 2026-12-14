@@ -63,7 +63,8 @@ class RoomPlaybackBindingTest {
         override val clock = MutableStateFlow(RoomClockEstimate(offsetMs = 0L, rttMs = 20L, generation = 0))
         val attaches = mutableListOf<String>()
         val starts = mutableListOf<String>()
-        override suspend fun partyStarted(sessionId: String): Boolean = true.also { starts += sessionId }
+        var startDelivered = true
+        override suspend fun partyStarted(sessionId: String): Boolean = startDelivered.also { starts += sessionId }
         val sent = mutableListOf<Sent>()
         val requests = mutableListOf<Pair<String, Double?>>()
         var echoAttaches = true
@@ -311,6 +312,48 @@ class RoomPlaybackBindingTest {
         player.update { copy(isPlaying = true, seekPending = false, sampledAtMs = testScheduler.currentTime) }
         advanceTimeBy(1_000)
         assertEquals(listOf("ps-1"), room.starts)
+    }
+
+    @Test
+    fun `confirmed playback notifies each reattached socket once and never crosses membership`() = runTest {
+        val room = FakeRoom()
+        val player = FakePlayer()
+        player.update { copy(preparingParty = true, sampledAtMs = 0L, mountGeneration = 1) }
+        var confirmations = 0
+        player.confirmPlayback = {
+            confirmations++
+            player.update { copy(preparingParty = false) }
+            true
+        }
+        bind(room, player)
+        command(room, "release", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
+        advanceTimeBy(1_000)
+        assertEquals(listOf("ps-1"), room.starts)
+
+        // A locally accepted write can be lost with the old socket.
+        room.echoAttaches = false
+        room.connectionState.value = connection.copy(epoch = 2)
+        advanceTimeBy(1_000)
+        assertEquals(1, room.starts.size)
+        room.startDelivered = false
+        room.roomDeliveryEcho.value = RoomDeliveryEcho(1, 2, "ps-1")
+        runCurrent()
+        assertEquals(2, room.starts.size)
+
+        // A transient missing snapshot must preserve the confirmed mount too.
+        room.connectionState.value = connection.copy(epoch = 2, writable = false)
+        room.roomSnapshot.value = null
+        runCurrent()
+        room.echoAttaches = true
+        room.startDelivered = true
+        room.roomSnapshot.value = playing()
+        room.connectionState.value = connection.copy(epoch = 3)
+        advanceTimeBy(2_000)
+        assertEquals(listOf("ps-1", "ps-1", "ps-1"), room.starts)
+        assertEquals(1, confirmations)
+        room.connectionState.value = connection.copy(generation = 2, epoch = 1)
+        advanceTimeBy(1_000)
+        assertEquals(3, room.starts.size)
     }
 
     @Test

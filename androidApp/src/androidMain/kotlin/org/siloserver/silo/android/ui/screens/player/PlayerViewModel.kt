@@ -3081,6 +3081,7 @@ class PlayerViewModel(
                         var adopted = false
                         try {
                             adopted = sessionLifecycle.adoptActiveSessionIfCurrent(
+                                replanOf = retainedOwnedSessionId ?: state.sessionId,
                                 params = StartParams(
                                     contentId = state.contentId,
                                     fileId = effectiveFileId,
@@ -4329,6 +4330,7 @@ class PlayerViewModel(
         // while this awaited the lock still handed the lifecycle a session this
         // screen had stopped owning.
         val adopted = sessionLifecycle.adoptActiveSessionIfCurrent(
+            replanOf = retainedOwnedSessionId ?: before.sessionId,
             params = StartParams(
                 contentId = before.contentId,
                 fileId = actualFileId,
@@ -5300,6 +5302,7 @@ class PlayerViewModel(
         val sourcePosition = remountPosition.sourcePositionSeconds
         if (!adoption.isCurrent()) return MobileSubtitleAdoptionResult.Superseded
         val lifecycleAdopted = sessionLifecycle.adoptActiveSessionIfCurrent(
+            replanOf = retainedOwnedSessionId ?: before.sessionId,
             params = StartParams(
                 contentId = before.contentId,
                 fileId = effectiveFileId,

@@ -592,6 +592,7 @@ private fun PickerShelvesPage(
                 WatchPartyButton(
                     text = stringResource(CommonR.string.watchParty_next_undo),
                     kind = WatchPartyButtonKind.Secondary,
+                    enabled = state.canHide,
                     onClick = onUndo,
                 )
             }

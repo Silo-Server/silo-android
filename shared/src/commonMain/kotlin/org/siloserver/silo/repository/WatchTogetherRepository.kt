@@ -52,6 +52,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Job
@@ -896,17 +897,41 @@ class WatchTogetherRepository(
         } finally {
             result.cancel()
         }
-        // Older servers and lost replies need an authoritative read. Do not
-        // infer that an absent shared-history field means the card was hidden.
-        val saved = accepted ?: run {
-            val token = proofToken(lease) ?: return@coroutineScope false
-            val rows = (api.picker(lease.roomId, token, lease.authScope) as? ApiResult.Success)?.data
-                ?: return@coroutineScope false
-            val history = rows.sharedHistory ?: return@coroutineScope false
-            val isHidden = if (personal) contentId in rows.hiddenPersonal else history.none { it.item.contentId == contentId }
-            isHidden == hidden
-        }
+        val saved = accepted ?: reconcileDismissal(lease, contentId, personal, hidden)
         saved && authScopeProvider() == lease.authScope && isCurrent(lease)
+    }
+
+    // A lost response leaves the outcome unknown. Retry only the read, never
+    // the mutation. The picker cancels this work on dismissal or replacement.
+    private suspend fun reconcileDismissal(
+        lease: RoomBinding,
+        contentId: String,
+        personal: Boolean,
+        hidden: Boolean,
+    ): Boolean {
+        val socket = combine(connectionState, roomSnapshot) { connection, room ->
+            connection.takeIf { room != null && it.generation == lease.generation }
+        }
+        var backoffMs = 1_000L
+        while (authScopeProvider() == lease.authScope) {
+            val before = connectionState.value
+            val token = proofToken(lease) ?: return false
+            val result = api.picker(lease.roomId, token, lease.authScope)
+            if (result is ApiResult.Success) {
+                val history = result.data.sharedHistory ?: return false
+                val isHidden = if (personal) contentId in result.data.hiddenPersonal
+                else history.none { it.item.contentId == contentId }
+                return isHidden == hidden
+            }
+            // A reconnect wakes the read immediately. If only HTTP failed,
+            // back off while the same socket remains writable.
+            if (before.writable) {
+                withTimeoutOrNull(backoffMs) { socket.first { it != before } }
+                backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+            }
+            socket.first { it == null || it.writable } ?: return false
+        }
+        return false
     }
 
     /** Hold the membership and connection identity through the socket handoff. */

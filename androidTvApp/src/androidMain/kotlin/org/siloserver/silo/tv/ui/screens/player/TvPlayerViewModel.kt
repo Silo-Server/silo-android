@@ -2549,6 +2549,7 @@ class TvPlayerViewModel(
         if (roomContext?.fileId?.let { it != fileId } == true) return TvSubtitleAdoptionResult.Superseded
         val version = before.fileVersions.firstOrNull { it.fileId == fileId }
         val adopted = sessionLifecycle.adoptActiveSessionIfCurrent(
+            replanOf = lastAdoptedSessionId ?: before.sessionId,
             params = StartParams(
                 contentId = contentId,
                 fileId = fileId,
@@ -3786,6 +3787,7 @@ class TvPlayerViewModel(
                         var adopted = false
                         try {
                             adopted = sessionLifecycle.adoptActiveSessionIfCurrent(
+                                replanOf = lastAdoptedSessionId ?: state.sessionId,
                                 params = StartParams(
                                     contentId = contentId,
                                     fileId = effectiveFileId,
@@ -5056,6 +5058,7 @@ class TvPlayerViewModel(
         seekRecoveryRollbackInvalidated = false
         if (!isCurrentSeekRecovery(request)) return
         val adopted = sessionLifecycle.adoptActiveSessionIfCurrent(
+            replanOf = lastAdoptedSessionId ?: before.sessionId,
             params = StartParams(
                 contentId = contentId,
                 fileId = actualFileId,

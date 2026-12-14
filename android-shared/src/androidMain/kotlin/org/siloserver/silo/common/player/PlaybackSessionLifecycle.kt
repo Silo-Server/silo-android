@@ -224,6 +224,7 @@ class PlaybackSessionLifecycle(
         manageProgress: Boolean = true,
         stopSessionOnStop: Boolean = true,
         deferPublication: Boolean = false,
+        replanOf: String? = null,
         isCurrent: () -> Boolean,
         expectedMetadataOwnerCurrent: suspend () -> Boolean = { true },
     ): Boolean {
@@ -238,7 +239,7 @@ class PlaybackSessionLifecycle(
             } else {
                 null
             }
-            // A protocol-v3 replan keeps the same server session id. Keep its
+            // When a protocol-v3 replan keeps the server session id, keep its
             // reporter alive as well: cancelling an in-flight Ktor POST can
             // leave the server with a truncated JSON body, and the network
             // wrapper turns that local cancellation into a NetworkError. That
@@ -253,9 +254,12 @@ class PlaybackSessionLifecycle(
                 reporterJob = null
             }
             _notice.value = null
-            // A replan, seek or subtitle change keeps the session, and the
-            // server keeps its start's version pin through it; so must a renewal.
-            lastStartParams = if (lastAdoptedSessionId == session.sessionId) {
+            // Replans can replace the session id. Read preparation under the
+            // same lock as confirmation so an earlier confirmation also wins.
+            // A fresh start of the same file must not inherit another start.
+            val sameSourceReplan = replanOf != null && replanOf == lastAdoptedSessionId &&
+                lastStartParams?.contentId == params.contentId && lastStartParams?.fileId == params.fileId
+            lastStartParams = if (lastAdoptedSessionId == session.sessionId || sameSourceReplan) {
                 params.copy(
                     allowAlternateVersions = params.allowAlternateVersions ?: lastStartParams?.allowAlternateVersions,
                     preparingParty = lastStartParams?.preparingParty == true,

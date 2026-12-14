@@ -85,6 +85,7 @@ import org.siloserver.silo.tv.ui.components.TvPoster
 import org.siloserver.silo.tv.ui.components.TvTextInputDialog
 import org.siloserver.silo.tv.ui.components.bidiIsolated
 import org.siloserver.silo.tv.ui.components.rememberTvDialogInitialFocus
+import org.siloserver.silo.tv.ui.focus.TvControlState
 import org.siloserver.silo.tv.ui.focus.TvRestoreFocusOnModalDismiss
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.focus.tvModalFocusBoundary
@@ -380,6 +381,7 @@ private fun TvWatchPartyPickerContent(
                     TvPartyButton(
                         label = stringResource(CommonR.string.watchParty_next_undo),
                         kind = TvPartyButtonKind.Secondary,
+                        state = TvControlState.transient(state.canHide),
                         onClick = { viewModel.undoHide(membership) },
                         height = TvSkyline.barIconSize,
                         fontSize = 14.sp,
