@@ -110,6 +110,7 @@ fun LoginScreen(
     onNavigateToSignup: () -> Unit,
     onNavigateToProfiles: () -> Unit,
     onChangeServer: () -> Unit = {},
+    renewing: Boolean = false,
     viewModel: LoginViewModel = koinViewModel(),
     brandingLoader: ServerBrandingLoader = koinInject(),
     serverRegistry: ServerRegistry = koinInject(),
@@ -140,6 +141,9 @@ fun LoginScreen(
     }
 
     LaunchedEffect(signupEnabled) { viewModel.setSignupEnabled(signupEnabled) }
+    LaunchedEffect(state.providerDeclined) {
+        if (renewing && state.providerDeclined) onChangeServer()
+    }
     LaunchedEffect(state.loginSuccess) {
         if (state.loginSuccess) {
             viewModel.onLoginSuccessConsumed()

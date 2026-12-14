@@ -8,6 +8,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -33,6 +34,7 @@ import org.siloserver.silo.common.pairing.CompanionPairingServerSnapshot
 import org.siloserver.silo.common.pairing.CompanionPairingServerStore
 import org.siloserver.silo.common.pairing.RegistryPairingAuthPort
 import org.siloserver.silo.common.pairing.supportsTvPush
+import org.siloserver.silo.network.AndroidServerRegistry
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.ServerRegistry
@@ -488,7 +490,17 @@ class PhoneSync internal constructor(
         connect(beforeJoin(local), join.address, useProfiles, join = join, review = review)
     }
 
-    private val renewal = Channel<EnrollmentLogin>(Channel.RENDEZVOUS)
+    inner class EnrollmentRenewal internal constructor(
+        val target: EnrollmentLogin,
+        private val restore: suspend () -> Unit,
+    ) {
+        suspend fun cancel() = withContext(NonCancellable) { restore() }
+        fun abandon() { background.launch { cancel() } }
+    }
+
+    private val renewal = Channel<EnrollmentRenewal>(Channel.RENDEZVOUS, onUndeliveredElement = { visit ->
+        visit.abandon()
+    })
     val enrollmentRenewals = renewal.receiveAsFlow()
 
     suspend fun enrollmentLogin(accountId: String? = registry.activeAccountId.value): EnrollmentLogin {
@@ -504,9 +516,25 @@ class PhoneSync internal constructor(
 
     suspend fun renewEnrollment(target: EnrollmentLogin, enableSync: Boolean = false) {
         require(target.matches(enrollmentLogin(target.account)))
-        if (registry.activeAccountId.value != target.account) requireNotNull(accountAuth).switchToAccount(target.server, target.account)
-        require(target.matches(enrollmentLogin()))
-        renewal.send(if (enableSync) target.forSyncSetup() else target)
+        openRenewal(if (enableSync) target.forSyncSetup() else target, target.account)
+    }
+
+    private suspend fun openRenewal(target: EnrollmentLogin, accountId: String?) {
+        val restore = (registry as AndroidServerRegistry).selectForSignIn(target.server, accountId)
+        val visit = EnrollmentRenewal(target) {
+            restore()
+            tokens.getCurrentAccountId() // Synchronize the encrypted cache before revealing the previous screen.
+        }
+        try {
+            require(tokens.getCurrentAccountId() == accountId && !tokens.hasTemporaryScope())
+            accountAuth?.refreshServerContractWithFallback(target.server)
+            require(registry.activeServerId.value == target.server && registry.activeAccountId.value == accountId)
+            if (target.restored == null) require(target.matches(enrollmentLogin()))
+        } catch (failure: Throwable) {
+            visit.cancel()
+            throw failure
+        }
+        renewal.send(visit)
         hidePanel()
     }
 
@@ -606,10 +634,9 @@ class PhoneSync internal constructor(
         if (known == null) registry.setVerifiedServerId(id, account.serverId)
         val saved = registry.accounts.value.singleOrNull { it.serverId == id && it.serverUserId == account.accountId }
         require(saved?.localAccountId !in shared && !tokens.hasTemporaryScope())
-        requireNotNull(accountAuth).switchToAccount(id, saved?.takeUnless { it.needsSignIn }?.localAccountId)
-        renewal.send(EnrollmentLogin(id, saved?.localAccountId.orEmpty(), account.accountId, account.serverId,
-            "", account.name, account.server, restored = account, restoredJoin = membership.joinAt()))
-        hidePanel()
+        openRenewal(EnrollmentLogin(id, saved?.localAccountId.orEmpty(), account.accountId, account.serverId,
+            "", account.name, account.server, restored = account, restoredJoin = membership.joinAt()),
+            saved?.takeUnless { it.needsSignIn }?.localAccountId)
     }
 
     internal suspend fun introduceAccounts(initial: JsonObject): JsonObject {
@@ -619,9 +646,15 @@ class PhoneSync internal constructor(
             val local = load()
             if (local.access(account) !in setOf(AccountAccess.Waiting, AccountAccess.Offline)) continue
             val result = withTimeoutOrNull(20_000) { attemptAccount(local, account) }
-            if (result == null) vault.write(load().accessStatus(account, AccountAccess.Offline))
+                ?: load().access(account)?.takeIf { it == AccountAccess.Connected }
+                ?: AccountAccess.Offline
             if (result == AccountAccess.Connected) {
-                registry.activeAccount.value?.let { connected.add(it) }
+                val owner = load().value("accounts").value(account.key())
+                registry.activeAccount.value?.takeIf {
+                    it.serverId == owner.optional("server") && it.localAccountId == owner.optional("account")
+                }?.let(connected::add)
+            } else {
+                vault.write(load().accessStatus(account, result))
             }
             show(load())
         }
@@ -629,6 +662,17 @@ class PhoneSync internal constructor(
         if (preferred != null && !tokens.hasTemporaryScope() &&
             tokens.savedLoginId(preferred.serverId, preferred.localAccountId) != null) {
             accountAuth?.switchToAccount(preferred.serverId, preferred.localAccountId)
+        }
+        // Flush the journal once, after all selections settle. Always read the
+        // latest vault under its lock, including edits made while we waited.
+        if (connected.isNotEmpty()) background.launch {
+            try {
+                this@PhoneSync.run { store.refresh(it) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // The next foreground refresh retries the durable edits.
+            }
         }
         return load()
     }
@@ -669,7 +713,6 @@ class PhoneSync internal constructor(
         } catch (_: Exception) {
             AccountAccess.SignIn
         }
-        vault.write(load().accessStatus(account, status))
         return status
     }
 
@@ -888,14 +931,21 @@ class PhoneSync internal constructor(
         rememberPin(current, route)
         val destination = verifiedEntry(registry.entries.value, registry.accounts.value, serverId, session.accountId, address)
         val savedServerId = destination?.takeIf { enrollmentOrigin == null && it.url.removeSuffix("/") != address }?.id
-        val committed = requireNotNull(auth.commitSyncSession(enrollmentOrigin ?: address, serverName, login.accessToken, login.refreshToken,
-            login.expiresIn, fence, serverId, login.user, savedServerId))
-        lastSignIn = SyncAccount(serverId, session.accountId, serverName, login.user.username)
-        val row = saved.set("join", registered.joinAt()).set("server", committed.serverId)
-            .set("account", committed.accountId)
-            .set("login", requireNotNull(tokens.savedLoginId(committed.serverId, committed.accountId)))
-        val next = updated.commitOwner(key, row)
-        vault.write(next)
+        currentCoroutineContext().ensureActive()
+        val next = withContext(NonCancellable) {
+            val committed = requireNotNull(auth.commitSyncSession(enrollmentOrigin ?: address, serverName, login.accessToken, login.refreshToken,
+                login.expiresIn, fence, serverId, login.user, savedServerId))
+            val signedIn = SyncAccount(serverId, session.accountId, serverName, login.user.username)
+            val row = saved.set("join", registered.joinAt()).set("server", committed.serverId)
+                .set("account", committed.accountId)
+                .set("login", requireNotNull(tokens.savedLoginId(committed.serverId, committed.accountId)))
+            val owned = updated.commitOwner(key, row)
+            val result = if (signIn) owned.accessStatus(signedIn, AccountAccess.Connected) else owned
+            vault.write(result)
+            lastSignIn = signedIn
+            result
+        }
+        if (signIn) return true
         try {
             store.refresh(next)
         } catch (cancel: CancellationException) {

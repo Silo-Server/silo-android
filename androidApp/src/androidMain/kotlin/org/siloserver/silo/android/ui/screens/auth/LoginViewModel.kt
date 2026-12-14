@@ -42,6 +42,7 @@ data class LoginUiState(
     val error: UiText? = null,
     val signupEnabled: Boolean = false,
     val loginSuccess: Boolean = false,
+    val providerDeclined: Boolean = false,
     /** Null while the server's sign-in options load. */
     val options: SignInOptions? = null,
     /**
@@ -376,7 +377,13 @@ class LoginViewModel(
             }
             is NativeSignInResult.Failed -> {
                 nativeSignIn.consume(result)
-                _uiState.update { it.copy(isLoading = false, error = NativeSignInMessages.text(result.reason, result.providerName)) }
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        providerDeclined = result.reason == "not_permitted" || result.reason == "access_denied",
+                        error = NativeSignInMessages.text(result.reason, result.providerName),
+                    )
+                }
             }
             is NativeSignInResult.Linked -> Unit
         }

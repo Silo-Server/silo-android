@@ -422,21 +422,25 @@ class LoginViewModelSsoTest {
     }
 
     @Test
-    fun resultsForAnotherServerAreIgnored() = runTest(dispatcher) {
+    fun providerDenialOnlyCancelsRenewalOnTheRequestingServer() = runTest(dispatcher) {
         val f = fixture()
         val vm = f.viewModel()
         advanceUntilIdle()
-        val start = f.coordinator.begin(
-            NativeSignInPurpose.SignIn, "b", "https://silo.example.test", "srv-1", "Keycloak", keycloak.nativeStartPath!!,
-        )
-        val state = assertIs<NativeSignInStart.Open>(start).url.substringAfter("app_state=").substringBefore('&')
-        f.coordinator.finish(
-            NativeSignInCallback(
-                code = null, state = state, server = "srv-1", error = "not_permitted", link = false, iss = "https://silo.example.test",
-            ),
-        )
-        advanceUntilIdle()
-        assertNull(vm.uiState.value.error, "another saved server's failure isn't this screen's")
+        for (server in listOf("b", "a")) {
+            val start = f.coordinator.begin(
+                NativeSignInPurpose.SignIn, server, "https://silo.example.test", "srv-1", "Keycloak", keycloak.nativeStartPath!!,
+            )
+            val state = assertIs<NativeSignInStart.Open>(start).url.substringAfter("app_state=").substringBefore('&')
+            f.coordinator.finish(
+                NativeSignInCallback(
+                    code = null, state = state, server = "srv-1", error = "not_permitted", link = false, iss = "https://silo.example.test",
+                ),
+            )
+            advanceUntilIdle()
+            assertEquals(server == "a", vm.uiState.value.providerDeclined)
+            assertEquals(server == "a", vm.uiState.value.error != null)
+            assertFalse(vm.uiState.value.loginSuccess)
+        }
         vm.close(); f.close()
     }
 

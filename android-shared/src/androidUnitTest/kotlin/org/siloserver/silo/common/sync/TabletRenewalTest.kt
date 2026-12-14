@@ -95,6 +95,63 @@ class TabletRenewalTest {
     }
 
     @Test
+    fun cancellingSyncLoginRestoresTheViewerAndPreservesBothAccounts() = runBlocking {
+        prefs.edit().clear().commit()
+        val app = App()
+        val saved = app.registry.addOrUpdate("https://studio.example.com")
+        app.login(saved, "other")
+        val other = app.active.localAccountId
+        val otherLogin = app.tokens.savedLoginId(saved, other)
+        val home = app.registry.addOrUpdate("https://home.example.com")
+        app.login(home, "watching")
+        val viewer = app.active.localAccountId
+        app.registry.setAccountProfileId(viewer, "primary")
+        app.tokens.setProfileIdentity("primary", "proof")
+        val phone = app.phone()
+        val target = phone.enrollmentLogin(other)
+        val sender = launch { phone.renewEnrollment(target, enableSync = true) }
+        val visit = withTimeout(5000) { phone.enrollmentRenewals.first() }
+        sender.join()
+        assertEquals(other, app.active.localAccountId)
+        assertTrue(visit.target.enableSync)
+        app.registry.setFetchedName(saved, "Studio")
+        assertEquals(viewer, AndroidServerRegistry(prefs).activeAccountId.value)
+        visit.cancel()
+        assertEquals(viewer, app.active.localAccountId)
+        assertEquals("primary", app.active.profileId)
+        assertEquals("watching", app.tokens.getAccessToken())
+        assertEquals("primary", app.tokens.getProfileId())
+        assertEquals("proof", app.tokens.getProfileToken())
+        assertEquals(otherLogin, app.tokens.savedLoginId(saved, other))
+        assertEquals(viewer, AndroidServerRegistry(prefs).activeAccountId.value)
+
+        val cancelRepair = app.registry.selectForSignIn(saved, null)
+        assertNull(app.registry.activeAccountId.value)
+        cancelRepair()
+        assertEquals(viewer, app.active.localAccountId)
+        assertEquals("proof", app.tokens.getProfileToken())
+    }
+
+    @Test
+    fun cancellingAnOlderVisitDoesNotUndoACommittedLoginOrANewerChoice() = runBlocking {
+        prefs.edit().clear().commit()
+        val app = App()
+        val studio = app.registry.addOrUpdate("https://studio.example.com")
+        val home = app.registry.addOrUpdate("https://home.example.com")
+        app.login(home, "watching")
+        val cancel = app.registry.selectForSignIn(studio, null)
+        app.login(studio, "confirmed")
+        cancel()
+        assertEquals("confirmed", app.tokens.getAccessToken())
+        val stale = app.registry.selectForSignIn(home, null)
+        app.registry.switchToAccount(studio, null)
+        app.registry.switchToAccount(home, null)
+        stale()
+        assertEquals(home, app.registry.activeServerId.value)
+        assertNull(app.registry.activeAccountId.value)
+    }
+
+    @Test
     fun syncRenewsOnlyTheExpiredSavedLoginAndRejectsChangesDuringRefresh() = runBlocking {
         for (scenario in listOf("success", "unavailable", "wrong-user", "replacement", "changed-server")) {
             prefs.edit().clear().commit()
@@ -554,7 +611,7 @@ class TabletRenewalTest {
                         }
                         if (choice == choices[1] && failure == "cancel") throw CancellationException("cancelled")
                         choice == choices.first()
-                    }) { _, error -> outcomes.add(error == null) }
+                    }) { _, error -> outcomes.add(error == TvOutcome.SignedIn) }
             }
             if (failure == "eof") {
                 withTimeout(1_000) { assertFailsWith<EOFException> { send() } }

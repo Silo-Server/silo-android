@@ -69,6 +69,8 @@ class AndroidServerRegistry(
 
     /** The last state applied, with persisted fields only (no derived account fields on entries). */
     private var state = RegistryState()
+    private data class SignInSelection(val generation: Long, val serverId: String?, val accountId: String?)
+    private var beforeSignIn: SignInSelection? = null
 
     @Volatile
     override var stateLoadFailed: Boolean = false
@@ -271,6 +273,47 @@ class AndroidServerRegistry(
                 }
                 persistAndApplyLocked(updated, serverId)
             }
+        }
+    }
+
+    /** Login needs the target server active. Keep MRU order and the previous
+     * account's stored profile and PIN proof intact until a session commits. */
+    suspend fun selectForSignIn(serverId: String, accountId: String?): suspend () -> Unit {
+        if (activeServerId.value == serverId && activeAccountId.value == accountId) return {}
+        return identityTransitions.changing(IdentityTransitionKind.SERVER_SWITCH) {
+            mutex.withLock {
+                require(state.entries.any { it.id == serverId })
+                require(accountId == null || state.accounts.any {
+                    it.serverId == serverId && it.localAccountId == accountId && !it.needsSignIn
+                })
+                val previous = SignInSelection(identityTransitions.generation.value, state.activeServerId, state.activeAccountId)
+                beforeSignIn = previous
+                applyStateLocked(state.copy(activeServerId = serverId, activeAccountId = accountId))
+                suspend { restoreSignInSelection(previous) }
+            }
+        }
+    }
+
+    private class SelectionChanged : Exception()
+
+    private suspend fun restoreSignInSelection(previous: SignInSelection) {
+        val (generation, serverId, accountId) = previous
+        try {
+            identityTransitions.changing(IdentityTransitionKind.SERVER_SWITCH, target = {
+                // Check under the identity barrier, before firing any privacy gates.
+                if (identityTransitions.generation.value != generation) throw SelectionChanged()
+                IdentityTransitionTarget()
+            }) {
+                mutex.withLock {
+                    if (state.entries.none { it.id == serverId }) return@withLock
+                    if (accountId != null && state.accounts.none {
+                            it.serverId == serverId && it.localAccountId == accountId
+                        }) return@withLock
+                    persistAndApplyLocked(state.copy(activeServerId = serverId, activeAccountId = accountId))
+                }
+            }
+        } catch (_: SelectionChanged) {
+            // A committed login or another explicit identity choice owns the selection now.
         }
     }
 
@@ -567,7 +610,15 @@ class AndroidServerRegistry(
     }
 
     private fun persistAndApplyLocked(next: RegistryState) {
-        prefs.edit().putString(KEY_REGISTRY_STATE, json.encodeToString(next)).apply()
+        // Metadata updates (such as the sign-in contract probe) can run while
+        // the browser is open. A process restart must still open the viewer.
+        val previous = beforeSignIn?.takeIf { it.generation == identityTransitions.generation.value }
+        if (previous == null) beforeSignIn = null
+        val durable = if (previous == null) next else next.copy(
+            activeServerId = previous.serverId,
+            activeAccountId = previous.accountId,
+        )
+        prefs.edit().putString(KEY_REGISTRY_STATE, json.encodeToString(durable)).apply()
         applyStateLocked(next)
     }
 

@@ -61,7 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.navigation.NavBackStackEntry
-import org.siloserver.silo.common.sync.EnrollmentLogin
+import androidx.lifecycle.ViewModelProvider
 import org.siloserver.silo.common.sync.PhoneSync
 import androidx.navigation.NavHostController
 import org.siloserver.silo.common.ui.marquee.MarqueeBackdrop
@@ -186,6 +186,16 @@ private val ProfilePromptPickerRoutes: Set<String> = setOf(
     Route.CreateProfile.route,
     Route.EditProfile.ROUTE,
 )
+
+// The back stack entry survives rotation and a trip to the provider. A pop
+// from outside Login also releases the selection, even before first composition.
+internal class SyncLoginVisit : androidx.lifecycle.ViewModel() {
+    var renewal: PhoneSync.EnrollmentRenewal? = null
+
+    override fun onCleared() {
+        renewal?.abandon()
+    }
+}
 
 /**
  * Destinations a profile-verification prompt waits behind: playback and reading
@@ -363,11 +373,16 @@ fun AppNavigation(
     // A renewal uses the regular password/provider route. Only this visit to Login
     // can return to Sync, and the saved account must match before asking for consent.
     val phoneSync: PhoneSync = koinInject()
-    var renewal by remember { mutableStateOf<Pair<String, EnrollmentLogin>?>(null) }
     LaunchedEffect(phoneSync) {
-        phoneSync.enrollmentRenewals.collect { target ->
-            navController.navigate(Route.Login.route)
-            renewal = navController.currentBackStackEntry?.id?.let { it to target }
+        phoneSync.enrollmentRenewals.collect { visit ->
+            try {
+                navController.navigate(Route.Login.route)
+                val login = requireNotNull(navController.currentBackStackEntry)
+                ViewModelProvider(login)[SyncLoginVisit::class.java].renewal = visit
+            } catch (failure: Throwable) {
+                visit.cancel()
+                throw failure
+            }
         }
     }
 
@@ -895,14 +910,16 @@ fun AppNavigation(
             )
         }
         composable(Route.Login.route) { login ->
+            val visit = remember(login) { ViewModelProvider(login)[SyncLoginVisit::class.java] }
             LoginScreen(
+                renewing = visit.renewal != null,
                 onNavigateToSignup = {
                     navController.navigate(Route.Signup.route)
                 },
                 onNavigateToProfiles = {
-                    renewal?.takeIf { it.first == login.id }?.let { (_, target) ->
-                        renewal = null
-                        navScope.launch { phoneSync.resumeEnrollment(target) }
+                    visit.renewal?.let { renewal ->
+                        visit.renewal = null
+                        navScope.launch { phoneSync.resumeEnrollment(renewal.target) }
                     }
                     // A fresh Who's watching for the account just signed in to:
                     // whatever was below belonged to the account before it.
@@ -910,7 +927,18 @@ fun AppNavigation(
                         popUpTo(0) { inclusive = true }
                     }
                 },
-                onChangeServer = {
+                onChangeServer = change@{
+                    visit.renewal?.let { renewal ->
+                        navScope.launch {
+                            nativeSignInCoordinator.discardPending()
+                            renewal.cancel()
+                            if (navController.currentBackStackEntry == login) {
+                                visit.renewal = null
+                                navController.popBackStack()
+                            }
+                        }
+                        return@change
+                    }
                     // Back to the screen this sign-in was opened from (Change
                     // Account, server setup); at the root, Change Account
                     // while other accounts or servers are saved, else server

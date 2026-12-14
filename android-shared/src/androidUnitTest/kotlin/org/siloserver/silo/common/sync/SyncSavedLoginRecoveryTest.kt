@@ -21,6 +21,8 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -92,6 +94,83 @@ class SyncSavedLoginRecoveryTest {
         val sealed = key.seal(data.toString().encodeToByteArray(), byteArrayOf())
         return emptyBody.set("epk", ephemeral.b64()).set("nonce", sealed.copyOf(12).b64())
             .set("ciphertext", sealed.copyOfRange(12, sealed.size).b64())
+    }
+
+    @Test fun committedIntroductionSurvivesAStalledStore() = restore(stallBeforeCommit = false)
+    @Test fun timeoutBeforeCommitLeavesTheWorkingLoginActive() = restore(stallBeforeCommit = true)
+
+    private fun restore(stallBeforeCommit: Boolean) = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("sync-restore", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val barrier = DefaultIdentityTransitionBarrier()
+        val registry = AndroidServerRegistry(prefs, barrier)
+        val tokens = EncryptedTokenManagerImpl(prefs, registry, barrier)
+        val server = registry.addOrUpdate(url)
+        registry.setVerifiedServerId(server, target.serverId)
+        val viewer = tokens.replaceAccountSession(serverId = server, accessToken = "active", refreshToken = "current",
+            expiresIn = 3600, account = AccountSignIn("current", "Current"))
+        val original = enrolled(server, "old", "previous", false)
+        val vault = object : RecordVault by original {
+            var local = original.read().set("record", random(16).b64()).set("version", 1)
+                .set("store", "https://store.example.com").set("token", "device")
+                .accessStatus(target, AccountAccess.Waiting)
+            override fun read() = local
+            override fun write(doc: JsonObject) { local = doc }
+        }
+        val storeStarted = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val transport = SyncTransport { request ->
+            if (request.url.host == "store.example.com") {
+                storeStarted.complete(Unit)
+                finish.await()
+                throw IOException("store offline")
+            }
+            val body = when (request.url.pathSegments.last()) {
+                "identity" -> emptyBody.set("server_id", target.serverId)
+                "capability" -> """{"server_id":"deployment","state":"available","protocol":"silo-sync-v1",
+                    "signature_suites":["ES256"],"sealed_reply_suites":["P256-HKDF-SHA256-AES256GCM"],"sign_in":true}""".encodeToByteArray().json()
+                "challenge" -> emptyBody.set("server_id", target.serverId).set("challenge", challenge.b64()).set("server_time", 1)
+                "sign-in" -> {
+                    if (stallBeforeCommit) awaitCancellation()
+                    reply(Buffer().also { request.body!!.writeTo(it) }.readByteArray().json())
+                }
+                "connections" -> emptyBody
+                else -> error("Unexpected request")
+            }
+            SyncResponse(body, 200, null)
+        }
+        val client = HttpClient(MockEngine { error("Unexpected request") })
+        try {
+            val phone = PhoneSync(context, registry, tokens, RegistryPairingAuthPort(tokens, registry),
+                RegistryCompanionPairingServerStore(registry, tokens, barrier), object : CompanionDeviceLoginApprover {
+                    override suspend fun lookup(destination: CompanionPairingDestination, code: String) = error("Unexpected")
+                    override suspend fun approve(destination: CompanionPairingDestination, code: String) = error("Unexpected")
+                    override suspend fun deny(destination: CompanionPairingDestination, code: String) = error("Unexpected")
+                }, barrier, object : CleartextOriginConsent {
+                    override suspend fun isApproved(origin: String) = false
+                }, accountAuth = AuthRepository(AuthApi(client, ApiV2Gate(registry)), tokens, registry),
+                vault = vault, http = transport)
+            val result = phone.introduceAccounts(vault.read())
+            assertEquals(viewer, registry.activeAccountId.value)
+            assertEquals("active", tokens.getAccessToken())
+            if (stallBeforeCommit) {
+                assertEquals(AccountAccess.Offline, result.access(target))
+                assertEquals(1, registry.accounts.value.size)
+                assertTrue(!storeStarted.isCompleted)
+            } else {
+                assertEquals(AccountAccess.Connected, result.access(target))
+                val saved = registry.accounts.value.single { it.serverUserId == target.accountId }
+                assertEquals(tokens.savedLoginId(server, saved.localAccountId), result.value("accounts").value(target.key()).str("login"))
+                assertTrue(result.rows("edits").isNotEmpty())
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    withTimeout(5000) { storeStarted.await() }
+                }
+            }
+        } finally {
+            finish.complete(Unit)
+            client.close()
+        }
     }
 
     @Test fun anExpiredInactiveLoginCanUseItsEnrolledKey() = exercise("recover")
