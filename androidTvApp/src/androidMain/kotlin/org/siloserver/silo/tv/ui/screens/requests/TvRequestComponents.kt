@@ -192,7 +192,14 @@ private fun TvRequestPosterCard(
             modifier = Modifier.fillMaxWidth(),
         )
         if (attribution != null) {
-            Text(attribution, fontSize = 12.sp, color = SiloSecondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = attribution,
+                style = MaterialTheme.typography.labelSmall,
+                color = SiloSecondaryText,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         when {
             showsStatusInCaption && progress != null -> TvRequestStatusLabel(

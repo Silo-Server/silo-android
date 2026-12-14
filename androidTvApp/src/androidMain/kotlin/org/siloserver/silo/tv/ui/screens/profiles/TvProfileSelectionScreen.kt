@@ -65,6 +65,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
+import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.common.R as CommonR
@@ -617,8 +618,14 @@ private fun TvProfileTile(
             modifier = Modifier.padding(top = if (focused) 22.dp else 13.dp),
         )
         if (servers != null) {
-            Text(text = servers, fontSize = 12.sp, color = MarqueeColors.InkSecondary,
-                maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+            Text(
+                text = servers,
+                style = MaterialTheme.typography.labelSmall,
+                color = MarqueeColors.InkSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
         }
         // Shared profile deletion requires the personal app's account review.
         if (manageMode && !profile.isPrimary && profile.syncId == null) {
