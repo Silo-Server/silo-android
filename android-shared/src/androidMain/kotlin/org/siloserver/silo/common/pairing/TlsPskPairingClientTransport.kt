@@ -42,7 +42,7 @@ class TlsPskPairingClientTransport private constructor(
                 if (read < 0) break
                 if (read == 0) continue
                 buffer.append(chunk.copyOf(read)).forEach { payload ->
-                    trySend(PairingMessageCodec.decode(payload.toString(Charsets.UTF_8)))
+                    trySend(PairingMessageCodec.decode(payload.decodeToString(throwOnInvalidSequence = true)))
                 }
             }
         } catch (t: Throwable) {

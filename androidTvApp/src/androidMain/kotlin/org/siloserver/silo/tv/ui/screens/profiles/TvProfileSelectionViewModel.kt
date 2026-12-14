@@ -60,6 +60,9 @@ data class TvProfileSelectionUiState(
     val navigation: TvPickerNavigation? = null,
 )
 
+private fun List<Profile>.deletable(id: String?) =
+    singleOrNull { it.id == id }?.takeUnless { it.isPrimary }
+
 /** Screens the picker hands off to. */
 sealed interface TvPickerNavigation {
     /** Change Account; [addAccountOn] starts on that server's "Add an account" card. */
@@ -332,7 +335,7 @@ class TvProfileSelectionViewModel(
                             profiles = result.data,
                             canManageProfiles = canManage,
                             isManageMode = if (canManage) it.isManageMode else false,
-                            deleteCandidate = if (canManage) it.deleteCandidate else null,
+                            deleteCandidate = if (canManage) result.data.deletable(it.deleteCandidate?.id) else null,
                         )
                     }
                     if (only != null) onProfileSelected(only)
@@ -633,8 +636,8 @@ class TvProfileSelectionViewModel(
 
     /** Opens the delete confirmation for [profile] (manage mode). */
     fun requestDelete(profile: Profile) {
-        if (!_uiState.value.canManageProfiles) return
-        _uiState.update { it.copy(deleteCandidate = profile) }
+        if (!_uiState.value.canManageProfiles || profile.isPrimary) return
+        _uiState.update { it.copy(deleteCandidate = it.profiles.deletable(profile.id)) }
     }
 
     fun dismissDelete() {
@@ -643,7 +646,13 @@ class TvProfileSelectionViewModel(
 
     /** Confirms deletion of the pending candidate and reloads on success. */
     fun confirmDelete() {
-        val profile = _uiState.value.deleteCandidate ?: return
+        val state = _uiState.value
+        if (state.isDeleting || state.isLoading) return
+        val profile = state.profiles.deletable(state.deleteCandidate?.id)
+        if (!state.canManageProfiles || profile == null) {
+            dismissDelete()
+            return
+        }
         _uiState.update { it.copy(isDeleting = true) }
         viewModelScope.launch {
             when (val result = profileRepository.deleteProfile(profile.id)) {
