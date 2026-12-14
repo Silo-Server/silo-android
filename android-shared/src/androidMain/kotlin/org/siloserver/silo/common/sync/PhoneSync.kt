@@ -361,13 +361,7 @@ class PhoneSync(
     suspend fun revokeRecovery(expected: String?) = run { show(store.recovery(it, null, null, expected)) }
     suspend fun retryBackup() = run { show(store.retryBackup(it)) }
     suspend fun clearNotice() = run { vault.write(JsonObject(it - "review_again" - "recovery_confirmed")) }
-    suspend fun turnOff() = run {
-        require("record" in it)
-        val pending = it.value("pending_delete")
-        val detached = it.detached(keepKeys = pending["keep"] != JsonPrimitive(false), stop = pending["stop"] == JsonPrimitive(true))
-        store.clearBackup()
-        vault.write(detached)
-    }
+    suspend fun turnOff() = run { store.turnOff(it) }
     suspend fun invite(device: SyncDevice, account: SyncAccount) = run {
         show(inviteTv(store.refresh(it), device.id, account))
     }

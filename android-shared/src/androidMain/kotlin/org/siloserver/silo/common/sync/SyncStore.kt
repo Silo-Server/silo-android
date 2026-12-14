@@ -143,7 +143,10 @@ internal class SyncStore(
     private suspend fun reconcileMutation(before: JsonObject, intent: JsonObject, failure: Exception): JsonObject {
         if (failure is CancellationException) throw failure
         if (failure is SyncProblem && failure.status in 400..499 && failure.status != 408) {
-            vault.write(before)
+            // A DELETE can lose access between the reviewed GET and the conditional write.
+            // The store intentionally uses the same 404 for withdrawn authority and absence.
+            if (failure.status == 404 && "pending_delete" in intent) vault.write(before.set("unavailable", 1))
+            else vault.write(before)
             if (failure.status == 412 && "record" in before) {
                 fetch(before)
                 throw SyncReviewChanged()
@@ -516,6 +519,15 @@ internal class SyncStore(
         }
         val next = state.with("doc" to doc).set("epoch", opened.epoch).set("key", opened.listKey.b64())
         return write(next, body, true).also(vault::write)
+    }
+
+    /** Explicit local exit, including after a lost delete reply and unavailable record. */
+    suspend fun turnOff(local: JsonObject) {
+        require("record" in local)
+        val pending = local.value("pending_delete")
+        val detached = local.detached(keepKeys = pending["keep"] != JsonPrimitive(false), stop = pending["stop"] == JsonPrimitive(true))
+        clearBackup()
+        vault.write(detached)
     }
 
     suspend fun delete(

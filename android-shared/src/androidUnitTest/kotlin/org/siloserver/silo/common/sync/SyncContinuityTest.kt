@@ -91,6 +91,45 @@ class SyncContinuityTest {
     }
 
     @Test
+    fun unavailableRecordDoesNotProveDeletionOrDiscardReviewedLocalChoices() = runTest {
+        for (replyLost in listOf(false, true)) {
+            val vault = Vault().also { it.write(state) }
+            var deletes = 0
+            val store = SyncStore(vault, SyncTransport { request ->
+                if (request.method == "DELETE") {
+                    deletes++
+                    if (replyLost) throw IOException()
+                    throw SyncProblem(404, "not_found", null)
+                }
+                if (deletes > 0) throw SyncProblem(404, "not_found", null)
+                SyncResponse(emptyBody, 304, null)
+            }, "Test")
+            assertFailsWith<IOException> { store.delete(state, 4, keepKeys = false, stop = true) }
+            val restart = vault.read().toString().encodeToByteArray().json()
+            assertEquals(state["record"], restart["record"])
+            assertEquals(state["accounts"], restart["accounts"])
+            assertTrue("unavailable" in restart)
+            assertEquals(replyLost, "pending_delete" in restart)
+            if (replyLost) {
+                assertEquals(JsonPrimitive(true), restart.value("pending_delete")["stop"])
+                assertEquals(JsonPrimitive(false), restart.value("pending_delete")["keep"])
+            }
+            assertFailsWith<SyncProblem> { store.refresh(restart) }
+            store.turnOff(vault.read())
+            assertFalse("record" in vault.read() || "pending_delete" in vault.read())
+            assertEquals(replyLost, vault.read().book().members().isEmpty())
+            assertEquals(1, deletes)
+        }
+        val vault = Vault().also { it.write(state) }
+        val store = SyncStore(vault, SyncTransport { request ->
+            SyncResponse(emptyBody, if (request.method == "DELETE") 204 else 304, null)
+        }, "Test")
+        val done = store.delete(state, 4, keepKeys = false, stop = true)
+        assertTrue("record" !in done && "pending_delete" !in done && done.book().members().isEmpty())
+        assertEquals(done, vault.read())
+    }
+
+    @Test
     fun interruptedReplacementChecksWhichOpenerActuallyWon() = runTest {
         val recovery = emptyBody.set("type", "recovery").set("id", random(16).b64())
         val current = state.with("doc" to doc.replaceRow("openers", recovery))
