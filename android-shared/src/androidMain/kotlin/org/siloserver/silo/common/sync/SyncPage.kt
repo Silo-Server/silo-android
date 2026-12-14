@@ -107,7 +107,7 @@ private suspend fun PhoneSync.pageReceipts(state: JsonObject): Map<String, Long>
         val id = tv.value("inbox").optional("id") ?: continue
         if (notices.none { it.str("inbox_id") == id && "delivered_position" in it }) continue
         try {
-            id.raw(16)
+            id.raw(32)
             val url = "${httpsAddress(state.str("store"))}/v1/inboxes/$id/status"
             val status = http.request(url, headers = state.deviceHeaders()).body
             if ("acknowledged_through" in status) receipts[id] = status.number("acknowledged_through")
