@@ -1,5 +1,7 @@
 package org.siloserver.silo.model.request
 
+import org.siloserver.silo.common.i18n.SharedString
+import org.siloserver.silo.common.i18n.UiText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -7,6 +9,21 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RequestPresentationTest {
+
+    @Test
+    fun onlyBuiltinRequestFieldsAndAnonymousNumbersUseCatalogText() {
+        val folder = RequestOptionLabels("Library folder")
+        assertEquals(UiText.Key(SharedString.RequestLibraryFolder), folder.caption)
+        assertEquals(UiText.Key(SharedString.RequestQualityProfile), RequestOptionLabels("Quality profile").caption)
+        assertEquals(UiText.Key(SharedString.RequestFolderNumber, listOf("12")), folder.choice("Folder 12"))
+        assertEquals(UiText.Key(SharedString.RequestDestinationNumber, listOf("3")), folder.destination("Destination 3"))
+        assertEquals(UiText.Raw("Destination 3D"), folder.destination("Destination 3D"))
+        assertEquals(UiText.Raw("Folder 2 IMAX"), folder.choice("Folder 2 IMAX"))
+        assertEquals(UiText.Raw("Folder 2"), RequestOptionLabels("Quality profile").choice("Folder 2"))
+        val custom = RequestOptionLabels("Library folder backup")
+        assertEquals(UiText.Raw("Library folder backup"), custom.caption)
+        assertEquals(UiText.Raw("Folder 2"), custom.choice("Folder 2"))
+    }
 
     @Test
     fun librarySearchKeepsOnlyPlayableHitsThatMayHaveRequestActions() {

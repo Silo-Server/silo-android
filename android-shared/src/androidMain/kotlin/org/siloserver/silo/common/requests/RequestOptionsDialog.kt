@@ -47,6 +47,7 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.RequestDraft
+import org.siloserver.silo.model.request.RequestOptionLabels
 import org.siloserver.silo.model.request.RequestStatus
 import org.siloserver.silo.viewmodel.RequestDetailUiState
 import org.siloserver.silo.viewmodel.RequestDetailViewModel
@@ -75,7 +76,7 @@ fun RequestOptionsDialog(state: RequestDetailUiState, viewModel: RequestDetailVi
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (draft?.stale == true) {
-                    Label(stringResource(R.string.diagnostics_report_expired) + " · " + stringResource(R.string.common_tryAgain))
+                    Label(stringResource(R.string.requests_plan_expired))
                 }
                 if (draft != null) {
                     if (!editing) {
@@ -136,7 +137,7 @@ private fun SelectionActions(state: RequestDetailUiState, draft: RequestDraft, v
         if (selection.requestedByViewer) {
             state.records.find { it.id == selection.id }?.let { SavedSettings(it) }
             if (state.canEdit(selection.id)) {
-                Choice(stringResource(R.string.menu_settings), enabled = !state.busy) { viewModel.editOptions(selection.id) }
+                Choice(stringResource(R.string.requests_plan_settings), enabled = !state.busy) { viewModel.editOptions(selection.id) }
             }
             if (selection.canCancel) {
                 Choice(stringResource(R.string.requests_action_cancel), enabled = !state.busy && !state.isCancelUnconfirmed) {
@@ -156,12 +157,14 @@ private fun SelectionActions(state: RequestDetailUiState, draft: RequestDraft, v
 private fun SavedSettings(record: MediaRequest) {
     record.requestedVersion?.let { Label(versionLabel(it) + includedLabels(record.includedVersions)) }
     for (option in record.options) {
-        Label(listOf(versionLabel(option.version), option.destination, option.label, option.valueLabel).distinct()
+        val labels = RequestOptionLabels(option.label)
+        val destination = versionLabel(option.version).ifBlank { labels.destination(option.destination).text() }
+        Label(listOf(destination, labels.caption.text(), labels.choice(option.valueLabel).text()).distinct()
             .filter { it.isNotBlank() }.joinToString(" · "))
     }
     for (target in record.targets) {
         val label = when {
-            target.closed -> R.string.overlays_cancelled
+            target.closed -> R.string.requests_target_closed
             target.status == RequestStatus.Completed -> R.string.common_done
             target.status == RequestStatus.Failed -> R.string.requests_short_failed
             target.status == RequestStatus.Downloading -> R.string.requests_short_downloading
@@ -175,12 +178,12 @@ private fun SavedSettings(record: MediaRequest) {
 @Composable
 private fun VersionChoices(draft: RequestDraft, viewModel: RequestDetailViewModel) {
     if (draft.versions.isNotEmpty()) {
-        Label(stringResource(R.string.detail_picker_selectVersion))
+        Label(stringResource(R.string.requests_plan_selectVersion))
         if (!draft.titleOffer.explicitOnly) {
-            Choice(stringResource(R.string.detail_auto), checked = draft.version == null) { viewModel.chooseVersion(null) }
+            Choice(stringResource(R.string.requests_plan_automatic), checked = draft.version == null) { viewModel.chooseVersion(null) }
         }
         for (version in draft.versions) {
-            val approval = if (version.requiresApproval) " · " + stringResource(R.string.requests_long_pending) else ""
+            val approval = if (version.requiresApproval) " · " + stringResource(R.string.requests_plan_needsApproval) else ""
             Choice(
                 versionLabel(version.version) + includedLabels(version.includes) + approval,
                 checked = draft.version == version.version,
@@ -190,7 +193,7 @@ private fun VersionChoices(draft: RequestDraft, viewModel: RequestDetailViewMode
     if (!draft.titleOffer.explicitOnly || draft.version != null) {
         if (!draft.titleOffer.upgrade && draft.availableSeasons.isNotEmpty()) {
             Choice(
-                stringResource(R.string.detail_type_season) + " · " + stringResource(R.string.detail_auto),
+                stringResource(R.string.requests_plan_missingSeasons),
                 checked = draft.seasons.isEmpty(),
             ) {
                 if (draft.seasons.isNotEmpty()) viewModel.chooseVersion(draft.version)
@@ -220,17 +223,20 @@ private fun SettingChoices(draft: RequestDraft, viewModel: RequestDetailViewMode
                     modifier = Modifier.size(16.dp),
                     colorFilter = ColorFilter.tint(Color(0xFFCDD3DD)),
                 )
-                Label(profile.label.takeIf { it.isNotBlank() } ?: stringResource(R.string.detail_defaultVersion))
+                Label(profile.label.takeIf { it.isNotBlank() } ?: stringResource(R.string.requests_plan_defaultProfile))
             }
         }
         for (field in draft.fields.filter { it.version == version }) {
-            val destination = field.destination.takeUnless { it.isBlank() || it.equals(header, ignoreCase = true) }
-            Label(listOfNotNull(destination, field.label).joinToString(" · "))
+            // Grouped fields repeat the English version name as their destination.
+            val labels = RequestOptionLabels(field.label)
+            val destination = if (header.isBlank() && field.destination.isNotBlank()) labels.destination(field.destination).text() else null
+            Label(listOfNotNull(destination, labels.caption.text()).joinToString(" · "))
             for (choice in field.choices) {
+                val caption = labels.choice(choice.label).text()
                 if (field.singleProfile && choice.value == field.default) {
-                    Label(choice.label)
+                    Label(caption)
                 } else {
-                    Choice(choice.label, checked = choice.value == draft.value(field)) {
+                    Choice(caption, checked = choice.value == draft.value(field)) {
                         viewModel.pickOption(field.key, choice.value)
                     }
                 }
@@ -241,10 +247,10 @@ private fun SettingChoices(draft: RequestDraft, viewModel: RequestDetailViewMode
 
 @Composable
 private fun versionLabel(version: String) = when (version) {
-    "standard" -> stringResource(R.string.settings_cards_size_standard)
-    "uhd" -> stringResource(R.string.options_quality4k)
-    "both" -> stringResource(R.string.settings_cards_size_standard) + " + " + stringResource(R.string.options_quality4k)
-    "automatic" -> stringResource(R.string.detail_auto)
+    "standard" -> stringResource(R.string.requests_plan_standard)
+    "uhd" -> stringResource(R.string.requests_plan_uhd)
+    "both" -> stringResource(R.string.requests_plan_both)
+    "automatic" -> stringResource(R.string.requests_plan_automatic)
     else -> ""
 }
 

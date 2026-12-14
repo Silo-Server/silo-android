@@ -25,7 +25,7 @@ class RequestDisplayStateTest {
         )
         val buckets = MyRequestsBucket.bucket(listOf(withdrawn, closed))
         assertEquals(listOf(MyRequestsBucket.NeedsAttention to listOf(closed)), buckets)
-        assertEquals("Cancelled", RequestProgress.of(closed).shortText.english())
+        assertEquals("Closed", RequestProgress.of(closed).shortText.english())
         assertEquals(closed, RequestDetailCache.currentRecord(listOf(closed)))
     }
 
@@ -158,7 +158,7 @@ class RequestDisplayStateTest {
         )
         assertEquals("1080p done · 4K queued · 720p failed", RequestTargetSummary.text(targets)?.english())
         val closed = targets.last().copy(closed = true)
-        assertEquals("720p · Cancelled", RequestTargetSummary.text(listOf(closed))?.english())
+        assertEquals("720p · Closed", RequestTargetSummary.text(listOf(closed))?.english())
         assertEquals(
             "Request failed · No indexer",
             requestStatusWithDetail(UiText.Key(SharedString.RequestTitleFailed), requestReasonText("No indexer")!!).english(),

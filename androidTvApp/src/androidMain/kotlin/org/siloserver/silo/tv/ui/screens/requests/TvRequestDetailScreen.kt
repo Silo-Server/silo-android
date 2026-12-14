@@ -293,7 +293,7 @@ private fun RequestDetailContent(
                         if (state.hasOptions) {
                             RequestActionPill(
                                 icon = Icons.Filled.Tune,
-                                title = stringResource(CommonR.string.filters_options),
+                                title = stringResource(CommonR.string.requests_plan_title),
                                 pending = state.optionsLoading,
                                 onClick = onOptions,
                                 focusFallback = actionFocusFallback,

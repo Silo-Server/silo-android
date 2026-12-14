@@ -252,7 +252,7 @@ data class RequestDetailUiState(
                 when (attention) {
                     RequestAttention.Declined -> SharedString.RequestTitleDeclined
                     RequestAttention.Failed -> SharedString.RequestTitleFailed
-                    RequestAttention.Closed -> SharedString.OverlayCancelled
+                    RequestAttention.Closed -> SharedString.RequestTargetClosed
                 },
             )
             requestReasonText(reason)?.let { requestStatusWithDetail(title, it) } ?: title

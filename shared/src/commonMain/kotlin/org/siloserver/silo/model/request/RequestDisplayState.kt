@@ -165,7 +165,7 @@ enum class RequestProgressPhase(internal val short: SharedString, internal val l
     InLibrary(SharedString.RequestShortInLibrary, SharedString.RequestLongInLibrary),
     Declined(SharedString.RequestShortDeclined, SharedString.RequestLongDeclined),
     Failed(SharedString.RequestShortFailed, SharedString.RequestLongFailed),
-    Closed(SharedString.OverlayCancelled, SharedString.OverlayCancelled),
+    Closed(SharedString.RequestTargetClosed, SharedString.RequestTargetClosed),
     Unavailable(SharedString.RequestShortUnavailable, null),
 }
 
@@ -283,8 +283,8 @@ object RequestTargetSummary {
         if (targets.size <= 1 && targets.none { it.closed }) return null
         val parts = targets.mapNotNull { target ->
             if (target.closed) {
-                val cancelled = UiText.Key(SharedString.OverlayCancelled)
-                return@mapNotNull if (target.quality.isBlank()) cancelled else requestStatusWithDetail(UiText.Raw(target.quality), cancelled)
+                val closed = UiText.Key(SharedString.RequestTargetClosed)
+                return@mapNotNull if (target.quality.isBlank()) closed else requestStatusWithDetail(UiText.Raw(target.quality), closed)
             }
             val quality = target.quality.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val word = when (target.status) {

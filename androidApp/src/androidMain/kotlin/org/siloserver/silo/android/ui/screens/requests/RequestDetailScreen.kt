@@ -250,7 +250,7 @@ private fun RequestDetailActions(
         PrimaryActionButton(state = state, onClick = onPrimary)
         if (state.hasOptions) {
             Text(
-                text = stringResource(if (state.optionsLoading) CommonR.string.common_loading else CommonR.string.filters_options),
+                text = stringResource(if (state.optionsLoading) CommonR.string.common_loading else CommonR.string.requests_plan_title),
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Color.White,

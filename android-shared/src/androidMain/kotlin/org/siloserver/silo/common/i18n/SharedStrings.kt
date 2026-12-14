@@ -110,6 +110,11 @@ internal val SharedString.resId: Int
         SharedString.RequestTargetQueued -> R.string.requests_target_queued
         SharedString.RequestTargetPending -> R.string.requests_target_pending
         SharedString.RequestTargetFailed -> R.string.requests_target_failed
+        SharedString.RequestQualityProfile -> R.string.requests_plan_qualityProfile
+        SharedString.RequestLibraryFolder -> R.string.requests_plan_libraryFolder
+        SharedString.RequestFolderNumber -> R.string.requests_plan_folderNumber
+        SharedString.RequestDestinationNumber -> R.string.requests_plan_destinationNumber
+        SharedString.RequestTargetClosed -> R.string.requests_target_closed
         SharedString.RequestTargetJoin -> R.string.requests_target_join
         SharedString.RequestActionRequest -> R.string.requests_action_request
         SharedString.RequestActionRequestAgain -> R.string.requests_action_requestAgain
