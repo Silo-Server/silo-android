@@ -104,11 +104,6 @@ fun requestResources(): Resources {
 
 /** Row and caption copy shared by the phone list and the TV preview panel. */
 object RequestRowCopy {
-    fun appAttribution(resources: Resources, record: MediaRequest?): String? =
-        record?.requestedByApp?.takeIf { it.isNotBlank() }?.let {
-            resources.getString(R.string.sync_pageThirdParty) + " · \u2068" + it + "\u2069"
-        }
-
     // Built per use: this object outlives an in-place app language change.
     private val dayFormat get() = LocaleFormat.dateFormatter("MMMd", "MMM d")
     private val timeFormat get() = LocaleFormat.dateFormatter("jmm", "h:mm a")

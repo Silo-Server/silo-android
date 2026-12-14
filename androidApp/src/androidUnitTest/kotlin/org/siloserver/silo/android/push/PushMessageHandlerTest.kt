@@ -43,7 +43,6 @@ class PushMessageHandlerTest {
     private var answering = true
     private var deliveries = 0
 
-    private val wakes = mutableListOf<String>()
     private val handler = PushMessageHandler(
         PushNotificationPresenter(
             context = context,
@@ -53,16 +52,7 @@ class PushMessageHandlerTest {
             },
             targets = servers.resolver(),
         ),
-        profileWake = { wakes += it },
     )
-
-    @Test
-    fun `a silent profile wake only refreshes the named deployment`() = runTest {
-        handler.handle(push("silo_mode" to "background_wake", "silo_server_id" to "deploy-cabin"))
-        assertEquals(listOf("deploy-cabin"), wakes)
-        assertEquals(emptyList(), readFrom)
-        assertEquals(emptyList(), posted())
-    }
 
     @Test
     fun `a push for another saved server is read there and opens only under its server and profile`() = runTest {

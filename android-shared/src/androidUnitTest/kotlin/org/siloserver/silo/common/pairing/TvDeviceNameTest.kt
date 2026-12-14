@@ -12,12 +12,6 @@ class TvDeviceNameTest {
     }
 
     @Test
-    fun fitsTheDeviceLoginBudgetWithoutSplittingEmoji() {
-        assertEquals("電".repeat(40), TvDeviceName.fitted("電".repeat(41), 120))
-        assertEquals("TV " + "📺".repeat(29), TvDeviceName.fitted("TV " + "📺".repeat(30), 120))
-    }
-
-    @Test
     fun cutsALongNameToADnsSdLabelOnACharacterBoundary() {
         val cases = listOf(
             "a".repeat(129), // over the server's 128-character device_name limit

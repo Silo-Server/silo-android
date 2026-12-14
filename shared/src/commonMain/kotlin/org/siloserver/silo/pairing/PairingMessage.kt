@@ -134,12 +134,6 @@ sealed class PairingMessage {
         val tvDeviceId: String,
         val state: PairingReceiverState,
         val supportedVersions: List<Int>,
-        val tvPlatform: String? = null,
-    ) : PairingMessage()
-
-    /** Version two is validated by the per-connection sequence reader. */
-    class Found(
-        val fields: JsonObject,
     ) : PairingMessage()
 
     /**
@@ -222,15 +216,9 @@ object PairingMessageCodec {
     private fun toJsonObject(msg: PairingMessage): JsonObject = buildJsonObject {
         put(KEY_V, JsonPrimitive(PairingProtocol.VERSION))
         when (msg) {
-            is PairingMessage.Found -> msg.fields.forEach { (key, value) -> put(key, value) }
             is PairingMessage.Hello -> {
                 put(KEY_TYPE, JsonPrimitive("hello"))
                 put("tvName", JsonPrimitive(msg.tvName))
-                if (2 in msg.supportedVersions) {
-                    put("seq", JsonPrimitive(1))
-                    put("ack", JsonPrimitive(0))
-                    msg.tvPlatform?.let { put("tvPlatform", JsonPrimitive(it)) }
-                }
                 put("tvDeviceId", JsonPrimitive(msg.tvDeviceId))
                 put("state", JsonPrimitive(msg.state.wire))
                 put(
@@ -272,18 +260,12 @@ object PairingMessageCodec {
 
     private fun fromJsonObject(obj: JsonObject): PairingMessage {
         val type = obj.requireString(KEY_TYPE)
-        if (type != "hello" && obj[KEY_V] == JsonPrimitive(2)) return PairingMessage.Found(obj)
-        if (type == "hello" && (("seq" in obj && obj["seq"] != JsonPrimitive(1)) ||
-                ("ack" in obj && obj["ack"] != JsonPrimitive(0)))) {
-            throw PairingMessageException("Invalid opening sequence")
-        }
         return when (type) {
             "hello" -> PairingMessage.Hello(
                 tvName = obj.requireString("tvName"),
                 tvDeviceId = obj.requireString("tvDeviceId"),
                 state = PairingReceiverState.fromWire(obj.requireString("state")),
                 supportedVersions = obj.requireIntArray("supportedVersions"),
-                tvPlatform = obj.optionalString("tvPlatform"),
             )
             "pushServer" -> PairingMessage.PushServer(
                 serverURL = obj.requireString("serverURL"),

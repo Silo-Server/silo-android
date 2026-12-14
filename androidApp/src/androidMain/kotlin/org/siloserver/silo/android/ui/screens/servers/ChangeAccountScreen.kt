@@ -134,14 +134,7 @@ fun ChangeAccountScreen(
     BackHandler(enabled = onBack != null && !state.isWorking) { onBack?.invoke() }
 
     if (state.failedSwitch != null) {
-        SiloDialog(
-            title = stringResource(CommonR.string.accounts_error_change),
-            onDismissRequest = viewModel::dismissSwitchFailure,
-            actions = listOf(
-                SiloDialogAction(stringResource(CommonR.string.common_retry), viewModel::retrySwitch),
-                SiloDialogAction(stringResource(CommonR.string.common_cancel), viewModel::dismissSwitchFailure),
-            ),
-        )
+        AccountSwitchFailureDialog(viewModel::retrySwitch, viewModel::dismissSwitchFailure)
     }
 
     val listState = rememberLazyListState()
@@ -445,4 +438,16 @@ private fun MoreBelowPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
         Text(stringResource(CommonR.string.changeAccount_moreBelow), color = MarqueeColors.Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = MarqueeColors.Ink, modifier = Modifier.size(18.dp))
     }
+}
+
+@Composable
+internal fun AccountSwitchFailureDialog(onRetry: () -> Unit, onDismiss: () -> Unit) {
+    SiloDialog(
+        title = stringResource(CommonR.string.accounts_error_change),
+        onDismissRequest = onDismiss,
+        actions = listOf(
+            SiloDialogAction(stringResource(CommonR.string.common_retry), onRetry),
+            SiloDialogAction(stringResource(CommonR.string.common_cancel), onDismiss),
+        ),
+    )
 }

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.ArrowCircleDown
@@ -146,8 +145,6 @@ fun SettingsScreen(
     val matchesFavorites = search.matches(*searchTerms(CommonR.string.settings_search_terms_favorites, "library", "favorites"))
     val matchesHistory = search.matches(*searchTerms(CommonR.string.settings_search_terms_history, "library", "history", "watch history"))
     val matchesCollections = search.matches(*searchTerms(CommonR.string.settings_search_terms_collections, "library", "collections"))
-    val sync = org.koin.compose.koinInject<org.siloserver.silo.common.sync.PhoneSync>()
-    val matchesSync = search.matches(stringResource(CommonR.string.sync_title), stringResource(CommonR.string.sync_join))
     val matchesServer = search.matches(*searchTerms(CommonR.string.settings_search_terms_server, "server", "connection", "accounts"), serverLabel)
     val matchesPairDevice = search.matches(*searchTerms(CommonR.string.settings_search_terms_pairDevice, "connection", "pair", "device", "tv", "link", "sign in"))
     // External sign-in (OIDC/LDAP): shown only on servers that have it.
@@ -159,7 +156,7 @@ fun SettingsScreen(
 
     val hasResults = matchesInterface || matchesNotifications || matchesProfileSelection || matchesPlayback || matchesSubtitles ||
         matchesDownloads || matchesWatchlist || matchesFavorites || matchesHistory || matchesCollections ||
-        showDiagnostics || matchesSync || matchesServer || matchesPairDevice || matchesExperimental ||
+        showDiagnostics || matchesServer || matchesPairDevice || matchesExperimental ||
         matchesAbout || matchesSignOut || matchesSignIn
 
     Scaffold(
@@ -331,7 +328,7 @@ fun SettingsScreen(
                 }
             }
 
-            if (matchesSync || matchesServer || matchesPairDevice) {
+            if (matchesServer || matchesPairDevice) {
                 item(key = "connection") {
                     SettingsSection(title = stringResource(CommonR.string.settings_overview_connection)) {
                         if (matchesServer) {
@@ -341,13 +338,6 @@ fun SettingsScreen(
                                 icon = Icons.Filled.Dns,
                                 value = serverLabel,
                                 onClick = onNavigateToServers,
-                            )
-                        }
-                        if (matchesSync) {
-                            SettingsNavigationRow(
-                                label = stringResource(CommonR.string.sync_title),
-                                icon = Icons.Filled.Sync,
-                                onClick = { sync.showPanel() },
                             )
                         }
                         if (matchesPairDevice) {

@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.servers
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -10,31 +11,19 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.siloserver.silo.common.sync.PhoneSync
-import org.siloserver.silo.common.sync.ProfileAccess
-import org.siloserver.silo.common.sync.ProfileFace
-import org.siloserver.silo.common.sync.groupVerifiedServers
-import org.siloserver.silo.common.sync.useProfileAccess
 import org.siloserver.silo.common.ui.marquee.SignInHandoff
 import org.siloserver.silo.model.server.AccountCard
-import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.model.server.AccountServerGroup
-import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.model.server.buildAccountGroups
-import org.siloserver.silo.network.ApiResult
-import org.siloserver.silo.network.AuthScopeSnapshot
-import org.siloserver.silo.network.EncryptedTokenManagerImpl
-import org.siloserver.silo.network.PairedProfileChoice
 import org.siloserver.silo.network.ServerRegistry
-import org.siloserver.silo.network.api.ProfileApi
+import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.repository.AccountProfilesRefresher
 import org.siloserver.silo.repository.AuthRepository
 import org.siloserver.silo.repository.ProfileRepository
-import org.siloserver.silo.repository.toCached
 
 /** Where Change Account sends the person once a choice has been applied. */
 enum class ChangeAccountDestination {
@@ -73,8 +62,7 @@ data class ChangeAccountUiState(
 class ChangeAccountViewModel(
     private val registry: ServerRegistry,
     private val authRepository: AuthRepository,
-    private val tokenManager: EncryptedTokenManagerImpl,
-    private val profileApi: ProfileApi,
+    private val tokenManager: TokenManager,
     private val profileRepository: ProfileRepository,
     private val profilesRefresher: AccountProfilesRefresher,
     /** Pushes settings still waiting to sync while the account they were made on is active. */
@@ -92,7 +80,7 @@ class ChangeAccountViewModel(
                     entries, accounts, activeServerId, activeAccountId ->
                 // An account counts as open only while it has a session.
                 val open = activeAccountId?.takeIf { !tokenManager.getAccessToken().isNullOrBlank() }
-                buildAccountGroups(entries, accounts, activeServerId, open).groupVerifiedServers()
+                buildAccountGroups(entries, accounts, activeServerId, open)
             }.collect { groups ->
                 _uiState.update { it.copy(groups = groups) }
             }
@@ -167,47 +155,6 @@ class ChangeAccountViewModel(
         }
     }
 
-    suspend fun openSharedProfile(sync: PhoneSync, face: ProfileFace, access: ProfileAccess, opened: () -> Unit) {
-        check(!_uiState.value.isWorking && _uiState.value.destination == null)
-        check(tryAccountSwitch {
-            try {
-                _uiState.update { it.copy(isWorking = true) }
-                val expected = requireNotNull(tokenManager.snapshotCurrentScope())
-                require(expected.credentialGenerationId == null)
-                val destination = sharedProfileDestination(
-                    registry.entries.value, registry.accounts.value, access.account.serverId, access.account.accountId,
-                    expected.identityGeneration,
-                ) { scope -> tokenManager.getAccessTokenForScope(scope)?.let(access::matchesSession) == true }
-                val account = requireNotNull(destination.accountId)
-                val login = requireNotNull(tokenManager.savedLoginId(destination.serverId, account))
-                if (account != expected.accountId) {
-                    withTimeoutOrNull(ACCOUNT_SWITCH_FLUSH_TIMEOUT_MS) { flushPendingSettings() }
-                }
-                // Read under the saved login. The original account stays active until the
-                // destination, its profile and its PIN proof can be committed together.
-                val response = profileApi.listProfiles(destination)
-                require(response is ApiResult.Success)
-                val profiles = response.data.profiles
-                require(profiles.single { it.id == access.id }.syncId == face.id)
-                require(tokenManager.cachePairedProfiles(expected, destination.serverId, account, login, profiles.map { it.toCached() }))
-                val caller = currentCoroutineContext()
-                sync.useProfileAccess(face, access) { id, proof ->
-                    require(tokenManager.getAccessTokenForScope(destination)?.let(access::matchesSession) == true)
-                    val choice = PairedProfileChoice(destination.serverId, account, login, face.id, id, proof)
-                    require(tokenManager.commitPairedProfiles(expected, listOf(choice), account) { caller.isActive })
-                }
-                val selected = requireNotNull(tokenManager.snapshotCurrentScope())
-                require(selected.identityGeneration == expected.identityGeneration + 1 && selected.credentialGenerationId == null &&
-                    selected.serverId == destination.serverId && selected.accountId == account && selected.profileId == access.id)
-                if (account != expected.accountId) clearProfileCaches()
-                profileRepository.profileSelectionCommitted()
-                opened()
-            } finally {
-                _uiState.update { it.copy(isWorking = false) }
-            }
-        })
-    }
-
     fun onDestinationConsumed() {
         _uiState.update { it.copy(destination = null) }
     }
@@ -215,34 +162,6 @@ class ChangeAccountViewModel(
 
 // Settings and the picker can have different view model instances.
 private val accountSwitch = Mutex()
-
-internal suspend fun tryAccountSwitch(block: suspend () -> Unit): Boolean {
-    if (!accountSwitch.tryLock()) return false
-    try {
-        block()
-        return true
-    } finally {
-        accountSwitch.unlock()
-    }
-}
-
-internal suspend fun sharedProfileDestination(
-    entries: List<ServerEntry>,
-    accounts: List<AccountEntry>,
-    serverId: String,
-    userId: String,
-    generation: Long,
-    matches: suspend (AuthScopeSnapshot) -> Boolean,
-): AuthScopeSnapshot {
-    val servers = entries.filter { it.verifiedServerId == serverId }.associateBy { it.id }
-    for (account in accounts.sortedBy { it.localAccountId }) {
-        if (account.needsSignIn || account.serverUserId != userId) continue
-        val server = servers[account.serverId] ?: continue
-        val scope = AuthScopeSnapshot.profileless(server.id, server.url, generation, account.localAccountId)
-        if (matches(scope)) return scope
-    }
-    error("Shared profile session changed")
-}
 
 /**
  * Makes [serverId]'s [accountId] (null: no account, so sign-in adds one)
@@ -261,26 +180,30 @@ internal suspend fun switchActiveAccount(
     clearProfileCaches: () -> Unit,
     switched: suspend () -> Unit = {},
 ): Boolean {
-    var applied = false
-    tryAccountSwitch {
+    accountSwitch.lock()
+    try {
         val previousServer = registry.activeServerId.value
         val previousAccount = registry.activeAccountId.value
         if (previousServer != serverId || previousAccount != accountId) {
             withTimeoutOrNull(ACCOUNT_SWITCH_FLUSH_TIMEOUT_MS) { flushPendingSettings() }
         }
         try {
-            authRepository.switchToAccount(serverId, accountId)
+            // AuthRepository continues activation in its own scope if the caller leaves.
+            // Keep the lock until that activation hands back control.
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable) { authRepository.switchToAccount(serverId, accountId) }
         } finally {
             if (registry.activeServerId.value != previousServer || registry.activeAccountId.value != previousAccount) {
                 clearProfileCaches()
             }
         }
         currentCoroutineContext().ensureActive()
-        if (registry.activeServerId.value != serverId || registry.activeAccountId.value != accountId) return@tryAccountSwitch
+        if (registry.activeServerId.value != serverId || registry.activeAccountId.value != accountId) return false
         switched()
-        applied = true
+        return true
+    } finally {
+        accountSwitch.unlock()
     }
-    return applied
 }
 
 private const val ACCOUNT_SWITCH_FLUSH_TIMEOUT_MS = 5_000L

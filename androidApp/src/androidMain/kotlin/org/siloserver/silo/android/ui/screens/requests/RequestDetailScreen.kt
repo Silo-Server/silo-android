@@ -382,9 +382,6 @@ private fun RequestStatusCard(progress: RequestProgress, record: MediaRequest?) 
             color = SiloOnSurface.copy(alpha = 0.55f),
             modifier = Modifier.padding(bottom = 14.dp),
         )
-        RequestRowCopy.appAttribution(requestResources(), record)?.let {
-            Text(it, fontSize = 12.sp, color = SiloSecondaryText, modifier = Modifier.padding(bottom = 10.dp))
-        }
         RequestStep.entries.forEach { step ->
             StepRow(step = step, progress = progress, record = record, isLast = step == RequestStep.Library)
         }

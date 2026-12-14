@@ -54,20 +54,6 @@ class RegistryPairingAuthPortAccountsTest {
             user = user,
         )
 
-    @Test
-    fun syncChangesTheAddressWithoutChangingTheLocalServerOrAccount() = runTest {
-        val f = fixture("sync-alternate-address")
-        f.registry.setVerifiedServerId(f.serverId, "verified")
-        val port = RegistryPairingAuthPort(f.tokens, f.registry)
-        val other = "https://other.example/prefix"
-        val committed = port.commitSyncSession(other, "Home", "key-access", "key-refresh", 7200,
-            port.captureExpectedIdentity(), "verified", User("u-sam", "sam", "", "user"), f.serverId)
-        assertEquals(PairingCommittedAccount(f.serverId, f.samId), committed)
-        assertEquals(other, f.registry.entries.value.single().url)
-        assertEquals(f.serverId, f.registry.addOrUpdate(other))
-        assertEquals("key-access", f.tokens.getAccessToken())
-    }
-
     /** An older server's approval names no user: /me with the new token decides which account it refreshes. */
     @Test
     fun aPollWithoutUserReadsMeFirstSoASavedAccountIsRefreshedNotDuplicated() = runTest {

@@ -38,7 +38,6 @@ import org.siloserver.silo.network.apiv2.ApiV2Probe
 import org.siloserver.silo.network.apiv2.ApiV2ProbeResult
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
@@ -421,25 +420,6 @@ class AuthRepositoryContractTest {
 
         assertEquals(mapOf("b" to ServerContract.V2), registry.contracts)
         assertEquals(1, requests)
-    }
-
-    @Test
-    fun failedBackgroundAccountSelectionReachesTheCallerBeforeASuccessfulRetry() = runTest {
-        val registry = ContractRegistry()
-        val tokens = SwitchRecordingTokenManager()
-        val background = CoroutineScope(StandardTestDispatcher(testScheduler))
-        val repository = repository(registry, respondWith(HttpStatusCode.OK, infoBody, "application/json"), tokens,
-            backgroundScope = background)
-        registry.switchGate = CompletableDeferred<Unit>().also { it.completeExceptionally(IllegalStateException("write failed")) }
-        assertFailsWith<IllegalStateException> { repository.switchToAccount("b", "user") }
-        assertEquals("a", registry.activeServerId.value)
-        assertEquals(emptyList<String?>(), tokens.switchedTo)
-
-        registry.switchGate = null
-        repository.switchToAccount("b", "user")
-        background.joinChildren()
-        assertEquals("b", registry.activeServerId.value)
-        assertEquals(listOf<String?>("b"), tokens.switchedTo)
     }
 
     @Test

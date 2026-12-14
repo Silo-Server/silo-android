@@ -144,21 +144,6 @@ class AndroidServerRegistry(
         }
     }
 
-    /** An authenticated connections response confirmed the alternate address for this saved deployment. */
-    suspend fun useVerifiedAddress(verifiedId: String, previous: String, address: String, generation: Long) {
-        val normalized = normalizeUrl(address)
-        require(verifiedId.isNotBlank() && canonicalComparisonUrl(normalized) != null)
-        identityTransitions.withCurrentGeneration(generation) {
-            mutex.withLock {
-                val entry = state.entries.singleOrNull { it.verifiedServerId == verifiedId && it.url == previous }
-                    ?: return@withLock
-                if (state.entries.any { it.url == normalized }) return@withLock
-                val changed = state.entries.map { if (it.id == entry.id) it.copy(url = normalized) else it }
-                persistAndApplyLocked(changed, state.activeServerId)
-            }
-        }
-    }
-
     override suspend fun setFetchedName(serverId: String, fetchedName: String?) {
         mutex.withLock {
             val updated = _entries.value.map { entry ->
@@ -180,7 +165,15 @@ class AndroidServerRegistry(
     }
 
     override suspend fun setCachedProfiles(accountId: String, profiles: List<CachedProfile>) {
-        mutex.withLock { updateAccountLocked(accountId) { it.copy(cachedProfiles = profiles) } }
+        mutex.withLock {
+            updateAccountLocked(accountId) { account ->
+                // Older servers can omit sync_id. Keep it only for the same account and profile.
+                val previous = account.cachedProfiles.associateBy { it.id }
+                account.copy(cachedProfiles = profiles.map { profile ->
+                    if (profile.syncId != null) profile else profile.copy(syncId = previous[profile.id]?.syncId)
+                })
+            }
+        }
     }
 
     override suspend fun setMaxProfiles(accountId: String, maxProfiles: Int?) {
@@ -296,58 +289,6 @@ class AndroidServerRegistry(
         }
     }
 
-    /** Publish the selected accounts and their session-bound PIN proofs in a single durable edit. */
-    internal suspend fun commitPairedProfiles(
-        choices: List<PairedProfileChoice>,
-        destination: String?,
-        current: () -> Boolean,
-    ): Boolean = mutex.withLock {
-        val byId = choices.associateBy { it.accountId }
-        if (byId.size != choices.size || choices.isEmpty()) return@withLock false
-        val target = destination?.let { byId[it] ?: return@withLock false }
-        if (target != null && target.profileId == null) return@withLock false
-        val updates = mutableMapOf<String, String?>()
-        val now = System.currentTimeMillis()
-        for (choice in choices) {
-            val account = state.accounts.singleOrNull { it.localAccountId == choice.accountId &&
-                it.serverId == choice.serverId && !it.needsSignIn } ?: return@withLock false
-            fun key(name: String) = accountScopedKey(choice.serverId, choice.accountId, name)
-            if (prefs.getString(key(EncryptedTokenManagerImpl.KEY_LOGIN_ID), null) != choice.loginId) return@withLock false
-            val id = choice.profileId
-            if (id != null) {
-                val cached = account.cachedProfiles.singleOrNull { it.id == id } ?: return@withLock false
-                if (cached.syncId != choice.syncId || cached.hasPin != !choice.token.isNullOrBlank()) return@withLock false
-            } else if (account.profileId != choice.previousId || choice.token != null) return@withLock false
-            val profileKey = key(EncryptedTokenManagerImpl.KEY_PROFILE_ID)
-            val proofKey = key(EncryptedTokenManagerImpl.KEY_PROFILE_TOKEN)
-            updates[profileKey] = id
-            updates[proofKey] = choice.token
-        }
-        val next = state.copy(
-            activeServerId = target?.serverId ?: state.activeServerId,
-            activeAccountId = destination ?: state.activeAccountId,
-            accounts = state.accounts.map { account ->
-                val choice = byId[account.localAccountId] ?: return@map account
-                account.copy(profileId = choice.profileId,
-                    lastUsedAtEpochMs = if (account.localAccountId == destination) now else account.lastUsedAtEpochMs)
-            },
-        )
-        updates[KEY_REGISTRY_STATE] = json.encodeToString(next)
-        val previous = updates.keys.associateWith { prefs.getString(it, null) }
-        fun edit(values: Map<String, String?>) = prefs.edit().apply {
-            for ((key, value) in values) if (value == null) remove(key) else putString(key, value)
-        }
-        if (!current()) return@withLock false
-        if (!commitEditor(edit(updates))) {
-            // SharedPreferences publishes to memory before reporting disk failure.
-            // Restore every touched slot before releasing the registry and token locks.
-            if (!commitEditor(edit(previous))) edit(previous).apply()
-            return@withLock false
-        }
-        applyStateLocked(next)
-        true
-    }
-
     /**
      * Picks the account a sign-in on [serverId] lands in, then commits it as
      * the active account with its credentials, in the one SharedPreferences
@@ -378,8 +319,6 @@ class AndroidServerRegistry(
         expiryEpochMs: Long,
         lifetimeMs: Long,
         keepRememberedProfile: Boolean = false,
-        verifiedRoute: Pair<String, String>? = null,
-        loginId: String = java.util.UUID.randomUUID().toString(),
     ): AccountReplacement = mutex.withLock {
         check(state.entries.any { it.id == serverId }) { "account replacement target is not registered" }
         val onServer = state.accounts.filter { it.serverId == serverId }
@@ -389,15 +328,6 @@ class AndroidServerRegistry(
         }
         val now = System.currentTimeMillis()
         val serverEntry = state.entries.first { it.id == serverId }
-        val route = verifiedRoute?.let { (verifiedId, address) ->
-            require(serverEntry.verifiedServerId == verifiedId && verifiedId.isNotBlank())
-            val normalized = normalizeUrl(address)
-            require(canonicalComparisonUrl(normalized) != null)
-            val alias = state.entries.firstOrNull { it.id != serverId && it.url == normalized }
-            require(alias == null || alias.verifiedServerId == verifiedId)
-            // Both local IDs may already own downloads. Preserve their original URLs.
-            if (alias == null) normalized else serverEntry.url
-        } ?: serverEntry.url
         val keptProfileId = existing?.profileId?.takeIf { remembered ->
             keepRememberedProfile && profileId == null &&
                 existing.cachedProfiles.any { it.id == remembered && !it.hasPin }
@@ -419,7 +349,7 @@ class AndroidServerRegistry(
         val accountId = account.localAccountId
         val next = state.copy(
             entries = state.entries.map {
-                if (it.id == serverId) it.copy(url = route, lastUsedAtEpochMs = now, legacyDataUnclaimed = false) else it
+                if (it.id == serverId) it.copy(lastUsedAtEpochMs = now, legacyDataUnclaimed = false) else it
             },
             accounts = state.accounts.filter { it.localAccountId != accountId } + account,
             activeServerId = serverId,
@@ -427,7 +357,7 @@ class AndroidServerRegistry(
         )
         val editor = prefs.edit()
             .putString(KEY_REGISTRY_STATE, json.encodeToString(next))
-            .putString(accountScopedKey(serverId, accountId, EncryptedTokenManagerImpl.KEY_LOGIN_ID), loginId)
+            .putString(accountScopedKey(serverId, accountId, EncryptedTokenManagerImpl.KEY_LOGIN_ID), java.util.UUID.randomUUID().toString())
             .putString(accountScopedKey(serverId, accountId, EncryptedTokenManagerImpl.KEY_ACCESS_TOKEN), accessToken)
             .putString(accountScopedKey(serverId, accountId, EncryptedTokenManagerImpl.KEY_REFRESH_TOKEN), refreshToken)
             .putLong(accountScopedKey(serverId, accountId, EncryptedTokenManagerImpl.KEY_TOKEN_EXPIRY), expiryEpochMs)

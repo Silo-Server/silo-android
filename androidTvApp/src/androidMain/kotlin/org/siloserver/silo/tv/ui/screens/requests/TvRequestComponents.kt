@@ -48,8 +48,6 @@ import androidx.tv.material3.Text
 import org.siloserver.silo.common.cards.LocalCardPresentation
 import org.siloserver.silo.common.requests.color
 import org.siloserver.silo.common.ui.components.ThumbhashImage
-import org.siloserver.silo.common.requests.RequestRowCopy
-import org.siloserver.silo.common.requests.requestResources
 import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.RequestDisplayState
 import org.siloserver.silo.model.request.RequestMediaResult
@@ -114,7 +112,6 @@ fun TvRequestRecordCard(
         year = record.year,
         posterPath = record.posterPath,
         progress = RequestProgress.of(record),
-        attribution = RequestRowCopy.appAttribution(requestResources(), record),
         showsStatusInCaption = true,
         onClick = onClick,
         onLongClick = onLongClick,
@@ -132,7 +129,6 @@ private fun TvRequestPosterCard(
     posterPath: String?,
     progress: RequestProgress?,
     showsStatusInCaption: Boolean,
-    attribution: String? = null,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?,
     focusRequester: FocusRequester?,
@@ -144,7 +140,7 @@ private fun TvRequestPosterCard(
     val isFocused by interactionSource.collectIsFocusedAsState()
     val shape = RoundedCornerShape(8.dp)
     val focus = siloCardDefaults(shape = shape)
-    val label = listOfNotNull(title, year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }, progress?.shortText?.text(), attribution).joinToString(", ")
+    val label = listOfNotNull(title, year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }, progress?.shortText?.text()).joinToString(", ")
     Column(modifier = modifier.width(width)) {
         Card(
             onClick = onClick,
@@ -191,16 +187,6 @@ private fun TvRequestPosterCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth(),
         )
-        if (attribution != null) {
-            Text(
-                text = attribution,
-                style = MaterialTheme.typography.labelSmall,
-                color = SiloSecondaryText,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
         when {
             showsStatusInCaption && progress != null -> TvRequestStatusLabel(
                 progress = progress,

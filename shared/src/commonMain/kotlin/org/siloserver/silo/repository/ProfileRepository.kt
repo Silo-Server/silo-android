@@ -183,16 +183,11 @@ open class ProfileRepository(
                 // closing it means making one of the two authoritative.
                 serverRegistry?.setProfileId(activeServerId, profileId)
             }
-            profileSelectionCommitted()
+            notificationsRepository?.reset()
+            requestsRepository?.reset()
+            _profileSwitches.tryEmit(Unit)
         }
         return result
-    }
-
-    /** Also used by TV after atomically selecting the corresponding profiles on several saved logins. */
-    fun profileSelectionCommitted() {
-        notificationsRepository?.reset()
-        requestsRepository?.reset()
-        _profileSwitches.tryEmit(Unit)
     }
 
     /**

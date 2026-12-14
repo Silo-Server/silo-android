@@ -77,6 +77,7 @@ import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeErrorText
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeField
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeHeadline
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeScreen
+import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeSetupSteps
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeStatusChip
 import org.siloserver.silo.tv.ui.components.marquee.TvUsePhoneCard
 import org.siloserver.silo.tv.ui.components.rememberTvImeAwareFormScrollState
@@ -133,7 +134,7 @@ fun TvServerSetupScreen(
     // Companion LAN pairing: advertise `_silopair._tcp` while this screen is on
     // so a phone running Silo can push the server URL + drive device-login,
     // sparing the viewer from typing a URL on the remote. Advertising stops
-    // when the screen leaves the composition.
+    // when the activity stops or the setup screen leaves the composition.
     var advertiserToken by remember { mutableStateOf(0L) }
     LifecycleStartEffect(pairingAdvertiser) {
         val token = pairingAdvertiser.start(PairingAdvertisement.Setup)
@@ -154,16 +155,6 @@ fun TvServerSetupScreen(
             SignInHandoff.skipsSingleProfilePicker = true
             onPairedAccounts(accounts)
         }
-    }
-    if (!enteringAddress && !pairingFinished) {
-        AdvertiseSyncCode(PairingAdvertisement.Setup, onPaired = { accounts ->
-            if (!pairingFinished) {
-                pairingFinished = true
-                pairingAdvertiser.stop(advertiserToken)
-                SignInHandoff.skipsSingleProfilePicker = true
-                onPairedAccounts(accounts)
-            }
-        })
     }
     LaunchedEffect(pairingStatus) {
         if (pairingStatus is PairingReceiverStatus.Completed) {
@@ -337,10 +328,9 @@ private fun PhoneFirst(
                     focusRequester = enterAddressFocus,
                     modifier = Modifier.onFocusChanged { enterAddressFocused = it.isFocused },
                 )
-                TvSyncSettings()
             }
         },
-        card = { TvSyncCode() },
+        card = { TvMarqueeSetupSteps() },
     )
 }
 

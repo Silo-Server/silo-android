@@ -1,11 +1,6 @@
 package org.siloserver.silo.common.pairing
 
 import android.util.Log
-import java.util.UUID
-import kotlinx.coroutines.channels.Channel
-import org.siloserver.silo.common.sync.SyncLanFound
-import org.siloserver.silo.common.sync.TvSync
-import org.siloserver.silo.common.sync.str
 import org.siloserver.silo.common.network.CleartextConsentStore
 import org.siloserver.silo.model.auth.DeviceLoginPollResponse
 import org.siloserver.silo.model.auth.DeviceLoginStartResponse
@@ -223,7 +218,6 @@ class PairingReceiver(
      * through the consent step, with the TV user warned.
      */
     private val cleartextConsent: CleartextConsentStore,
-    private val sync: TvSync? = null,
     /** A fresh session secret per phone connection (contract §B.1). */
     private val newSessionBinding: () -> DeviceLoginBinding = { PairingSessionBinding.generate() },
 ) {
@@ -345,10 +339,6 @@ class PairingReceiver(
         val transport = activeTransport ?: return
         val scope = sessionScope ?: return
         val consent = _status.value as? PairingReceiverStatus.ConsentRequested ?: return
-        if (!consented && sync?.claim(transport) == false) {
-            denyPendingServer()
-            return
-        }
         consented = true
         pendingPush = null
         beginAttempt(push, transport, scope, approveCleartext = consent.unencrypted)
@@ -392,9 +382,6 @@ class PairingReceiver(
      * the in-flight device-login and the transport is closed.
      */
     suspend fun run(transport: PairingTransport) {
-        // A discovery can finish its durable sign-in after cancellation.
-        // Its results must stay with this connection even across a restart.
-        val discoveredAccounts = mutableListOf<PairingCommittedAccount>()
         synchronized(sessionLock) {
             pushJob = null
             pendingPush = null
@@ -410,15 +397,13 @@ class PairingReceiver(
         }
         try {
             val identity = identityProvider()
-            val device = if (sync == null) identity.deviceId else UUID.randomUUID().toString()
             Log.i(TAG, "sending pairing hello")
             transport.send(
                 PairingMessage.Hello(
                     tvName = identity.name,
-                    tvDeviceId = device,
+                    tvDeviceId = identity.deviceId,
                     state = advertisement.state,
-                    supportedVersions = if (sync != null) listOf(1, 2) else listOf(PairingProtocol.VERSION),
-                    tvPlatform = if (sync != null) "androidtv" else null,
+                    supportedVersions = listOf(PairingProtocol.VERSION),
                 ),
             )
 
@@ -431,58 +416,12 @@ class PairingReceiver(
                 synchronized(sessionLock) {
                     if (activeTransport !== transport || sessionClosing) return@coroutineScope
                     sessionScope = scope
-                    if (sync == null) _status.value = PairingReceiverStatus.Connected
+                    _status.value = PairingReceiverStatus.Connected
                 }
                 Log.i(TAG, "pairing receiver connected")
                 armIdleTimer(transport, scope)
-                val alternative = sync?.let { engine ->
-                    launch {
-                        engine.waitForOtherSender(transport)
-                        transport.close()
-                    }
-                }
-                var v1 = false
-                var found: Channel<PairingMessage>? = null
                 transport.incoming.collectMessage { message ->
                     if (activeTransport !== transport) return@collectMessage false
-                    if (message is PairingMessage.Found) {
-                        if (message.fields.str("type") == "cancel") return@collectMessage false
-                        check(!v1)
-                        val engine = requireNotNull(sync)
-                        val inbox = found ?: Channel<PairingMessage>(16).also { frames ->
-                            found = frames
-                            idleJob?.cancel()
-                            val channel = SyncLanFound(transport, receiver = true) { frames.receive() }
-                            pushJob = scope.launch {
-                                try {
-                                    withTimeoutOrNull(300_000) {
-                                        engine.discovered(channel, device, advertisement, discoveredAccounts, accepted = {
-                                            synchronized(sessionLock) {
-                                                check(activeTransport === transport && !sessionClosing)
-                                                if (!consented) check(engine.claim(transport))
-                                                consented = true
-                                            }
-                                        }) { url, name, start ->
-                                            synchronized(sessionLock) {
-                                                if (activeTransport === transport && !sessionClosing) {
-                                                    _status.value = PairingReceiverStatus.AwaitingApproval(
-                                                        url, name, start.str("user_code"), matchCode = start.str("match_code"),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                } finally {
-                                    frames.close()
-                                    transport.close()
-                                }
-                            }
-                        }
-                        check(inbox.trySend(message).isSuccess)
-                        return@collectMessage true
-                    }
-                    check(found == null)
-                    v1 = true
                     // An attempt in flight holds the timer; it restarts when
                     // the attempt ends (or below, when a push replaces it).
                     if (pushJob?.isActive != true) armIdleTimer(transport, scope)
@@ -496,7 +435,6 @@ class PairingReceiver(
                     }
                     true
                 }
-                alternative?.cancel()
                 // Cancel only the attempt owned by the closing connection.
                 val closing = synchronized(sessionLock) {
                     if (activeTransport === transport) {
@@ -511,7 +449,6 @@ class PairingReceiver(
         } catch (_: Throwable) {
             // A transport or decode error ends the session just like EOF.
         } finally {
-            sync?.release(transport)
             synchronized(sessionLock) {
                 if (activeTransport === transport) {
                     beginClosing(transport)
@@ -528,9 +465,6 @@ class PairingReceiver(
                     _status.value = when {
                         status is PairingReceiverStatus.Failed -> status
                         signedInNames.isNotEmpty() -> completedStatus()
-                        discoveredAccounts.isNotEmpty() -> PairingReceiverStatus.Completed(
-                            discoveredAccounts.map { it.serverId }.distinct(), discoveredAccounts.toList(),
-                        )
                         else -> PairingReceiverStatus.Idle
                     }
                 }
