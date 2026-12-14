@@ -66,14 +66,15 @@ import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.displayUppercase
+import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.profile.AssignableLibraries
 import org.siloserver.silo.model.profile.ProfileAccessLimits
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.components.FarmAvatar
-import org.siloserver.silo.common.ui.components.FarmAvatars
 import org.siloserver.silo.common.ui.components.ProfileAvatarRef
 import org.siloserver.silo.common.ui.components.isEmojiAvatar
 import org.siloserver.silo.common.ui.components.profileAvatarDisplayText
+import org.siloserver.silo.common.ui.components.rememberFarmAvatars
 import org.siloserver.silo.common.ui.components.rememberProfileAvatarImage
 import org.siloserver.silo.tv.ui.components.TvAuroraBackdrop
 import org.siloserver.silo.tv.ui.components.TvAuroraVariant
@@ -272,8 +273,9 @@ fun TvProfileForm(
                             }
                         }
                     }
-                    if (state.farmAvatarsSupported) {
-                        var category by remember { mutableStateOf(FarmAvatars.categoryFor(state.selectedAvatar)) }
+                    val avatars = if (state.farmAvatarsSupported) rememberFarmAvatars() else null
+                    if (avatars != null) {
+                        var category by remember(avatars) { mutableStateOf(avatars.categoryFor(state.selectedAvatar)) }
                         val presets = category.presets
                         val columns = 6
                         val rows = (presets.size + columns - 1) / columns
@@ -283,9 +285,9 @@ fun TvProfileForm(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(ProfileStyleChipGap),
                             ) {
-                                FarmAvatars.categories.forEach { option ->
+                                avatars.categories.forEach { option ->
                                     TvChoiceChip(
-                                        label = stringResource(option.label),
+                                        label = option.label.text(),
                                         isSelected = option == category,
                                         onSelect = { category = option },
                                     )
@@ -785,7 +787,7 @@ private fun TvPresetAvatarCell(
         ) {
             AsyncImage(
                 model = rememberProfileAvatarImage(ProfileAvatarRef(preset.ref))?.url,
-                contentDescription = stringResource(preset.label),
+                contentDescription = preset.label.text(),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(ProfileAvatarImageSize)

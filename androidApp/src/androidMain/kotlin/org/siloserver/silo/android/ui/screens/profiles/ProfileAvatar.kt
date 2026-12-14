@@ -22,7 +22,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -30,11 +29,12 @@ import androidx.compose.ui.unit.sp
 import org.siloserver.silo.android.ui.screens.auth.AuthColors
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.stringResourceWithNames
-import org.siloserver.silo.common.ui.components.FarmAvatars
+import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.components.ProfileAvatarRef
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.components.isEmojiAvatar
 import org.siloserver.silo.common.ui.components.profileAvatarDisplayText
+import org.siloserver.silo.common.ui.components.rememberFarmAvatars
 import org.siloserver.silo.common.ui.components.rememberProfileAvatarImage
 
 /**
@@ -112,13 +112,14 @@ fun ProfileAvatar(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FarmAvatarPicker(selectedAvatar: String?, onSelect: (String) -> Unit) {
-    var category by remember { mutableStateOf(FarmAvatars.categoryFor(selectedAvatar)) }
+    val avatars = rememberFarmAvatars() ?: return
+    var category by remember(avatars) { mutableStateOf(avatars.categoryFor(selectedAvatar)) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        FarmAvatars.categories.forEach { option ->
+        avatars.categories.forEach { option ->
             FilterChip(
                 selected = option == category,
                 onClick = { category = option },
-                label = { Text(stringResource(option.label)) },
+                label = { Text(option.label.text()) },
             )
         }
     }
@@ -127,7 +128,7 @@ fun FarmAvatarPicker(selectedAvatar: String?, onSelect: (String) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         category.presets.forEach { preset ->
-            val label = stringResource(preset.label)
+            val label = preset.label.text()
             ProfileAvatar(
                 avatar = ProfileAvatarRef(preset.ref),
                 name = label,

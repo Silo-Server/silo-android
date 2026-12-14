@@ -86,6 +86,12 @@ class ProfileApi(
     suspend fun listProfiles(): ApiResult<ProfilesResponse> =
         profileList<ProfileCollectionV2>().map { it.toResponse() }
 
+    suspend fun avatarCatalog(locale: String): ApiResult<List<AvatarCategory>> =
+        exchange<AvatarCatalog>(
+            "/api/v2/profiles/avatar-catalog", HttpMethod.Get, HttpStatusCode.OK,
+            withoutProfile = true,
+        ) { parameter("locale", locale) }.map { it.pickerCategories() }
+
     /** Diagnostics requires an explicit answer. The general profile model defaults a missing flag to false. */
     suspend fun profileChildStatus(profileId: String): ApiResult<Boolean?> =
         profileList<ProfileChildStatuses>().map { response ->

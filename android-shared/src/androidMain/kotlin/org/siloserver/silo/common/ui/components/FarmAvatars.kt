@@ -1,17 +1,58 @@
 package org.siloserver.silo.common.ui.components
 
 import androidx.annotation.StringRes
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalConfiguration
+import org.koin.core.context.GlobalContext
 import org.siloserver.silo.common.R
+import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.i18n.uiText
+import org.siloserver.silo.network.api.ProfileApi
+import org.siloserver.silo.network.getOrNull
 
-data class FarmAvatar(val id: String, @StringRes val label: Int) {
-    val ref = "preset:farm-$id"
-    val path = "/profile-avatars/farm-$id.png"
+data class FarmAvatar(val id: String, val label: UiText) {
+    constructor(name: String, @StringRes label: Int) : this("farm-$name", uiText(label))
+
+    val ref = "preset:$id"
 }
 
-data class FarmCategory(@StringRes val label: Int, val presets: List<FarmAvatar>)
+data class FarmCategory(val label: UiText, val presets: List<FarmAvatar>) {
+    constructor(@StringRes label: Int, presets: List<FarmAvatar>) : this(uiText(label), presets)
+}
 
-object FarmAvatars {
-    val categories = listOf(
+class FarmAvatars internal constructor(val categories: List<FarmCategory>) {
+    fun categoryFor(ref: String?): FarmCategory =
+        categories.firstOrNull { group -> group.presets.any { it.ref == ref } } ?: categories.first()
+}
+
+/** Only composed on a farm-capable server. Older ones have the images but no catalog endpoint. */
+@Composable
+fun rememberFarmAvatars(): FarmAvatars? {
+    val server = rememberProfileServerUrl()
+    val locale = LocalConfiguration.current.locales[0].toLanguageTag()
+    var avatars by remember(server, locale) { mutableStateOf<FarmAvatars?>(null) }
+    LaunchedEffect(server, locale) {
+        val api = GlobalContext.get().get<ProfileApi>()
+        val categories = api.avatarCatalog(locale).getOrNull().orEmpty()
+        avatars = if (categories.isEmpty()) bundledFarmAvatars else FarmAvatars(
+            categories.map { category ->
+                FarmCategory(
+                    UiText.Raw(category.label),
+                    category.presets.map { FarmAvatar(it.id, UiText.Raw(it.label)) },
+                )
+            },
+        )
+    }
+    return avatars
+}
+
+private val bundledFarmAvatars = FarmAvatars(
+    listOf(
         FarmCategory(
             R.string.profiles_farm_animals,
             listOf(
@@ -77,9 +118,5 @@ object FarmAvatars {
                 FarmAvatar("loader", R.string.profiles_farm_loader),
             ),
         ),
-    )
-    val byRef = categories.flatMap { it.presets }.associateBy { it.ref }
-
-    fun categoryFor(ref: String?): FarmCategory =
-        categories.firstOrNull { group -> group.presets.any { it.ref == ref } } ?: categories.first()
-}
+    ),
+)
