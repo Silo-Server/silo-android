@@ -5,7 +5,18 @@ import org.siloserver.silo.network.apiv2.ApiV2Gate
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.http.HttpHeaders
+import io.ktor.http.headersOf
+import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import org.siloserver.silo.common.sync.TvProfileFace
+import org.siloserver.silo.common.sync.TvProfileList
+import org.siloserver.silo.common.sync.TvProfileMember
+import org.siloserver.silo.common.sync.TvProfilePicker
+import org.siloserver.silo.common.sync.TvProfileResult
+import org.siloserver.silo.network.SiloJson
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -32,6 +43,64 @@ class TvProfileSelectionGridScopeTest {
     @AfterTest
     fun tearDown() {
         Dispatchers.resetMain()
+    }
+
+    private class Picker(val onRefresh: suspend () -> Unit = {}) : TvProfilePicker {
+        val tile = Profile(id = "shared", name = "Shared", syncId = "shared-id")
+        var calls = 0
+        override suspend fun refresh(): List<TvProfileFace> {
+            if (++calls > 1) return emptyList()
+            onRefresh()
+            val list = TvProfileList("owner", "server-a", "account", "login", "Server", "Sam", listOf(tile), true)
+            return listOf(TvProfileFace(tile, listOf(TvProfileMember(list, tile))))
+        }
+
+        override suspend fun select(
+            expected: AuthScopeSnapshot, face: TvProfileFace, destination: String, pin: String?, current: () -> Boolean,
+        ) = TvProfileResult.Offline
+    }
+
+    @Test
+    fun `profile proof replaced during shared refresh discards the returned faces`() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val barrier = DefaultIdentityTransitionBarrier()
+        val tokens = TvScopeTokenManager(barrier)
+        val picker = Picker { tokens.proof = "new" }
+        val repository = TvQueueProfileRepository(tokens, barrier, ArrayDeque(listOf(ApiResult.Success(emptyList()))))
+        val model = TvProfileSelectionViewModel(repository, shared = picker)
+        advanceUntilIdle()
+        assertEquals(2, picker.calls)
+        assertEquals(emptyList(), model.uiState.value.faces)
+    }
+
+    @Test
+    fun `offline shared selection leaves ordinary PIN verification available`() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val barrier = DefaultIdentityTransitionBarrier()
+        val tokens = TvScopeTokenManager(barrier)
+        val picker = Picker()
+        val ordinary = Profile(id = "ordinary", name = "Local", hasPin = true)
+        val requests = mutableListOf<String>()
+        val client = HttpClient(MockEngine { request ->
+            requests += request.url.encodedPath
+            respond("""{"valid":false}""", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+        }) { install(ContentNegotiation) { json(SiloJson) } }
+        try {
+            val repository = TvQueueProfileRepository(tokens, barrier, ArrayDeque(listOf(ApiResult.Success(listOf(ordinary)))),
+                client = client)
+            val model = TvProfileSelectionViewModel(repository, shared = picker)
+            advanceUntilIdle()
+            model.onProfileSelected(picker.tile)
+            advanceUntilIdle()
+            model.onProfileSelected(ordinary)
+            model.onPinEntered("1234")
+            val state = model.uiState.first { !it.isVerifyingPin }
+            assertEquals(listOf("/api/v2/profiles/ordinary/verify-pin"), requests)
+            assertEquals(ordinary, state.pinProfile)
+            assertNull(state.selectedProfileId)
+        } finally {
+            client.close()
+        }
     }
 
     @Test
@@ -117,8 +186,9 @@ private class TvQueueProfileRepository(
     barrier: DefaultIdentityTransitionBarrier,
     private val results: ArrayDeque<ApiResult<List<Profile>>>,
     private val beforeResult: suspend (Int) -> Unit = {},
+    client: HttpClient = HttpClient(MockEngine { respond("{}") }),
 ) : ProfileRepository(
-    profileApi = ProfileApi(HttpClient(MockEngine { respond("{}") }), ApiV2Gate.Unrestricted),
+    profileApi = ProfileApi(client, ApiV2Gate.Unrestricted),
     tokenManager = tokenManager,
     identityTransitions = barrier,
 ) {
@@ -134,13 +204,14 @@ private class TvScopeTokenManager(
     private val barrier: DefaultIdentityTransitionBarrier,
 ) : TokenManager by TokenManagerImpl(barrier) {
     var serverId: String = "server-a"
+    var proof: String? = null
     val committedProfiles = mutableListOf<ProfileIdentity>()
 
     override suspend fun snapshotCurrentScope(): AuthScopeSnapshot = AuthScopeSnapshot(
         serverId = serverId,
         profileId = null,
         serverUrl = "https://$serverId",
-        profileToken = null,
+        profileToken = proof,
         identityGeneration = barrier.generation.value,
     )
 

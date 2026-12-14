@@ -1,6 +1,7 @@
 package org.siloserver.silo.network
 
 import android.content.SharedPreferences
+import org.siloserver.silo.model.server.CachedProfile
 import org.siloserver.silo.network.AndroidServerRegistry.Companion.accountScopedKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -88,6 +89,25 @@ class EncryptedTokenManagerImpl(
     )
     override val temporarySessionExpired: SharedFlow<String> = _temporarySessionExpired.asSharedFlow()
 
+    /** Do not publish a TV profile list into a replacement login's offline cache. */
+    suspend fun cachePairedProfiles(
+        expected: AuthScopeSnapshot,
+        serverId: String,
+        accountId: String,
+        loginId: String,
+        profiles: List<CachedProfile>,
+    ): Boolean = tokenWriteMutex.withLock {
+        identityTransitions.withCurrentGeneration(expected.identityGeneration) {
+            mutex.withLock cache@{
+                if (snapshotCurrentScopeLocked() != expected || durableLoginIdLocked(serverId, accountId) != loginId ||
+                    registry.accounts.value.none { it.serverId == serverId && it.localAccountId == accountId && !it.needsSignIn })
+                    return@cache false
+                registry.setCachedProfiles(accountId, profiles)
+                true
+            }
+        } ?: false
+    }
+
     suspend fun commitPairedProfiles(
         expected: AuthScopeSnapshot,
         choices: List<PairedProfileChoice>,
@@ -107,7 +127,8 @@ class EncryptedTokenManagerImpl(
             mutex.withLock commit@{
                 if (temporaryScope != null || identityTransitions.generation.value != expected.identityGeneration + 1 ||
                     activeServerId != expected.serverId || activeAccountId != expected.accountId ||
-                    persistentCredentialEpoch != expected.credentialEpoch || !current()) return@commit false
+                    persistentCredentialEpoch != expected.credentialEpoch || profileId != expected.profileId ||
+                    profileToken != expected.profileToken || !current()) return@commit false
                 if (!store.commitPairedProfiles(choices, destination, current)) return@commit false
                 activeServerId = registry.activeServerId.value
                 activeAccountId = registry.activeAccountId.value

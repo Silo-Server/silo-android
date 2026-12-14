@@ -2,7 +2,7 @@ package org.siloserver.silo.tv.ui.screens.profiles
 
 import org.siloserver.silo.common.sync.TvProfileFace
 import org.siloserver.silo.common.sync.TvProfileResult
-import org.siloserver.silo.common.sync.TvSharedProfiles
+import org.siloserver.silo.common.sync.TvProfilePicker
 import org.siloserver.silo.tv.profiles.TvActiveProfileReset
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -122,7 +122,7 @@ class TvProfileSelectionViewModel(
     private val serverRegistry: ServerRegistry? = null,
     /** Records the open account's list, the copy shown when its server can't be reached. */
     private val profilesRefresher: AccountProfilesRefresher? = null,
-    private val shared: TvSharedProfiles? = null,
+    private val shared: TvProfilePicker? = null,
     private val reset: TvActiveProfileReset? = null,
 ) : ViewModel() {
 
@@ -233,7 +233,9 @@ class TvProfileSelectionViewModel(
      */
     private var gridScope: AuthScopeSnapshot? = null
 
-    fun loadProfiles() {
+    fun loadProfiles() = loadProfiles(retryRefresh = true)
+
+    private fun loadProfiles(retryRefresh: Boolean) {
         val load = ++loadAttempt
         if (_uiState.value.faces.isNotEmpty()) {
             pinAttempt++
@@ -265,20 +267,28 @@ class TvProfileSelectionViewModel(
             }
             _uiState.update { it.copy(isLoading = true, error = null) }
             val loadAccountId = serverRegistry?.activeAccountId?.value
+            val scope = profileRepository.captureIdentityScope()
             val faces = shared?.refresh().orEmpty()
+            val afterRefresh = profileRepository.captureIdentityScope()
             if (load != loadAttempt) return@launch
-            if (loadAccountId != serverRegistry?.activeAccountId?.value) {
-                loadProfiles()
+            if (scope != afterRefresh || loadAccountId != serverRegistry?.activeAccountId?.value) {
+                gridScope = null
+                profileRepository.householdManagement.end()
+                _uiState.update { it.copy(profiles = emptyList(), faces = emptyList(), isLoading = false,
+                    canManageProfiles = false, isManageMode = false, deleteCandidate = null) }
+                // A confirmed profile deletion moves the generation during refresh.
+                // Limit retries in case a storage failure keeps the deletion pending.
+                if (retryRefresh) loadProfiles(retryRefresh = false)
                 return@launch
             }
-            val scope = profileRepository.captureIdentityScope()
             val skipSingle = skipsSingleProfile ?: consumeSkipsSingleProfile().also { skipsSingleProfile = it }
             val user = (authRepository?.getCurrentUser() as? ApiResult.Success)?.data
             val listed = profileRepository.listProfiles()
             // Two separate reasons to drop this response: a newer load
             // superseded it, or the identity it was fetched under is gone.
+            val afterList = profileRepository.captureIdentityScope()
             if (load != loadAttempt) return@launch
-            if (!profileRepository.identityScopeUnchanged(scope)) {
+            if (scope != afterList) {
                 // The displayed grid is gone, so its scope must go with it.
                 gridScope = null
                 profileRepository.householdManagement.end()
@@ -308,9 +318,10 @@ class TvProfileSelectionViewModel(
                     }
                     // Recording suspended: a newer load or another account
                     // may have taken over meanwhile, so this grid is stale.
+                    val afterRecord = profileRepository.captureIdentityScope()
                     if (load != loadAttempt) return@launch
                     val accountChanged = serverRegistry?.activeAccountId?.value != loadAccountId
-                    if (accountChanged || !profileRepository.identityScopeUnchanged(scope)) {
+                    if (accountChanged || scope != afterRecord) {
                         // Drop the old grid, as the pre-record check does.
                         // Nothing else reloads this picker on an account
                         // change, so load the open account then (or reach
@@ -492,6 +503,7 @@ class TvProfileSelectionViewModel(
         // verification still in flight, including choosing an unprotected
         // profile while a protected one is mid-verify.
         pinAttempt++
+        sharedDestination = null
 
         if (profile.hasPin) {
             // Open the PIN dialog; actual selection happens in onPinEntered.
@@ -518,7 +530,7 @@ class TvProfileSelectionViewModel(
 
     private fun startShared(face: TvProfileFace, destination: String) {
         pinAttempt++
-        sharedDestination = destination
+        sharedDestination = destination.takeIf { face.tile.hasPin }
         if (face.tile.hasPin) {
             _uiState.update { it.copy(pinProfile = face.tile, pinForManagement = false, pinError = null) }
         } else selectShared(face, destination, null)
@@ -539,15 +551,17 @@ class TvProfileSelectionViewModel(
             }
             if (pinAttempt != attempt) return@launch
             when (result) {
-                TvProfileResult.Selected -> {
+                is TvProfileResult.Selected -> {
                     val target = face.available.single { it.account.accountId == destination }
-                    profileRepository.profileSelectionCommitted()
-                    reset?.clearProfileCaches()
-                    if (serverRegistry?.activeAccountId?.value != destination ||
-                        profileRepository.getActiveProfileId() != target.profile.id) {
+                    val active = profileRepository.captureIdentityScope()
+                    if (pinAttempt != attempt) return@launch
+                    if (active != result.scope || serverRegistry?.activeAccountId?.value != destination ||
+                        active.profileId != target.profile.id) {
                         loadProfiles()
                         return@launch
                     }
+                    profileRepository.profileSelectionCommitted()
+                    reset?.clearProfileCaches()
                     sharedDestination = null
                     val offer = launchPreferences?.isRememberOfferPending == true
                     _uiState.update { it.copy(pinProfile = null, isVerifyingPin = false,

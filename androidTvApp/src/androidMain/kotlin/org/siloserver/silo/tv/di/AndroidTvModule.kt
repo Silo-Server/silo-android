@@ -500,7 +500,7 @@ val androidTvModule = module {
             launchPreferences = get(),
             serverRegistry = get(),
             profilesRefresher = get(),
-            shared = get(),
+            shared = get<org.siloserver.silo.common.sync.TvSharedProfiles>(),
             reset = get(),
         )
     }

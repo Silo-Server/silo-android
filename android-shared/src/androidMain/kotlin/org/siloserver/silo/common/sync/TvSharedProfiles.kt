@@ -21,7 +21,7 @@ import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.api.ProfileApi
 import org.siloserver.silo.repository.toCached
 
-internal class TvProfileOwner(val owner: String, val serverId: String, val accountId: String, val loginId: String)
+internal data class TvProfileOwner(val owner: String, val serverId: String, val accountId: String, val loginId: String)
 
 class TvProfileList(
     internal val owner: String,
@@ -66,7 +66,23 @@ fun tvProfileFaces(activeAccount: String, accounts: List<TvProfileList>): List<T
     }
 }
 
-enum class TvProfileResult { Selected, Changed, Locked, Offline }
+sealed interface TvProfileResult {
+    class Selected(val scope: AuthScopeSnapshot) : TvProfileResult
+    data object Changed : TvProfileResult
+    data object Locked : TvProfileResult
+    data object Offline : TvProfileResult
+}
+
+interface TvProfilePicker {
+    suspend fun refresh(): List<TvProfileFace>
+    suspend fun select(
+        expected: AuthScopeSnapshot,
+        face: TvProfileFace,
+        destination: String,
+        pin: String?,
+        current: () -> Boolean,
+    ): TvProfileResult
+}
 
 /** One explicit entry verifies each available login once. An offline or rejected destination stays locked. */
 internal suspend fun tvProfileChoices(
@@ -94,7 +110,7 @@ class TvSharedProfiles(
     private val registry: ServerRegistry,
     private val tokens: EncryptedTokenManagerImpl,
     private val api: ProfileApi,
-) {
+) : TvProfilePicker {
     private val refreshLock = Mutex()
     private val removed = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val activeRemoved = removed.asSharedFlow()
@@ -122,7 +138,7 @@ class TvSharedProfiles(
         return AuthScopeSnapshot.profileless(server, url, generation, account)
     }
 
-    suspend fun refresh(): List<TvProfileFace> = withContext(Dispatchers.IO) {
+    override suspend fun refresh(): List<TvProfileFace> = withContext(Dispatchers.IO) {
         refreshLock.withLock {
             val expected = tokens.snapshotCurrentScope() ?: return@withLock emptyList()
             val active = expected.accountId ?: return@withLock emptyList()
@@ -132,19 +148,27 @@ class TvSharedProfiles(
             val lists = coroutineScope {
                 owned.values.map { owner -> async { read(owner, expected.identityGeneration) } }.awaitAll().filterNotNull()
             }
-            if (!expected.isSameIdentityAs(tokens.snapshotCurrentScope())) return@withLock emptyList()
+            if (owned != owners() || expected != tokens.snapshotCurrentScope()) return@withLock emptyList()
             val clear = mutableListOf<PairedProfileChoice>()
             for (list in lists.filter { it.online }) {
                 val account = registry.accounts.value.singleOrNull { it.localAccountId == list.accountId } ?: continue
-                if (tokens.savedLoginId(list.serverId, list.accountId) != list.loginId) continue
                 val previous = account.profileId
                 if (previous != null && list.profiles.none { it.id == previous }) {
                     clear.add(PairedProfileChoice(list.serverId, list.accountId, list.loginId, "", null, null, previous))
                 }
-                registry.setCachedProfiles(list.accountId, list.profiles.map { it.toCached() })
+                if (!tokens.cachePairedProfiles(expected, list.serverId, list.accountId, list.loginId,
+                        list.profiles.map { it.toCached() })) return@withLock emptyList()
             }
-            if (clear.isNotEmpty() && tokens.commitPairedProfiles(expected, clear, null) { true } &&
-                clear.any { it.accountId == active }) removed.tryEmit(Unit)
+            if (owned != owners() || expected != tokens.snapshotCurrentScope()) return@withLock emptyList()
+            if (clear.isNotEmpty()) {
+                val cleared = tokens.commitPairedProfiles(expected, clear, null) { true }
+                val after = tokens.snapshotCurrentScope()
+                if (cleared && clear.any { it.accountId == active } &&
+                    after == expected.copy(profileId = null, profileToken = null,
+                        identityGeneration = expected.identityGeneration + 1)) removed.tryEmit(Unit)
+                // Even an inactive deletion enters the identity barrier. Rebuild under the new scope.
+                return@withLock emptyList()
+            }
             tvProfileFaces(active, lists)
         }
     }
@@ -164,7 +188,7 @@ class TvSharedProfiles(
             account.username.orEmpty(), live ?: cached, live != null)
     }
 
-    suspend fun select(
+    override suspend fun select(
         expected: AuthScopeSnapshot,
         face: TvProfileFace,
         destination: String,
@@ -172,7 +196,7 @@ class TvSharedProfiles(
         current: () -> Boolean,
     ): TvProfileResult = withContext(Dispatchers.IO) {
         val active = expected.accountId ?: return@withContext TvProfileResult.Changed
-        if (!current() || !expected.isSameIdentityAs(tokens.snapshotCurrentScope())) return@withContext TvProfileResult.Changed
+        if (!current() || expected != tokens.snapshotCurrentScope()) return@withContext TvProfileResult.Changed
         val ownership = owners()
         val owner = ownership[active]?.owner ?: return@withContext TvProfileResult.Changed
         if (face.members.any { member ->
@@ -184,6 +208,8 @@ class TvSharedProfiles(
                 async { read(it, expected.identityGeneration) }
             }.awaitAll().filterNotNull()
         }
+        if (ownership != owners() || expected != tokens.snapshotCurrentScope() || !current())
+            return@withContext TvProfileResult.Changed
         val checked = tvProfileFaces(active, fresh).singleOrNull { it.tile.syncId == face.tile.syncId }
             ?: return@withContext TvProfileResult.Changed
         if (checked.available.none { it.account.accountId == destination }) return@withContext TvProfileResult.Offline
@@ -191,7 +217,6 @@ class TvSharedProfiles(
                 face.available.none { it.account.accountId == member.account.accountId && it.profile.id == member.profile.id &&
                     it.profile.hasPin == member.profile.hasPin }
             }) return@withContext TvProfileResult.Changed
-        if (!current()) return@withContext TvProfileResult.Changed
         val unavailable = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         val choices = tvProfileChoices(checked, pin) { member, digits ->
             val account = member.account
@@ -200,6 +225,7 @@ class TvSharedProfiles(
             if (result !is ApiResult.Success) unavailable.add(account.accountId)
             (result as? ApiResult.Success)?.data?.authorizedProfileToken()
         }
+        if (expected != tokens.snapshotCurrentScope() || !current()) return@withContext TvProfileResult.Changed
         if (choices.none { it.accountId == destination }) {
             return@withContext if (destination in unavailable) TvProfileResult.Offline else TvProfileResult.Locked
         }
@@ -214,11 +240,14 @@ class TvSharedProfiles(
             if (prior != member.profile.id) return@mapNotNull null
             PairedProfileChoice(account.serverId, account.accountId, account.loginId, "", null, null, prior)
         }
-        val latest = owners()
-        if (latest[active]?.owner != owner || face.members.any {
-                latest[it.account.accountId]?.loginId != it.account.loginId
-            }) return@withContext TvProfileResult.Changed
-        if (tokens.commitPairedProfiles(expected, choices + rejected, destination, current)) TvProfileResult.Selected
-        else TvProfileResult.Changed
+        if (ownership != owners() || !tokens.commitPairedProfiles(expected, choices + rejected, destination, current))
+            return@withContext TvProfileResult.Changed
+        val target = choices.single { it.accountId == destination }
+        val selected = tokens.snapshotCurrentScope() ?: return@withContext TvProfileResult.Changed
+        if (!current() || selected.identityGeneration != expected.identityGeneration + 1 ||
+            selected.credentialGenerationId != null || selected.accountId != destination ||
+            selected.serverId != target.serverId || selected.profileId != target.profileId ||
+            selected.profileToken != target.token) return@withContext TvProfileResult.Changed
+        TvProfileResult.Selected(selected)
     }
 }
