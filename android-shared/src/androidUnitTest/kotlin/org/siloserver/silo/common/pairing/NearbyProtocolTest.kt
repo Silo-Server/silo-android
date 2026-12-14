@@ -35,7 +35,7 @@ class NearbyProtocolTest {
     }
 
     private fun destination(id: String, url: String) =
-        CompanionPairingDestination(CompanionPairingServer(id, url, id), CompanionPairingAccount(id, "viewer"))
+        CompanionPairingDestination(CompanionPairingServer(id, url, id), CompanionPairingAccount(id, "viewer", hasServerUserId = true))
 
     private fun membership(id: String, url: String) = emptyBody.set("server_id", id)
         .with("addresses" to JsonArray(listOf(emptyBody.set("url", url))))
@@ -56,11 +56,14 @@ class NearbyProtocolTest {
     }
 
     @Test
-    fun syncMembershipByIdentityOrAddressAndUnknownIdentityKeepV2() = runTest {
+    fun membershipOrUnknownIdentityKeepsV2OnlyForCompatibleTargets() = runTest {
         suspend fun checkV2(choices: List<CompanionPairingDestination>, member: JsonObject, source: CompanionServerIdentitySource?) {
             val channel = channel()
-            assertEquals(channel, channel.selectNearby(hello, choices, consent, source) { listOf(member) })
-            assertEquals("select", assertIs<PairingMessage.Found>(sent.removeAt(0)).fields.str("type"))
+            val plan = requireNotNull(channel.selectNearby(hello, choices, consent, source) { listOf(member) })
+            assertEquals(listOf(local), plan.blocked)
+            assertEquals(choices - local, plan.eligible)
+            if (plan.eligible.isEmpty()) assertTrue(sent.isEmpty())
+            else assertEquals("select", assertIs<PairingMessage.Found>(sent.removeAt(0)).fields.str("type"))
         }
         checkV2(listOf(local), membership("local", "https://other.example"), identities)
         checkV2(listOf(local), membership("other", local.server.url), identities)
@@ -69,13 +72,19 @@ class NearbyProtocolTest {
     }
 
     @Test
-    fun loginV2OnlyUnapprovedOrNonlocalTargetsNeverUseLegacySetup() = runTest {
+    fun blockedHttpNeverStartsEitherProtocolAndEligibleHttpsSelectsV2() = runTest {
         suspend fun checkV2(greeting: PairingMessage.Hello, choice: CompanionPairingDestination) {
             val channel = channel()
-            assertEquals(channel, channel.selectNearby(greeting, listOf(choice), consent, identities) {
+            val plan = requireNotNull(channel.selectNearby(greeting, listOf(choice), consent, identities) {
                 error("No membership read needed")
             })
-            assertEquals("select", assertIs<PairingMessage.Found>(sent.removeAt(0)).fields.str("type"))
+            if (choice == remote) {
+                assertEquals(listOf(choice), plan.eligible)
+                assertEquals("select", assertIs<PairingMessage.Found>(sent.removeAt(0)).fields.str("type"))
+            } else {
+                assertEquals(listOf(choice), plan.blocked)
+                assertTrue(sent.isEmpty())
+            }
         }
         checkV2(hello.copy(state = PairingReceiverState.Login), local)
         checkV2(hello.copy(supportedVersions = listOf(2)), local)

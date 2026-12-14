@@ -60,6 +60,7 @@ import org.siloserver.silo.common.sync.PhoneSync
 import org.siloserver.silo.common.sync.SyncLanFound
 import org.siloserver.silo.common.sync.TvPairingRequest
 import org.siloserver.silo.common.sync.emptyBody
+import org.siloserver.silo.common.sync.httpsAddress
 import org.siloserver.silo.common.sync.json
 import org.siloserver.silo.common.sync.str
 import org.siloserver.silo.common.sync.set
@@ -482,6 +483,12 @@ class RepositoryCompanionDeviceLoginApprover(
         AuthScopeSnapshot.profileless(server.id, server.url, identityTransitions.generation.value, account.id)
 }
 
+internal class NearbyV2(
+    val channel: SyncLanFound,
+    val eligible: List<CompanionPairingDestination>,
+    val blocked: List<CompanionPairingDestination>,
+)
+
 // Discovery shares a greeting. Only ordinary setup can choose the older
 // code comparison flow, and only before either side commits to v2.
 internal suspend fun SyncLanFound.selectNearby(
@@ -490,7 +497,7 @@ internal suspend fun SyncLanFound.selectNearby(
     consent: CleartextOriginConsent,
     identities: CompanionServerIdentitySource?,
     readServers: suspend () -> List<JsonObject>,
-): SyncLanFound? {
+): NearbyV2? {
     require(2 in hello.supportedVersions)
     suspend fun needsLegacySetup(): Boolean {
         if (hello.state != PairingReceiverState.Setup || PairingProtocol.VERSION !in hello.supportedVersions) return false
@@ -518,8 +525,13 @@ internal suspend fun SyncLanFound.selectNearby(
     }
 
     if (needsLegacySetup()) return null
-    send("select", emptyBody.set("version", 2).set("route", "found"))
-    return this
+    // The whole connection uses one protocol. Once legacy setup is ruled
+    // out, keep each unavailable destination out of the approval sequence.
+    val (eligible, blocked) = selected.partition {
+        it.account.canApproveV2 && runCatching { httpsAddress(it.server.url.removeSuffix("/")) }.isSuccess
+    }
+    if (eligible.isNotEmpty()) send("select", emptyBody.set("version", 2).set("route", "found"))
+    return NearbyV2(this, eligible, blocked)
 }
 
 class CompanionPairingCoordinator(
@@ -673,12 +685,18 @@ class CompanionPairingCoordinator(
                     } else null
 
                     if (found != null) {
-                        selected.firstOrNull { !it.account.canApproveV2 }?.let {
-                            throw SessionEndedException(signInAgain(it.server))
+                        for (blocked in found.blocked) {
+                            val name = blocked.server.displayName
+                            val reason = if (blocked.server.url.startsWith("http://", ignoreCase = true)) {
+                                PairingFailureCode.Unreachable.phoneMessage(target, name)
+                            } else signInAgain(blocked.server)
+                            outcomes += CompanionTargetOutcome(name, blocked.account.username, reason)
                         }
-                        val request = TvPairingRequest(found, PairingMessageCodec.encode(hello).encodeToByteArray().json())
+                        if (found.eligible.isEmpty()) return@coroutineScope
+                        val request = TvPairingRequest(found.channel, PairingMessageCodec.encode(hello).encodeToByteArray().json())
                         withTimeout(300_000) {
-                            requireNotNull(sync).pairTv(request, selected, confirm = { choice, started ->
+                            requireNotNull(sync).pairTv(request, found.eligible, confirm = { choice, started ->
+                                val completed = outcomes.size - found.blocked.size
                                 val approval = CompanionPairingApproval(
                                     targetName = request.name,
                                     serverName = choice.server.displayName,
@@ -686,9 +704,9 @@ class CompanionPairingCoordinator(
                                     serverMatchCode = started.str("matchCode"),
                                     serverHost = DeviceCodeFormat.host(choice.server.url),
                                     accountName = choice.account.username,
-                                    position = outcomes.size + 1,
-                                    total = selected.size,
-                                    isFollowUp = outcomes.isNotEmpty(),
+                                    position = completed + 1,
+                                    total = found.eligible.size,
+                                    isFollowUp = completed > 0,
                                 )
                                 _status.value = CompanionPairingStatus.AwaitingMatchConfirmation(approval)
                                 coroutineScope {
