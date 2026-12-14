@@ -2,6 +2,14 @@ package org.siloserver.silo.common.sync
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import io.ktor.serialization.kotlinx.json.json
 import java.io.EOFException
 import java.time.Instant
 import kotlin.coroutines.resume
@@ -39,6 +47,12 @@ import org.siloserver.silo.common.pairing.RegistryPairingAuthPort
 import org.siloserver.silo.model.auth.DeviceLoginDecisionResponse
 import org.siloserver.silo.model.auth.DeviceLoginLookupResponse
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.network.SiloAuthPlugin
+import org.siloserver.silo.network.SiloJson
+import org.siloserver.silo.network.api.AuthApi
+import org.siloserver.silo.network.apiv2.ApiV2Gate
+import org.siloserver.silo.repository.AuthRepository
 import org.siloserver.silo.network.AccountSignIn
 import org.siloserver.silo.network.AndroidServerRegistry
 import org.siloserver.silo.network.CleartextOriginConsent
@@ -70,14 +84,85 @@ class TabletRenewalTest {
                 expiresIn = 3600, account = AccountSignIn("sam", "Sam"))
         }
 
-        fun phone() = PhoneSync(context, registry, tokens, auth, RegistryCompanionPairingServerStore(registry, tokens),
+        fun phone(accountAuth: AuthRepository? = null) = PhoneSync(context, registry, tokens, auth, RegistryCompanionPairingServerStore(registry, tokens),
             object : CompanionDeviceLoginApprover {
                 override suspend fun lookup(destination: CompanionPairingDestination, code: String) = error("unexpected")
                 override suspend fun approve(destination: CompanionPairingDestination, code: String) = error("unexpected")
                 override suspend fun deny(destination: CompanionPairingDestination, code: String) = error("unexpected")
             }, barrier, object : CleartextOriginConsent {
                 override suspend fun isApproved(origin: String) = false
-            }, tablet = tablet)
+            }, tablet = tablet, accountAuth = accountAuth)
+    }
+
+    @Test
+    fun syncRenewsOnlyTheExpiredSavedLoginAndRejectsChangesDuringRefresh() = runBlocking {
+        for (scenario in listOf("success", "unavailable", "wrong-user", "replacement", "changed-server")) {
+            prefs.edit().clear().commit()
+            val app = App()
+            val url = "https://media.example.com"
+            val server = app.registry.addOrUpdate(url)
+            app.registry.setVerifiedServerId(server, "verified")
+            val saved = app.tokens.replaceAccountSession(serverId = server, accessToken = "expired",
+                refreshToken = "renew", expiresIn = 0, account = AccountSignIn("saved", "Saved"))
+            val login = requireNotNull(app.tokens.savedLoginId(server, saved))
+            app.login(server, "active")
+            app.tokens.setProfileIdentity("watching", "active-proof")
+            val active = app.active.localAccountId
+            val calls = mutableListOf<String>()
+            val client = HttpClient(MockEngine { request ->
+                val path = request.url.encodedPath
+                calls.add(path)
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                when (path) {
+                    "/api/v2/auth/refresh" -> {
+                        if (scenario == "replacement") {
+                            app.tokens.replaceAccountSession(serverId = server, accessToken = "replacement",
+                                refreshToken = "replacement-refresh", expiresIn = 3600,
+                                account = AccountSignIn("saved", "Saved", reauthAccountId = saved))
+                            app.registry.switchToAccount(server, active)
+                        }
+                        if (scenario == "unavailable") respond("{}", HttpStatusCode.ServiceUnavailable, json)
+                        else respond("""{"access_token":"fresh","refresh_token":"rotated","expires_in":3600}""",
+                            HttpStatusCode.OK, json)
+                    }
+                    "/api/v2/account/me" -> {
+                        if (scenario == "changed-server") app.registry.setVerifiedServerId(server, "changed")
+                        val user = if (scenario == "wrong-user") "other" else "saved"
+                        respond("""{"id":"$user","username":"Saved","email":"","role":"user"}""", HttpStatusCode.OK, json)
+                    }
+                    else -> error("Unexpected request")
+                }
+            }) {
+                install(ContentNegotiation) { json(SiloJson) }
+                install(SiloAuthPlugin) { tokenManager = app.tokens }
+            }
+            try {
+                val phone = app.phone(AuthRepository(AuthApi(client, ApiV2Gate(app.registry)), app.tokens, app.registry))
+                val target = SyncAccount("verified", "saved", "Media", "Saved")
+                val session = phone.session(target)
+                val scope = AuthScopeSnapshot.profileless(server, url, app.barrier.generation.value, saved)
+                if (scenario == "success") {
+                    assertEquals(url to mapOf("Authorization" to "Bearer fresh"), session)
+                    assertEquals(session, phone.session(target))
+                    assertEquals(listOf("/api/v2/auth/refresh", "/api/v2/account/me"), calls)
+                    assertEquals("rotated", app.tokens.getRefreshTokenForScope(scope))
+                    assertEquals(login, app.tokens.savedLoginId(server, saved))
+                    assertEquals("active-proof", phone.session(target.copy(accountId = "sam"))?.second?.get("X-Profile-Token"))
+                } else {
+                    assertNull(session, scenario)
+                    assertEquals("/api/v2/auth/refresh", calls.first())
+                }
+                if (scenario == "replacement") {
+                    assertNotEquals(login, app.tokens.savedLoginId(server, saved))
+                    assertEquals("replacement", app.tokens.getAccessTokenForScope(scope))
+                }
+                assertEquals(active, app.registry.activeAccountId.value)
+                assertEquals("active", app.tokens.getAccessToken())
+                assertEquals("active-proof", app.tokens.getProfileToken())
+            } finally {
+                client.close()
+            }
+        }
     }
 
     @Test

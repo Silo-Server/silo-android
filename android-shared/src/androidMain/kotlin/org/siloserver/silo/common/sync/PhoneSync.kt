@@ -23,6 +23,8 @@ import org.siloserver.silo.common.pairing.CompanionDeviceLoginApprover
 import org.siloserver.silo.common.pairing.CompanionPairingDestination
 import org.siloserver.silo.common.pairing.CompanionPairingServerStore
 import org.siloserver.silo.common.pairing.RegistryPairingAuthPort
+import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 
@@ -300,9 +302,9 @@ class PhoneSync(
 
     internal suspend fun session(account: SyncAccount): Pair<String, Map<String, String>>? {
         if (tokens.hasTemporaryScope()) return null
-        if ("unverified" in vault.read().value("accounts").value("${account.serverId}/${account.accountId}")) return null
         val generation = identities.generation.value
         val owner = vault.read().value("accounts").value(account.key())
+        if ("unverified" in owner) return null
         val slot = owner.optional("account")
         val accounts = registry.accounts.value
         val server = verifiedEntry(registry.entries.value, accounts, account.serverId, account.accountId,
@@ -311,15 +313,28 @@ class PhoneSync(
             it.serverId == server.id && (slot == null || it.localAccountId == slot) &&
                 !it.needsSignIn && it.serverUserId == account.accountId && it.localAccountId !in shared
         } ?: return null
-        val active = tokens.snapshotCurrentScope()
-        val scope = active?.takeIf { it.serverId == server.id && it.accountId == saved.localAccountId }
-            ?: org.siloserver.silo.network.AuthScopeSnapshot.profileless(server.id, server.url, generation, saved.localAccountId)
+        val login = tokens.savedLoginId(server.id, saved.localAccountId) ?: return null
+        val scope = AuthScopeSnapshot.profileless(server.id, server.url, generation, saved.localAccountId)
+        if (tokens.accessTokenExpiresWithin(scope, 60_000L)) {
+            // Sync's raw requests bypass the app interceptor. This pinned account
+            // read lets the normal refresh path rotate just this saved login.
+            val me = accountAuth?.getCurrentUser(scope) as? ApiResult.Success ?: return null
+            if (me.data.id != account.accountId || me.data.impersonation != null ||
+                tokens.accessTokenExpiresWithin(scope, 0L)) return null
+            if (vault.read().value("accounts").value(account.key()) != owner) return null
+        }
         val token = tokens.getAccessTokenForScope(scope) ?: return null
-        if (identities.generation.value != generation) return null
+        val active = tokens.snapshotCurrentScope()
+        if (active?.credentialGenerationId != null || tokens.savedLoginId(server.id, saved.localAccountId) != login ||
+            identities.generation.value != generation) return null
+        if (registry.entries.value.none { it.id == server.id && it.url == server.url && it.verifiedServerId == account.serverId } ||
+            registry.accounts.value.none { it.localAccountId == saved.localAccountId && it.serverId == server.id &&
+                it.serverUserId == account.accountId && !it.needsSignIn }) return null
+        val profile = active?.takeIf { it.serverId == server.id && it.accountId == saved.localAccountId }
         return server.url.savedSyncAddress() to buildMap {
             put("Authorization", "Bearer $token")
-            scope.profileId?.let { put("X-Profile-Id", it) }
-            scope.profileToken?.let { put("X-Profile-Token", it) }
+            profile?.profileId?.let { put("X-Profile-Id", it) }
+            profile?.profileToken?.let { put("X-Profile-Token", it) }
         }
     }
 
