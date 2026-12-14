@@ -692,6 +692,7 @@ val androidModule = module {
             registry = get(),
             authRepository = get(),
             tokenManager = get(),
+            profileApi = get(),
             profileRepository = get(),
             profilesRefresher = get(),
             flushPendingSettings = { signOut.flushPendingSettings() },
