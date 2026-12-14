@@ -150,6 +150,9 @@ private suspend fun PhoneSync.savedTvSession(account: SyncAccount): Pair<SyncRou
     val bearer = mapOf("Authorization" to headers.getValue("Authorization"))
     val who = route.request("${route.base}/api/v2/account/me", headers = bearer)
     require(who.status == 200 && who.body.str("id") == account.accountId)
+    require(who.body["impersonation"] == null || who.body["impersonation"] == kotlinx.serialization.json.JsonNull)
+    val verified = requireNotNull(session(account))
+    require(verified.first == url && verified.second["Authorization"] == bearer["Authorization"])
     return route to bearer
 }
 
