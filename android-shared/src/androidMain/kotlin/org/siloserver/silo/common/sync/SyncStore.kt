@@ -120,10 +120,40 @@ internal class SyncStore(
         }
         // The server may accept a creation even if this connection dies before its reply.
         vault.write(local.with("creating" to state))
-        val result = http.request("$store/v1/records", "POST", body)
-        require(result.status == 201 && result.body.str("record_id") == record && result.body.number("key_epoch") == 1L)
-        val created = state.set("version", result.body.number("version")).also(vault::write)
+        val created = try {
+            val result = http.request("$store/v1/records", "POST", body)
+            require(result.status == 201 && result.body.str("record_id") == record && result.body.number("key_epoch") == 1L)
+            state.set("version", result.body.number("version").also { require(it > 0) })
+        } catch (failure: Exception) {
+            return retryBackup(reconcileMutation(local, state, failure), kit.item)
+        }
+        vault.write(created)
         return retryBackup(created, kit.item)
+    }
+
+    /** Read once with the journaled authority. A failed read never justifies replaying the mutation. */
+    private suspend fun reconcileMutation(before: JsonObject, intent: JsonObject, failure: Exception): JsonObject {
+        if (failure is CancellationException) throw failure
+        if (failure is SyncProblem && failure.status in 400..499 && failure.status != 408) {
+            vault.write(before)
+            if (failure.status == 412 && "record" in before) {
+                fetch(before)
+                throw SyncReviewChanged()
+            }
+            throw failure
+        }
+        val observed = try {
+            fetch(intent)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (read: Exception) {
+            if (intent.number("version") == 0L && read is SyncProblem && read.status == 404) vault.write(before)
+            throw failure
+        }
+        if (intent.number("version") == 0L) return observed
+        if ("pending_recovery" in intent && "recovery_confirmed" in observed && "pending_recovery" !in observed) return observed
+        if ("review_again" in observed) throw SyncReviewChanged()
+        throw failure
     }
 
     suspend fun restore(local: JsonObject, kit: SyncKit, password: String?, selected: Set<SyncAccount>? = null): JsonObject {
@@ -279,7 +309,10 @@ internal class SyncStore(
             if (version > 0 && problem.status == 404) vault.write(state.set("unavailable", 1))
             throw problem
         }
-        if (response.status == 304) return state.reconcileWrites().also { if (it !== state) vault.write(it) }
+        if (response.status == 304) {
+            require(version > 0)
+            return state.reconcileWrites().also { if (it !== state) vault.write(it) }
+        }
         val body = response.body
         require(body.str("record_id") == state.str("record"))
         val nextVersion = checkedTag(response)
@@ -427,23 +460,24 @@ internal class SyncStore(
         doc = doc.bump()
         val opened = OpenedList(doc, key, record, epoch)
         val intent = emptyBody.set("version", state.number("version")).set("id", new?.row?.openerKey().orEmpty())
-        vault.write(state.with("pending_recovery" to intent))
-        try {
-            if (old != null) return rotate(state, opened, new)
-            val body = buildJsonObject {
-                put("sealed_list", opened.seal())
-                put("add_openers", JsonArray(listOf(requireNotNull(new).upload)))
+        val staged = state.with("pending_recovery" to intent)
+        vault.write(staged)
+        val changed = try {
+            if (old != null) rotateOnce(state, opened, new)
+            else {
+                val body = buildJsonObject {
+                    put("sealed_list", opened.seal())
+                    put("add_openers", JsonArray(listOf(requireNotNull(new).upload)))
+                }
+                write(state.with("doc" to doc), body).also(vault::write)
             }
-            return write(state.with("doc" to doc), body).also(vault::write)
         } catch (e: SyncListFull) {
             vault.write(state)
             throw e
-        } catch (e: SyncProblem) {
-            if (e.status != 412) throw e
-            vault.write(state)
-            refresh(state)
-            throw SyncReviewChanged()
+        } catch (failure: Exception) {
+            reconcileMutation(state, staged, failure)
         }
+        return if (old == null) changed else finishRetiring(changed)
     }
 
     suspend fun rekey(state: JsonObject, doc: JsonObject): JsonObject {
@@ -481,14 +515,12 @@ internal class SyncStore(
         val detached = state.detached(keepKeys, stop)
         val headers = state.deviceHeaders() + ("If-Match" to "\"$expectedVersion\"")
         val intent = emptyBody.set("version", expectedVersion).with("stop" to JsonPrimitive(stop), "keep" to JsonPrimitive(keepKeys))
-        vault.write(state.with("pending_delete" to intent))
+        val staged = state.with("pending_delete" to intent)
+        vault.write(staged)
         try {
             require(http.request(state.recordPath(), "DELETE", headers = headers).status == 204)
-        } catch (e: SyncProblem) {
-            if (e.status != 412) throw e
-            vault.write(state)
-            refresh(state)
-            throw SyncReviewChanged()
+        } catch (failure: Exception) {
+            return reconcileMutation(state, staged, failure)
         }
         vault.write(detached)
         clearBackup()

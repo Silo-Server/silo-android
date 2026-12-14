@@ -1,5 +1,7 @@
 package org.siloserver.silo.common.sync
 
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
@@ -16,6 +18,7 @@ import org.junit.Assume.assumeTrue
 class SiloSyncStoreTest {
     private class MemoryVault : RecordVault {
         var saved = emptyBody
+        override fun read() = saved
         override fun write(doc: JsonObject) { saved = doc }
         override fun lockAppKey(item: String) = item
         override fun newWrapKey() = emptyBody.set("scalar", SyncKey.scalar().b64())
@@ -25,6 +28,81 @@ class SiloSyncStoreTest {
     private fun local(): JsonObject {
         val id = random(16).b64()
         return emptyBody.set("id", id).with("doc" to initialList(id, "Android test", stamp()))
+    }
+
+    @Test
+    fun lostCreationReadsTheAcceptedRecordWithoutReplayingOrLosingTheBackup() = runBlocking {
+        val record = random(16).b64()
+        for (failure in listOf(IOException(), SyncProblem(503, null, null), SyncProblem(403, null, null), CancellationException())) {
+            val vault = MemoryVault()
+            val clean = local()
+            val calls = mutableListOf<String>()
+            val store = SyncStore(vault, SyncTransport { request ->
+                calls += request.method
+                when {
+                    request.url.encodedPath.endsWith("/options") -> SyncResponse(
+                        emptyBody.set("record_id", record).set("challenge", random().b64()), 200, null)
+                    request.method == "POST" -> throw failure
+                    else -> {
+                        val staged = vault.read().value("creating")
+                        assertEquals(staged.str("token"), request.header("Sync-Device-Token"))
+                        val doc = staged.book()
+                        val opened = OpenedList(doc, staged.str("key").raw(32), record.raw(16), 1)
+                        val wrap = opened.device(doc.publicDevice(staged.str("id"))).str("wrapped")
+                        val body = emptyBody.set("record_id", record).set("version", 1).set("key_epoch", 1)
+                            .set("device_wrapped", wrap).set("sealed_list", opened.seal()).with("openers" to doc.getValue("openers"))
+                        SyncResponse(body, 200, "\"1\"")
+                    }
+                }
+            }, "Test", "https://store.example.org")
+            if (failure is CancellationException || failure is SyncProblem && failure.status == 403) {
+                assertEquals(failure, assertFails { store.create(clean) })
+                assertEquals(listOf("POST", "POST"), calls)
+                if (failure is CancellationException) assertTrue("creating" in vault.read()) else assertEquals(clean, vault.read())
+            } else {
+                val recovered = store.create(clean)
+                assertEquals(listOf("POST", "POST", "GET"), calls)
+                assertEquals(record, recovered.str("record"))
+                assertTrue("backup_pending" in recovered && recovered == vault.read())
+            }
+        }
+    }
+
+    @Test
+    fun lostRecoveryWriteChecksTheActualOpenerAndDefiniteDeleteRefusalClearsIntent() = runBlocking {
+        val record = random(16).b64()
+        val vault = MemoryVault()
+        val calls = mutableListOf<String>()
+        val base = "https://store.example.org"
+        var accepted: SyncResponse? = null
+        val store = SyncStore(vault, SyncTransport { request ->
+            calls += request.method
+            when {
+                request.url.encodedPath.endsWith("/options") -> SyncResponse(
+                    emptyBody.set("record_id", record).set("challenge", random().b64()), 200, null)
+                request.method == "POST" -> SyncResponse(
+                    emptyBody.set("record_id", record).set("version", 1).set("key_epoch", 1), 201, null)
+                request.method == "PUT" -> {
+                    val sealed = okio.Buffer().apply { requireNotNull(request.body).writeTo(this) }.readByteArray().json().str("sealed_list")
+                    val key = vault.read().str("key").raw(32)
+                    val doc = SyncRecord.open(sealed, key, record.raw(16), 1)
+                    val wrapped = OpenedList(doc, key, record.raw(16), 1).device(doc.publicDevice(vault.read().str("id")))
+                    val body = emptyBody.set("record_id", record).set("version", 2).set("key_epoch", 1)
+                        .set("device_wrapped", wrapped.str("wrapped")).set("sealed_list", sealed).with("openers" to doc.getValue("openers"))
+                    accepted = SyncResponse(body, 200, "\"2\"")
+                    throw IOException()
+                }
+                request.method == "DELETE" -> throw SyncProblem(403, null, null)
+                else -> accepted ?: SyncResponse(emptyBody, 304, null)
+            }
+        }, "Test", base)
+        val recovered = store.recovery(store.create(local()), SyncKit.create(base, record), null)
+        assertTrue("recovery_confirmed" in recovered && "pending_recovery" !in recovered)
+        assertEquals(listOf("POST", "POST", "GET", "PUT", "GET"), calls)
+        accepted = null
+        assertEquals(403, assertIs<SyncProblem>(assertFails { store.delete(recovered, 2) }).status)
+        assertEquals(recovered, vault.read())
+        assertEquals(listOf("GET", "DELETE"), calls.takeLast(2))
     }
 
     @Test
