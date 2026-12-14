@@ -105,9 +105,12 @@ internal class SyncVault(context: Context, purpose: String) : RecordVault {
         val alias = "$name.$role.$id"
         if (create) {
             check(!keys.containsAlias(alias))
-            val purpose = if (role == "sign") KeyProperties.PURPOSE_SIGN else {
-                check(Build.VERSION.SDK_INT >= 31)
+            val purpose = if (role == "sign") {
+                KeyProperties.PURPOSE_SIGN
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 KeyProperties.PURPOSE_AGREE_KEY
+            } else {
+                error("Keystore key agreement requires Android 12")
             }
             val spec = KeyGenParameterSpec.Builder(alias, purpose).setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
             if (role == "sign") spec.setDigests(KeyProperties.DIGEST_SHA256)
