@@ -3,6 +3,7 @@ package org.siloserver.silo.common.sync
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import java.time.Instant
+import kotlin.coroutines.resume
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -10,7 +11,9 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -128,6 +131,94 @@ class TabletRenewalTest {
     }
 
     @Test
+    fun cancellationBetweenPollCallbackAndDispatchSavesTheApprovalWithoutInstallingIt() = runTest {
+        prefs.edit().clear().commit()
+        val app = App()
+        state = state.replaceRow("slots", pendingSlot())
+        val callback = CompletableDeferred<CancellableContinuation<SyncResponse>>()
+        var polls = 0
+        val acked = CompletableDeferred<Unit>()
+        val http = SyncTransport { request ->
+            when (request.url.pathSegments.last()) {
+                "identity" -> SyncResponse(emptyBody.set("server_id", "verified"), 200, null)
+                "capability" -> SyncResponse(emptyBody.set("state", "available").with("session_binding" to JsonPrimitive(true)), 200, null)
+                "poll" -> {
+                    polls++
+                    suspendCancellableCoroutine { callback.complete(it) }
+                }
+                "ack" -> {
+                    acked.complete(Unit)
+                    SyncResponse(emptyBody, 204, null)
+                }
+                else -> SyncResponse(emptyBody.with("entries" to noItems), 200, null)
+            }
+        }
+        fun App.reader() = TvSync(context, registry, tokens, auth, vault, http = http)
+        val first = app.reader()
+        val before = launch { first.readForeground() }
+        first.offerPrompt.filterNotNull().first().answer(true)
+        val user = emptyBody.set("id", "invitee").set("username", "Jo").set("email", "jo@example.com").set("role", "user")
+        val tokens = emptyBody.set("access_token", "issued").set("refresh_token", "renew")
+            .set("expires_in", 3600).with("user" to user)
+        callback.await().resume(SyncResponse(emptyBody.set("status", "approved").with("tokens" to tokens), 200, null))
+        assertTrue(slot.rows("received").isEmpty())
+        before.cancelAndJoin()
+        assertEquals("issued", slot.rows("received").single().value("tokens").str("access_token"))
+        assertFalse(acked.isCompleted)
+        assertNull(app.tokens.getAccessToken())
+        val restarted = App()
+        val second = restarted.reader()
+        val retry = launch { second.readForeground() }
+        second.offerPrompt.filterNotNull().first().answer(true)
+        withTimeout(10_000) { acked.await() }
+        retry.cancelAndJoin()
+        assertEquals(1, polls)
+        assertEquals("issued", restarted.tokens.getAccessToken())
+        assertTrue(slot.rows("received").isEmpty())
+    }
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun retirementWakesAtCapacityExpiryWithoutPollingIdleReaders() = runTest {
+        val app = App()
+        val start = System.currentTimeMillis()
+        val due = start + 180_000
+        val retired = List(64) { emptyBody.set("id", random().b64()).set("until", stamp(due)) }
+        val waiting = tvSlot("waiting").with("inbox" to pendingSlot().value("inbox"),
+            "retiredSecrets" to JsonArray(retired)).addSecrets()
+        val spent = waiting.rows("secrets").first().str("id")
+        val idle = tvSlot("idle").with("inbox" to pendingSlot().value("inbox")).addSecrets()
+        state = state.replaceRow("slots", waiting.with("refresh" to listOf(spent).asStrings())).replaceRow("slots", idle)
+        val reads = mutableListOf<String>()
+        var notes = 0
+        val receiver = TvSync(context, app.registry, app.tokens, app.auth, vault,
+            clock = { Instant.ofEpochMilli(start + testScheduler.currentTime) }) { request ->
+            if (request.method == "GET") {
+                reads.add(request.url.pathSegments.last())
+                SyncResponse(emptyBody.with("entries" to noItems), 200, null)
+            } else {
+                notes++
+                SyncResponse(emptyBody, 204, null)
+            }
+        }
+        val reader = launch { receiver.readForeground() }
+        testScheduler.advanceTimeBy(180_000)
+        assertEquals(2, reads.size)
+        assertEquals(0, notes)
+        testScheduler.runCurrent()
+        val saved = requireNotNull(state.member("slots", "waiting"))
+        assertEquals(waiting.value("inbox").str("inboxId"), reads.last())
+        assertTrue(saved.member("retiredSecrets", spent) != null)
+        assertNull(saved.member("secrets", spent))
+        assertEquals(16, saved.rows("secrets").size)
+        assertTrue(saved.stringList("refresh").isEmpty())
+        testScheduler.advanceTimeBy(180_000)
+        assertEquals(3, reads.size)
+        assertEquals(1, notes)
+        reader.cancelAndJoin()
+    }
+
+    @Test
     fun changedIdentityAfterPollRetainsApprovalUntilTheViewerRetriesOnRestart() = runTest {
         prefs.edit().clear().commit()
         state = state.replaceRow("slots", pendingSlot())
@@ -160,7 +251,7 @@ class TabletRenewalTest {
                 }
             }
         }
-        fun App.reader() = TvSync(context, registry, tokens, auth, vault, http)
+        fun App.reader() = TvSync(context, registry, tokens, auth, vault, http = http)
         val first = app.reader()
         val before = launch { first.readForeground() }
         first.offerPrompt.filterNotNull().first().answer(true)

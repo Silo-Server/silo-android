@@ -123,7 +123,15 @@ internal fun JsonObject.addSecrets(): JsonObject {
 
 internal fun JsonObject.fingerprints() = JsonArray(rows("secrets").map { JsonPrimitive(it.str("id")) })
 
-internal class TvInbox(private val http: SyncTransport) {
+internal fun JsonObject.nextRetirement(): Instant? {
+    if ("inbox" !in this || stringList("refresh").isEmpty()) return null
+    val held = rows("offers").map { it.str("fingerprint") }.toSet()
+    return rows("retiredSecrets").filterNot { it.str("id") in held }.minOfOrNull { it.time("until") }
+}
+
+internal class TvInbox(private val http: SyncTransport, private val clock: () -> Instant) {
+    constructor(http: SyncTransport) : this(http, Instant::now)
+
     suspend fun refresh(
         original: JsonObject,
         save: (JsonObject) -> Unit,
@@ -159,13 +167,13 @@ internal class TvInbox(private val http: SyncTransport) {
                 val blob = row.str("entry").raw(2040)
                 val counter = ByteBuffer.wrap(blob).long
                 val item = frames.open(blob, counter).also { require(it.size == 1983) }.json()
-                slot.mail(item, counter, position, Instant.now())
+                slot.mail(item, counter, position, clock())
             } catch (_: Exception) {
                 slot
             }.set("cursor", position)
         }
         // Reduce an entire response before retiring spares, including offers after a refresh request.
-        val now = Instant.now()
+        val now = clock()
         for (offer in slot.rows("offers")) {
             if (!offer.validOffer(now)) slot = slot.retireOffer(offer)
         }
