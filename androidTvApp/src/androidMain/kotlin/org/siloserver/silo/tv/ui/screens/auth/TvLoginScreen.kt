@@ -133,6 +133,24 @@ fun TvLoginScreen(
     pairingAdvertiser: TvPairingAdvertiser = koinInject(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    if (state.pairingRequired != false) {
+        if (state.pairingRequired == true) {
+            AdvertiseSyncCode(org.siloserver.silo.common.pairing.PairingAdvertisement.Setup, onPaired = { onLoginSuccess() })
+            Column(
+                Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                TvSyncCode()
+                TvMarqueeButton(
+                    text = stringResource(CommonR.string.common_changeServer),
+                    onClick = { viewModel.onChangeServer(onChangeServer) },
+                    kind = TvMarqueeButtonKind.Plain,
+                )
+            }
+        }
+        return
+    }
     val device by viewModel.deviceSignIn.collectAsState()
     val advertisement by viewModel.pairingAdvertisement.collectAsState()
     val pairingStatus by pairingReceiver.status.collectAsState()

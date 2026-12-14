@@ -36,8 +36,8 @@ import org.siloserver.silo.common.sync.TvSyncApproval
 private val tabletDialog = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
 
 @Composable
-internal fun SharedTabletSetup(onSignedIn: () -> Unit) {
-    var open by remember { mutableStateOf(false) }
+internal fun SharedTabletSetup(openInitially: Boolean = false, onSignedIn: () -> Unit) {
+    var open by remember { mutableStateOf(openInitially) }
     TextButton(onClick = { open = true }) { Text(stringResource(CommonR.string.sync_sharedTablet)) }
     if (!open) return
 

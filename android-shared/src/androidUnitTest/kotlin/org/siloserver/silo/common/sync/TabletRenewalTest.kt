@@ -80,50 +80,63 @@ class TabletRenewalTest {
     }
 
     @Test
-    fun renewalSurvivesRestartAndExcludesPersonalEnrollment() = runTest {
+    fun canceledRenewalAndPendingRemovalStillRequirePairingAfterRestart() = runTest {
         val app = expiredPairing()
         val expired = app.active
-        val prior = slot.rows("accounts").single()
-        app.login(expired.serverId, "renewed")
-        assertTrue(app.tablet.tabletSignIn(expired, app.active, "renewed"))
+        val prior = slot
+        assertTrue(app.tablet.requiresPairing(expired))
+        assertFalse(app.tablet.requiresPairing(expired.copy(localAccountId = "other")))
+        assertFalse(app.tablet.requiresPairing(expired.copy(serverUserId = "other")))
+        assertEquals(prior, slot)
+        withdraw()
         val restarted = App()
-        val owner = restarted.tablet.profileOwners().getValue(expired.localAccountId)
-        assertEquals("household", owner.owner)
-        assertNotEquals(prior.str("login"), owner.loginId)
-        assertEquals(prior.set("login", owner.loginId), slot.rows("accounts").single())
-        assertFailsWith<IllegalArgumentException> { restarted.phone().enrollmentLogin() }
-        withdraw()
         restarted.tablet.applyRemovals(slot)
+        assertTrue(restarted.tablet.requiresPairing(restarted.active))
+        assertEquals(prior.rows("accounts"), slot.rows("accounts"))
         assertNull(restarted.tokens.getAccessToken())
-        assertEquals(owner.loginId, slot.rows("notices").single().str("id"))
+        assertTrue(slot.rows("logouts").isEmpty())
     }
 
     @Test
-    fun staleTokenOrChangedServerCannotMoveThePairing() = runTest {
-        val app = expiredPairing()
-        val expired = app.active
-        val original = slot
-        app.login(expired.serverId, "current")
-        assertFalse(app.tablet.tabletSignIn(expired, app.active, "stale"))
-        assertEquals(original, slot)
-        app.registry.setVerifiedServerId(expired.serverId, "another")
-        app.tablet.tabletSignIn(expired, app.active, "current")
-        assertEquals(original, slot)
-        assertTrue(app.tablet.profileOwners().isEmpty())
-    }
-
-    @Test
-    fun pendingRemovalSignsOutOnlyTheRenewedLoginAndJournalsTheNotice() = runTest {
+    fun freshPairingRecoversOnlyItsBoundLoginAndOldRemovalCannotSignItOut() = runTest {
         val app = expiredPairing()
         val expired = app.active
         withdraw()
-        app.tablet.applyRemovals(slot)
-        app.login(expired.serverId, "renewed")
-        assertFalse(app.tablet.tabletSignIn(expired, app.active, "renewed"))
+        val old = slot
+        val pending = emptyBody.set("serverId", "verified").set("accountId", "sam").set("joinId", "new-join")
+            .set("name", "Sam").set("binding", "fresh-binding").set("accessHash", "fresh".encodeToByteArray().hash().b64())
+        val staged = tvSlot("fresh-device").with("installing" to pending)
+        state = state.replaceRow("slots", staged)
+        app.login(expired.serverId, "fresh")
+        val restarted = App()
+        val recovered = restarted.tablet.reconcileLogin(staged)
+        restarted.tablet.applyRemovals(old)
+        val owner = restarted.tablet.profileOwners().getValue(expired.localAccountId)
+        assertEquals("fresh-device", owner.owner)
+        assertNotEquals(old.rows("accounts").single().str("login"), owner.loginId)
+        assertEquals("fresh-binding", recovered.rows("accounts").single().str("binding"))
+        assertEquals("fresh", restarted.tokens.getAccessToken())
+        assertFailsWith<IllegalArgumentException> { restarted.phone().enrollmentLogin() }
+        val removed = recovered.replaceRow("withdrawn", pending.set("id", "new-removal"))
+        val result = restarted.tablet.applyRemovals(removed)
         assertNull(App().tokens.getAccessToken())
-        assertTrue(slot.rows("accounts").isEmpty())
-        assertEquals("Sam\nhttps://media.example.com", slot.rows("notices").single().str("label"))
-        assertEquals("renewed", slot.rows("logouts").single().str("access"))
+        assertEquals(owner.loginId, result.rows("notices").single().str("id"))
+        assertEquals("fresh", result.rows("logouts").single().str("access"))
+    }
+
+    @Test
+    fun staleCompletionCannotDisownAPairingOrAttachItsBindingToManualTokens() = runTest {
+        val app = expiredPairing()
+        val original = slot
+        app.login(app.active.serverId, "current")
+        assertFalse(app.tablet.manualSignIn(app.active, "stale"))
+        assertEquals(original, slot)
+        assertTrue(App().tablet.profileOwners().isEmpty())
+        app.registry.setVerifiedServerId(app.active.serverId, "another")
+        assertTrue(app.tablet.manualSignIn(app.active, "current"))
+        assertEquals(original, slot)
+        app.tokens.invalidateSession()
+        assertFalse(app.tablet.requiresPairing(app.active))
     }
 
     @Test
@@ -134,10 +147,12 @@ class TabletRenewalTest {
         app.registry.switchToAccount(expired.serverId, null)
         app.login(expired.serverId, "manual")
         assertEquals(expired.localAccountId, app.active.localAccountId)
-        assertTrue(app.tablet.tabletSignIn(null, app.active, "manual"))
+        assertTrue(app.tablet.manualSignIn(app.active, "manual"))
         assertEquals("manual", app.tokens.getAccessToken())
         assertTrue(slot.rows("logouts").isEmpty())
         assertTrue(slot.rows("accounts").isEmpty())
         assertEquals(expired.localAccountId, App().phone().enrollmentLogin().account)
+        app.tokens.invalidateSession()
+        assertFalse(App().tablet.requiresPairing(app.active))
     }
 }

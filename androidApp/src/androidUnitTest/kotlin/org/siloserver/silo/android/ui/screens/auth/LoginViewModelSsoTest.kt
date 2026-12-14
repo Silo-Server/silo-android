@@ -149,7 +149,8 @@ class LoginViewModelSsoTest {
         }
 
         suspend fun viewModel(
-            tabletSignIn: suspend (AccountEntry?, AccountEntry, String) -> Boolean = { _, _, _ -> true },
+            requiresPairing: suspend (AccountEntry) -> Boolean = { false },
+            manualSignIn: suspend (AccountEntry, String) -> Boolean = { _, _ -> true },
         ): LoginViewModel {
             tokens.setServerUrl(registry.activeEntry.value!!.url)
             return LoginViewModel(
@@ -159,7 +160,8 @@ class LoginViewModelSsoTest {
                 serverIdentities = ServerIdentityRepository(registry, identityApi),
                 nativeSignIn = coordinator,
                 tokenManager = tokens,
-                tabletSignIn = tabletSignIn,
+                requiresPairing = requiresPairing,
+                manualSignIn = manualSignIn,
             )
         }
 
@@ -505,31 +507,56 @@ class LoginViewModelSsoTest {
     }
 
     @Test
-    fun onlySignInAgainForTheSameSavedAccountCarriesTabletOwnership() = runTest(dispatcher) {
+    fun pairedTabletRenewalBlocksPasswordNetworkAndBrowserEvenDuringLookup() = runTest(dispatcher) {
+        val f = fixture(providers = listOf(keycloak, tailscale))
         val expired = AccountEntry("saved", "a", "1", "alice", needsSignIn = true)
-        for (start in listOf(expired, null, expired.copy(localAccountId = "other", serverUserId = "2"))) {
-            val f = fixture(providers = listOf(tailscale))
-            f.registry.activeAccount.value = start
-            f.networkAnswer = ApiResult.Success(LoginResponse("access", "refresh", 3600, User("1", "alice", "a@example.test", "user")))
-            val active = expired.copy(needsSignIn = false)
-            val calls = mutableListOf<AccountEntry?>()
-            val vm = f.viewModel { renewal, installed, token ->
-                assertEquals(active, installed)
-                assertEquals("access", token)
-                calls += renewal
-                true
-            }
-            advanceUntilIdle()
+        f.registry.activeAccount.value = expired
+        val lookup = CompletableDeferred<Boolean>()
+        val vm = f.viewModel(requiresPairing = { assertEquals(expired, it); lookup.await() })
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.pairingRequired)
+        vm.onUsernameChanged("alice")
+        vm.onPasswordChanged("secret")
+        repeat(2) {
+            vm.loadOptions()
+            vm.onLoginClick()
             vm.onNetworkSignIn()
-            f.registry.activeAccount.value = active
-            f.registry.activeAccountId.value = active.localAccountId
-            f.registry.accounts.value = listOf(active)
+            vm.onProviderClick(keycloak)
             advanceUntilIdle()
-            assertEquals(start?.takeIf { it == expired }, calls.single())
-            assertTrue(vm.uiState.value.loginSuccess)
-            vm.close()
-            f.close()
+            assertNull(vm.uiState.value.options)
+            assertNull(vm.uiState.value.error)
+            assertNull(f.store.load())
+            assertTrue(f.networkCalls.isEmpty())
+            assertNull(f.tokens.getAccessToken())
+            lookup.complete(true)
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.pairingRequired == true)
         }
+        vm.close()
+        assertEquals(expired, f.registry.activeAccount.value)
+        f.close()
+    }
+
+    @Test
+    fun separateNetworkSignInReportsOnlyTheInstalledAccount() = runTest(dispatcher) {
+        val f = fixture(providers = listOf(tailscale))
+        f.networkAnswer = ApiResult.Success(LoginResponse("access", "refresh", 3600, User("1", "alice", "a@example.test", "user")))
+        val active = AccountEntry("saved", "a", "1", "alice", needsSignIn = false)
+        val calls = mutableListOf<Pair<AccountEntry, String>>()
+        val vm = f.viewModel(requiresPairing = { error("no expired login") }) { installed, token ->
+            calls += installed to token
+            true
+        }
+        advanceUntilIdle()
+        vm.onNetworkSignIn()
+        f.registry.activeAccount.value = active
+        f.registry.activeAccountId.value = active.localAccountId
+        f.registry.accounts.value = listOf(active)
+        advanceUntilIdle()
+        assertEquals(listOf(active to "access"), calls)
+        assertTrue(vm.uiState.value.loginSuccess)
+        vm.close()
+        f.close()
     }
 
     @Test
