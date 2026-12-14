@@ -23,6 +23,31 @@ import org.siloserver.silo.common.pairing.CompanionPairingDestination
 import org.siloserver.silo.model.auth.DeviceCodeFormat
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ServerRegistry
+import org.siloserver.silo.pairing.PairingFailureCode
+
+sealed interface TvOutcome {
+    data object SignedIn : TvOutcome
+    data object InboxPending : TvOutcome
+    data object Unconfirmed : TvOutcome
+    data object Renew : TvOutcome
+    data object Unsupported : TvOutcome
+    data object Skipped : TvOutcome
+    data class Failed(val reason: PairingFailureCode) : TvOutcome
+}
+
+private fun JsonObject.failure() = TvOutcome.Failed(PairingFailureCode.fromWire(optional("error")))
+
+private fun IOException.problem() = when {
+    this is SyncProblem && status in setOf(404, 405, 426) -> TvOutcome.Unsupported
+    else -> TvOutcome.Failed(PairingFailureCode.Unreachable)
+}
+
+private fun ApiResult<*>.problem() = when {
+    this is ApiResult.Error && code == 401 -> TvOutcome.Renew
+    this is ApiResult.Error && code == 403 -> TvOutcome.Failed(PairingFailureCode.Denied)
+    this is ApiResult.NetworkError || this is ApiResult.Error && code >= 500 -> TvOutcome.Failed(PairingFailureCode.Unreachable)
+    else -> TvOutcome.Failed(PairingFailureCode.AuthFailed)
+}
 
 class TvPairingRequest internal constructor(
     internal val relay: SyncChannel,
@@ -44,6 +69,8 @@ class TvPairingRequest internal constructor(
             isFollowUp = completed > 0,
         )
 
+    internal val receipts = mutableMapOf<String, JsonObject>()
+
     // Confirmed installs that have yet to receive their shared inbox.
     internal val awaitingInbox = mutableMapOf<String, JsonObject>()
 }
@@ -59,7 +86,7 @@ internal class SyncTvSender(
         choices: List<CompanionPairingDestination>,
         checkpoint: (JsonObject) -> Unit,
         confirm: suspend (CompanionPairingDestination, JsonObject) -> Boolean,
-        outcome: (CompanionPairingDestination, String?) -> Unit,
+        outcome: (CompanionPairingDestination, TvOutcome) -> Unit,
     ) = supervisorScope {
         require(choices.isNotEmpty())
         val relay = request.relay
@@ -105,40 +132,41 @@ internal class SyncTvSender(
         var waitingForResult: String? = null
         var pendingRead: Deferred<JsonObject>? = null
         var withdraw: (suspend () -> Unit)? = null
+        var interrupted: TvOutcome = TvOutcome.Skipped
         suspend fun push(choice: CompanionPairingDestination) {
             val address = runCatching { httpsAddress(choice.server.url.removeSuffix("/")) }.getOrNull()
             val registered = registry.entries.value.singleOrNull { it.id == choice.server.id }
             if (address == null || registered == null || registered.url.removeSuffix("/") != address) {
-                outcome(choice, "unreachable")
+                outcome(choice, TvOutcome.Failed(PairingFailureCode.Unreachable))
                 return
             }
             val serverId = try {
                 SyncSignIn(http, "").identity(address)
-            } catch (_: IOException) {
-                outcome(choice, "unreachable")
+            } catch (error: IOException) {
+                outcome(choice, error.problem())
                 return
             }
             val expected = request.hello.optional("serverIdentity")
             if ((registered.verifiedServerId != null && registered.verifiedServerId != serverId) ||
                 (expected != null && expected != serverId)) {
-                outcome(choice, "identity_mismatch")
+                outcome(choice, TvOutcome.Failed(PairingFailureCode.IdentityMismatch))
                 return
             }
             val user = registry.accounts.value.singleOrNull { it.localAccountId == choice.account.id && it.serverId == registered.id }
             val accountId = user?.serverUserId
             if (accountId == null || user.needsSignIn) {
-                outcome(choice, "auth_failed")
+                outcome(choice, TvOutcome.Renew)
                 return
             }
             // Check the device sign-in contract before disclosing the account to the TV.
             val capability = try {
                 http.request("$address/api/v2/auth/device/capability").body
-            } catch (_: IOException) {
-                outcome(choice, "unreachable")
+            } catch (error: IOException) {
+                outcome(choice, error.problem())
                 return
             }
             if (capability.optional("state") != "available" || capability["session_binding"] != JsonPrimitive(true)) {
-                outcome(choice, "auth_failed")
+                outcome(choice, TvOutcome.Unsupported)
                 return
             }
             // An upgraded login may predate cached deployment identities. The
@@ -165,7 +193,7 @@ internal class SyncTvSender(
             val started = relay.receive()
             require(started.str("serverURL") == address)
             if (started.str("type") == "serverResult" && started.str("status") == "failed") {
-                outcome(choice, started.optional("error") ?: "auth_failed")
+                outcome(choice, started.failure())
                 return
             }
             require(started.str("type") == "deviceStarted")
@@ -175,7 +203,12 @@ internal class SyncTvSender(
             val code = started.str("userCode")
             var displayCode = code
             suspend fun verified(): Boolean {
-                val lookup = (approver.lookup(choice, code) as? ApiResult.Success)?.data ?: return false
+                val reply = approver.lookup(choice, code)
+                if (reply !is ApiResult.Success) {
+                    interrupted = reply.problem()
+                    return false
+                }
+                val lookup = reply.data
                 val known = registered.verifiedServerId == serverId || account != null
                 displayCode = lookup.userCode ?: code
                 return lookup.status == "pending" && lookup.temporary != true &&
@@ -207,18 +240,36 @@ internal class SyncTvSender(
                 require(early.str("type") == "serverResult" && early.str("serverURL") == address && early.str("status") == "failed")
                 waitingForResult = null
                 withdraw = null
-                outcome(choice, early.optional("error") ?: "auth_failed")
+                outcome(choice, early.failure())
                 return
             }
+            interrupted = TvOutcome.Failed(PairingFailureCode.Denied)
             check(accepted) { "Cancelled" }
+            interrupted = TvOutcome.Renew
             check(registry.entries.value.any { it.id == registered.id && it.url == registered.url &&
                 (it.verifiedServerId == null || it.verifiedServerId == serverId) })
             check(registry.accounts.value.any { it.localAccountId == user.localAccountId && it.serverId == registered.id &&
                 it.serverUserId == accountId && !it.needsSignIn })
+            // Both the HTTPS probe and the scoped code lookup agreed. Keep
+            // the deployment identity so a local login can revoke this binding.
+            if (registered.verifiedServerId == null) registry.setVerifiedServerId(registered.id, serverId)
             sent.add(serverId)
             memberships.add(emptyBody.set("server_id", serverId).set("account_id", accountId).set("join_id", join).set("binding", binding))
-            save()
-            require(approver.approve(choice, code) is ApiResult.Success)
+            fun record(state: String) {
+                request.receipts[binding] = memberships.last().set("state", state)
+                    .set("label", "${user.username?.takeIf { it.isNotBlank() } ?: accountId} · ${choice.server.displayName}")
+                save()
+            }
+            record("pending")
+            interrupted = TvOutcome.Unconfirmed
+            val decision = approver.approve(choice, code)
+            if (decision !is ApiResult.Success) {
+                if (decision is ApiResult.Error && decision.code in setOf(401, 403)) {
+                    interrupted = decision.problem()
+                    record("failed")
+                }
+                error("Approval failed")
+            }
             withdraw = null
             val result = response.await()
             waitingForResult = null
@@ -228,11 +279,14 @@ internal class SyncTvSender(
                     if (planInbox && account != null) {
                         request.awaitingInbox[choice.key] = memberships.last()
                             .set("label", listOfNotNull(choice.account.username, choice.server.displayName).joinToString(" · "))
-                        save()
                     }
-                    outcome(choice, null)
+                    record("signedIn")
+                    outcome(choice, TvOutcome.SignedIn)
                 }
-                "failed" -> outcome(choice, result.optional("error") ?: "auth_failed")
+                "failed" -> {
+                    record("failed")
+                    outcome(choice, result.failure())
+                }
                 else -> error("Invalid server result")
             }
         }
@@ -242,6 +296,7 @@ internal class SyncTvSender(
         }
         for ((index, choice) in choices.withIndex()) {
             try {
+                interrupted = TvOutcome.Failed(PairingFailureCode.AuthFailed)
                 push(choice)
             } catch (failure: Exception) {
                 // The final inbox belongs to every successful push. A cancel
@@ -265,7 +320,8 @@ internal class SyncTvSender(
                 } catch (cleanup: Exception) {
                     if (cleanup !== failure) failure.addSuppressed(cleanup)
                 }
-                choices.drop(index).forEach { outcome(it, "auth_failed") }
+                outcome(choice, interrupted)
+                choices.drop(index + 1).forEach { outcome(it, TvOutcome.Skipped) }
                 throw failure
             } finally {
                 pendingRead?.cancel()
@@ -280,7 +336,8 @@ internal class SyncTvSender(
 // shared device row. Only the local encrypted vault holds recovery labels.
 internal fun JsonObject.queueTvCheckpoint(edit: JsonObject, request: TvPairingRequest): JsonObject {
     val tv = edit.value("device")
-    val next = queue(edit)
+    val receipts = emptyBody.set("id", tv.str("id")).with("bindings" to JsonArray(request.receipts.values.toList()))
+    val next = queue(edit).replaceRow("tv_receipts", receipts)
     if (request.awaitingInbox.isEmpty() || tv.value("inbox").stringList("fingerprints").isNotEmpty()) return next
     val work = emptyBody.set("id", tv.str("id")).with("confirmed" to JsonArray(request.awaitingInbox.values.toList()))
     return next.replaceRow("pending_tv_inboxes", work)

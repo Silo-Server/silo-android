@@ -4,6 +4,8 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.net.Socket
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -18,6 +20,15 @@ enum class PairPurpose(internal val wire: String) { Tv("tv"), Device("device"), 
 
 sealed interface PairRequest {
     fun disconnect()
+}
+
+/** End the selected conversation even when its Compose effect was cancelled. */
+suspend fun PairRequest.endPairing() {
+    when (this) {
+        is TvPairingRequest -> (relay as? SyncRelay)?.endSelection()
+        is DevicePairRequest -> channel.endSelection()
+        is PagePairRequest -> relay.endSelection()
+    }
 }
 
 class PagePairRequest internal constructor(internal val relay: SyncRelay) : PairRequest {
@@ -53,6 +64,7 @@ internal class SyncRelay(
     private val reading = SyncFrames(code.key, code.id, if (receiver) "s2r" else "r2s")
     @Volatile private var sent = 0L
     @Volatile private var received = 0L
+    private var selectedRelay = false
     private var acknowledged = 0L
     private var position = 0L
     private val pending = ArrayDeque<JsonObject>()
@@ -82,6 +94,7 @@ internal class SyncRelay(
 
     override suspend fun send(type: String, fields: JsonObject) {
         remainingMillis()
+        if (type == "done" || type == "cancel") selectedRelay = false
         val message = fields.set("type", type).set("v", 2).set("ack", received)
         val frame = sending.seal(++sent, message.toString().encodeToByteArray())
         require(frame.size <= 16_384)
@@ -156,6 +169,7 @@ internal class SyncRelay(
             val message = plain.json()
             val ack = message.number("ack")
             require(seq == received + 1 && message.number("v") == 2L && ack in acknowledged..sent)
+            if (message.str("type") in setOf("done", "cancel")) selectedRelay = false
             require(message.str("type") != "cancel")
             if (message.str("type") == "done") require(ack == sent)
             acknowledged = ack
@@ -197,6 +211,7 @@ internal class SyncRelay(
         send("select", emptyBody.set("version", 2).set("route", route).set("nonce", nonce))
         val hello = receive()
         require(hello.str("type") == "hello" && hello.str("selectNonce") == nonce && acknowledged == 1L)
+        selectedRelay = route == "relay"
         val purpose = hello.str("intent")
         // App grants require the player and key material in a separate /allow link.
         val allowed = if (intent == null) PairPurpose.entries.any { it.wire == purpose } else purpose == intent
@@ -215,8 +230,25 @@ internal class SyncRelay(
         direct?.close()
     }
 
+    suspend fun endSelection() {
+        disconnect()
+        if (!selectedRelay) return
+        selectedRelay = false
+        withContext(NonCancellable) {
+            // Leave unacknowledged frames readable until expiry.
+            withTimeoutOrNull(2_000) {
+                try {
+                    send("cancel", emptyBody.set("reason", "user-cancelled"))
+                } catch (_: IOException) {
+                    // An expired relay may already have removed the session.
+                }
+            }
+        }
+    }
+
     suspend fun close() {
         if (direct != null) return disconnect()
         http.request("$base/v1/close", "POST", emptyBody, headers)
+        selectedRelay = false
     }
 }

@@ -328,6 +328,7 @@ private fun PairingCard(
                             )
                     },
                     message = when {
+                        status.outcomes.any { it.inboxPending } -> companionSummaryLines(status.outcomes).joinToString("\n")
                         signIn -> stringResource(CommonR.string.companion_signinDoneBody, signInServerName.orEmpty())
                         // One target, signed in: today's short line.
                         status.outcomes.size <= 1 -> stringResource(CommonR.string.companion_setupDoneBody, status.targetName)

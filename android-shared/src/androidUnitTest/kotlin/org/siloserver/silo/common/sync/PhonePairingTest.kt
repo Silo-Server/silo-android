@@ -24,6 +24,7 @@ import org.siloserver.silo.common.pairing.RegistryCompanionPairingServerStore
 import org.siloserver.silo.common.pairing.RegistryPairingAuthPort
 import org.siloserver.silo.model.auth.DeviceLoginDecisionResponse
 import org.siloserver.silo.model.auth.DeviceLoginLookupResponse
+import org.siloserver.silo.model.auth.User
 import org.siloserver.silo.network.AccountSignIn
 import org.siloserver.silo.network.AndroidServerRegistry
 import org.siloserver.silo.network.ApiResult
@@ -131,11 +132,61 @@ class PhonePairingTest {
                 true
             }
             assertTrue(compared)
-            assertEquals(mapOf(selected.single().key to true), results)
+            assertEquals(mapOf(selected.single().key to TvOutcome.SignedIn), results)
+            assertEquals(listOf("Sam · Home"), phone.state.value.devices.single().memberships)
+            assertEquals("home", registry.entries.value.single().verifiedServerId)
             assertFalse(phone.state.value.enabled)
             assertTrue(phone.state.value.accounts.isEmpty())
             assertEquals("access", tokens.getAccessToken())
         }
+    }
+
+    @Test
+    fun lostReceiptPreservesCleanupAndShowsUnconfirmedAccess() = runBlocking {
+        val server = registry.addOrUpdate(url, "Home")
+        tokens.replaceAccountSession(serverId = server, accessToken = "access", refreshToken = "refresh",
+            expiresIn = 3600, account = AccountSignIn("sam", "Sam"))
+        connect("tv", { peer ->
+            assertEquals("pushServer", peer.receive().str("type"))
+            peer.send("deviceStarted", emptyBody.set("serverURL", url).set("binding", binding)
+                .set("userCode", "1234-5678").set("matchCode", "match"))
+            approved.await()
+            // The TV disconnects before returning serverResult.
+        }) { link ->
+            val request = assertIs<TvPairingRequest>(phone.preparePairing(link))
+            val result = phone.pairTv(request, phone.tvAccounts()) { true }
+            assertEquals(TvOutcome.Unconfirmed, result.values.single())
+            val device = phone.state.value.devices.single()
+            assertTrue(device.memberships.isEmpty())
+            assertEquals(listOf("Sam · Home"), device.uncertainMemberships)
+            val doc = vault.read().book()
+            assertEquals(binding, doc.publicDevice(device.id).pendingSavedPairings(doc).single().str("binding"))
+            assertFalse("tv_receipts" in doc)
+        }
+    }
+
+    @Test
+    fun legacyIdentityUsesItsOwnSavedScopeAndRejectsReplacementDuringLookup() = runBlocking {
+        val server = registry.addOrUpdate(url, "Home")
+        tokens.replaceAccountSession(serverId = server, accessToken = "legacy", refreshToken = "old", expiresIn = 3600)
+        val store = RegistryCompanionPairingServerStore(registry, tokens, barrier)
+        val before = store.snapshot().servers.single()
+        val me = User("sam", "Sam", "", "user")
+        assertFalse(before.accounts.single().hasServerUserId)
+        val stale = before.resolveTvAccounts(registry, tokens, barrier) {
+            tokens.replaceAccountSession(serverId = server, accessToken = "replacement", refreshToken = "fresh", expiresIn = 3600)
+            me
+        }
+        assertFalse(stale.accounts.single().hasServerUserId)
+        val resolved = before.resolveTvAccounts(registry, tokens, barrier) { scope ->
+            assertEquals(server, scope.serverId)
+            assertEquals(before.accounts.single().id, scope.accountId)
+            assertEquals(null, scope.profileId)
+            me
+        }
+        assertTrue(resolved.accounts.single().hasServerUserId)
+        assertEquals("Sam", phone.tvAccounts().single().account.username)
+        assertEquals("replacement", tokens.getAccessToken())
     }
 
     @Test
@@ -150,10 +201,10 @@ class PhonePairingTest {
         connect("tv", ::receiveLocalSignIn) { link ->
             val request = assertIs<TvPairingRequest>(phone.preparePairing(link))
             val selected = phone.tvAccounts().single()
-            val outcomes = mutableListOf<String?>()
+            val outcomes = mutableListOf<TvOutcome>()
             SyncTvSender(transport, registry, approver).send(local, request, listOf(selected),
                 { vault.write(local.queueTvCheckpoint(it, request)) }, { _, _ -> true }) { _, error -> outcomes += error }
-            assertEquals(listOf<String?>(null), outcomes)
+            assertEquals(listOf<TvOutcome>(TvOutcome.SignedIn), outcomes)
             assertTrue(request.awaitingInbox.isEmpty())
             assertTrue(vault.read().rows("pending_tv_inboxes").isEmpty())
         }
@@ -173,7 +224,7 @@ class PhonePairingTest {
             val choice = phone.tvChoice(request)
             val selected = choice.resolve(choice.approvalSelection())
             val result = phone.pairTv(request, selected) { error("Unexpected approval") }
-            assertEquals(mapOf(selected.single().key to false), result)
+            assertEquals(mapOf(selected.single().key to TvOutcome.Unsupported), result)
             assertFalse(approved.isCompleted)
             assertTrue(phone.state.value.devices.isEmpty())
         }

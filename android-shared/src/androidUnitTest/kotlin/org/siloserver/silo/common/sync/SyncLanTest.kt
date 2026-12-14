@@ -99,6 +99,36 @@ class SyncLanTest {
     }
 
     @Test
+    fun disposingAnAccountPickerOrMismatchedPurposeEndsTheSelectedRelay() = runBlocking {
+        withTimeout(5_000) {
+            for (purpose in listOf("tv", "device")) {
+                val http = Mailboxes()
+                val key = PairCode()
+                val receiver = SyncRelay(http, key, receiver = true)
+                receiver.open()
+                val server = async {
+                    val select = receiver.receive()
+                    receiver.send("hello", emptyBody.set("intent", "tv").set("selectNonce", select.str("nonce"))
+                        .set("tvName", "Office"))
+                    assertFailsWith<IllegalArgumentException> { receiver.receive() }
+                }
+                val sender = SyncRelay(http, key, receiver = false)
+                if (purpose == "tv") {
+                    val request = TvPairingRequest(sender, sender.select(purpose))
+                    val review = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                        try { awaitCancellation() } finally { request.endPairing() }
+                    }
+                    review.cancelAndJoin()
+                } else {
+                    assertFailsWith<WrongPairPurpose> { sender.select(purpose) }
+                    sender.endSelection()
+                }
+                server.await()
+            }
+        }
+    }
+
+    @Test
     fun relayFallbackAfterClosedSocket() = runBlocking {
         withTimeout(5000) {
             val http = Mailboxes()

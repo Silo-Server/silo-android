@@ -38,6 +38,10 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.pairing.CompanionAccountChoice
 import org.siloserver.silo.common.pairing.CompanionPairingApproval
 import org.siloserver.silo.common.pairing.CompanionPairingDestination
+import org.siloserver.silo.common.pairing.message
+import org.siloserver.silo.common.pairing.text
+import org.siloserver.silo.common.sync.TvOutcome
+import org.siloserver.silo.common.sync.endPairing
 import org.siloserver.silo.common.sync.DevicePairRequest
 import org.siloserver.silo.common.sync.PagePairRequest
 import org.siloserver.silo.common.sync.PairExpired
@@ -59,7 +63,7 @@ private sealed interface PairReview {
     data object SendingDevice : PairReview
     class Page(val request: PagePairRequest) : PairReview
     class Waiting(val name: String) : PairReview
-    class Results(val chosen: List<CompanionPairingDestination>, val outcomes: Map<String, Boolean>) : PairReview
+    class Results(val name: String, val chosen: List<CompanionPairingDestination>, val outcomes: Map<String, TvOutcome>) : PairReview
     class Failed(val message: Int) : PairReview
 }
 
@@ -108,7 +112,7 @@ internal fun SyncPairingPanel(
                     is TvPairingRequest -> {
                         val choice = sync.tvChoice(request)
                         if (choice.destinations.isEmpty()) {
-                            review = PairReview.Failed(CommonR.string.sync_pageUnavailable)
+                            review = PairReview.Failed(CommonR.string.pairing_error_noServers)
                             return@LaunchedEffect
                         }
                         val prompt = PairReview.Accounts(choice)
@@ -125,11 +129,12 @@ internal fun SyncPairingPanel(
                                 review = waiting
                             }
                         }
-                        if (result.values.all { it }) onClose() else review = PairReview.Results(chosen, result)
+                        if (result.values.all { it == TvOutcome.SignedIn }) onClose()
+                        else review = PairReview.Results(request.name, chosen, result)
                     }
                 }
             } finally {
-                request.disconnect()
+                request.endPairing()
             }
         } catch (cancel: CancellationException) {
             currentCoroutineContext().ensureActive()
@@ -186,8 +191,7 @@ internal fun SyncPairingPanel(
                     is PairReview.Results -> {
                         for (choice in current.chosen) {
                             Text(listOfNotNull(choice.account.username, choice.server.displayName).joinToString(" · "))
-                            Text(stringResource(if (current.outcomes[choice.key] == true)
-                                CommonR.string.companion_setupDoneTitleGeneric else CommonR.string.companion_setupFailedTitle))
+                            Text(current.outcomes.getValue(choice.key).message(current.name, choice.server.displayName).text())
                         }
                     }
                     is PairReview.Failed -> {

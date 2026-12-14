@@ -17,6 +17,8 @@ import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -59,6 +61,7 @@ import org.siloserver.silo.common.sync.savedSyncAddress
 import org.siloserver.silo.common.sync.PhoneSync
 import org.siloserver.silo.common.sync.SyncLanFound
 import org.siloserver.silo.common.sync.TvPairingRequest
+import org.siloserver.silo.common.sync.TvOutcome
 import org.siloserver.silo.common.sync.emptyBody
 import org.siloserver.silo.common.sync.httpsAddress
 import org.siloserver.silo.common.sync.json
@@ -296,6 +299,7 @@ data class CompanionTargetOutcome(
     val serverName: String,
     val accountName: String?,
     val failure: CompanionPairingText? = null,
+    val inboxPending: Boolean = false,
 ) {
     val signedIn: Boolean get() = failure == null
 }
@@ -320,7 +324,11 @@ fun companionSummary(outcomes: List<CompanionTargetOutcome>): List<CompanionPair
         val reason = outcome.failure ?: CompanionPairingText.Verbatim("")
         outcome.accountName?.let { CompanionPairingText.FailedFor(it, outcome.serverName, reason) } ?: reason
     }
-    return signedIn + failed
+    val notices = outcomes.filter { it.inboxPending }.map { outcome ->
+        val retry = CompanionPairingText.Message(R.string.sync_tvInvitationRetry)
+        outcome.accountName?.let { CompanionPairingText.FailedFor(it, outcome.serverName, retry) } ?: retry
+    }
+    return signedIn + notices + failed
 }
 
 /** [companionSummary] as the card shows it, one string per line. */
@@ -649,17 +657,21 @@ class CompanionPairingCoordinator(
                     val servers = if (supportsV2) orderedServers.map { server ->
                         // Local HTTP setup may still take the consented v1 route.
                         if (hello.state == PairingReceiverState.Setup && PairingProtocol.VERSION in hello.supportedVersions &&
-                            server.url.startsWith("http://", ignoreCase = true)) server else server.forV2()
+                            server.url.startsWith("http://", ignoreCase = true)) server else requireNotNull(sync).resolveTvServer(server).forV2()
                     } else orderedServers
-                    if (supportsV2 && signInDestination != null && !signInDestination.account.canApproveV2) {
-                        throw SessionEndedException(signInAgain(signInDestination.server))
-                    }
+                    val login = if (supportsV2 && signInDestination != null) {
+                        val server = servers.single { it.id == signInDestination.server.id }
+                        val account = server.approvableAccounts.singleOrNull {
+                            it.id == signInDestination.account.id && it.canApproveV2
+                        } ?: throw SessionEndedException(signInAgain(server))
+                        CompanionPairingDestination(server, account)
+                    } else signInDestination
                     if (servers.none { it.approvableAccounts.isNotEmpty() }) {
                         throw SessionEndedException(signInAgain(orderedServers.first { it.approvableAccounts.isNotEmpty() }))
                     }
                     val choice = CompanionAccountChoice(target.name, servers, target.selectionMode, target.signInLimit)
                     _status.value = CompanionPairingStatus.PickServers(target.name)
-                    val selected = signInDestination?.let(::listOf) ?: coroutineScope {
+                    val selected = login?.let(::listOf) ?: coroutineScope {
                         // The collector owns the socket. A TV can time out while the
                         // phone is waiting for the user to choose accounts.
                         peer.ended.value?.let { throw it.failure(target, target.name) }
@@ -695,24 +707,36 @@ class CompanionPairingCoordinator(
                         }
                         if (found.eligible.isEmpty()) return@coroutineScope
                         val request = TvPairingRequest(found.channel, PairingMessageCodec.encode(hello).encodeToByteArray().json())
-                        withTimeout(300_000) {
-                            requireNotNull(sync).pairTv(request, found.eligible, confirm = { choice, started ->
-                                val completed = outcomes.size - found.blocked.size
-                                val approval = request.approval(choice, started, completed, found.eligible.size)
-                                _status.value = CompanionPairingStatus.AwaitingMatchConfirmation(approval)
-                                coroutineScope {
-                                    val answer = async { confirmMatch(approval) }
-                                    val end = async { peer.ended.first { it != null } }
-                                    select {
-                                        answer.onAwait { end.cancel(); it && peer.ended.value == null }
-                                        end.onAwait { answer.cancel(); false }
+                        // Keep earlier receipts even if a later comparison or inbox times out.
+                        val results = mutableMapOf<String, TvOutcome>()
+                        try {
+                            withTimeout(300_000) {
+                                requireNotNull(sync).pairTv(request, found.eligible, confirm = { choice, started ->
+                                    val approval = request.approval(choice, started, results.size, found.eligible.size)
+                                    _status.value = CompanionPairingStatus.AwaitingMatchConfirmation(approval)
+                                    coroutineScope {
+                                        val answer = async { confirmMatch(approval) }
+                                        val end = async { peer.ended.first { it != null } }
+                                        select {
+                                            answer.onAwait { end.cancel(); it && peer.ended.value == null }
+                                            end.onAwait { answer.cancel(); false }
+                                        }
                                     }
-                                }
-                            }) { choice, error ->
-                                val name = choice.server.displayName
-                                val failure = error?.let { PairingFailureCode.fromWire(it).phoneMessage(target, name) }
-                                outcomes += CompanionTargetOutcome(name, choice.account.username, failure)
+                                }) { choice, result -> results[choice.key] = result }
                             }
+                        } catch (error: Exception) {
+                            currentCoroutineContext().ensureActive()
+                            if (results.isEmpty()) throw error
+                        }
+                        request.awaitingInbox.keys.forEach { results[it] = TvOutcome.InboxPending }
+                        for (choice in found.eligible) {
+                            val result = results[choice.key] ?: TvOutcome.Skipped
+                            val name = choice.server.displayName
+                            val failure = when (result) {
+                                TvOutcome.SignedIn, TvOutcome.InboxPending -> null
+                                else -> result.message(target.name, name, target.isRoku)
+                            }
+                            outcomes += CompanionTargetOutcome(name, choice.account.username, failure, result == TvOutcome.InboxPending)
                         }
                         return@coroutineScope
                     }
@@ -819,25 +843,6 @@ class CompanionPairingCoordinator(
             inFlight?.let { CompanionTargetOutcome(it.server.displayName, it.accountName, message) },
         )
         return finish(target, all)
-    }
-
-    /** What the phone says when the TV reports [this] failure for [serverName]. */
-    private fun PairingFailureCode.phoneMessage(target: CompanionPairingTarget, serverName: String): CompanionPairingText {
-        val tvName = target.name
-        return when (this) {
-            PairingFailureCode.Denied -> CompanionPairingText.Message(R.string.pairing_failure_denied)
-            PairingFailureCode.Expired -> target.named(R.string.pairing_failure_expired)
-            PairingFailureCode.Unreachable -> CompanionPairingText.Message(
-                if (target.isRoku) R.string.pairing_failure_unreachableRoku else R.string.pairing_failure_unreachableTv,
-                listOf(tvName, serverName),
-            )
-            PairingFailureCode.IdentityMismatch -> target.named(R.string.pairing_failure_identityMismatch)
-            PairingFailureCode.UpdateRequired ->
-                CompanionPairingText.Message(R.string.pairing_failure_updateRequired, listOf(serverName, tvName))
-            PairingFailureCode.AuthFailed ->
-                CompanionPairingText.Message(R.string.pairing_failure_authFailed, listOf(tvName, serverName))
-            PairingFailureCode.LimitReached -> target.named(R.string.pairing_failure_limitReached)
-        }
     }
 
     /**
@@ -1202,3 +1207,35 @@ private fun CompanionPairingTarget.named(@StringRes id: Int) = CompanionPairingT
 private fun CompanionPairingServer.named(@StringRes id: Int) = CompanionPairingText.Message(id, listOf(displayName))
 
 internal val APPROVER_PROVIDER_UNAVAILABLE = CompanionPairingText.Message(R.string.signInTv_error_providerUnavailable)
+
+fun TvOutcome.message(tvName: String, serverName: String, isRoku: Boolean = false): CompanionPairingText =
+    when (this) {
+        TvOutcome.SignedIn -> CompanionPairingText.Message(R.string.settings_account_signedIn)
+        TvOutcome.InboxPending -> CompanionPairingText.Message(R.string.sync_tvInvitationRetry)
+        TvOutcome.Unconfirmed -> CompanionPairingText.Message(R.string.sync_tvSignInUnconfirmed)
+        TvOutcome.Renew -> CompanionPairingText.Message(R.string.pairing_error_signInAgain, listOf(serverName))
+        TvOutcome.Unsupported -> CompanionPairingText.Message(R.string.error_capability_unsupported)
+        TvOutcome.Skipped -> CompanionPairingText.Message(R.string.sync_retry)
+        is TvOutcome.Failed -> reason.phoneMessage(tvName, serverName, isRoku)
+    }
+
+private fun PairingFailureCode.phoneMessage(target: CompanionPairingTarget, serverName: String) =
+    phoneMessage(target.name, serverName, target.isRoku)
+
+private fun PairingFailureCode.phoneMessage(tvName: String, serverName: String, isRoku: Boolean): CompanionPairingText {
+    fun named(@StringRes id: Int) = CompanionPairingText.Message(id, listOf(tvName))
+    return when (this) {
+        PairingFailureCode.Denied -> CompanionPairingText.Message(R.string.pairing_failure_denied)
+        PairingFailureCode.Expired -> named(R.string.pairing_failure_expired)
+        PairingFailureCode.Unreachable -> CompanionPairingText.Message(
+            if (isRoku) R.string.pairing_failure_unreachableRoku else R.string.pairing_failure_unreachableTv,
+            listOf(tvName, serverName),
+        )
+        PairingFailureCode.IdentityMismatch -> named(R.string.pairing_failure_identityMismatch)
+        PairingFailureCode.UpdateRequired ->
+            CompanionPairingText.Message(R.string.pairing_failure_updateRequired, listOf(serverName, tvName))
+        PairingFailureCode.AuthFailed ->
+            CompanionPairingText.Message(R.string.pairing_failure_authFailed, listOf(tvName, serverName))
+        PairingFailureCode.LimitReached -> named(R.string.pairing_failure_limitReached)
+    }
+}
