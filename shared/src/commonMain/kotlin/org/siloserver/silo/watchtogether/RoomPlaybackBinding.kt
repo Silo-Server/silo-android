@@ -317,7 +317,7 @@ class RoomPlaybackBinding(
     private var mountGeneration: Long? = null
     private var readiness: Readiness? = null
     private var activatedSession: String? = null
-    private var pendingActivation: String? = null
+    private var pendingActivation: RoomPlayerObservation? = null
     private var activationAttemptMs = NEVER_MS
     private var lastCatchUpAckMs = NEVER_MS
     private var stallStartedAtMs: Long? = null
@@ -582,19 +582,33 @@ class RoomPlaybackBinding(
         }
         val paused = obs.state == RoomPlayerState.Ended || !obs.playWhenReady
 
-        // Do not activate on the first decoded frame of a paused preparation,
-        // on a stale mount or on a local seek. Retry a failed socket delivery.
-        if (obs.preparingParty && activatedSession != sessionId && snapshot.upNext == null && executedLatest &&
+        // A seek recovery can replace the mounted media while the lifecycle
+        // mutex is held, even when the session and selection stay the same.
+        fun stillMounted(): Boolean {
+            val current = player.observations.value
+            val live = room.roomSnapshot.value ?: return false
+            return current.sessionId == sessionId && current.mountGeneration == obs.mountGeneration &&
+                current.selectionRevision == obs.selectionRevision && live.selectionRevision == obs.selectionRevision &&
+                live.roomId == snapshot.roomId && live.phase == RoomPhase.Playing && live.upNext == null &&
+                room.connectionState.value.generation == connection.generation
+        }
+        val retry = pendingActivation?.takeIf { it.sessionId == sessionId }
+        val needsConfirmation = (obs.preparingParty && activatedSession != sessionId) ||
+            (retry != null && retry.mountGeneration != obs.mountGeneration)
+        if (needsConfirmation && snapshot.upNext == null && executedLatest &&
             snapshot.playbackState == RoomPlaybackState.Playing && reference?.playing == true &&
             obs.state == RoomPlayerState.Ready && obs.playWhenReady && obs.isPlaying &&
             obs.sampledAtMs != null && obs.sampledAtMs >= appliedAtMs &&
             !obs.suspended && !obs.seekPending && obs.sourcePositionSeconds > 0
         ) {
-            if (!player.confirmPartyPlayback(sessionId)) return
+            if (!stillMounted() || !player.confirmPartyPlayback(sessionId) || !stillMounted()) return
             activatedSession = sessionId
-            pendingActivation = sessionId
+            pendingActivation = obs
         }
-        if (pendingActivation == sessionId && now - activationAttemptMs >= timing.readyRetryMs) {
+        if (pendingActivation?.sessionId == sessionId && pendingActivation?.mountGeneration == obs.mountGeneration &&
+            now - activationAttemptMs >= timing.readyRetryMs
+        ) {
+            if (!stillMounted() || room.connectionState.value != connection || room.roomDeliveryEcho.value != echo) return
             activationAttemptMs = now
             if (room.partyStarted(sessionId)) pendingActivation = null
         }

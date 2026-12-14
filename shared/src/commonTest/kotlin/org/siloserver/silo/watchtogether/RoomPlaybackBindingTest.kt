@@ -12,6 +12,7 @@ import org.siloserver.silo.model.watchtogether.TransportCommand
 import org.siloserver.silo.repository.RoomTransportAuthorization
 import org.siloserver.silo.repository.ScheduledTransportCommand
 import org.siloserver.silo.repository.WatchTogetherConnectionState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -111,7 +112,7 @@ class RoomPlaybackBindingTest {
         val playing = mutableListOf<Boolean>()
         val rates = mutableListOf<Double?>()
         var buffered: (Double) -> Boolean = { true }
-        var confirmPlayback: (String) -> Boolean = { true }
+        var confirmPlayback: suspend (String) -> Boolean = { true }
         override suspend fun confirmPartyPlayback(sessionId: String) = confirmPlayback(sessionId)
 
         override fun seekTo(sourceSeconds: Double) {
@@ -286,6 +287,30 @@ class RoomPlaybackBindingTest {
         command(room, "release", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
         advanceTimeBy(2_000)
         assertEquals(listOf("ps-2"), room.starts)
+    }
+
+    @Test
+    fun `a new mount must advance before a suspended confirmation can report the same session`() = runTest {
+        val room = FakeRoom()
+        val player = FakePlayer()
+        val confirming = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        player.update { copy(preparingParty = true, sampledAtMs = 0L, mountGeneration = 1) }
+        player.confirmPlayback = {
+            confirming.complete(Unit)
+            release.await()
+            true
+        }
+        bind(room, player)
+        command(room, "release", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
+        confirming.await()
+        player.update { copy(mountGeneration = 2, isPlaying = false, seekPending = true) }
+        release.complete(Unit)
+        advanceTimeBy(1_000)
+        assertTrue(room.starts.isEmpty())
+        player.update { copy(isPlaying = true, seekPending = false, sampledAtMs = testScheduler.currentTime) }
+        advanceTimeBy(1_000)
+        assertEquals(listOf("ps-1"), room.starts)
     }
 
     @Test

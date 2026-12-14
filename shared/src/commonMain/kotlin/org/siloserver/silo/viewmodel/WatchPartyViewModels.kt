@@ -2,7 +2,6 @@ package org.siloserver.silo.viewmodel
 
 import org.siloserver.silo.model.watchtogether.PickerNextUp
 import org.siloserver.silo.model.watchtogether.PickerEntry
-import org.siloserver.silo.model.watchtogether.WsPartyAction
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.model.catalog.initialSeasonForDisplay
 import org.siloserver.silo.network.getOrNull
@@ -566,8 +565,20 @@ class WatchPartyPickerViewModel(
     val state: StateFlow<PickerState> = _state.asStateFlow()
     private val queries = MutableStateFlow("")
     private var generation = 0L
+    private var rowsRequest = 0L
+    private var rowsOwner: Long? = null
 
     init {
+        viewModelScope.launch {
+            repository.connectionState.map { it.generation }.distinctUntilChanged().collect { membership ->
+                if (rowsOwner != null && rowsOwner != membership) {
+                    rowsRequest++
+                    rowsOwner = null
+                    onQuery("")
+                    _state.value = PickerState(rowsLoading = true)
+                }
+            }
+        }
         viewModelScope.launch {
             queries.collectLatest { query ->
                 val ticket = generation
@@ -579,8 +590,6 @@ class WatchPartyPickerViewModel(
         }
     }
 
-    private var rowsRequest = 0L
-
     fun hide(contentId: String, personal: Boolean) = dismiss(Dismissal(contentId, personal), hide = true)
 
     fun undoHide() {
@@ -590,19 +599,15 @@ class WatchPartyPickerViewModel(
     private fun dismiss(entry: Dismissal, hide: Boolean) {
         val room = repository.roomSnapshot.value ?: return
         val request = rowsRequest
+        val membership = rowsOwner ?: return
         if (!state.value.canHide) return
+        _state.update { it.copy(canHide = false) }
         viewModelScope.launch {
-            val sent = repository.partyAction(
-                room,
-                WsPartyAction(
-                    type = if (entry.personal) "hide_personal" else "hide_together",
-                    contentId = entry.contentId, hidden = hide,
-                ),
-            )
-            if (request != rowsRequest) return@launch
+            val saved = repository.setPickerHidden(room, membership, entry.contentId, entry.personal, hide)
+            if (request != rowsRequest || repository.connectionState.value.generation != membership) return@launch
             _state.update {
-                if (sent) it.withDismissal(entry, hide)
-                else it.copy(error = UiText.Key(SharedString.WatchPartyReconnecting))
+                if (saved) it.withDismissal(entry, hide).copy(canHide = true)
+                else it.copy(canHide = true, error = UiText.Key(SharedString.WatchPartyReconnecting))
             }
         }
     }
@@ -630,6 +635,7 @@ class WatchPartyPickerViewModel(
     /** Load the shared rows when the server offers them; otherwise search alone. */
     fun loadRows() {
         val request = ++rowsRequest
+        rowsOwner = repository.connectionState.value.generation
         _state.update { it.copy(rows = null, rowsLoading = true, hidden = emptySet(), undo = null, canHide = false) }
         viewModelScope.launch {
             val features = (availability.refresh() as? WatchPartyAvailability.Available)?.features

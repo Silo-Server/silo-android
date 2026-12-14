@@ -389,6 +389,7 @@ data class WsPartyAction(
     val hidden: Boolean? = null,
     val resume: Boolean? = null,
     @SerialName("session_id") val sessionId: String? = null,
+    @SerialName("request_id") val requestId: String? = null,
 )
 
 @Serializable

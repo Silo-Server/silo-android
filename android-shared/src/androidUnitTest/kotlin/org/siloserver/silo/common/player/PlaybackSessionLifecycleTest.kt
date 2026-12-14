@@ -6,6 +6,8 @@ import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.PlayMethod
 import org.siloserver.silo.model.playback.PlaybackSessionResponse
+import org.siloserver.silo.model.playback.WatchPartyPreparation
+import org.siloserver.silo.watchtogether.WatchPartyPlaybackContext
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.api.HealthApi
@@ -236,6 +238,16 @@ class PlaybackSessionLifecycleTest {
         assertEquals(1, sessionMgr.progressCallCount)
         assertEquals("sess-adopted", sessionMgr.lastProgressSessionId)
         assertEquals(33.0, sessionMgr.lastProgressPosition)
+    }
+
+    @Test
+    fun `unplayed party preparation cannot authorize discarding an older local resume point`() {
+        val manager = object : FakeSessionManager() { override fun isSequenced(sessionId: String) = sessionId == "party" }
+        val room = WatchPartyPlaybackContext("room", 3, "movie", 41, null, 0.0, true, WatchPartyPreparation("room", "t"))
+        assertNull(manager.serverTrackedExitTime("party", room))
+        assertNotNull(manager.serverTrackedExitTime("party", room.copy(preparation = null)))
+        assertNotNull(manager.serverTrackedExitTime("party", null))
+        assertNull(manager.serverTrackedExitTime("untracked", null))
     }
 
     @Test

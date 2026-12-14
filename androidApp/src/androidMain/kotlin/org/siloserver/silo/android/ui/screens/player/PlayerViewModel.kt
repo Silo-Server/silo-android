@@ -26,6 +26,7 @@ import org.siloserver.silo.common.player.PlaybackAnalyticsListener
 import org.siloserver.silo.common.player.PlaybackCapabilityDetector
 import org.siloserver.silo.common.player.FinalPlaybackPosition
 import org.siloserver.silo.common.player.FinalPlaybackPositionWriter
+import org.siloserver.silo.common.player.serverTrackedExitTime
 import org.siloserver.silo.common.player.Playability
 import org.siloserver.silo.common.player.PlaybackSessionLifecycle
 import org.siloserver.silo.common.player.PlaybackServerEnd
@@ -4423,8 +4424,10 @@ class PlayerViewModel(
     suspend fun confirmPartyPlayback(sessionId: String): Boolean {
         if (_uiState.value.sessionId != sessionId) return false
         val prepared = currentRoomContext ?: return false
-        if (!sessionLifecycle.confirmPartyPlayback(sessionId)) return false
-        if (currentRoomContext !== prepared || _uiState.value.sessionId != sessionId) return false
+        val mount = _uiState.value.mediaMountGeneration
+        fun stillMounted() = currentRoomContext === prepared &&
+            _uiState.value.sessionId == sessionId && _uiState.value.mediaMountGeneration == mount
+        if (!sessionLifecycle.confirmPartyPlayback(sessionId, ::stillMounted) || !stillMounted()) return false
         currentRoomContext = prepared.copy(preparation = null)
         return true
     }
@@ -7260,8 +7263,9 @@ class PlayerViewModel(
         val runStartedAtMs = localPlaybackRunStartedAtMs
         // A sequenced stream is the server's to track: clear older local samples,
         // such as a download position still queued, so they stop overriding it.
-        val serverTrackedAtMs = System.currentTimeMillis()
-            .takeIf { runStartedAtMs == null && ownedSessionId?.let(playbackSessionManager::isSequenced) == true }
+        val serverTrackedAtMs = if (runStartedAtMs == null) {
+            playbackSessionManager.serverTrackedExitTime(ownedSessionId, currentRoomContext)
+        } else null
         if ((runStartedAtMs != null || serverTrackedAtMs != null) && scope != null && cid != null && fid != null) {
             finalPlaybackPositionWriter.submit(
                 FinalPlaybackPosition(

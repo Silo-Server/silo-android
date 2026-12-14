@@ -43,12 +43,17 @@ import org.siloserver.silo.watchtogether.RoomPlaybackRoom
 import org.siloserver.silo.watchtogether.RoomProof
 import org.siloserver.silo.watchtogether.RoomSessionRepository
 import org.siloserver.silo.watchtogether.RoomTransportIntent
+import org.siloserver.silo.watchtogether.newWatchPartyId
 import org.siloserver.silo.watchtogether.rankSuggestions
 import org.siloserver.silo.watchtogether.roomProofExpiryMs
 import org.siloserver.silo.watchtogether.roomTransportAuthorized
 import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
@@ -238,6 +243,7 @@ class WatchTogetherRepository(
     private val recentActivity = linkedSetOf<String>()
     private val _activity = MutableSharedFlow<PartyActivity>(extraBufferCapacity = 16)
     val activity: SharedFlow<PartyActivity> = _activity.asSharedFlow()
+    private val partyResults = MutableSharedFlow<RoomRealtimeEvent.PartyResult>(extraBufferCapacity = 16)
 
     /**
      * False until an authenticated suggestion read has told this profile which
@@ -867,11 +873,48 @@ class WatchTogetherRepository(
             snapshot.selectionRevision == request.lobbyRevision && monotonicNowMs() < request.expiresAt
     }
 
+    /** A socket write alone does not mean the profile's dismissal was saved. */
+    suspend fun setPickerHidden(
+        room: RoomSnapshot,
+        membership: Long,
+        contentId: String,
+        personal: Boolean,
+        hidden: Boolean,
+    ): Boolean = coroutineScope {
+        val lease = activeBinding() ?: return@coroutineScope false
+        if (lease.generation != membership || authScopeProvider() != lease.authScope) return@coroutineScope false
+        val id = newWatchPartyId()
+        val type = if (personal) "hide_personal" else "hide_together"
+        val message = WsPartyAction(type, requestId = id, contentId = contentId, hidden = hidden)
+        // Subscribe before sending so a fast response cannot race the collector.
+        val result = async(start = CoroutineStart.UNDISPATCHED) {
+            partyResults.first { it.requestId == id && it.action == type }.ok
+        }
+        val accepted = try {
+            if (!partyAction(room, message, expectedMembership = membership)) return@coroutineScope false
+            withTimeoutOrNull(2_500) { result.await() }
+        } finally {
+            result.cancel()
+        }
+        // Older servers and lost replies need an authoritative read. Do not
+        // infer that an absent shared-history field means the card was hidden.
+        val saved = accepted ?: run {
+            val token = proofToken(lease) ?: return@coroutineScope false
+            val rows = (api.picker(lease.roomId, token, lease.authScope) as? ApiResult.Success)?.data
+                ?: return@coroutineScope false
+            val history = rows.sharedHistory ?: return@coroutineScope false
+            val isHidden = if (personal) contentId in rows.hiddenPersonal else history.none { it.item.contentId == contentId }
+            isHidden == hidden
+        }
+        saved && authScopeProvider() == lease.authScope && isCurrent(lease)
+    }
+
     /** Hold the membership and connection identity through the socket handoff. */
     suspend fun partyAction(
         expected: RoomSnapshot,
         message: WsPartyAction,
         changeTitle: Boolean = false,
+        expectedMembership: Long? = null,
     ): Boolean {
         if (!supportsPartyUpgrades()) return false
         var picker: PendingPicker? = null
@@ -879,11 +922,15 @@ class WatchTogetherRepository(
             val room = _roomSnapshot.value ?: return false
             val binding = binding ?: return false
             if (!isCurrentLocked(binding) || !_connectionState.value.writable ||
+                (expectedMembership != null && binding.generation != expectedMembership) ||
                 realtimeGeneration != binding.generation || room.roomId != expected.roomId ||
                 room.selectionRevision != expected.selectionRevision || room.selectedContentId != expected.selectedContentId ||
                 room.upNext?.transitionId != expected.upNext?.transitionId
             ) return false
             val target = (realtime ?: return false) to (realtimeConnectionId ?: return false)
+            if (message.type == "party_started" &&
+                (room.phase != RoomPhase.Playing || room.upNext != null || room.attachedSessionId != message.sessionId)
+            ) return false
             if (message.type == "advance_action") {
                 if (!room.selfCanManageRoom || room.upNext == null || room.upNext.transitionId != message.transitionId) return false
                 if (changeTitle && message.action == "cancel") {
@@ -1294,6 +1341,7 @@ class WatchTogetherRepository(
                         }
                     refreshTransportAuthorizationLocked()
                 }
+                is RoomRealtimeEvent.PartyResult -> partyResults.tryEmit(event)
                 is RoomRealtimeEvent.Activity -> {
                     val room = _roomSnapshot.value ?: return
                     if (room.phase != RoomPhase.Playing || room.upNext != null) return

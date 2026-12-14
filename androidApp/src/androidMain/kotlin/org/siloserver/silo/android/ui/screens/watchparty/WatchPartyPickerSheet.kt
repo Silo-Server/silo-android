@@ -415,15 +415,13 @@ private fun rememberPickerHomeShelves(): androidx.compose.runtime.State<PickerHo
                 is ApiResult.Success -> result.data.items.filter { it.type in playableTypes }.map { it.toSectionItem() }
                 else -> emptyList()
             }
+        val owner = sections.captureHomeAuthority() ?: return@produceState
         coroutineScope {
-            val home = async {
-                val owner = sections.captureHomeAuthority() ?: return@async null
-                (sections.getHomeSections(owner) as? ApiResult.Success)?.data?.sections
-            }
+            val home = async { (sections.getHomeSections(owner) as? ApiResult.Success)?.data?.sections }
             val movies = async { recent("movie") }
             val series = async { recent("series") }
             val homeSections = home.await().orEmpty()
-            value = PickerHomeShelves(
+            val shelves = PickerHomeShelves(
                 loading = false,
                 resume = homeSections
                     .firstOrNull { it.sectionType == "continue_watching" || it.sectionType == "in_progress" }
@@ -438,6 +436,7 @@ private fun rememberPickerHomeShelves(): androidx.compose.runtime.State<PickerHo
                 recentMovies = movies.await(),
                 recentSeries = series.await(),
             )
+            if (sections.isHomeAuthorityCurrent(owner)) value = shelves
         }
     }
 }

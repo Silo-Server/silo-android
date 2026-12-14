@@ -323,6 +323,12 @@ class WatchPartyViewModelsTest {
         picker.loadRows()
         runCurrent()
         assertTrue(picker.state.value.together.isEmpty())
+
+        // The same room code with a new membership no longer owns these rows.
+        f.repository.createRoom(CreateRoomRequest(roomId = "room-1"))
+        runCurrent()
+        assertNull(picker.state.value.rows)
+        assertFalse(picker.state.value.personalVisible("movie:a", 25.0))
     }
 
     @Test

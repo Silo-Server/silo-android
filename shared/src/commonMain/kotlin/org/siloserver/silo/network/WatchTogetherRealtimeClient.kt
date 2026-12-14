@@ -48,6 +48,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import org.siloserver.silo.model.notifications.WsTicketResponse
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.network.apiv2.safeApiV2Call
@@ -430,6 +431,12 @@ fun decodeRoomFrame(json: Json, raw: String, receivedAtMs: Long? = null): RoomRe
     fun str(key: String) = (obj[key] as? JsonPrimitive)?.content ?: ""
 
     return when (type) {
+        WatchTogetherRealtime.TypePartyResult -> {
+            val id = str("request_id").takeIf { it.isNotBlank() } ?: return null
+            val action = str("action").takeIf { it.isNotBlank() } ?: return null
+            val ok = (obj["ok"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: return null
+            RoomRealtimeEvent.PartyResult(id, action, ok)
+        }
         WatchTogetherRealtime.TypeActivity -> {
             val activity = runCatching { json.decodeFromJsonElement(PartyActivity.serializer(), obj) }.getOrNull()
                 ?: return null
