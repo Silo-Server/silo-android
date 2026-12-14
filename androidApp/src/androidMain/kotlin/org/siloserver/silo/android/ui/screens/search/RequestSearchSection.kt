@@ -54,8 +54,8 @@ fun RequestSearchSection(
     val matchingResults = state.results.filter { result ->
         selectedMediaType.allowsRequestResult(result)
     }
-    val visibleResults = matchingResults.visibleRequestResults(requestStatus?.selectionsSupported == true)
-    // Every match is already in the library results, so there is nothing to say here.
+    val visibleResults = matchingResults.visibleRequestResults(requestStatus)
+    // Hide the empty request section when every hit belongs only in the library row.
     val onlyLibraryMatches = matchingResults.isNotEmpty() && visibleResults.isEmpty()
 
     LaunchedEffect(requestsEnabled, trimmedQuery, requestMediaType) {

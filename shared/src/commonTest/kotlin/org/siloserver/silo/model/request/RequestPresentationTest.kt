@@ -9,10 +9,20 @@ import kotlin.test.assertTrue
 class RequestPresentationTest {
 
     @Test
-    fun librarySearchShowsPlayableResultsOnlyWhenSelectionsAreSupported() {
+    fun librarySearchKeepsOnlyPlayableHitsThatMayHaveRequestActions() {
         val owned = result(availability = RequestAvailability.Available)
-        assertEquals(listOf(owned), listOf(owned).visibleRequestResults(selectionsSupported = true))
-        assertTrue(listOf(owned).visibleRequestResults(selectionsSupported = false).isEmpty())
+        val missing = result()
+        val series = owned.copy(mediaType = RequestMediaType.Series)
+        val pending = owned.copy(request = RequestState(status = RequestStatus.Pending))
+        val matches = listOf(owned, missing, series, pending)
+        val status = RequestsFeatureStatus(requestsEnabled = true, selectionsSupported = true)
+        assertEquals(listOf(missing, pending), matches.visibleRequestResults(status))
+        assertEquals(matches, matches.visibleRequestResults(status.copy(versionsSupported = true)))
+        assertEquals(listOf(missing), matches.visibleRequestResults(status.copy(selectionsSupported = false)))
+        // Search only knows a series is present. Detail checks which seasons are missing.
+        assertEquals(listOf(missing, series, pending), matches.visibleRequestResults(status.copy(seasonsSupported = true)))
+        val requestable = series.copy(request = RequestState(requestable = true))
+        assertEquals(listOf(requestable), listOf(requestable).visibleRequestResults(status))
     }
 
     @Test

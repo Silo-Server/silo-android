@@ -33,11 +33,17 @@ fun MediaRequest.libraryItemToOpen(): String? =
     RequestDisplayState.of(this).libraryItemToOpen(libraryContentId)
 
 /**
- * Only selection-capable servers can offer a different copy of a playable title.
- * Older servers keep these matches in the library row alone.
+ * A playable result also belongs in Requests if the viewer can add a version
+ * or manage active work. Only detail knows which seasons a playable series
+ * lacks, so preserve that route when season requests are supported.
  */
-fun List<RequestMediaResult>.visibleRequestResults(selectionsSupported: Boolean): List<RequestMediaResult> =
-    filter {
-        it.availability != RequestAvailability.Available ||
-            (selectionsSupported && (it.mediaType == RequestMediaType.Movie || it.mediaType == RequestMediaType.Series))
+fun List<RequestMediaResult>.visibleRequestResults(status: RequestsFeatureStatus?): List<RequestMediaResult> =
+    filter { result ->
+        when {
+            result.availability != RequestAvailability.Available -> true
+            status?.selectionsSupported != true -> false
+            result.mediaType != RequestMediaType.Movie && result.mediaType != RequestMediaType.Series -> false
+            else -> status.versionsSupported || result.request.requestable || !result.request.status.isNullOrBlank() ||
+                (result.mediaType == RequestMediaType.Series && status.seasonsSupported)
+        }
     }

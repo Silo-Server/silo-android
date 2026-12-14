@@ -249,8 +249,8 @@ fun TvSearchScreen(
         .filterTvRequestResults()
         .filter { state.mediaType.allowsRequestResult(it) }
         .filter { state.showAudiobooks || it.mediaType != RequestMediaType.Audiobook }
-    val visibleRequestResults = matchingRequestResults.visibleRequestResults(requestStatus?.selectionsSupported == true)
-    // Every match is already in the library results, so there is nothing to say here.
+    val visibleRequestResults = matchingRequestResults.visibleRequestResults(requestStatus)
+    // Hide the empty request section when every hit belongs only in the library row.
     val onlyLibraryRequestMatches = matchingRequestResults.isNotEmpty() && visibleRequestResults.isEmpty()
     val canSearchRequests = requestsEnabled && state.query.trim().length >= 2
     val shouldShowRequestSection = canSearchRequests &&
