@@ -24,6 +24,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.server.ServerContract
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.ServerRegistry
@@ -53,6 +54,22 @@ class ProfileSelectionViewModelContractTest {
 
     @AfterTest
     fun tearDown() = Dispatchers.resetMain()
+
+    @Test
+    fun ordinaryDeletionUsesTheRefreshedGridAndOfflineOpeningUsesTheCurrentProfile() {
+        val local = Profile("mine", "Sam")
+        val shared = local.copy(syncId = "shared")
+        val grid = ProfileSelectionUiState(profiles = listOf(local), canManageProfiles = true, deleteDialogProfile = local)
+        assertEquals(local, grid.ordinaryDeleteTarget(local.id))
+        for (current in listOf(emptyList(), listOf(local.copy(isPrimary = true)), listOf(shared))) {
+            assertEquals(null, grid.copy(profiles = current).ordinaryDeleteTarget(local.id))
+        }
+        val offline = grid.copy(profiles = listOf(shared), profileListOffline = true)
+        assertEquals(true, offline.canOpenOffline(local.id))
+        assertEquals(false, offline.canOpenOffline("sync/shared"))
+        assertEquals(false, offline.copy(profiles = listOf(shared.copy(hasPin = true))).canOpenOffline(local.id))
+        assertEquals(false, offline.copy(profileListOffline = false).canOpenOffline(local.id))
+    }
 
     @Test
     fun v2VerdictArrivingAfterUpdateRequiredRetriggersTheGatedLoad() = runTest(dispatcher) {

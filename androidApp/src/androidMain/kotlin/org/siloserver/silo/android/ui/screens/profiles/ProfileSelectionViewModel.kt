@@ -78,7 +78,14 @@ data class ProfileSelectionUiState(
      * hands off again or shows the grid; it never waits on an earlier answer.
      */
     val requiresPasswordChange: Boolean = false,
+    val profileListOffline: Boolean = false,
 ) {
+    fun ordinaryDeleteTarget(id: String): Profile? =
+        profiles.singleOrNull { it.id == id }?.takeIf { canManageProfiles && !it.isPrimary && it.syncId == null }
+
+    fun canOpenOffline(id: String): Boolean =
+        profileListOffline && shownProfiles.any { it.id == id && !it.hasPin }
+
     /** The live grid, or the cached one when the live load failed. */
     val shownProfiles: List<Profile>
         get() = profiles.ifEmpty { if (isLoading) emptyList() else cachedProfiles }
@@ -308,6 +315,7 @@ class ProfileSelectionViewModel(
                             openingOnlyProfile = only != null,
                             accountName = user?.username ?: it.accountName,
                             profiles = result.data,
+                            profileListOffline = false,
                             activeProfileId = activeId,
                             canManageProfiles = canManage,
                             isManageMode = if (canManage) it.isManageMode else false,
@@ -334,7 +342,7 @@ class ProfileSelectionViewModel(
 
                 is ApiResult.NetworkError -> {
                     _uiState.update {
-                        it.copy(isLoading = false, error = UiText.Res(CommonR.string.profiles_error_network))
+                        it.copy(isLoading = false, profileListOffline = true, error = UiText.Res(CommonR.string.profiles_error_network))
                     }
                 }
             }
@@ -530,10 +538,10 @@ class ProfileSelectionViewModel(
     }
 
     fun confirmDeleteProfile() {
-        val profile = _uiState.value.deleteDialogProfile ?: return
-        if (profile.isPrimary || profile.syncId != null) return
-        _uiState.update { it.copy(deleteDialogProfile = null) }
+        val id = _uiState.value.deleteDialogProfile?.id ?: return
+        dismissDeleteDialog()
         viewModelScope.launch {
+            val profile = _uiState.value.ordinaryDeleteTarget(id) ?: return@launch
             // Order matters: the DELETE is authorized by the household
             // manager's (primary profile's) headers, but the signed-in
             // profile's credentials stay intact until the server has

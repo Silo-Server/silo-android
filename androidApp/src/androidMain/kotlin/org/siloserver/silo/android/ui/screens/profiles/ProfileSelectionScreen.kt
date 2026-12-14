@@ -350,7 +350,7 @@ fun ProfileSelectionScreen(
                             }
                             when {
                                 state.isManageMode -> onNavigateToEditProfile(item.profile.id)
-                                shared != null -> chosen = shared
+                                shared != null && !state.canOpenOffline(item.profile.id) -> chosen = shared
                                 else -> viewModel.onShownProfileTapped(item.profile)
                             }
                         }
