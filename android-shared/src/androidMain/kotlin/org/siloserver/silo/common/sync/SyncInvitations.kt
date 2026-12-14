@@ -95,6 +95,12 @@ internal suspend fun PhoneSync.inviteTv(state: JsonObject, tvId: String, account
     val server = requireNotNull(doc.server(account.serverId))
     val join = requireNotNull(server.account(account.accountId)).joinAt()
     val (route, sessionHeaders) = authenticatedRoute(account, key = false)
+    val url = httpsAddress(route.endpoint)
+    if (route.presented != null) {
+        // The TV receives only a URL. Check it without the phone's deployment key before reserving a fingerprint.
+        val identity = http.request("$url/api/v2/system/identity")
+        require(identity.status == 200 && identity.body.str("server_id") == account.serverId)
+    }
     val capability = route.request(route.base + "/api/v2/auth/device/capability").body
     require(capability.str("state") == "available" && capability["preapprove"] == JsonPrimitive(true))
     val profiles = route.request(route.base + "/api/v2/profiles", headers = sessionHeaders).body.objects("items")
@@ -104,14 +110,13 @@ internal suspend fun PhoneSync.inviteTv(state: JsonObject, tvId: String, account
     } else sessionHeaders
     require(headers["X-Profile-Id"] == main.str("id"))
     if (main["has_pin"] == JsonPrimitive(true)) require(!headers["X-Profile-Token"].isNullOrBlank())
-    val url = route.base
     val reserved = inventory.with("used_fingerprints" to (used + fingerprint).asStrings())
     val ref = emptyBody.set("server_id", account.serverId).set("account_id", account.accountId)
         .set("join_id", join).set("binding", fingerprint)
     val nextTv = tv.with("inbox" to reserved, "servers" to (tv.stringList("servers") + account.serverId).asStrings())
         .replaceRow("tv_bindings", ref) { it.str("binding") }
     val next = store.commitList(state, doc.replaceRow("devices", nextTv))
-    val endpoint = "$url/api/v2/auth/device"
+    val endpoint = "${route.base}/api/v2/auth/device"
     // A lost creation response has no recoverable device code. Withdraw by binding on retry.
     val opening = ref.set("id", fingerprint).set("tv", tvId).set("inbox", id).set("withdraw", stamp())
     vault.write(next.replaceRow("invitations", opening))
