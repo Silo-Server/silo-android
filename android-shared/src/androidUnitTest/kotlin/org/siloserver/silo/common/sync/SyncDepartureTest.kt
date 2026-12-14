@@ -11,6 +11,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 class SyncDepartureTest {
     private val own = random(16).b64()
@@ -38,6 +39,8 @@ class SyncDepartureTest {
         var deny = false
         var logout = false
         var requests = 0
+        var secondPages = 0
+        var brokenPage: JsonObject? = null
         val keys = mutableMapOf(UUID.randomUUID().toString() to ownKey, UUID.randomUUID().toString() to peerKey)
         val sessions = mutableMapOf("manual" to emptyBody.set("id", "manual").set("device_id", "old"),
             "paired" to emptyBody.set("id", "paired").set("device_id", "new").set("binding", binding))
@@ -47,7 +50,18 @@ class SyncDepartureTest {
             fun rows(items: Collection<JsonObject>, field: String = "items") = SyncResponse(emptyBody.with(field to JsonArray(items.toList())), 200, null)
             when {
                 path == "device/preapprovals" -> rows(emptyList())
-                path == "sessions" -> if (offline) throw IOException() else rows(sessions.values)
+                path == "sessions" -> {
+                    if (offline) throw IOException()
+                    val body = when (call.url.queryParameter("cursor")) {
+                        null -> sessionPage(listOf(emptyBody.set("id", "unrelated")), "opaque+/=")
+                        "opaque+/=" -> {
+                            secondPages++
+                            brokenPage ?: sessionPage(sessions.values)
+                        }
+                        else -> error("Invalid session cursor")
+                    }
+                    SyncResponse(body, 200, null)
+                }
                 path == "keys" -> rows(keys.map { (id, kid) -> emptyBody.set("kind", "device").set("kid", kid).set("id", id) }, "devices")
                 else -> {
                     when {
@@ -94,6 +108,7 @@ class SyncDepartureTest {
             assertFalse(server.logout)
             assertTrue("manual" in server.sessions)
             assertEquals(!includeNew, "paired" in server.sessions)
+            assertEquals(if (includeNew) 2 else 1, server.secondPages)
             assertTrue(queued.pendingSignOuts().single().televisions)
             assertTrue(queued.book().pagePending(emptyList()).isNotEmpty())
         }
@@ -147,6 +162,53 @@ class SyncDepartureTest {
         assertFailsWith<IllegalStateException> { endVerifiedSessions(server.route, emptyMap(), emptySet(), setOf("old")) }
         assertTrue("manual" in server.sessions)
         assertFailsWith<IllegalStateException> { endVerifiedSessions(server.route, emptyMap(), emptySet(), unknownTv = true) }
+    }
+
+    @Test
+    fun tvRemovalChecksLaterPagesAndNeverUsesAPreviousJoinToClearTheCurrentOne() = runTest {
+        for (join in listOf(start, stamp(500))) {
+            val removed = doc.replaceRow("devices", tv("new", "a", join)).withoutDevice("new", stamp(2_000)).restart()
+            val record = removed.value("removed").objects("devices").single()
+            val server = Server()
+            server.sessions["manual"] = server.sessions.getValue("manual").set("device_id", "new")
+            val marks = record.settleTvSessions(removed, emptyBody) { server.route to emptyMap() }
+            assertTrue("manual" in server.sessions)
+            if (join == start) {
+                assertEquals(2, server.secondPages)
+                assertFalse("paired" in server.sessions)
+                assertTrue("a/new" in marks && "a/binding/$binding" in marks)
+            } else {
+                assertEquals(1, server.secondPages)
+                assertTrue("paired" in server.sessions)
+                assertTrue(marks.isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun incompleteSessionPagesBlockBothRemovalReceipts() = runTest {
+        val base = doc.replaceRow("devices", tv("new", "a"))
+        val job = state.with("doc" to base).requestLeave(member, stamp(2_000)).restart().job()
+        val removed = base.withoutDevice("new", stamp(2_000))
+        val record = removed.value("removed").objects("devices").single()
+        val item = emptyBody.set("id", "paired").set("binding", binding)
+        val items = emptyBody.with("items" to JsonArray(listOf(item)))
+        val more = emptyBody.with("has_more" to JsonPrimitive(true))
+        for (broken in listOf(
+            items, items.with("page" to more), items.with("page" to more.set("next_cursor", "   ")),
+            items.with("page" to more.set("next_cursor", 1)), sessionPage(listOf(item), "opaque+/="),
+            items.with("page" to more.set("has_more", "false")), sessionPage(emptyList(), "next"),
+            sessionPage(listOf(item), "next").with("page" to more.with("has_more" to JsonPrimitive(false)).set("next_cursor", "next")),
+            sessionPage(listOf(emptyBody)), JsonObject(sessionPage(emptyList()) - "items"),
+        )) {
+            val server = Server().apply { brokenPage = broken }
+            val pending = server.route.finishDeparture(job, true, {}) { true }
+            assertFalse("tv_done" in pending)
+            assertFalse(server.logout)
+            val marks = record.settleTvSessions(removed, emptyBody) { server.route to emptyMap() }
+            assertTrue(marks.isEmpty())
+            assertTrue("paired" in server.sessions)
+        }
     }
 
     @Test

@@ -6,6 +6,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -128,31 +129,42 @@ internal suspend fun PhoneSync.finishRemovals(state: JsonObject): JsonObject {
             }
             if (result?.status == 204) settled = settled.set(hash, stamp())
         }
-        for (sid in device.stringList("servers")) {
-            val accounts = doc.server(sid)?.objects("accounts") ?: continue
-            val refs = device.rows("tv_bindings").filter { it.str("server_id") == sid }
-            if (device.tvMarks(sid).all { it in settled } &&
-                refs.all { "$sid/binding/${it.str("binding")}" in settled }) continue
-            var confirmed = true
-            for (account in accounts) {
-                val uid = account.str("account_id")
-                val exact = refs.filter { it.str("account_id") == uid }.map { it.str("binding") }.toSet()
-                val legacy = if (exact.isEmpty()) device.stringList("tv_device_ids").toSet() else emptySet()
-                val target = SyncAccount(sid, uid, "", "")
-                val ok = finishSessionWork {
-                    val (route, headers) = authenticatedRoute(target, key = false)
-                    endVerifiedSessions(route, headers, exact, legacy, exact.isEmpty() && legacy.isEmpty())
-                }
-                if (!ok) confirmed = false
-                else for (binding in exact) settled = settled.set("$sid/binding/$binding", stamp())
-            }
-            if (confirmed) for (mark in device.tvMarks(sid)) settled = settled.set(mark, stamp())
-        }
+        settled = device.settleTvSessions(doc, settled) { account -> authenticatedRoute(account, key = false) }
         if (settled.isNotEmpty()) pending = pending.replaceRow("devices", device.with("settled" to settled))
     }
     doc = doc.with("removed" to pending)
     val next = if (doc != base) store.commitList(state, doc, revoking = true) else state
     return drainDepartures(reconcileInvitations(next))
+}
+
+internal suspend fun JsonObject.settleTvSessions(
+    doc: JsonObject,
+    initial: JsonObject,
+    authorize: suspend (SyncAccount) -> Pair<SyncRoute, Map<String, String>>,
+): JsonObject {
+    var settled = initial
+    for (sid in stringList("servers")) {
+        val accounts = doc.server(sid)?.objects("accounts") ?: continue
+        val refs = rows("tv_bindings").filter { it.str("server_id") == sid }
+        fun bindingsSettled() = refs.all { "$sid/binding/${it.str("binding")}" in settled }
+        if (tvMarks(sid).all { it in settled } && bindingsSettled()) continue
+        var confirmed = accounts.isNotEmpty()
+        for (account in accounts) {
+            val uid = account.str("account_id")
+            // Another join's binding cannot authorize deletion or rule out a legacy login.
+            val exact = refs.filter { it.str("account_id") == uid && it.str("join_id") == account.joinAt() }
+                .map { it.str("binding") }.toSet()
+            val legacy = if (exact.isEmpty()) stringList("tv_device_ids").toSet() else emptySet()
+            val ok = finishSessionWork {
+                val (route, headers) = authorize(SyncAccount(sid, uid, "", ""))
+                endVerifiedSessions(route, headers, exact, legacy, exact.isEmpty() && legacy.isEmpty())
+            }
+            if (!ok) confirmed = false
+            else for (binding in exact) settled = settled.set("$sid/binding/$binding", stamp())
+        }
+        if (confirmed && bindingsSettled()) for (mark in tvMarks(sid)) settled = settled.set(mark, stamp())
+    }
+    return settled
 }
 
 internal suspend fun PhoneSync.deliver(state: JsonObject, inbox: JsonObject, message: JsonObject, retention: String): Long =
@@ -213,12 +225,27 @@ internal suspend fun endVerifiedSessions(
         do {
             val url = "$base/sessions".toHttpUrl().newBuilder()
             cursor?.let { require(seen.add(it)); url.addQueryParameter("cursor", it) }
-            val response = route.request(url.build().toString(), headers = headers).body
-            for (item in response.objects("items")) {
-                if (item.optional("binding") in bindings) ids.add(item.str("id"))
-                else if (item.optional("device_id") in legacyIds) review = true
+            val response = route.request(url.build().toString(), headers = headers)
+            require(response.status == 200)
+            val items = response.body.objects("items")
+            for (item in items) {
+                val id = item.str("id")
+                val binding = if ("binding" in item) item.str("binding").also { it.raw(32) } else null
+                if (binding in bindings) ids.add(id)
+                else if ("device_id" in item && item.str("device_id") in legacyIds) review = true
             }
-            cursor = response.optional("next_cursor")?.takeIf { it.isNotEmpty() }
+            val page = response.body.value("page")
+            cursor = when (page["has_more"]) {
+                JsonPrimitive(true) -> {
+                    require(items.isNotEmpty())
+                    page.str("next_cursor")
+                }
+                JsonPrimitive(false) -> {
+                    require("next_cursor" !in page)
+                    null
+                }
+                else -> error("Missing session pagination state")
+            }
         } while (cursor != null)
         return ids
     }

@@ -8,6 +8,12 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+internal fun sessionPage(items: Collection<JsonObject>, next: String? = null): JsonObject {
+    val page = emptyBody.with("has_more" to JsonPrimitive(next != null))
+    return emptyBody.with("items" to JsonArray(items.toList()), "page" to if (next == null) page else page.set("next_cursor", next))
+}
 
 class SiloSyncRemovalTest {
     @Test
@@ -31,8 +37,8 @@ class SiloSyncRemovalTest {
                 val unrelated = manual.set("id", "other-user").set("binding", other)
                 val item = manual.set("id", "owned-session").set("binding", chosen)
                 val response = when (cursor) {
-                    null -> emptyBody.with("items" to JsonArray(listOf(unrelated, manual))).set("next_cursor", "next page")
-                    "next page" -> emptyBody.with("items" to JsonArray(listOf(item).filter { ended.isEmpty() }))
+                    null -> sessionPage(listOf(unrelated, manual), "next page")
+                    "next page" -> sessionPage(listOf(item).filter { ended.isEmpty() })
                     else -> error("unexpected page")
                 }
                 SyncResponse(response, 200, null)
