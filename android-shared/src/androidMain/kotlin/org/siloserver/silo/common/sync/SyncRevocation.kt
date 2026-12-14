@@ -140,9 +140,12 @@ internal suspend fun PhoneSync.settleDeviceKeys(doc: JsonObject, record: JsonObj
     return JsonObject(record.value("settled") + settled)
 }
 
+internal fun JsonObject.departureJoin(): String =
+    (optional("join_id") ?: value("saved").optional("join")).orEmpty().ifEmpty { EARLIEST }
+
 /** Enrich an already queued departure after a conflict. Never attach keys belonging to a rejoin. */
 private fun JsonObject.withEvidence(doc: JsonObject): JsonObject {
-    val join = optional("join_id") ?: value("saved").optional("join") ?: EARLIEST
+    val join = departureJoin()
     val live = doc.server(str("server_id"))?.account(str("account_id"))
     if (live != null && live.joinAt() != join) return this
     val devices = doc.rows("devices") + doc.value("removed").rows("devices")
@@ -234,6 +237,7 @@ internal suspend fun JsonObject.detachDeparture(
     login: suspend () -> String?,
     capture: suspend () -> JsonObject?,
     detach: suspend () -> Boolean,
+    forgetProfiles: (String) -> Unit,
     save: (JsonObject) -> Unit,
 ) {
     val marker = value("saved").str("login")
@@ -249,7 +253,14 @@ internal suspend fun JsonObject.detachDeparture(
         save(job)
     }
     if ("detached" in job) return
-    if (login() == marker && !detach()) return
+    if ("login_detached" !in job) {
+        if (login() == marker && !detach()) return
+        job = job.set("login_detached", stamp())
+        save(job)
+    }
+    // The token write may have committed before cancellation. Eviction is idempotent
+    // and belongs to the original membership even if a new login now uses the slot.
+    forgetProfiles(job.departureJoin())
     save(job.set("detached", stamp()))
 }
 
@@ -262,11 +273,8 @@ internal suspend fun PhoneSync.detachDepartures(initial: JsonObject): JsonObject
         original.detachDeparture(
             login = { tokens.savedLoginId(server, account) },
             capture = { captureDeparture(JsonObject(original - "detached")) },
-            detach = {
-                val detached = tokens.signOutSavedLogin(server, account, saved.str("login"))
-                if (detached) profiles.forgetSession(original.str("server_id"), original.str("account_id"))
-                detached
-            },
+            detach = { tokens.signOutSavedLogin(server, account, saved.str("login")) },
+            forgetProfiles = { join -> profiles.forgetSession(original.str("server_id"), original.str("account_id"), join) },
             save = { state = state.replaceRow("departures", it).also(vault::write) },
         )
     }

@@ -49,6 +49,8 @@ class SyncProfilesTest {
         var staleDestination = false
         var staleList = false
         var reads = 0
+        var profileTag: String? = null
+        val profileConditions = mutableListOf<String?>()
         var failPut = false
         var offline = false
         var capable = true
@@ -93,7 +95,8 @@ class SyncProfilesTest {
                 }
                 "/profiles" -> json("""{"items":[$sam,$alex]}""")
                 "/profiles/set" -> if (request.method == "GET") {
-                    held
+                    profileConditions += request.header("If-None-Match")
+                    return SyncResponse(held, 200, profileTag)
                 } else {
                     require(request.header("X-Profile-Id") == "3")
                     if (held.objects("items").firstOrNull()?.get("has_pin") == JsonPrimitive(true)) {
@@ -116,6 +119,21 @@ class SyncProfilesTest {
             }
             return SyncResponse(body, 200, null)
         }
+    }
+
+    @Test
+    fun retryingDepartureEvictsOnlyThePriorJoinsProfileCache() = runBlocking {
+        val service = Fake(both)
+        val before = state(enabled.set("added_at", stamp(1_000)))
+        val after = state(enabled.set("added_at", stamp(3_000)))
+        service.profileTag = "original"
+        service.sync.review(before, target)
+        service.profileTag = "replacement"
+        service.sync.review(after, target)
+        service.sync.forgetSession(target.serverId, target.accountId, stamp(1_000))
+        service.sync.review(after, target)
+        service.sync.review(before, target)
+        assertEquals(listOf(null, null, "replacement", null), service.profileConditions)
     }
 
     @Test

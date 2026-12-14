@@ -359,6 +359,42 @@ class SyncDepartureTest {
     }
 
     @Test
+    fun interruptedDetachRetriesOnlyTheDepartedMembershipCleanup() = runTest {
+        for (afterCheckpoint in listOf(false, true)) {
+            var saved = state.requestLeave(member, stamp(2_000)).job()
+            var login: String? = "marker"
+            var signOuts = 0
+            var cleanups = 0
+            suspend fun attempt(interrupt: Boolean) = saved.detachDeparture(
+                login = { login }, capture = { error("already captured") },
+                detach = {
+                    signOuts++
+                    login = null
+                    if (!afterCheckpoint && interrupt) throw kotlinx.coroutines.CancellationException()
+                    true
+                },
+                forgetProfiles = { join ->
+                    assertEquals(start, join)
+                    if (interrupt) throw IOException()
+                    cleanups++
+                },
+                save = { saved = it.restart() },
+            )
+            if (afterCheckpoint) assertFailsWith<IOException> { attempt(true) }
+            else assertFailsWith<kotlinx.coroutines.CancellationException> { attempt(true) }
+            assertEquals(afterCheckpoint, "login_detached" in saved)
+            assertFalse("detached" in saved)
+            login = "replacement"
+            attempt(false)
+            attempt(false)
+            assertEquals("replacement", login)
+            assertEquals(1, signOuts)
+            assertEquals(1, cleanups)
+            assertTrue("detached" in saved)
+        }
+    }
+
+    @Test
     fun firstDepartureSnapshotKeepsOriginalAuthorityWhenLoginIsReplacedBeforeDetach() = runTest {
         val saved = state.requestLeave(member, stamp(2_000)).withDepartureAuthority { job ->
             assertEquals("marker", job.value("saved").str("login"))
@@ -367,7 +403,8 @@ class SyncDepartureTest {
         assertNull(saved.pendingSignOuts().single().recovery)
         var job = saved.objects("departures").single()
         assertEquals("original-refresh", job.str("refresh"))
-        job.detachDeparture({ "replacement" }, { error("replacement capture") }, { error("replacement logout") }) { job = it }
+        job.detachDeparture({ "replacement" }, { error("replacement capture") }, { error("replacement logout") },
+            { join -> assertEquals(start, join) }) { job = it }
         assertTrue("detached" in job)
         assertEquals("Bearer original", job.str("auth"))
         val server = Server()
@@ -381,7 +418,8 @@ class SyncDepartureTest {
         val base = doc.replaceRow("apps", player).replaceRow("devices", tv("new", "a"))
         val pending = state.with("doc" to base).requestLeave(member, stamp(2_000))
         var job = pending.objects("departures").single().set("detached", stamp())
-        job.detachDeparture({ "replacement" }, { error("replacement capture") }, { error("replacement logout") }) { job = it }
+        job.detachDeparture({ "replacement" }, { error("replacement capture") }, { error("replacement logout") },
+            { join -> assertEquals(start, join) }) { job = it }
         val saved = pending.replaceRow("departures", job).restart()
         assertFalse("auth" in job || "detached" in job)
         assertEquals(job.fingerprint(), saved.pendingSignOuts().single().recovery)

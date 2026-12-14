@@ -354,17 +354,19 @@ internal class SyncProfiles(
         }
     }
 
+    private data class Membership(val server: String, val account: String, val join: String)
+    private fun SyncAccount.membership(row: JsonObject) = Membership(serverId, accountId, row.joinAt())
     private class Cache(val tag: String, val held: JsonObject)
-    private val cache = mutableMapOf<String, Cache>()
-    private val refused = mutableMapOf<String, String>()
-    private val outstanding = mutableSetOf<SyncAccount>()
-    val needsReview: Set<SyncAccount> get() = outstanding
+    private val cache = mutableMapOf<Pair<String, Membership>, Cache>()
+    private val refused = mutableMapOf<Membership, String>()
+    private val outstanding = mutableMapOf<Membership, SyncAccount>()
+    val needsReview: Set<SyncAccount> get() = outstanding.values.toSet()
 
-    fun forgetSession(server: String, account: String) {
-        val slot = "$server/$account"
-        cache.keys.removeAll { it.contains("/$slot/") }
-        refused.remove(slot)
-        outstanding.removeAll { it.serverId == server && it.accountId == account }
+    fun forgetSession(server: String, account: String, join: String? = null) {
+        fun matches(key: Membership) = key.server == server && key.account == account && (join == null || key.join == join)
+        cache.keys.removeAll { matches(it.second) }
+        refused.keys.removeAll(::matches)
+        outstanding.keys.removeAll(::matches)
     }
 
     private suspend fun read(doc: JsonObject, target: SyncAccount): Destination {
@@ -376,7 +378,8 @@ internal class SyncProfiles(
         val response = route.request("$base/auth/keys/capability")
         val cap = response.body
         require(cap.str("server_id") == target.serverId && cap.yes("profile_set_v2"))
-        val key = "$address/${target.serverId}/${target.accountId}/${row.optional("added_at")}"
+        val slot = target.membership(row)
+        val key = address to slot
         val last = cache[key]
         val result = route.request("$base/profiles/set", headers = if (last != null) headers + ("If-None-Match" to last.tag) else headers)
         val held = if (result.status == 304) requireNotNull(last).held else result.body
@@ -392,8 +395,8 @@ internal class SyncProfiles(
         all.forEach { it.str("name"); it.flag("has_pin") }
         if (row.enabled() && (row.webDeletes(held, doc).isNotEmpty() || row.sensitive(held).isNotEmpty() ||
                 members.any { row.selects(it.sid()) && it.yes("awaiting_libraries") })) {
-            outstanding.add(target)
-        } else outstanding.remove(target)
+            outstanding[slot] = target
+        } else outstanding.remove(slot)
         result.etag?.let { cache[key] = Cache(it, held) }
         return Destination(route, target, base, headers, held, cap.yes("profile_set") && cap.optional("state") == "available" &&
             row.optional("role") != "admin" && row.optional("person_key") != null && server.optional("sign_in") == "key")
@@ -685,7 +688,7 @@ internal class SyncProfiles(
             if ("profile_selection" in doc.row(account)) put("profile_selection", noItems)
         })
         val saved = store.commitProfiles(local, if (pending) changed.revise(doc.profiles().items(), base) else changed)
-        outstanding.remove(account)
+        outstanding.remove(account.membership(row))
         if (pending && dest != null) send(saved, dest, auth)
     }
 
@@ -805,7 +808,7 @@ internal class SyncProfiles(
         val held = dest.held
         val version = doc.profiles().version()
         val detach = row.yes("profile_detach")
-        val slot = "${dest.account.serverId}/${dest.account.accountId}"
+        val slot = dest.account.membership(row)
         val done = if (detach) !held.flag("participating") else held.flag("participating") &&
             version == held.version() && held.strOrEmptyToken().isEmpty()
         if (done && !detach) {
@@ -848,7 +851,7 @@ internal class SyncProfiles(
                 copyPicture(doc, dest, item, auth)
             }
         }
-        if (awaitingLibraries && !detach) outstanding.add(dest.account) else outstanding.remove(dest.account)
+        if (awaitingLibraries && !detach) outstanding[slot] = dest.account else outstanding.remove(slot)
         return doc.update(dest.account, buildJsonObject {
             put("profile_base_version", if (done) held.version() else version)
             if ("profile_reviewed_edits" in row) put("profile_reviewed_edits", "")
@@ -866,7 +869,7 @@ internal class SyncProfiles(
     suspend fun refresh(local: JsonObject, verified: SyncAccount? = null, auth: Map<String, String>? = null, wakeServer: String? = null): JsonObject {
         var state = local
         var doc = state.book()
-        outstanding.retainAll(doc.targets().filter { doc.row(it).enabled() }.toSet())
+        outstanding.keys.retainAll(doc.targets().filter { doc.row(it).enabled() }.map { it.membership(doc.row(it)) }.toSet())
         val ready = mutableListOf<Pair<Destination, Set<String>>>()
         // A wake can trigger delivery to other accounts only after its own server
         // contributed changes. Read each destination's edits before sending.

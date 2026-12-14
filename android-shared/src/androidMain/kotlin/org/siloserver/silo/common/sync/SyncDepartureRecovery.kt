@@ -96,6 +96,7 @@ suspend fun PhoneSync.retryDeparture(recovery: String): Boolean = run { local ->
     val current = session(target) ?: return@run false
     if (current.first != route.base || current.second["Authorization"] != headers["Authorization"] ||
         tokens.savedLoginId(saved.str("server"), saved.str("account")) != marker) return@run false
+    profiles.forgetSession(target.serverId, target.accountId, job.departureJoin())
     val next = if (doc == confirmed) state else store.commitList(state, confirmed, revoking = true)
     vault.write(next.dropRow("departures", job.str("id")))
     true
