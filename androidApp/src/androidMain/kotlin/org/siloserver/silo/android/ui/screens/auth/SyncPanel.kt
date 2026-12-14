@@ -348,6 +348,10 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                         Text(stringResource(CommonR.string.sync_description))
                         if (state.pending) {
                             Text(stringResource(CommonR.string.sync_pending))
+                            if (state.pendingApps.isNotEmpty()) {
+                                Text(stringResource(CommonR.string.sync_pendingAppAccess))
+                                state.pendingApps.forEach { Text(it) }
+                            }
                             if (!state.enabled) SyncLink(CommonR.string.common_retry) { work { sync.refresh(); home(CommonR.string.sync_finished) } }
                         }
                         if (state.enabled) {
@@ -475,7 +479,10 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                     }
                     Step.Devices -> {
                         for (device in state.devices) {
-                            Text(device.name, style = MaterialTheme.typography.titleMedium)
+                            if (device.app && device == state.devices.first { it.app }) {
+                                Text(stringResource(CommonR.string.sync_connectedApps), style = MaterialTheme.typography.titleLarge)
+                            }
+                            SyncDeviceLabel(device)
                             for (invitation in state.invitations.filter { it.tv == device.id }) {
                                 Text(invitation.name)
                                 SyncLink(CommonR.string.sync_withdraw) {
@@ -508,8 +515,8 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                             Text("${account.name} · ${account.server}")
                             Text(stringResource(CommonR.string.sync_removeExplanation))
                         } else {
-                            Text(device?.name.orEmpty(), style = MaterialTheme.typography.titleMedium)
-                            Text(stringResource(CommonR.string.sync_confirmRemoveDevice))
+                            if (device != null) SyncDeviceLabel(device)
+                            Text(stringResource(if (device?.app == true) CommonR.string.sync_pageRemoveApp else CommonR.string.sync_confirmRemoveDevice))
                         }
                         SyncButton(CommonR.string.watchParty_code_delete) {
                             work {
@@ -752,5 +759,15 @@ private fun SyncExitPanel(
     Text(stringResource(CommonR.string.sync_deleteInboxes))
     SyncButton(CommonR.string.sync_deleteConfirm, !busy && failed.isEmpty() && confirmed.size == accounts.size) {
         confirm { sync.stop(confirmed, keep); finished() }
+    }
+}
+
+@Composable
+private fun SyncDeviceLabel(device: org.siloserver.silo.common.sync.SyncDevice) {
+    if (device.app) Text(stringResource(CommonR.string.sync_pageThirdParty), color = MaterialTheme.colorScheme.primary)
+    Text(device.name, style = MaterialTheme.typography.titleMedium)
+    if (device.app) {
+        device.memberships.forEach { Text(it) }
+        Text(device.id, style = MaterialTheme.typography.bodySmall)
     }
 }

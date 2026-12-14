@@ -23,7 +23,8 @@ import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 
 data class SyncAccount(val serverId: String, val accountId: String, val server: String, val name: String)
-data class SyncDevice(val id: String, val name: String, val tv: Boolean, val app: Boolean = false)
+data class SyncDevice(val id: String, val name: String, val tv: Boolean, val app: Boolean = false,
+    val memberships: List<String> = emptyList())
 data class PhoneSyncState(
     val enabled: Boolean = false,
     val pending: Boolean = false,
@@ -36,6 +37,7 @@ data class PhoneSyncState(
     val invitations: List<TvInvitation> = emptyList(),
     val accounts: List<SyncAccount> = emptyList(),
     val devices: List<SyncDevice> = emptyList(),
+    val pendingApps: List<String> = emptyList(),
 )
 
 /** A pairing link carries no intent. The person chooses its purpose before any connection. */
@@ -117,8 +119,21 @@ class PhoneSync(
             admins = accounts.filter { doc.server(it.serverId)?.account(it.accountId)?.optional("role") == "admin" },
             devices = doc.objects("devices").filter { it.str("id") != local.str("id") }.map {
                 SyncDevice(it.str("id"), it.optional("name") ?: it.str("id"), "inbox" in it)
-            } + doc.objects("apps").map {
-                SyncDevice(it.str("id"), it.optional("name") ?: it.str("id"), false, app = true)
+            } + doc.objects("apps").map { app ->
+                val memberships = accounts.filter { account ->
+                    account.serverId in app.stringList("servers") &&
+                        ("account_id" !in app || account.accountId == app.str("account_id"))
+                }
+                SyncDevice(app.str("id"), app.optional("name") ?: app.str("id"), false, app = true,
+                    memberships = memberships.map { "${it.name} · ${it.server}" })
+            },
+            pendingApps = doc.value("removed").rows("apps").flatMap { app ->
+                app.rows("revocations").filter { job ->
+                    "settled_at" !in job || (job.optional("reopened_at") ?: "") >= job.str("settled_at")
+                }.map { job ->
+                    val member = accounts.find { it.serverId == job.str("server_id") && it.accountId == job.str("account_id") }
+                    listOf(app.str("id"), member?.name ?: job.str("account_id"), member?.server ?: job.str("server_id")).joinToString(" · ")
+                }
             },
         )
     }
