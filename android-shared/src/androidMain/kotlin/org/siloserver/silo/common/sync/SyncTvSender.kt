@@ -22,6 +22,8 @@ class TvPairingRequest internal constructor(
 ) {
     fun disconnect() { (relay as? SyncRelay)?.disconnect() }
     val name = hello.str("tvName").take(128)
+    // Confirmed installs that have yet to receive their shared inbox.
+    internal val awaitingInbox = mutableMapOf<String, JsonObject>()
 }
 
 internal class SyncTvSender(
@@ -73,7 +75,9 @@ internal class SyncTvSender(
                 }
                 if (openingHash != null) put("past_reader_token_hashes", listOf(openingHash).asStrings())
             }
+            val delivered = inbox != null && inbox.stringList("fingerprints").isNotEmpty()
             checkpoint(emptyBody.set("type", "tv").with("device" to tv))
+            if (delivered) request.awaitingInbox.clear()
         }
         var waitingForResult: String? = null
         var withdraw: (suspend () -> Unit)? = null
@@ -158,6 +162,11 @@ internal class SyncTvSender(
             when (result.str("status")) {
                 "signedIn" -> {
                     signedIn = true
+                    if ("record" in local) {
+                        request.awaitingInbox[choice.key] = memberships.last()
+                            .set("label", listOfNotNull(choice.account.username, choice.server.displayName).joinToString(" · "))
+                        save()
+                    }
                     outcome(choice, null)
                 }
                 "failed" -> outcome(choice, result.optional("error") ?: "auth_failed")
@@ -199,6 +208,23 @@ internal class SyncTvSender(
         }
         finish()
     }
+}
+
+// Keep confirmed bindings separate from the proposed approvals in the
+// shared device row. Only the local encrypted vault holds recovery labels.
+internal fun JsonObject.queueTvCheckpoint(edit: JsonObject, request: TvPairingRequest): JsonObject {
+    val tv = edit.value("device")
+    val next = queue(edit)
+    if (request.awaitingInbox.isEmpty() || tv.value("inbox").stringList("fingerprints").isNotEmpty()) return next
+    val work = emptyBody.set("id", tv.str("id")).with("confirmed" to JsonArray(request.awaitingInbox.values.toList()))
+    return next.replaceRow("pending_tv_inboxes", work)
+}
+
+internal fun JsonObject.tvRecoveryLabels(device: JsonObject): List<String> {
+    val job = member("pending_tv_inboxes", device.str("id")) ?: return emptyList()
+    return job.rows("confirmed").filter { confirmed ->
+        device.rows("tv_bindings").any { it == JsonObject(confirmed - "label") }
+    }.map { it.str("label") }
 }
 
 internal suspend fun SyncTransport.handoffInbox(

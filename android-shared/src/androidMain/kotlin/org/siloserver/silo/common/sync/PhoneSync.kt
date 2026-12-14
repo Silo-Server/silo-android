@@ -28,7 +28,7 @@ import org.siloserver.silo.network.TokenManager
 
 data class SyncAccount(val serverId: String, val accountId: String, val server: String, val name: String)
 data class SyncDevice(val id: String, val name: String, val tv: Boolean, val app: Boolean = false,
-    val memberships: List<String> = emptyList())
+    val memberships: List<String> = emptyList(), val inboxPending: Boolean = false)
 data class PhoneSyncState(
     val enabled: Boolean = false,
     val version: Long = 0,
@@ -183,7 +183,9 @@ class PhoneSync(
             accounts = accounts,
             admins = accounts.filter { doc.server(it.serverId)?.account(it.accountId)?.optional("role") == "admin" },
             devices = doc.objects("devices").filter { it.str("id") != local.str("id") }.map {
-                SyncDevice(it.str("id"), it.optional("name") ?: it.str("id"), "inbox" in it)
+                val pending = local.tvRecoveryLabels(it)
+                SyncDevice(it.str("id"), it.optional("name") ?: it.str("id"), "inbox" in it && pending.isEmpty(),
+                    memberships = pending, inboxPending = pending.isNotEmpty())
             } + doc.objects("apps").map { app ->
                 val memberships = accounts.filter { account ->
                     account.serverId in app.stringList("servers") &&
@@ -371,7 +373,9 @@ class PhoneSync(
     suspend fun remove(account: SyncAccount) = run { show(removeAccount(it, account)) }
     suspend fun remove(device: SyncDevice) = run {
         val local = it
-        show(if (device.app) removeApp(local, device.id) else removeDevice(local, device.id))
+        show(if (device.app) removeApp(local, device.id) else removeDevice(
+            if (device.inboxPending) local.dropRow("pending_tv_inboxes", device.id) else local, device.id,
+        ))
     }
 
     private var reviewedKit: Pair<String, String?>? = null
@@ -807,6 +811,8 @@ class PhoneSync(
         } finally {
             request.disconnect()
         }
+        // A successful server login can still require a fresh pairing code.
+        request.awaitingInbox.keys.forEach { results[it] = false }
         return results
     }
 
@@ -819,7 +825,7 @@ class PhoneSync(
         val local = store.refresh(it)
         var next = local
         sender.send(local, request, choices, { edit ->
-            next = local.queue(edit).also(vault::write)
+            next = local.queueTvCheckpoint(edit, request).also(vault::write)
         }, confirm, outcome)
         show(store.refresh(next))
     }

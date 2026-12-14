@@ -12,6 +12,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -186,7 +187,7 @@ class TabletRenewalTest {
 
     @Test
     fun laterAccountFailureFinishesTheInboxForTheSuccessfulAccount() = runTest {
-        for (failure in listOf("lookup", "decline", "cancel")) {
+        for (failure in listOf("lookup", "decline", "cancel", "unavailable", "denyFailed")) {
             prefs.edit().clear().commit()
             val app = App()
             val url = "https://media.example.com"
@@ -223,14 +224,14 @@ class TabletRenewalTest {
                         answers.add(emptyBody.set("type", "tvFingerprints").with("fingerprints" to listOf(random().b64()).asStrings()))
                     }
                 }
-                override suspend fun receive() = answers.removeFirst()
+                override suspend fun receive() = answers.removeFirstOrNull() ?: awaitCancellation()
                 override suspend fun finish() { sent += "done" }
             }
-            var failedLookup = false
+            var failures = 0
             val approver = object : CompanionDeviceLoginApprover {
                 override suspend fun lookup(destination: CompanionPairingDestination, code: String) =
-                    if (code == "b" && failure == "lookup" && !failedLookup) {
-                        failedLookup = true
+                    if (code == "b" && (failure == "unavailable" || (failure == "lookup" && failures == 0))) {
+                        failures++
                         ApiResult.Error(503, "unreachable", "unreachable")
                     } else ApiResult.Success(DeviceLoginLookupResponse(status = "pending", userCode = code,
                         matchCode = "match", binding = if (code == "a") first else second))
@@ -238,6 +239,7 @@ class TabletRenewalTest {
                     ApiResult.Success(DeviceLoginDecisionResponse("approved"))
                 override suspend fun deny(destination: CompanionPairingDestination, code: String): ApiResult<DeviceLoginDecisionResponse> {
                     assertEquals("b", code)
+                    if (failure == "denyFailed") return ApiResult.Error(503, "unreachable", "unreachable")
                     answers.add(emptyBody.set("type", "serverResult").set("serverURL", url).set("status", "failed"))
                     return ApiResult.Success(DeviceLoginDecisionResponse("denied"))
                 }
@@ -246,7 +248,10 @@ class TabletRenewalTest {
             val outcomes = mutableListOf<Boolean>()
             var saved = emptyBody
             val result = assertFailsWith<Exception> {
-                SyncTvSender(http, app.registry, approver).send(local, request, choices, { saved = it.value("device") },
+                SyncTvSender(http, app.registry, approver).send(local, request, choices, {
+                    vault.write(local.queueTvCheckpoint(it, request))
+                    saved = it.value("device")
+                },
                     { choice, _ ->
                         if (choice == choices[1] && failure == "cancel") throw CancellationException("cancelled")
                         choice == choices.first()
@@ -254,6 +259,19 @@ class TabletRenewalTest {
             }
             if (failure == "cancel") assertTrue(result is CancellationException)
             assertEquals(listOf(true, false, false), outcomes)
+            val restored = vault.read().toString().encodeToByteArray().json()
+            if (failure == "unavailable" || failure == "denyFailed") {
+                if (failure == "unavailable") assertEquals(2, failures)
+                assertEquals(listOf("pushServer", "pushServer"), sent)
+                val device = restored.book().publicDevice(saved.str("id"))
+                assertEquals(first, device.rows("tv_bindings").single().str("binding"))
+                assertEquals(listOf("a · Media"), restored.tvRecoveryLabels(device))
+                assertEquals(setOf(choices.first().key), request.awaitingInbox.keys)
+                assertFalse("pending_tv_inboxes" in restored.book())
+                continue
+            }
+            assertTrue(request.awaitingInbox.isEmpty())
+            assertTrue(restored.rows("pending_tv_inboxes").isEmpty())
             assertEquals(listOf("pushServer", "pushServer", "tvInbox", "done"), sent)
             assertEquals(1, saved.value("inbox").stringList("fingerprints").size)
             assertEquals(saved.str("added_at"), saved.value("changed").str("inbox"))

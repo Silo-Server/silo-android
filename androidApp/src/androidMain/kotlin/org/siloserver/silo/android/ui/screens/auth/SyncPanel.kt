@@ -580,6 +580,14 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                                 Text(stringResource(CommonR.string.sync_connectedApps), style = MaterialTheme.typography.titleLarge)
                             }
                             SyncDeviceLabel(device)
+                            if (device.inboxPending) {
+                                device.memberships.forEach { Text(it) }
+                                Text(stringResource(CommonR.string.sync_retry))
+                                SyncLink(CommonR.string.sync_pairTv) {
+                                    text = ""
+                                    step = Step.Tv
+                                }
+                            }
                             for (invitation in state.invitations.filter { it.tv == device.id }) {
                                 Text(invitation.name)
                                 SyncLink(CommonR.string.sync_withdraw) {
@@ -772,6 +780,12 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                         for (choice in choices.filter { it.key in selected }) {
                             Text(listOfNotNull(choice.account.username, choice.server.displayName).joinToString(" · "))
                             Text(stringResource(if (pairResults[choice.key] == true) CommonR.string.sync_finished else CommonR.string.sync_retry))
+                        }
+                        if (state.enabled && pairResults.values.any { !it }) {
+                            SyncLink(CommonR.string.sync_pairTv) {
+                                text = ""
+                                step = Step.Tv
+                            }
                         }
                         if (!state.enabled) Text(stringResource(CommonR.string.sync_tvAddServerHelp))
                         SyncButton(CommonR.string.common_done) { home() }
