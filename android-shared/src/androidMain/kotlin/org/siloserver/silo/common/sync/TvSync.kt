@@ -611,6 +611,26 @@ class TvSync internal constructor(
 
     fun dismissRemoval() { removed.value = null }
 
+    private suspend fun saveDismissal(slotId: String, message: JsonObject): Boolean {
+        val id = message.str("id")
+        repeat(3) { attempt ->
+            try {
+                lock.withLock {
+                    val slot = vault.read().member("slots", slotId) ?: return true
+                    if (slot.member("notices", id) == message) save(slot.dropRow("notices", id))
+                }
+                return true
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // Release the reader lock between attempts. A later check can
+                // present the notice again if storage remains unavailable.
+                if (attempt < 2) delay(500L shl attempt)
+            }
+        }
+        return false
+    }
+
     /** Lifecycle cancellation and an unanswered timer both leave the offer in the vault. */
     suspend fun foreground(onReady: suspend () -> Unit = {}) = withContext(Dispatchers.IO) { readForeground(onReady) }
 
@@ -664,11 +684,8 @@ class TvSync internal constructor(
                 val (slotId, message) = pending
                 removed.value = message.str("label")
                 try {
-                    if (withTimeoutOrNull(60_000) { removed.first { it == null }; true } == true) {
-                        lock.withLock {
-                            vault.read().member("slots", slotId)?.let { save(it.dropRow("notices", message.str("id"))) }
-                        }
-                    } else {
+                    val dismissed = withTimeoutOrNull(60_000) { removed.first { it == null }; true } == true
+                    if (!dismissed || !saveDismissal(slotId, message)) {
                         // Yield to invitations until the next explicit check.
                         // A timeout alone must not restart an idle reader.
                         deferredNotices[slotId to message.str("id")] = inboxGeneration.value
