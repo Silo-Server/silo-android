@@ -14,9 +14,9 @@ object PairingFrame {
     const val maxFrameBytes = 65_536
 
     /** Prefix [payload] with its big-endian UInt32 length. */
-    fun encode(payload: ByteArray): ByteArray {
-        if (payload.size > maxFrameBytes) {
-            throw PairingFrameTooLargeException(payload.size)
+    fun encode(payload: ByteArray, limit: Int = maxFrameBytes): ByteArray {
+        if (payload.size > limit) {
+            throw PairingFrameTooLargeException(payload.size.toLong(), limit)
         }
         val length = payload.size
         val out = ByteArray(4 + payload.size)
@@ -29,9 +29,9 @@ object PairingFrame {
     }
 }
 
-/** Thrown when a frame's declared or actual length exceeds [PairingFrame.maxFrameBytes]. */
-class PairingFrameTooLargeException(val length: Long) :
-    Exception("Pairing frame too large: $length bytes (max ${PairingFrame.maxFrameBytes})") {
+/** Thrown when a frame exceeds the selected protocol limit. */
+class PairingFrameTooLargeException(val length: Long, limit: Int = PairingFrame.maxFrameBytes) :
+    Exception("Frame too large: $length bytes (max $limit)") {
     constructor(length: Int) : this(length.toLong())
 }
 
@@ -39,7 +39,8 @@ class PairingFrameTooLargeException(val length: Long) :
  * Accumulates bytes from a stream and yields complete frame payloads as they
  * arrive. Not thread-safe; confine to one connection's receive loop.
  */
-class PairingFrameBuffer {
+class PairingFrameBuffer(private val maxFrameBytes: Int = PairingFrame.maxFrameBytes) {
+    init { require(maxFrameBytes in 1..Int.MAX_VALUE - 4) }
     private var buffer = ByteArray(0)
 
     /**
@@ -58,10 +59,10 @@ class PairingFrameBuffer {
             // length (e.g. 0x80000000) go negative and slip past the max check
             // instead of being rejected — matches the iOS PairingFrame.
             val length = readBigEndianLength(buffer, offset)
-            if (length > PairingFrame.maxFrameBytes) {
-                throw PairingFrameTooLargeException(length)
+            if (length > maxFrameBytes) {
+                throw PairingFrameTooLargeException(length, maxFrameBytes)
             }
-            // `length` is now known to be <= maxFrameBytes (64 KiB), so the
+            // `length` is now known to be <= maxFrameBytes, so the
             // Int conversion below is safe.
             val frameLen = length.toInt()
             if (buffer.size - offset < 4 + frameLen) break
