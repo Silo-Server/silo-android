@@ -449,6 +449,7 @@ internal class MobileVideoPlaybackStarter(
                     allowAlternateVersions = allowAlternateVersions,
                     allowsLocalRoute = allowsLocalRoute,
                     pausedTimeout = true,
+                    watchPartyPreparation = room?.preparation,
                 )
             ) {
                 is ApiResult.Success -> r.data
@@ -533,6 +534,7 @@ internal class MobileVideoPlaybackStarter(
                     ?: readyV3.plan.resolvedSelectedSubtitleIndex(),
                 qualityPreference = carriedQuality,
                 startPosition = sourceStartPos,
+                preparingParty = room?.preparation != null,
                 clientPlaybackContext = readyV3.clientPlaybackContext,
                 allowAlternateVersions = allowAlternateVersions,
             )

@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.stringResourceWithNames
@@ -734,6 +735,7 @@ fun TvPlayerScreen(
         onDispose { viewModel.onSegmentPillCoveredChanged(false) }
     }
     val latestSegmentSkipState by rememberUpdatedState(visibleSegmentSkipState)
+    val latestSegmentKind by rememberUpdatedState(manualSkipTarget?.kind)
     // The intro, recap and credits skip pills and Next Up outrank the
     // buffering pill: it hides (its timer frozen) while any of them shows.
     // As displayed: in a room the intro pill shows only to members who may
@@ -796,7 +798,7 @@ fun TvPlayerScreen(
         if (watchParty != null) {
             if (!watchParty.canSeek()) return true
             val target = viewModel.onSelectIntroPrompt() ?: return false
-            watchParty.seek(target)
+            watchParty.seek(target, RoomTransportIntent.SkipIntro)
         } else {
             val soloTarget = viewModel.onSelectIntroPrompt() ?: return false
             viewModel.seekImmediate(soloTarget)
@@ -888,7 +890,8 @@ fun TvPlayerScreen(
         if (watchParty != null) {
             if (!watchParty.canSeek()) return true
             val target = viewModel.onSelectSegmentPrompt() ?: return false
-            watchParty.seek(target)
+            val intent = if (latestSegmentKind == ManualMarkerKind.Recap) RoomTransportIntent.SkipRecap else RoomTransportIntent.Seek
+            watchParty.seek(target, intent)
         } else {
             val target = viewModel.onSelectSegmentPrompt() ?: return false
             viewModel.seekImmediate(target)
@@ -3043,6 +3046,20 @@ fun TvPlayerScreen(
             qualityOfferLabel = lowerQuality?.label?.takeIf { qualityOfferVisible },
         )
         if (watchParty != null) {
+            if (state.error == null && !showPartyPanel) {
+                WatchPartyOverlay(
+                    party = watchParty.playback,
+                    room = roomSnapshot,
+                    // A new load publishes its content ID before its title. Keep the
+                    // previous episode's metadata off the countdown while it loads.
+                    title = if (!state.isLoading && state.contentId == roomSnapshot?.selectedContentId) {
+                        listOfNotNull(tvPlayerEyebrow(state), state.title.takeIf { it.isNotBlank() }).joinToString(" · ")
+                    } else null,
+                    playing = state.isPlaying,
+                    onGuestBack = { showPartyPanel = true },
+                    tv = true,
+                )
+            }
             TvWatchPartyPlayerOverlays(
                 watchParty = watchParty,
                 panelOpen = showPartyPanel,

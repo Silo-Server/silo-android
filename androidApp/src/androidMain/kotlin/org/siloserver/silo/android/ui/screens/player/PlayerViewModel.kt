@@ -26,6 +26,7 @@ import org.siloserver.silo.common.player.PlaybackAnalyticsListener
 import org.siloserver.silo.common.player.PlaybackCapabilityDetector
 import org.siloserver.silo.common.player.FinalPlaybackPosition
 import org.siloserver.silo.common.player.FinalPlaybackPositionWriter
+import org.siloserver.silo.common.player.serverTrackedExitTime
 import org.siloserver.silo.common.player.Playability
 import org.siloserver.silo.common.player.PlaybackSessionLifecycle
 import org.siloserver.silo.common.player.PlaybackServerEnd
@@ -3080,6 +3081,7 @@ class PlayerViewModel(
                         var adopted = false
                         try {
                             adopted = sessionLifecycle.adoptActiveSessionIfCurrent(
+                                replanOf = retainedOwnedSessionId ?: state.sessionId,
                                 params = StartParams(
                                     contentId = state.contentId,
                                     fileId = effectiveFileId,
@@ -4328,6 +4330,7 @@ class PlayerViewModel(
         // while this awaited the lock still handed the lifecycle a session this
         // screen had stopped owning.
         val adopted = sessionLifecycle.adoptActiveSessionIfCurrent(
+            replanOf = retainedOwnedSessionId ?: before.sessionId,
             params = StartParams(
                 contentId = before.contentId,
                 fileId = actualFileId,
@@ -4419,6 +4422,17 @@ class PlayerViewModel(
     enum class RoomSuspensionReason { AudioFocus, TransientAudioFocus, SleepTimer, Background }
 
     private var currentRoomContext: WatchPartyPlaybackContext? = null
+
+    suspend fun confirmPartyPlayback(sessionId: String): Boolean {
+        if (_uiState.value.sessionId != sessionId) return false
+        val prepared = currentRoomContext ?: return false
+        val mount = _uiState.value.mediaMountGeneration
+        fun stillMounted() = currentRoomContext === prepared &&
+            _uiState.value.sessionId == sessionId && _uiState.value.mediaMountGeneration == mount
+        if (!sessionLifecycle.confirmPartyPlayback(sessionId, ::stillMounted) || !stillMounted()) return false
+        currentRoomContext = prepared.copy(preparation = null)
+        return true
+    }
     private val inRoom: Boolean get() = inWatchTogetherRoom || currentRoomContext != null
     private val roomSuspensions = mutableSetOf<RoomSuspensionReason>()
     private val _roomSuspended = MutableStateFlow(false)
@@ -4994,6 +5008,8 @@ class PlayerViewModel(
             sampledAtMs = roomEngineSampledAtMs,
             playbackSpeed = roomEngineSpeed,
             mountGeneration = state.mediaMountGeneration,
+            preparingParty = room.preparation != null,
+            bufferedAheadSeconds = (roomEngineBufferedPlayerSec - roomEnginePlayerSec).coerceAtLeast(0.0),
         )
     }
 
@@ -5286,6 +5302,7 @@ class PlayerViewModel(
         val sourcePosition = remountPosition.sourcePositionSeconds
         if (!adoption.isCurrent()) return MobileSubtitleAdoptionResult.Superseded
         val lifecycleAdopted = sessionLifecycle.adoptActiveSessionIfCurrent(
+            replanOf = retainedOwnedSessionId ?: before.sessionId,
             params = StartParams(
                 contentId = before.contentId,
                 fileId = effectiveFileId,
@@ -7249,8 +7266,9 @@ class PlayerViewModel(
         val runStartedAtMs = localPlaybackRunStartedAtMs
         // A sequenced stream is the server's to track: clear older local samples,
         // such as a download position still queued, so they stop overriding it.
-        val serverTrackedAtMs = System.currentTimeMillis()
-            .takeIf { runStartedAtMs == null && ownedSessionId?.let(playbackSessionManager::isSequenced) == true }
+        val serverTrackedAtMs = if (runStartedAtMs == null) {
+            playbackSessionManager.serverTrackedExitTime(ownedSessionId, currentRoomContext)
+        } else null
         if ((runStartedAtMs != null || serverTrackedAtMs != null) && scope != null && cid != null && fid != null) {
             finalPlaybackPositionWriter.submit(
                 FinalPlaybackPosition(

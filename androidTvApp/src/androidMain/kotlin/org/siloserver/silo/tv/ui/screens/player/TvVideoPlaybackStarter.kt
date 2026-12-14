@@ -308,6 +308,7 @@ class TvVideoPlaybackStarter(
                     // Watch Party playback stays on the saved address, admission included.
                     allowsLocalRoute = request.roomId.isNullOrBlank() && room == null,
                     pausedTimeout = true,
+                    watchPartyPreparation = room?.preparation,
                 )
             ) {
                 is ApiResult.Success -> r.data
@@ -408,6 +409,7 @@ class TvVideoPlaybackStarter(
                         },
                         qualityPreference = carriedQuality,
                         startPosition = sourceStartPos,
+                        preparingParty = room?.preparation != null,
                         clientPlaybackContext = readyV3.clientPlaybackContext,
                         allowAlternateVersions = allowAlternateVersions,
                     ),

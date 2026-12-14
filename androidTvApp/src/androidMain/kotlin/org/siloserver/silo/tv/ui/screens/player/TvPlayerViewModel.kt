@@ -44,6 +44,7 @@ import org.siloserver.silo.common.player.video.mountedAudioFor
 import org.siloserver.silo.playback.resolveAudioTrackOrdinal
 import org.siloserver.silo.common.player.FinalPlaybackPosition
 import org.siloserver.silo.common.player.FinalPlaybackPositionWriter
+import org.siloserver.silo.common.player.serverTrackedExitTime
 import org.siloserver.silo.common.player.VideoSessionStartV3
 import org.siloserver.silo.common.player.PlayerNotice
 import org.siloserver.silo.common.player.PlayerStatsSnapshot
@@ -1271,6 +1272,17 @@ class TvPlayerViewModel(
 
     /** The room playback epoch this player is prepared for; every room restart reuses it. */
     private var roomContext: WatchPartyPlaybackContext? = null
+
+    suspend fun confirmPartyPlayback(sessionId: String): Boolean {
+        if (_uiState.value.sessionId != sessionId) return false
+        val prepared = roomContext ?: return false
+        val mount = roomMountGeneration
+        fun stillMounted() = roomContext === prepared &&
+            _uiState.value.sessionId == sessionId && roomMountGeneration == mount
+        if (!sessionLifecycle.confirmPartyPlayback(sessionId, ::stillMounted) || !stillMounted()) return false
+        roomContext = prepared.copy(preparation = null)
+        return true
+    }
 
     /** The selection revision of the published session, or -1 before one. */
     private var roomPreparedRevision = -1L
@@ -2537,6 +2549,7 @@ class TvPlayerViewModel(
         if (roomContext?.fileId?.let { it != fileId } == true) return TvSubtitleAdoptionResult.Superseded
         val version = before.fileVersions.firstOrNull { it.fileId == fileId }
         val adopted = sessionLifecycle.adoptActiveSessionIfCurrent(
+            replanOf = lastAdoptedSessionId ?: before.sessionId,
             params = StartParams(
                 contentId = contentId,
                 fileId = fileId,
@@ -3774,6 +3787,7 @@ class TvPlayerViewModel(
                         var adopted = false
                         try {
                             adopted = sessionLifecycle.adoptActiveSessionIfCurrent(
+                                replanOf = lastAdoptedSessionId ?: state.sessionId,
                                 params = StartParams(
                                     contentId = contentId,
                                     fileId = effectiveFileId,
@@ -5044,6 +5058,7 @@ class TvPlayerViewModel(
         seekRecoveryRollbackInvalidated = false
         if (!isCurrentSeekRecovery(request)) return
         val adopted = sessionLifecycle.adoptActiveSessionIfCurrent(
+            replanOf = lastAdoptedSessionId ?: before.sessionId,
             params = StartParams(
                 contentId = contentId,
                 fileId = actualFileId,
@@ -5172,7 +5187,7 @@ class TvPlayerViewModel(
             if (outgoingSessionId != null) {
                 // Another title: finish the outgoing one (final position,
                 // committed tracks, server stop) the way an episode change does.
-                finishCurrentEpisodeForNextUp(outgoingSessionId)
+                finishCurrentEpisodeForNextUp(outgoingSessionId, previous)
                 lastAdoptedSessionId = null
             }
             if (roomContext !== context) return@launch
@@ -5200,7 +5215,7 @@ class TvPlayerViewModel(
         reachedCreditsOrEnd = false
         pendingApproachingEndVideoEnded = null
         episodeSelectionHandoffSlot.invalidate()
-        _uiState.update { it.copy(contentId = newContentId, nextEpisode = null) }
+        _uiState.update { it.copy(contentId = newContentId, nextEpisode = null, isLoading = true) }
     }
 
     /** A room seek. Maps onto the mounted stream or re-anchors; never user intent. */
@@ -5394,6 +5409,10 @@ class TvPlayerViewModel(
             sampledAtMs = sample?.sampledAtMs?.takeIf { sampled },
             playbackSpeed = sample?.playbackSpeed?.takeIf { sampled },
             mountGeneration = roomMountGeneration,
+            preparingParty = roomContext?.preparation != null && roomContext?.selectionRevision == roomPreparedRevision,
+            bufferedAheadSeconds = if (sample != null && sampled) {
+                (sample.bufferedPositionMs - sample.positionMs).coerceAtLeast(0) / 1000.0
+            } else null,
         )
     }
 
@@ -5979,7 +5998,10 @@ class TvPlayerViewModel(
     }
 
     /** Finalizes the outgoing episode without clearing the mounted video UI. */
-    private suspend fun finishCurrentEpisodeForNextUp(expectedSessionId: String?): Boolean {
+    private suspend fun finishCurrentEpisodeForNextUp(
+        expectedSessionId: String?,
+        outgoingRoom: WatchPartyPlaybackContext? = roomContext,
+    ): Boolean {
         (expectedSessionId ?: exitSessionId)?.let(playbackSessionManager::interruptReplanRetriesForSession)
         if (!subtitleTransactions.invalidateAndAwaitSettlement()) return false
         playbackMutationFence.invalidateAll()
@@ -5992,7 +6014,7 @@ class TvPlayerViewModel(
         val scope = finalPositionScope
         // Only a sequenced session's exit has anything to do: clear the older local
         // samples the server's answer supersedes (#842). Streams write no position.
-        val serverTrackedAtMs = System.currentTimeMillis().takeIf { expectedSessionId?.let(playbackSessionManager::isSequenced) == true }
+        val serverTrackedAtMs = playbackSessionManager.serverTrackedExitTime(expectedSessionId, outgoingRoom)
         if (serverTrackedAtMs != null && scope != null && contentId.isNotBlank() && fileId != null) {
             finalPlaybackPositionWriter.submit(
                 FinalPlaybackPosition(
@@ -7947,7 +7969,7 @@ class TvPlayerViewModel(
         val scope = finalPositionScope
         // Only a sequenced session's exit has anything to do: clear the older local
         // samples the server's answer supersedes (#842). Streams write no position.
-        val serverTrackedAtMs = System.currentTimeMillis().takeIf { (lastAdoptedSessionId ?: state.sessionId)?.let(playbackSessionManager::isSequenced) == true }
+        val serverTrackedAtMs = playbackSessionManager.serverTrackedExitTime(lastAdoptedSessionId ?: state.sessionId, roomContext)
         if (serverTrackedAtMs != null && scope != null && contentId.isNotBlank() && fileId != null) {
             finalPlaybackPositionWriter.submit(
                 FinalPlaybackPosition(
@@ -8474,7 +8496,7 @@ class TvPlayerViewModel(
         val scope = finalPositionScope
         // Only a sequenced session's exit has anything to do: clear the older local
         // samples the server's answer supersedes (#842). Streams write no position.
-        val serverTrackedAtMs = System.currentTimeMillis().takeIf { exitSessionId?.let(playbackSessionManager::isSequenced) == true }
+        val serverTrackedAtMs = playbackSessionManager.serverTrackedExitTime(exitSessionId, roomContext)
         if (serverTrackedAtMs != null && scope != null && cid != null && fid != null) {
             finalPlaybackPositionWriter.submit(
                 FinalPlaybackPosition(
