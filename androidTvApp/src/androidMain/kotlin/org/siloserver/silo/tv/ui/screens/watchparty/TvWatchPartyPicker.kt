@@ -17,6 +17,7 @@ import org.siloserver.silo.model.watchtogether.PickerNextUp
 import org.siloserver.silo.common.i18n.isRightToLeftText
 import org.siloserver.silo.common.i18n.text
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -359,6 +360,9 @@ private fun TvWatchPartyPickerContent(
                 }
                 .onFocusChanged { pickerHasFocus = it.hasFocus }
                 .tvModalFocusBoundary()
+                // Apply the exit guard to the whole picker. Otherwise each lazy row
+                // inherits it and the remote cannot leave the row for Undo or Search.
+                .focusGroup()
                 .then(rememberTvDialogInitialFocus(if (shelves.isEmpty()) searchFocus else firstCardFocus)),
         ) {
             // ---- Strip: page name, search, close ----------------------------
