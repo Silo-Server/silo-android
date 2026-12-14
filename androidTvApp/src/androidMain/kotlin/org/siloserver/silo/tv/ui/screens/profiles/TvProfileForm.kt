@@ -8,6 +8,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,9 +19,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -148,7 +147,7 @@ data class TvProfileFormCallbacks(
     val onRetryProfiles: (() -> Unit)? = null,
 )
 
-@OptIn(ExperimentalTvMaterial3Api::class)
+@OptIn(ExperimentalTvMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TvProfileForm(
     state: TvProfileFormState,
@@ -293,18 +292,19 @@ fun TvProfileForm(
                                     )
                                 }
                             }
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(columns),
-                                modifier = Modifier
-                                    .width(ProfileEditorColumnWidth)
-                                    .height(ProfileAvatarCellHeight * rows + ProfileEditorGridGap * (rows - 1)),
+                            // Let the form be the only vertical scroller. A nested grid can
+                            // scroll focus out of view while moving between the longer rows.
+                            FlowRow(
+                                maxItemsInEachRow = columns,
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(ProfileEditorGridGap),
                                 verticalArrangement = Arrangement.spacedBy(ProfileEditorGridGap),
-                                userScrollEnabled = false,
                             ) {
-                                itemsIndexed(presets, key = { _, preset -> preset.id }) { index, preset ->
+                                presets.forEachIndexed { index, preset ->
                                     val isBottomRow = index / columns == rows - 1
-                                    val cell = if (index == presets.lastIndex) Modifier.focusRequester(lastPresetFocus) else Modifier
+                                    val cell = Modifier.weight(1f).then(
+                                        if (index == presets.lastIndex) Modifier.focusRequester(lastPresetFocus) else Modifier,
+                                    )
                                     TvPresetAvatarCell(
                                         preset = preset,
                                         isSelected = preset.ref == state.selectedAvatar,
@@ -333,6 +333,8 @@ fun TvProfileForm(
                                         },
                                     )
                                 }
+                                // Leave empty cells at the end so the last row keeps its columns.
+                                repeat(rows * columns - presets.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
                     }
