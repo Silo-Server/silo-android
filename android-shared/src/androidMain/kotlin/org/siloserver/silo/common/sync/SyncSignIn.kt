@@ -51,6 +51,16 @@ internal class SyncSignIn(private val transport: SyncTransport, private val name
     suspend fun identity(address: String): String =
         transport.request("${httpsAddress(address)}/api/v2/system/identity").body.str("server_id")
 
+    suspend fun enrollmentCapability(address: String, serverId: String): JsonObject {
+        val body = transport.request("${serverAddress(address)}/api/v2/auth/keys/capability").body
+        require(body.str("server_id") == serverId)
+        if (body.str("state") == "disabled" || body["enroll"] == JsonPrimitive(false)) {
+            throw EnrollmentRefused(signInAgain = false, disabled = true)
+        }
+        require(body.str("state") == "available" && body["enroll"] == JsonPrimitive(true))
+        return body
+    }
+
     suspend fun authenticate(
         address: String,
         serverId: String,
@@ -61,6 +71,7 @@ internal class SyncSignIn(private val transport: SyncTransport, private val name
         expectedAccount: String? = null,
         expectedPin: String? = null,
         requirePinned: Boolean = false,
+        enrollmentCapability: JsonObject? = null,
     ): SyncSession {
         val url = serverAddress(address)
         val base = "$url/api/v2/auth"
@@ -70,9 +81,8 @@ internal class SyncSignIn(private val transport: SyncTransport, private val name
             person != null -> "introduce"
             else -> "sign-in"
         }
-        val capability = transport.request("$base/keys/capability")
+        val c = enrollmentCapability ?: transport.request("$base/keys/capability").body
         if (requirePinned && (expectedPin == null || (transport as? SyncRoute)?.presented != expectedPin)) throw SyncPinMismatch()
-        val c = capability.body
         require(c.str("server_id") == serverId && c.str("state") == "available" && c.str("protocol") == "silo-sync-v1")
         require(JsonPrimitive("ES256") in c.getValue("signature_suites").jsonArray)
         require(JsonPrimitive("P256-HKDF-SHA256-AES256GCM") in c.getValue("sealed_reply_suites").jsonArray)

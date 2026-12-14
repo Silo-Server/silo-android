@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Build
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -38,6 +40,7 @@ data class PhoneSyncState(
 
 /** A pairing link carries no intent. The person chooses its purpose before any connection. */
 class SyncPanelRequest internal constructor(
+    val enrollment: EnrollmentLogin? = null,
     val join: SyncJoin? = null,
     val page: String? = null,
     val pairing: String? = null,
@@ -271,20 +274,53 @@ class PhoneSync(
         connect(beforeJoin(local), join.address, useProfiles, join = join, review = review)
     }
 
-    suspend fun enroll(useProfiles: Boolean?, review: ReviewIdentity = { IdentityChoice.Cancel }) = run { local ->
-        val scope = requireNotNull(tokens.snapshotCurrentScope())
+    private val renewal = Channel<EnrollmentLogin>(Channel.RENDEZVOUS)
+    val enrollmentRenewals = renewal.receiveAsFlow()
+
+    suspend fun enrollmentLogin(): EnrollmentLogin {
         require(!tokens.hasTemporaryScope())
-        val current = requireNotNull(registry.activeAccount.value)
-        require(current.serverId == scope.serverId && (scope.accountId == null || current.localAccountId == scope.accountId))
+        val server = requireNotNull(registry.activeEntry.value)
+        val account = requireNotNull(registry.activeAccount.value)
+        require(account.serverId == server.id && !account.needsSignIn)
+        val user = requireNotNull(account.serverUserId)
+        return EnrollmentLogin(server.id, account.localAccountId, user, server.verifiedServerId,
+            requireNotNull(tokens.savedLoginId(server.id, account.localAccountId)), account.username ?: user, server.displayName)
+    }
+
+    suspend fun renewEnrollment(target: EnrollmentLogin) {
+        require(target.matches(enrollmentLogin()))
+        renewal.send(target)
+        hidePanel()
+    }
+
+    suspend fun resumeEnrollment(target: EnrollmentLogin) {
+        val current = try {
+            enrollmentLogin()
+        } catch (_: IllegalArgumentException) {
+            return
+        }
+        if (target.matches(current, renewed = true)) panel.compareAndSet(null, SyncPanelRequest(enrollment = current))
+    }
+
+    suspend fun enroll(
+        target: EnrollmentLogin, useProfiles: Boolean?, pinProfile: String?, pin: String?,
+        review: ReviewIdentity = { IdentityChoice.Cancel },
+    ) = run { local ->
+        val state = beforeJoin(local)
+        val scope = requireNotNull(tokens.snapshotCurrentScope())
+        require(target.matches(enrollmentLogin()) && scope.serverId == target.server && scope.accountId == target.account)
         val token = requireNotNull(tokens.getAccessTokenForScope(scope))
         val headers = buildMap {
             put("Authorization", "Bearer $token")
             scope.profileId?.let { put("X-Profile-Id", it) }
             scope.profileToken?.let { put("X-Profile-Token", it) }
         }
-        require(scope.isSameIdentityAs(tokens.snapshotCurrentScope()))
-        connect(beforeJoin(local), scope.serverUrl.removeSuffix("/"), useProfiles, headers = headers, review = review,
-            expectedServer = registry.activeEntry.value?.verifiedServerId, expectedAccount = requireNotNull(current.serverUserId))
+        connect(state, scope.serverUrl.removeSuffix("/"), useProfiles, review = review,
+            expectedServer = target.verifiedServer, expectedAccount = target.user, enrollment = { route ->
+                val approved = route.enrollmentHeaders(headers, pinProfile, pin)
+                require(scope.isSameIdentityAs(tokens.snapshotCurrentScope()) && target.matches(enrollmentLogin()))
+                approved
+            })
     }
 
     suspend fun signIn(account: SyncAccount) = run { state ->
@@ -362,7 +398,7 @@ class PhoneSync(
         address: String,
         useProfiles: Boolean?,
         join: SyncJoin? = null,
-        headers: Map<String, String> = emptyMap(),
+        enrollment: (suspend (SyncRoute) -> Map<String, String>)? = null,
         expectedServer: String? = null,
         expectedAccount: String? = null,
         selected: SyncRoute? = null,
@@ -380,7 +416,11 @@ class PhoneSync(
         if (known == null && server != null) route = http.route(address, server, true, true, consent)
         val prior = expectedAccount?.let { server?.account(it) }
         val existing = expectedAccount?.let { local.value("accounts").value("$serverId/$it") }
-        val signIn = join == null && headers.isEmpty()
+        if (route.presented != null && server?.optional("tls_pin") == null && enrollment != null) throw SyncPinMismatch()
+        val client = SyncSignIn(route, name)
+        val capability = if (enrollment != null) client.enrollmentCapability(address, serverId) else null
+        val headers = enrollment?.invoke(route).orEmpty()
+        val signIn = join == null && enrollment == null
         val savedAlias = existing?.optional("alias")?.takeIf { signIn && "device_failed" !in existing }
         val alias = savedAlias ?: random(16).b64()
         val device = vault.signingKey(alias, savedAlias == null)
@@ -391,10 +431,9 @@ class PhoneSync(
             else -> SyncKey.scalar()
         }
         val signer = person?.let(SyncKey::fromScalar)
-        if (route.presented != null && server?.optional("tls_pin") == null && headers.isNotEmpty()) throw SyncPinMismatch()
         val session = try {
-            SyncSignIn(route, name).authenticate(address, serverId, device, signer, join?.code, headers, expectedAccount,
-                server?.optional("tls_pin"))
+            client.authenticate(address, serverId, device, signer, join?.code, headers, expectedAccount,
+                server?.optional("tls_pin"), enrollmentCapability = capability)
         } catch (failure: SyncProblem) {
             if (signIn && expectedAccount != null && failure.problem == "signature_invalid") {
                 failedKey(local, serverId, expectedAccount, device = savedAlias != null)

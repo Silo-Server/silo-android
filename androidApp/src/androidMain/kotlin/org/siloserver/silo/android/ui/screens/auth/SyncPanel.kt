@@ -43,6 +43,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.pairing.CompanionPairingDestination
+import org.siloserver.silo.common.sync.EnrollmentPinRequired
+import org.siloserver.silo.common.sync.EnrollmentRefused
 import org.siloserver.silo.common.sync.PhoneSync
 import org.siloserver.silo.common.sync.SyncPanelRequest
 import org.siloserver.silo.common.sync.PendingSignIn
@@ -81,10 +83,15 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
     }
     val state by sync.state.collectAsState()
     var step by remember { mutableStateOf(when {
-        link != null -> Step.Confirm
+        link != null || panel.enrollment != null -> Step.Confirm
         panel.pairing != null -> Step.Pair
         else -> Step.Home
     }) }
+    var enrollment by remember { mutableStateOf(panel.enrollment) }
+    var refusal by remember { mutableStateOf<EnrollmentRefused?>(null) }
+    var pinProfile by remember { mutableStateOf<String?>(null) }
+    var pin by remember { mutableStateOf("") }
+    var pendingProfiles by remember { mutableStateOf(false) }
     var join by remember(link) { mutableStateOf(link) }
     var text by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
@@ -140,6 +147,10 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
         password = ""
         kit = ""
         join = null
+        enrollment = null
+        refusal = null
+        pinProfile = null
+        pin = ""
         scanning = false
         request?.disconnect()
         request = null
@@ -160,6 +171,16 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
         scope.launch {
             try { task() }
             catch (cancelled: CancellationException) { throw cancelled }
+            catch (e: EnrollmentRefused) {
+                pinProfile = null
+                pin = ""
+                refusal = e
+            }
+            catch (e: EnrollmentPinRequired) {
+                pinProfile = e.profile
+                pin = ""
+                if (e.wrong) failure = CommonR.string.pin_wrong
+            }
             catch (_: org.siloserver.silo.common.sync.IdentityDeclined) { home() }
             catch (_: org.siloserver.silo.common.sync.SyncPinMismatch) { failure = CommonR.string.sync_serverKeyChanged }
             catch (_: org.siloserver.silo.common.sync.PairExpired) { failure = CommonR.string.sync_pairExpired }
@@ -256,7 +277,7 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
             }
         }
     }
-    val secret = step in setOf(Step.Receive, Step.Send, Step.Share, Step.Stop) || scanning || step in setOf(Step.Save, Step.Recovery, Step.Restore, Step.Tv, Step.Choose, Step.Join)
+    val secret = pinProfile != null || step in setOf(Step.Receive, Step.Send, Step.Share, Step.Stop) || scanning || step in setOf(Step.Save, Step.Recovery, Step.Restore, Step.Tv, Step.Choose, Step.Join)
     Dialog(
         onDismissRequest = ::back,
         properties = DialogProperties(securePolicy = if (secret) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit),
@@ -348,7 +369,13 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                         if (state.enabled || state.canEnroll) SyncLink(CommonR.string.sync_pageOpen) { pageOpen = true }
                         if (state.enabled || state.accounts.isNotEmpty()) SyncLink(CommonR.string.sync_addDevice) { step = Step.Send }
                         if (state.canEnroll) {
-                            SyncLink(CommonR.string.sync_addAccount) { join = null; step = Step.Confirm }
+                            SyncLink(CommonR.string.sync_addAccount) {
+                                work {
+                                    join = null
+                                    enrollment = sync.enrollmentLogin()
+                                    step = Step.Confirm
+                                }
+                            }
                             SyncLink(CommonR.string.sync_pairTv) { step = Step.Tv }
                         }
                         for (account in state.accounts) {
@@ -527,6 +554,8 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                         }
                     }
                     Step.Confirm -> {
+                        val target = enrollment
+                        if (target != null) Text("${target.name} · ${target.serverName}", style = MaterialTheme.typography.titleMedium)
                         join?.let {
                             Text(stringResource(CommonR.string.sync_confirmServer))
                             Text(it.address, style = MaterialTheme.typography.titleMedium)
@@ -539,16 +568,24 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                                 Text(stringResource(CommonR.string.setup_cleartext_connect))
                             }
                         }
-                        Text(stringResource(CommonR.string.sync_useProfiles))
+                        if (pinProfile != null) {
+                            OutlinedTextField(pin, { value -> if (value.length <= 4 && value.all { it in '0'..'9' }) pin = value },
+                                singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                                label = { Text(stringResource(CommonR.string.sync_profileMainPin)) })
+                        }
                         fun add(profiles: Boolean) {
+                            pendingProfiles = profiles
                             work {
                                 val request = join
+                                check((request == null) != (target == null))
+                                val input = pin
+                                pin = ""
                                 if (insecure != null) {
                                     require(allowCleartext)
                                     consent.approve(insecure)
                                 }
                                 val result = if (request != null) sync.join(request, profiles, ::confirmIdentity)
-                                    else sync.enroll(profiles, ::confirmIdentity)
+                                    else sync.enroll(requireNotNull(target), profiles, pinProfile, input, ::confirmIdentity)
                                 if (profiles && result && sync.lastSignIn != null) {
                                     if (sync.needsProfileSelection()) step = Step.NextProfile
                                     else {
@@ -558,9 +595,21 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                                 } else signed(result)
                             }
                         }
-                        Row {
-                            SyncLink(CommonR.string.player_stats_no) { add(false) }
-                            SyncLink(CommonR.string.player_stats_yes) { add(true) }
+                        when {
+                            refusal?.disabled == true -> Text(stringResource(CommonR.string.error_capability_disabled))
+                            refusal?.signInAgain == true && target != null -> {
+                                Text(stringResource(CommonR.string.pairing_error_signInAgain, target.serverName))
+                                SyncButton(CommonR.string.account_signInAgain) { work { sync.renewEnrollment(target) } }
+                            }
+                            refusal != null -> Text(stringResource(CommonR.string.error_permission_denied))
+                            pinProfile != null -> SyncButton(CommonR.string.companion_continue, pin.length == 4) { add(pendingProfiles) }
+                            else -> {
+                                Text(stringResource(CommonR.string.sync_useProfiles))
+                                Row {
+                                    SyncLink(CommonR.string.player_stats_no) { add(false) }
+                                    SyncLink(CommonR.string.player_stats_yes) { add(true) }
+                                }
+                            }
                         }
                     }
                     Step.Recovery -> {

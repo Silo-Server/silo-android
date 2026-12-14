@@ -59,6 +59,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.navigation.NavBackStackEntry
+import org.siloserver.silo.common.sync.EnrollmentLogin
+import org.siloserver.silo.common.sync.PhoneSync
 import androidx.navigation.NavHostController
 import org.siloserver.silo.common.ui.marquee.MarqueeBackdrop
 import androidx.lifecycle.DEFAULT_ARGS_KEY
@@ -355,6 +357,17 @@ fun AppNavigation(
         onDispose { siloCastController.stopBrowsing() }
     }
     SiloCastLaunchHaptics(siloCastController)
+
+    // A renewal uses the regular password/provider route. Only this visit to Login
+    // can return to Sync, and the saved account must match before asking for consent.
+    val phoneSync: PhoneSync = koinInject()
+    var renewal by remember { mutableStateOf<Pair<String, EnrollmentLogin>?>(null) }
+    LaunchedEffect(phoneSync) {
+        phoneSync.enrollmentRenewals.collect { target ->
+            navController.navigate(Route.Login.route)
+            renewal = navController.currentBackStackEntry?.id?.let { it to target }
+        }
+    }
 
     // Graceful handling of server-side session invalidation (refresh 401'd).
     // The TokenManager has already wiped the active account's tokens (the
@@ -877,12 +890,16 @@ fun AppNavigation(
                 },
             )
         }
-        composable(Route.Login.route) {
+        composable(Route.Login.route) { login ->
             LoginScreen(
                 onNavigateToSignup = {
                     navController.navigate(Route.Signup.route)
                 },
                 onNavigateToProfiles = {
+                    renewal?.takeIf { it.first == login.id }?.let { (_, target) ->
+                        renewal = null
+                        navScope.launch { phoneSync.resumeEnrollment(target) }
+                    }
                     // A fresh Who's watching for the account just signed in to:
                     // whatever was below belonged to the account before it.
                     navController.navigate(Route.ProfileSelection.route) {
