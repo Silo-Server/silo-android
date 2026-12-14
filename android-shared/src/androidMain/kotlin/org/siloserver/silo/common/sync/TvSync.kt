@@ -20,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -73,7 +74,11 @@ class TvSync internal constructor(
     val offerPrompt = invitation.asStateFlow()
     private val removed = MutableStateFlow<String?>(null)
     val removal = removed.asStateFlow()
-    private val installed = MutableStateFlow(0)
+    private val inboxGeneration = MutableStateFlow(0)
+
+    /** Wake the existing foreground reader, including when a check was requested during its last read. */
+    fun requestInboxRefresh() { inboxGeneration.update { it + 1 } }
+
     private val owner = MutableStateFlow<Any?>(null)
     internal fun claim(token: Any) = owner.compareAndSet(null, token)
     internal fun release(token: Any) { owner.compareAndSet(token, null) }
@@ -220,7 +225,7 @@ class TvSync internal constructor(
                         }
                         slot = saved
                         signedIn.add(committed)
-                        installed.value++
+                        requestInboxRefresh()
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (e: Exception) {
@@ -560,7 +565,7 @@ class TvSync internal constructor(
         var ready = false
         val deferred = mutableSetOf<Choice>()
         while (true) {
-            val generation = installed.value
+            val generation = inboxGeneration.value
             val choices = mutableListOf<Choice>()
             var notice: Pair<String, JsonObject>? = null
             var retry = false
@@ -603,8 +608,9 @@ class TvSync internal constructor(
             }
             val choice = choices.firstOrNull { it !in deferred }
             if (choice == null) {
-                if (!retry && choices.isEmpty()) installed.first { it != generation }
-                else withTimeoutOrNull(60_000) { installed.first { it != generation } }
+                // Empty inboxes sleep until pairing, a settings visit or the next foreground.
+                if (!retry && choices.isEmpty()) inboxGeneration.first { it != generation }
+                else withTimeoutOrNull(60_000) { inboxGeneration.first { it != generation } }
                 deferred.clear()
                 continue
             }

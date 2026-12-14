@@ -9,7 +9,14 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -56,6 +63,24 @@ class TabletRenewalTest {
             }, barrier, object : CleartextOriginConsent {
                 override suspend fun isApproved(origin: String) = false
             }, tablet = tablet)
+    }
+
+    @Test
+    fun settingsVisitWakesAnIdleInboxWithoutRestartingTheReceiver() = runBlocking {
+        val app = App()
+        val ready = CompletableDeferred<Unit>()
+        val reader = launch { app.tablet.foreground { ready.complete(Unit) } }
+        try {
+            withTimeout(5_000) {
+                ready.await()
+                val notice = emptyBody.set("id", "notice").set("label", "Sam")
+                state = state.replaceRow("slots", tvSlot("shared").replaceRow("notices", notice))
+                app.tablet.requestInboxRefresh()
+                assertEquals("Sam", app.tablet.removal.filterNotNull().first())
+            }
+        } finally {
+            reader.cancelAndJoin()
+        }
     }
 
     private suspend fun expiredPairing(): App {

@@ -224,7 +224,11 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
         } else signed(true)
     }
 
-    LaunchedEffect(Unit) { work { sync.reload() } }
+    val receiver = org.koin.compose.koinInject<org.siloserver.silo.common.sync.TvSync>()
+    LaunchedEffect(receiver) {
+        receiver.requestInboxRefresh()
+        work { sync.reload() }
+    }
     var afterUnlock by remember { mutableStateOf<(suspend () -> Unit)?>(null) }
     val unlock = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val action = afterUnlock
