@@ -265,6 +265,7 @@ internal fun ProfileV2.toProfile(): Profile = Profile(
     maxPlaybackQuality = maxPlaybackQuality.wire,
     createdAt = createdAt,
     updatedAt = updatedAt,
+    syncId = syncId,
 )
 
 @Serializable
