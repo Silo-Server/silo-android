@@ -479,6 +479,29 @@ class DolbyVisionProfile7TransformerTest {
     }
 
     @Test
+    fun emptyNalKeepsTheSourceFailureAcrossSeekWithoutEmittingDamagedVideo() {
+        for (mode in listOf(DolbyVisionTransformMode.PROFILE7_TO_PROFILE81, DolbyVisionTransformMode.PROFILE7_TO_HDR10)) {
+            val delegate = RecordingTrackOutput()
+            val output = DolbyVisionTransformingTrackOutput(delegate, mode, DolbyVisionRpuConverter { it })
+            output.format(Format.Builder().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION).setCodecs("dvhe.07.06").build())
+            // Matroska expands zero-length NALs into adjacent Annex B start codes.
+            val sample = accessUnit(nal(1), byteArrayOf(), byteArrayOf(), byteArrayOf())
+            output.sampleData(ParsableByteArray(sample), sample.size, TrackOutput.SAMPLE_DATA_PART_MAIN)
+            val failure = assertFailsWith<DolbyVisionTransformException> {
+                output.sampleMetadata(1, 0, sample.size, 0, null)
+            }
+            assertEquals("dv7_transform_malformed", failure.classification)
+            output.reset()
+            val afterSeek = assertFailsWith<DolbyVisionTransformException> {
+                output.sampleData(ParsableByteArray(sample), sample.size, TrackOutput.SAMPLE_DATA_PART_MAIN)
+            }
+            assertEquals("dv7_transform_malformed", afterSeek.classification)
+            assertTrue(delegate.dataParts.isEmpty())
+            assertTrue(delegate.samples.isEmpty())
+        }
+    }
+
+    @Test
     fun failedTransformCannotForwardRawProfile7AfterReset() {
         val delegate = RecordingTrackOutput()
         val output = DolbyVisionTransformingTrackOutput(

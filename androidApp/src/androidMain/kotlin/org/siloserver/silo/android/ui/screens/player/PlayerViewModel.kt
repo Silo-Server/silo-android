@@ -9,6 +9,7 @@ import org.siloserver.silo.common.player.AudioOutputPath
 import org.siloserver.silo.common.player.failedRendererTrackType
 import org.siloserver.silo.common.player.failureDiagnostics
 import org.siloserver.silo.common.player.failureClassification
+import org.siloserver.silo.common.player.hasDamagedVideoSample
 import org.siloserver.silo.common.player.resolveInProcessError
 import android.os.SystemClock
 import android.util.Log
@@ -478,6 +479,7 @@ class PlayerViewModel(
         val SERVER_UNREACHABLE_MESSAGE = PlayerMessage.Res(CommonR.string.player_error_serverUnreachable)
         // Error screens say what happened in plain words; the request URL and
         // the library's exception text go to the log only.
+        private val DAMAGED_VIDEO = PlayerMessage.Res(CommonR.string.player_error_damagedVideo)
         private val PLAYBACK_FAILED_MESSAGE = PlayerMessage.Res(CommonR.string.player_error_playbackFailed)
         private val SEEK_FAILED_MESSAGE = PlayerMessage.Res(CommonR.string.player_error_seekFailed)
         private val SEEK_UNSUPPORTED_MESSAGE = PlayerMessage.Res(CommonR.string.player_error_seekUnsupported)
@@ -2569,6 +2571,7 @@ class PlayerViewModel(
     fun onUnsupportedPlayback(reason: Playability, mediaMountGeneration: Long) {
         val state = _uiState.value
         if (mediaMountGeneration != state.mediaMountGeneration) return
+        if (state.error == DAMAGED_VIDEO) return
         if (state.isNextUpTransitioning && state.isLoading) return
         state.sessionId ?: return
 
@@ -2696,6 +2699,24 @@ class PlayerViewModel(
             )
             DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.PlayerErrorIgnored, reason = error.errorCodeName)
             seekRecoveryRollbackInvalidated = true
+            return
+        }
+        if (state.error == DAMAGED_VIDEO) return
+        if (error.resolveInProcessError(servicePlayer).hasDamagedVideoSample()) {
+            resetPlaybackRecoveryState()
+            resetBufferingQuality()
+            nextUpTransitionGate.cancel()
+            _uiState.update {
+                it.copy(
+                    error = DAMAGED_VIDEO,
+                    isLoading = false,
+                    isPlaying = false,
+                    isBuffering = false,
+                    showUpNext = false,
+                    isNextUpTransitioning = false,
+                )
+            }
+            servicePlayer?.stop()
             return
         }
         val isAudioSinkFailure = error.errorCode in setOf(

@@ -105,6 +105,7 @@ import org.siloserver.silo.common.player.plannedProgressiveBitrateBps
 import org.siloserver.silo.common.player.subtitlesForVideoMediaMount
 import org.siloserver.silo.common.player.mountedPlaybackKey
 import org.siloserver.silo.common.player.updatedVideoDecoderCounters
+import org.siloserver.silo.common.player.VideoPlaybackAnalyticsListener
 import org.siloserver.silo.common.player.videoMountToken
 import org.siloserver.silo.common.player.validatedColorRangeFallback
 import org.siloserver.silo.common.pip.SiloPictureInPictureCoordinator
@@ -1269,7 +1270,7 @@ fun PlayerScreen(
                     )
                 },
             )
-            val listener = object : AnalyticsListener {
+            val listener = object : VideoPlaybackAnalyticsListener {
                 override fun onTracksChanged(
                     eventTime: AnalyticsListener.EventTime,
                     tracks: Tracks,

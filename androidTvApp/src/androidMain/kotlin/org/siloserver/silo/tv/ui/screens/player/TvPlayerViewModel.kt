@@ -10,6 +10,7 @@ import org.siloserver.silo.common.player.AudioOutputPath
 import org.siloserver.silo.common.player.failedRendererTrackType
 import org.siloserver.silo.common.player.failureDiagnostics
 import org.siloserver.silo.common.player.failureClassification
+import org.siloserver.silo.common.player.hasDamagedVideoSample
 import org.siloserver.silo.common.player.resolveInProcessError
 import org.siloserver.silo.tv.BuildConfig
 import android.os.SystemClock
@@ -718,6 +719,7 @@ data class TvPlayerErrorRes(val message: String, @StringRes val res: Int)
 
 internal object TvPlayerErrors {
     const val SERVER_UNREACHABLE = "Can't reach server — check your connection."
+    const val DAMAGED_VIDEO = "This video file appears to be damaged. Try another version or report the problem to your server administrator."
     const val PLAYBACK_FAILED = "Playback failed. Please try again."
     const val SEEK_FAILED = "Couldn't seek. Please try again."
     const val RECOVERY_UNSUPPORTED = "This Silo server must be updated to support playback recovery."
@@ -761,6 +763,7 @@ internal object TvPlayerErrors {
     @StringRes
     fun res(english: String): Int? = when (english) {
         SERVER_UNREACHABLE -> CommonR.string.player_error_serverUnreachable
+        DAMAGED_VIDEO -> CommonR.string.player_error_damagedVideo
         PLAYBACK_FAILED -> CommonR.string.player_error_playbackFailed
         SEEK_FAILED -> CommonR.string.player_error_seekFailed
         RECOVERY_UNSUPPORTED -> CommonR.string.player_error_recoveryUnsupported
@@ -3559,6 +3562,7 @@ class TvPlayerViewModel(
     ) {
         val state = _uiState.value
         if (transportMountNonce != state.transportMountNonce) return
+        if (state.error == TvPlayerErrors.DAMAGED_VIDEO) return
         if (state.isNextUpTransitioning && state.isLoading) return
         if (state.sessionId == null) return
 
@@ -8122,6 +8126,24 @@ class TvPlayerViewModel(
             )
             DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.PlayerErrorIgnored, reason = error.errorCodeName)
             seekRecoveryRollbackInvalidated = true
+            return
+        }
+        if (state.error == TvPlayerErrors.DAMAGED_VIDEO) return
+        if (error.resolveInProcessError(servicePlayer).hasDamagedVideoSample()) {
+            resetSeekRecoveryForContentChange()
+            resetBufferingQuality()
+            nextUpTransitionGate.cancel()
+            _uiState.update {
+                it.copy(
+                    error = TvPlayerErrors.DAMAGED_VIDEO,
+                    isLoading = false,
+                    isPlaying = false,
+                    isBuffering = false,
+                    showNextUp = false,
+                    isNextUpTransitioning = false,
+                )
+            }
+            servicePlayer?.stop()
             return
         }
         val isAudioSinkFailure = error.errorCode in setOf(

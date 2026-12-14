@@ -48,11 +48,14 @@ internal data class SiloMediaTransformTag(
     val runtimeCorrections: Set<String> = emptySet(),
 )
 
-internal class DolbyVisionTransformException(
+internal open class DolbyVisionTransformException(
     val classification: String,
     message: String,
     cause: Throwable? = null,
 ) : IllegalStateException(message, cause)
+
+// An empty NAL comes from the source bytes, before either DV7 conversion runs.
+private class EmptyHevcNal : DolbyVisionTransformException("dv7_transform_malformed", "Empty HEVC NAL unit")
 
 internal fun interface DolbyVisionRpuConverter {
     fun convertToProfile81(nal: ByteArray): ByteArray
@@ -125,9 +128,9 @@ internal class DolbyVisionAnnexBTransformer(
         var keptNalCount = 0
         while (true) {
             val nalStart = start.offset + start.length
-            val next = findStartCode(input, nalStart + 2, length)
+            val next = findStartCode(input, nalStart, length)
             val nalEnd = next?.offset ?: length
-            if (nalEnd - nalStart < 2) malformed("Empty HEVC NAL unit")
+            if (nalEnd - nalStart < 2) throw EmptyHevcNal()
             val byte0 = input[nalStart].toInt() and 0xff
             val byte1 = input[nalStart + 1].toInt() and 0xff
             val nalType = (byte0 ushr 1) and 0x3f
@@ -224,6 +227,9 @@ internal class DolbyVisionTransformingTrackOutput(
     private data class PendingChunk(val part: Int, var length: Int)
 
     private var state = State.AWAITING_FORMAT
+    // Media3 can seek after the loader fails but before it reports the player error.
+    // Keep the source fault across reset so that seek cannot blame the device.
+    private var damagedSample: EmptyHevcNal? = null
     private var pendingMain = ByteArray(256 * 1024)
     private var pendingMainSize = 0
     private var pendingSupplemental = ByteArray(4 * 1024)
@@ -235,6 +241,7 @@ internal class DolbyVisionTransformingTrackOutput(
     override fun durationUs(durationUs: Long) = delegate.durationUs(durationUs)
 
     override fun format(format: Format) {
+        damagedSample?.let { throw it }
         if (state == State.FAILED) fail("dv7_transform_failed", "Format received after transform failure")
         if (pendingMainSize != 0 || pendingSupplementalSize != 0) {
             fail("dv7_transform_malformed", "Format changed with a partial sample buffered")
@@ -450,6 +457,7 @@ internal class DolbyVisionTransformingTrackOutput(
         val transformed = try {
             transformer.transformSample(pendingMain, mainSize)
         } catch (error: DolbyVisionTransformException) {
+            damagedSample = error as? EmptyHevcNal
             state = State.FAILED
             throw error
         }
@@ -492,6 +500,7 @@ internal class DolbyVisionTransformingTrackOutput(
     }
 
     private fun requireActiveState() {
+        damagedSample?.let { throw it }
         if (state != State.ACTIVE) {
             fail(
                 "dv7_transform_failed",
@@ -634,11 +643,15 @@ internal fun buildDolbyVisionProfile81Config(level: Int): ByteArray = ByteArray(
     record[4] = (1 shl 4).toByte() // HDR10 compatible base layer
 }
 
-fun Throwable.dolbyVisionTransformClassification(): String? {
+fun Throwable.dolbyVisionTransformClassification(): String? = transformFailure()?.classification
+
+fun Throwable.hasDamagedVideoSample(): Boolean = transformFailure() is EmptyHevcNal
+
+private fun Throwable.transformFailure(): DolbyVisionTransformException? {
     var current: Throwable? = this
     repeat(12) {
         val transform = current as? DolbyVisionTransformException
-        if (transform != null) return transform.classification
+        if (transform != null) return transform
         current = current?.cause
     }
     return null
