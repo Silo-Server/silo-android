@@ -154,8 +154,12 @@ class SyncLanTest {
         withTimeout(5000) {
             val code = CompletableDeferred<PairCode>()
             val selected = CompletableDeferred<Unit>()
+            val links = mutableListOf<String?>()
             val receiver = async(Dispatchers.IO) {
-                receivePair(offline, { if (it != null) code.complete(PairCode.parse(it)) }, SyncLanListener(loopback)) { _, _ ->
+                receivePair(offline, {
+                    links.add(it)
+                    if (it != null) code.complete(PairCode.parse(it))
+                }, SyncLanListener(loopback)) { _, _ ->
                     selected.complete(Unit)
                     awaitCancellation()
                 }
@@ -168,6 +172,7 @@ class SyncLanTest {
                 phone.send("select", emptyBody.set("version", 2).set("route", "qr").set("nonce", random(16).b64()))
                 selected.await()
                 receiver.cancelAndJoin()
+                assertNull(links.last())
                 assertFailsWith<IOException> { socket.read() }
             }
             Unit

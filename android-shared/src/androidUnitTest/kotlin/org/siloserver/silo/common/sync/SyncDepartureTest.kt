@@ -426,9 +426,9 @@ class SyncDepartureTest {
         val current = emptyBody.set("id", "new").set("created_at", stamp(3_000)).with("current" to JsonPrimitive(true))
         val prior = emptyBody.set("id", "old").set("created_at", stamp(1_000)).with("current" to JsonPrimitive(false))
         val knownKey = emptyBody.set("kid", ownKey).set("status", "active")
-        var other: JsonObject? = prior
-        var held = true
-        var approval = true
+        var other: JsonObject? = null
+        var held = false
+        var approval = false
         var session = current
         val headers = mapOf("Authorization" to "Bearer replacement")
         val route = SyncRoute("https://home.test", "a", true, null, SyncTransport { request ->
@@ -449,17 +449,20 @@ class SyncDepartureTest {
             SyncResponse(body, 200, null)
         })
         suspend fun verify(now: Long = 500_000L) = route.verifyDeparture(saved.book(), job, headers, now)
+        val confirmed = requireNotNull(verify())
+        approval = true
         assertNull(verify()) // unused approval
         approval = false
+        other = prior
         assertNull(verify()) // old session on the second page
         other = null
+        held = true
         assertNull(verify()) // old device key
         held = false
         session = current.set("created_at", start)
         assertNull(verify()) // current login cannot establish a later sign-in
         session = current
         assertNull(verify(359_000)) // player redemption window
-        val confirmed = requireNotNull(verify())
         val history = confirmed.value("removed")
         assertEquals(stamp(500_000), history.objects("accounts").single().str("server_signout_at"))
         assertFalse(history.objects("apps").single().objects("revocations").single().appPending())

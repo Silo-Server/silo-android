@@ -1,10 +1,13 @@
 package org.siloserver.silo.common.sync
 
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
@@ -76,15 +79,16 @@ class SyncPageTest {
         val targets = original.pageTargets()
         var saved = emptyBody.set("id", "phone").with("doc" to original)
         var writes = 0
+        val lostWrite = IOException("lost write")
         suspend fun issue(now: Long, selected: List<PageTarget> = targets, destination: String = "relay"): JsonObject =
             saved.issueGrants(player, selected, destination, now, { saved = it }) { prepared, updated ->
                 writes++
                 assertEquals(saved, prepared)
                 assertFalse(updated.toString().contains("grant_replies"))
-                if (writes == 1) error("lost write")
+                if (writes == 1) throw lostWrite
                 saved = prepared.with("doc" to updated)
             }
-        assertFails { issue(123000) }
+        assertSame(lostWrite, assertFailsWith<IOException> { issue(123000) })
         val first = saved.objects("grant_replies").single().value("reply")
         saved = json(saved.toString())
         assertEquals(first, issue(124000))

@@ -491,7 +491,7 @@ class TabletRenewalTest {
             val request = TvPairingRequest(relay, emptyBody.set("tvName", "TV").set("tvDeviceId", "tv"))
             val outcomes = mutableListOf<Boolean>()
             var saved = emptyBody
-            val result = assertFailsWith<Exception> {
+            suspend fun send() {
                 SyncTvSender(http, app.registry, approver).send(local, request, choices, {
                     vault.write(local.queueTvCheckpoint(it, request))
                     saved = it.value("device")
@@ -501,7 +501,7 @@ class TabletRenewalTest {
                             confirming = true
                             answers.close(EOFException("TV disconnected"))
                             try {
-                                withTimeout(1_000) { awaitCancellation() }
+                                awaitCancellation()
                             } finally {
                                 cancelledPrompt = true
                             }
@@ -510,10 +510,12 @@ class TabletRenewalTest {
                         choice == choices.first()
                     }) { _, error -> outcomes.add(error == null) }
             }
-            if (failure == "cancel") assertTrue(result is CancellationException)
             if (failure == "eof") {
+                withTimeout(1_000) { assertFailsWith<EOFException> { send() } }
                 assertTrue(confirming && cancelledPrompt)
-                assertTrue(result is EOFException, result.toString())
+            } else {
+                val result = assertFailsWith<Exception> { send() }
+                if (failure == "cancel") assertTrue(result is CancellationException)
             }
             assertFalse(reading)
             assertEquals(listOf(true, false, false), outcomes)
