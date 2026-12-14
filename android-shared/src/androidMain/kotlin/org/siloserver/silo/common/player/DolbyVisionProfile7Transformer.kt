@@ -54,8 +54,9 @@ internal open class DolbyVisionTransformException(
     cause: Throwable? = null,
 ) : IllegalStateException(message, cause)
 
-// An empty NAL comes from the source bytes, before either DV7 conversion runs.
-private class EmptyHevcNal : DolbyVisionTransformException("dv7_transform_malformed", "Empty HEVC NAL unit")
+// Only malformed source data should stop playback without trying another route.
+// An extractor boundary mismatch or converter failure can still be route-specific.
+private class MalformedVideoSample(message: String) : DolbyVisionTransformException("dv7_transform_malformed", message)
 
 internal fun interface DolbyVisionRpuConverter {
     fun convertToProfile81(nal: ByteArray): ByteArray
@@ -118,11 +119,11 @@ internal class DolbyVisionAnnexBTransformer(
     }
 
     fun transformSample(input: ByteArray, length: Int = input.size): TransformedSample {
-        if (length < 3 || length > input.size) malformed("Invalid access-unit length $length")
+        if (length < 0 || length > input.size) malformed("Invalid access-unit length $length")
         var start = findStartCode(input, 0, length)
-            ?: malformed("Profile 7 access unit is not Annex-B framed")
+            ?: throw MalformedVideoSample("Profile 7 access unit is not Annex-B framed")
         if (start.offset != 0) {
-            malformed("Profile 7 access unit is not Annex-B framed")
+            throw MalformedVideoSample("Profile 7 access unit is not Annex-B framed")
         }
         var outputSize = 0
         var keptNalCount = 0
@@ -130,7 +131,7 @@ internal class DolbyVisionAnnexBTransformer(
             val nalStart = start.offset + start.length
             val next = findStartCode(input, nalStart, length)
             val nalEnd = next?.offset ?: length
-            if (nalEnd - nalStart < 2) throw EmptyHevcNal()
+            if (nalEnd - nalStart < 2) throw MalformedVideoSample("Empty HEVC NAL unit")
             val byte0 = input[nalStart].toInt() and 0xff
             val byte1 = input[nalStart + 1].toInt() and 0xff
             val nalType = (byte0 ushr 1) and 0x3f
@@ -176,7 +177,9 @@ internal class DolbyVisionAnnexBTransformer(
             }
             start = next ?: break
         }
-        if (keptNalCount == 0 || outputSize == 0) malformed("Profile 7 sample has no base-layer NAL units")
+        if (keptNalCount == 0 || outputSize == 0) {
+            throw MalformedVideoSample("Profile 7 sample has no base-layer NAL units")
+        }
         sampleCount++
         return TransformedSample(outputBuffer, outputSize)
     }
@@ -229,7 +232,7 @@ internal class DolbyVisionTransformingTrackOutput(
     private var state = State.AWAITING_FORMAT
     // Media3 can seek after the loader fails but before it reports the player error.
     // Keep the source fault across reset so that seek cannot blame the device.
-    private var damagedSample: EmptyHevcNal? = null
+    private var damagedSample: MalformedVideoSample? = null
     private var pendingMain = ByteArray(256 * 1024)
     private var pendingMainSize = 0
     private var pendingSupplemental = ByteArray(4 * 1024)
@@ -457,7 +460,7 @@ internal class DolbyVisionTransformingTrackOutput(
         val transformed = try {
             transformer.transformSample(pendingMain, mainSize)
         } catch (error: DolbyVisionTransformException) {
-            damagedSample = error as? EmptyHevcNal
+            damagedSample = error as? MalformedVideoSample
             state = State.FAILED
             throw error
         }
@@ -645,7 +648,7 @@ internal fun buildDolbyVisionProfile81Config(level: Int): ByteArray = ByteArray(
 
 fun Throwable.dolbyVisionTransformClassification(): String? = transformFailure()?.classification
 
-fun Throwable.hasDamagedVideoSample(): Boolean = transformFailure() is EmptyHevcNal
+fun Throwable.hasDamagedVideoSample(): Boolean = transformFailure() is MalformedVideoSample
 
 private fun Throwable.transformFailure(): DolbyVisionTransformException? {
     var current: Throwable? = this

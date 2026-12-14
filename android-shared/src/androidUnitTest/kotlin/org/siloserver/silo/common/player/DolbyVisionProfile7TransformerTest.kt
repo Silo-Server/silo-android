@@ -11,6 +11,7 @@ import org.robolectric.RobolectricTestRunner
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
@@ -55,6 +56,13 @@ class DolbyVisionProfile7TransformerTest {
                 ).transform(byteArrayOf(1, 2, 3, 4, 5))
             }.classification,
         )
+        val badOutput = assertFailsWith<DolbyVisionTransformException> {
+            DolbyVisionAnnexBTransformer(
+                DolbyVisionTransformMode.PROFILE7_TO_PROFILE81,
+                DolbyVisionRpuConverter { byteArrayOf() },
+            ).transform(accessUnit(nal(19), nal(62)))
+        }
+        assertFalse(badOutput.hasDamagedVideoSample())
         assertEquals("dv7_rpu_conversion_failed", assertFailsWith<DolbyVisionTransformException> {
             DolbyVisionAnnexBTransformer(
                 DolbyVisionTransformMode.PROFILE7_TO_PROFILE81,
@@ -479,7 +487,7 @@ class DolbyVisionProfile7TransformerTest {
     }
 
     @Test
-    fun emptyNalKeepsTheSourceFailureAcrossSeekWithoutEmittingDamagedVideo() {
+    fun malformedVideoKeepsTheSourceFailureAcrossSeekWithoutEmittingDamagedVideo() {
         fun checkFailure(mode: DolbyVisionTransformMode, sample: ByteArray) {
             val delegate = RecordingTrackOutput()
             val output = DolbyVisionTransformingTrackOutput(delegate, mode, DolbyVisionRpuConverter { it })
@@ -489,16 +497,22 @@ class DolbyVisionProfile7TransformerTest {
                 output.sampleMetadata(1, 0, sample.size, 0, null)
             }
             assertEquals("dv7_transform_malformed", failure.classification)
+            assertTrue(failure.hasDamagedVideoSample())
             output.reset()
             val afterSeek = assertFailsWith<DolbyVisionTransformException> {
                 output.sampleData(ParsableByteArray(sample), sample.size, TrackOutput.SAMPLE_DATA_PART_MAIN)
             }
             assertEquals("dv7_transform_malformed", afterSeek.classification)
+            assertTrue(afterSeek.hasDamagedVideoSample())
             assertTrue(delegate.dataParts.isEmpty())
             assertTrue(delegate.samples.isEmpty())
         }
 
         for (mode in listOf(DolbyVisionTransformMode.PROFILE7_TO_PROFILE81, DolbyVisionTransformMode.PROFILE7_TO_HDR10)) {
+            checkFailure(mode, byteArrayOf(0, 1))
+            checkFailure(mode, byteArrayOf(5, 6, 7, 8, 9))
+            checkFailure(mode, byteArrayOf(7) + accessUnit(nal(1)))
+            checkFailure(mode, accessUnit(nal(63)))
             // A zero-length NAL can stand alone or follow a valid slice.
             checkFailure(mode, byteArrayOf(0, 0, 1))
             checkFailure(mode, accessUnit(byteArrayOf()))
