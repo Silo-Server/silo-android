@@ -47,19 +47,24 @@ internal fun JsonObject.pendingCleanup(): Boolean {
     val removed = value("removed")
     if (removed.rows("accounts").any { it.rows("tv_notices").any { job -> "settled_at" !in job } }) return true
     if (removed.rows("apps").any { it.rows("revocations").any { job -> job.appPending() } }) return true
+    if (rows("devices").any { device -> device.rows("past_keys").any {
+        it.appPending() && server(it.str("server_id"))?.account(it.str("account_id")) != null
+    } }) return true
+    val people = rows("servers").flatMap { it.rows("accounts") }.flatMap { it.personIds() }.toSet()
     return removed.rows("devices").any { device ->
-        val marks = device.value("settled")
+        val marks = device.effectiveMarks()
         device.stringList("reader_token_hashes").any { it !in marks } ||
-            device.rows("keys").any { it.str("kid") !in marks } ||
-            device.stringList("person_key_ids").any { it !in marks } ||
+            device.rows("keys").any { it.str("kid") !in marks && server(it.str("server_id"))?.account(it.str("account_id")) != null } ||
+            device.stringList("person_key_ids").any { it in people && it !in marks } ||
             device.rows("tv_bindings").any { ref -> "${ref.str("server_id")}/binding/${ref.str("binding")}" !in marks }
     }
 }
 
 internal suspend fun PhoneSync.finishRemovals(state: JsonObject): JsonObject {
     val base = state.book()
-    val removed = base.value("removed")
-    var doc = base
+    val checked = inspectRetiredKeys(base)
+    val removed = checked.value("removed")
+    var doc = settlePastKeys(checked)
     var pending = removed
 
     for (old in removed.rows("accounts")) {
@@ -77,9 +82,9 @@ internal suspend fun PhoneSync.finishRemovals(state: JsonObject): JsonObject {
                 put("joinId", row.str("join_id"))
                 put("issuedAt", row.str("issued_at"))
             }
-            val number = attempt { deliver(state, inbox, message, "until_ack") } ?: return@map row
+            val (number, position) = attempt { deliverWithPosition(state, inbox, message, "until_ack") } ?: return@map row
             doc = doc.replaceRow("devices", tv.with("inbox" to inbox.set("last_entry", number)))
-            row.set("settled_at", stamp())
+            row.set("settled_at", stamp()).set("delivered_position", position)
         }
         pending = pending.replaceRow("accounts", old.with("tv_notices" to JsonArray(result)))
     }
@@ -127,11 +132,14 @@ internal suspend fun PhoneSync.finishRemovals(state: JsonObject): JsonObject {
         if (settled.isNotEmpty()) pending = pending.replaceRow("devices", device.with("settled" to settled))
     }
     doc = doc.with("removed" to pending)
-    val next = if (doc != base) store.commitList(state, doc) else state
+    val next = if (doc != base) store.commitList(state, doc, revoking = true) else state
     return drainDepartures(reconcileInvitations(next))
 }
 
-internal suspend fun PhoneSync.deliver(state: JsonObject, inbox: JsonObject, message: JsonObject, retention: String): Long {
+internal suspend fun PhoneSync.deliver(state: JsonObject, inbox: JsonObject, message: JsonObject, retention: String): Long =
+    deliverWithPosition(state, inbox, message, retention).first
+
+private suspend fun PhoneSync.deliverWithPosition(state: JsonObject, inbox: JsonObject, message: JsonObject, retention: String): Pair<Long, Long> {
     val id = inbox.str("id")
     val endpoint = "${httpsAddress(state.str("store"))}/v1/inboxes/$id"
     val headers = state.deviceHeaders()
@@ -146,7 +154,7 @@ internal suspend fun PhoneSync.deliver(state: JsonObject, inbox: JsonObject, mes
             val posted = http.request("$endpoint/entries", "PUT",
                 emptyBody.set("entry", blob.b64()).set("retention", retention), headers)
             require(posted.status == 201)
-            return counter
+            return counter to posted.body.number("position").also { require(it in 1..9_007_199_254_740_991) }
         } catch (problem: SyncProblem) {
             if (problem.status != 409) throw problem
             counter = http.request("$endpoint/status", headers = headers).body.number("last_entry") + 1
@@ -173,19 +181,24 @@ internal suspend fun PhoneSync.endSessions(account: SyncAccount, bindings: Set<S
 internal suspend fun endVerifiedSessions(route: SyncRoute, headers: Map<String, String>, bindings: Set<String>) {
     require(bindings.isNotEmpty())
     bindings.forEach { it.raw(32) }
+    withdrawTvApprovals(route, headers, bindings)
     val base = route.base + "/api/v2/auth"
-    val ids = mutableSetOf<String>()
-    val seen = mutableSetOf<String>()
-    var cursor: String? = null
-    do {
-        val url = "$base/sessions".toHttpUrl().newBuilder()
-        cursor?.let { require(seen.add(it)); url.addQueryParameter("cursor", it) }
-        val response = route.request(url.build().toString(), headers = headers).body
-        for (item in response.objects("items")) {
-            if (item.optional("binding") in bindings) ids.add(item.str("id"))
-        }
-        cursor = response.optional("next_cursor")?.takeIf { it.isNotEmpty() }
-    } while (cursor != null)
+    suspend fun sessions(): Set<String> {
+        val ids = mutableSetOf<String>()
+        val seen = mutableSetOf<String>()
+        var cursor: String? = null
+        do {
+            val url = "$base/sessions".toHttpUrl().newBuilder()
+            cursor?.let { require(seen.add(it)); url.addQueryParameter("cursor", it) }
+            val response = route.request(url.build().toString(), headers = headers).body
+            for (item in response.objects("items")) {
+                if (item.optional("binding") in bindings) ids.add(item.str("id"))
+            }
+            cursor = response.optional("next_cursor")?.takeIf { it.isNotEmpty() }
+        } while (cursor != null)
+        return ids
+    }
+    val ids = sessions()
     for (id in ids) {
         val url = "$base/sessions".toHttpUrl().newBuilder().addPathSegment(id).build()
         require(url.pathSegments.last() == id && id !in setOf(".", ".."))
@@ -195,4 +208,5 @@ internal suspend fun endVerifiedSessions(route: SyncRoute, headers: Map<String, 
             if (e.status != 404) throw e
         }
     }
+    if (ids.isNotEmpty()) check(sessions().isEmpty())
 }

@@ -142,7 +142,7 @@ internal class SyncTransfer(
         require(relay.receive().str("type") == "done")
         val merged = local.adopt(state, selected)
         val saved = if (state.book() == merged.book()) merged.also(vault::write)
-            else store.commitList(merged, merged.book())
+            else store.commitList(merged.with("doc" to state.book()), merged.book())
         relay.send("done")
         return saved
     }

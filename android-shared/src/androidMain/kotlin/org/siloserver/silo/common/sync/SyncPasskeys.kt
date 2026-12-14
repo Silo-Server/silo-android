@@ -101,11 +101,13 @@ suspend fun PhoneSync.addPasskey(provider: SyncPasskeys, name: String) = run {
 
 suspend fun PhoneSync.openPasskey(provider: SyncPasskeys, selected: Set<SyncAccount>? = null) = run {
     store.restorePasskey(it, provider, selected)
+    introduceAccounts(vault.read())
+    Unit
 }
 
 suspend fun PhoneSync.hasTransferredKey() = store.transferredKey() != null
 
 suspend fun PhoneSync.openTransferredKey(selected: Set<SyncAccount>? = null) = run {
-    store.restore(it, requireNotNull(store.transferredKey()), null, selected)
+    introduceAccounts(store.restore(it, requireNotNull(store.transferredKey()), null, selected))
     Unit
 }

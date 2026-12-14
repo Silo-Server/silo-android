@@ -177,6 +177,22 @@ internal fun JsonObject.replay(operations: List<JsonObject>, deviceId: String): 
     var doc = this
     for (edit in operations) {
         doc = when (edit.str("type")) {
+            "leave" -> {
+                val sid = edit.str("server_id")
+                val uid = edit.str("account_id")
+                if (doc.server(sid)?.account(uid)?.text("added_at") != edit.str("join")) doc
+                else doc.withoutAccount(sid, uid, edit.str("at"))
+            }
+            "disconnect" -> {
+                val app = doc.member("apps", edit.str("id"))
+                if (app == null || app.text("added_at") != edit.str("join")) doc else doc.withoutApp(app, edit.str("at"))
+            }
+            "sign_in" -> {
+                val sid = edit.str("server_id")
+                val server = doc.server(sid)
+                if (server == null || server.text("added_at") != edit.str("join") || server.change("sign_in") >= edit.str("at")) doc
+                else doc.replaceRow("servers", server.stamped("sign_in", edit.getValue("mode"), edit.str("at"))) { it.str("server_id") }
+            }
             "connections" -> doc.applyConnections(edit)
             "account" -> doc.applyAccount(edit, deviceId)
             "tv" -> {

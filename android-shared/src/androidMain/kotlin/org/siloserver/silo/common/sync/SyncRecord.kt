@@ -25,6 +25,8 @@ internal fun JsonElement.canonical(): String = when (this) {
         else whole().toString()
 }
 
+class SyncListFull internal constructor() : IllegalArgumentException()
+
 /** SL02 pads after compression. Cap every intermediate buffer, including inflated output. */
 internal object SyncRecord {
     private const val SIZE = 131_072
@@ -100,23 +102,40 @@ internal object SyncRecord {
     }
 
     fun seal(doc: JsonObject, key: ByteArray, record: ByteArray, epoch: Long, revoking: Boolean = false): String {
+        val plain = padded(doc, revoking)
+        if (!revoking) {
+            val now = stamp()
+            // All personal devices can see the same person keys. Generate the
+            // replacement set once, then project each device's distinct history.
+            var rotated: JsonElement? = null
+            for (device in doc.rows("devices")) {
+                if (!device.requiresRotation()) continue
+                val after = doc.withoutDevice(device.str("id"), now, rotated)
+                rotated = after["servers"]
+                padded(after.bump(), true)
+            }
+        }
+        return key.seal(plain, aad("silo-sync-v1.list", record, epoch)).b64()
+    }
+
+    private fun padded(doc: JsonObject, revoking: Boolean): ByteArray {
         val max = if (revoking) LIMIT else NORMAL
         val json = doc.canonical().encodeToByteArray(throwOnInvalidSequence = true)
-        require(json.size <= max)
+        if (json.size > max) throw SyncListFull()
         val packed = pack(json)
-        require(packed.size <= max)
+        if (packed.size > max) throw SyncListFull()
         val buf = ByteArray(SIZE - 28)
         val deflater = Deflater(Deflater.DEFAULT_COMPRESSION, true)
         try {
             deflater.setInput(packed)
             deflater.finish()
             val length = deflater.deflate(buf, 16, PAYLOAD)
-            require(deflater.finished() && (revoking || length <= 114_644))
+            if (!deflater.finished() || (!revoking && length > 114_644)) throw SyncListFull()
             ByteBuffer.wrap(buf).putInt(MAGIC).putInt(length).putInt(packed.size).putInt(json.size)
         } finally {
             deflater.end()
         }
-        return key.seal(buf, aad("silo-sync-v1.list", record, epoch)).b64()
+        return buf
     }
 
     fun open(sealed: String, key: ByteArray, record: ByteArray, epoch: Long): JsonObject {

@@ -382,8 +382,10 @@ class AndroidServerRegistry(
             require(serverEntry.verifiedServerId == verifiedId && verifiedId.isNotBlank())
             val normalized = normalizeUrl(address)
             require(canonicalComparisonUrl(normalized) != null)
-            require(state.entries.none { it.id != serverId && it.url == normalized })
-            normalized
+            val alias = state.entries.firstOrNull { it.id != serverId && it.url == normalized }
+            require(alias == null || alias.verifiedServerId == verifiedId)
+            // Both local IDs may already own downloads. Preserve their original URLs.
+            if (alias == null) normalized else serverEntry.url
         } ?: serverEntry.url
         val keptProfileId = existing?.profileId?.takeIf { remembered ->
             keepRememberedProfile && profileId == null &&

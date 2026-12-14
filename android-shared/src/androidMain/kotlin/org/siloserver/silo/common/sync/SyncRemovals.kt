@@ -12,12 +12,12 @@ internal fun Iterable<String>.asStrings() = JsonArray(distinct().sorted().map(::
 internal fun JsonObject.stringList(key: String) = this[key]?.jsonArray.orEmpty().map { it.jsonPrimitive.content }
 
 private fun JsonObject.tombstone(type: String, id: String, time: String, details: JsonObject = emptyBody): JsonObject {
-    val old = value("removed").member(type, id)
+    val old = value("removed").member(type, id)?.let { if (type == "accounts") JsonObject(it - "server_signout_at") else it }
     val row = JsonObject((old ?: emptyBody) + details).set("id", id).set("at", time)
     return with("removed" to value("removed").replaceRow(type, row))
 }
 
-private fun JsonObject.withoutApp(app: JsonObject, time: String): JsonObject {
+internal fun JsonObject.withoutApp(app: JsonObject, time: String): JsonObject {
     val id = app.str("id")
     val work = app.stringList("servers").flatMap { sid ->
         server(sid)?.objects("accounts").orEmpty().filter {
@@ -58,50 +58,77 @@ internal fun JsonObject.withoutAccount(sid: String, uid: String, time: String): 
     return next.replaceRow("servers", server.with("accounts" to JsonArray(accounts))) { it.str("server_id") }
 }
 
+internal fun JsonObject.requestLeave(account: SyncAccount, at: String): JsonObject {
+    val before = book()
+    val membership = requireNotNull(before.server(account.serverId)?.account(account.accountId))
+    val edit = emptyBody.set("type", "leave").set("at", at).set("server_id", account.serverId)
+        .set("account_id", account.accountId).set("join", membership.text("added_at"))
+    return queue(edit).departures(before)
+}
+
 internal suspend fun PhoneSync.removeServer(local: JsonObject, serverId: String): JsonObject {
-    val doc = local.book()
-    val accounts = requireNotNull(doc.server(serverId)).objects("accounts")
+    val members = local.book().members().filter { it.serverId == serverId }
+    require(members.isNotEmpty())
     val time = stamp()
-    val changed = accounts.fold(doc) { next, account -> next.withoutAccount(serverId, account.str("account_id"), time) }
-    return finishRemovals(store.commitList(local, changed))
+    val staged = members.fold(local) { state, account -> state.requestLeave(account, time) }
+    return sendRemoval(staged)
 }
 
 internal suspend fun PhoneSync.removeAccount(local: JsonObject, account: SyncAccount): JsonObject =
-    finishRemovals(store.commitList(local, local.book().withoutAccount(account.serverId, account.accountId, stamp())))
+    sendRemoval(local.requestLeave(account, stamp()))
 
 internal suspend fun PhoneSync.removeApp(local: JsonObject, id: String): JsonObject {
-    val doc = local.book()
-    return finishRemovals(store.commitList(local, doc.withoutApp(requireNotNull(doc.member("apps", id)), stamp())))
+    val app = requireNotNull(local.book().member("apps", id))
+    val edit = emptyBody.set("type", "disconnect").set("id", id).set("at", stamp()).set("join", app.text("added_at"))
+    return sendRemoval(local.queue(edit))
 }
 
 internal suspend fun PhoneSync.removeDevice(local: JsonObject, id: String): JsonObject {
     require(local.str("id") != id)
-    val doc = local.book()
+    val device = local.book().publicDevice(id)
+    val job = emptyBody.set("id", id).set("at", stamp()).set("join", device.text("added_at"))
+    return sendRemoval(local.replaceRow("device_removals", job))
+}
+
+private suspend fun PhoneSync.sendRemoval(staged: JsonObject): JsonObject {
+    require("creating" !in staged)
+    vault.write(staged)
+    return try {
+        finishRemovals(store.refresh(staged))
+    } catch (e: java.io.IOException) {
+        if (e is SyncPinMismatch) throw e
+        drainDepartures(vault.read())
+    }
+}
+
+internal fun JsonObject.requiresRotation() = optional("kind") != "tv" || "wrap_key" in this || "token_hash" in this ||
+    rows("keys").isNotEmpty() || rows("past_keys").isNotEmpty()
+
+internal fun JsonObject.withoutDevice(id: String, time: String, projectedServers: kotlinx.serialization.json.JsonElement? = null): JsonObject {
+    val doc = this
     val device = doc.publicDevice(id)
     val hashes = device.stringList("past_reader_token_hashes") + listOfNotNull(device.value("inbox").optional("reader_token_hash"))
-    val rotate = device.optional("kind") != "tv" || "wrap_key" in device || "token_hash" in device ||
-        device.rows("keys").isNotEmpty() || device.rows("past_keys").isNotEmpty()
+    val rotate = device.requiresRotation()
     val details = buildJsonObject {
         if (rotate) {
             val kids = doc.objects("servers").flatMap { server ->
-                server.objects("accounts").mapNotNull { it.optional("person_public_key")?.raw(65)?.kid() }
-            }
+                server.objects("accounts").flatMap { it.personIds() }
+            } + doc.value("removed").rows("accounts").flatMap { it.stringList("person_key_ids") }
             put("person_key_ids", kids.asStrings())
         }
         for (field in listOf("kind", "name", "platform", "tv_device_ids", "tv_bindings", "servers")) device[field]?.let { put(field, it) }
         put("reader_token_hashes", hashes.asStrings())
         put("keys", JsonArray(device.rows("keys") + device.rows("past_keys")))
     }
-    var changed = doc.dropRow("devices", id).tombstone("devices", id, stamp(), details)
+    var changed = doc.dropRow("devices", id).tombstone("devices", id, time, details)
     val keep = doc.objects("openers").filter { opener ->
         if (opener.optional("device") != id) true else {
-            changed = changed.tombstone("openers", opener.openerKey(), stamp())
+            changed = changed.tombstone("openers", opener.openerKey(), time)
             false
         }
     }
     changed = changed.with("openers" to JsonArray(keep))
-    if (rotate) changed = changed.replaceExposedKeys(requireNotNull(changed.value("removed").member("devices", id)))
-    val next = if (rotate || keep.size != doc.objects("openers").size) store.rekey(local, changed)
-        else store.commitList(local, changed)
-    return finishRemovals(next)
+    if (rotate) changed = if (projectedServers != null) changed.with("servers" to projectedServers)
+        else changed.replaceExposedKeys(requireNotNull(changed.value("removed").member("devices", id)))
+    return changed
 }

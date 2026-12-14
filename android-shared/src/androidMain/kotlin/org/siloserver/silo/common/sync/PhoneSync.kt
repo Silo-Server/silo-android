@@ -4,6 +4,11 @@ import android.content.Context
 import android.os.Build
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +32,17 @@ data class SyncDevice(val id: String, val name: String, val tv: Boolean, val app
     val memberships: List<String> = emptyList())
 data class PhoneSyncState(
     val enabled: Boolean = false,
+    val version: Long = 0,
+    val recovery: String? = null,
+    val recoveryPending: Boolean = false,
+    val recoveryConfirmed: Boolean = false,
+    val deletePending: Boolean = false,
+    val unavailable: Boolean = false,
+    val reviewAgain: Boolean = false,
+    val logoutPending: Boolean = false,
+    val backupPending: Boolean = false,
+    val savedLogins: List<SavedSyncLogin> = emptyList(),
+    val access: Map<SyncAccount, AccountAccess> = emptyMap(),
     val pending: Boolean = false,
     val hasRecovery: Boolean = false,
     val openerLost: Boolean = false,
@@ -69,9 +85,14 @@ class PhoneSync(
     private val identities: org.siloserver.silo.network.IdentityTransitionBarrier,
     internal val consent: org.siloserver.silo.network.CleartextOriginConsent,
     platform: SyncPlatform? = null,
+    private val tablet: TvSync? = null,
+    private val accountAuth: org.siloserver.silo.repository.AuthRepository? = null,
 
 ) {
     private val lock = Mutex()
+    private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cleanup = Channel<Unit>(Channel.CONFLATED)
+    private var shared = emptySet<String>()
     private val name = Build.MODEL.orEmpty().ifBlank { "Android" }
     val services = SyncServices(context)
     internal val vault = SyncVault(context, "phone")
@@ -85,6 +106,24 @@ class PhoneSync(
     // Keep the fragment in memory for this panel only, outside saved navigation state.
     private val panel = MutableStateFlow<SyncPanelRequest?>(null)
     val panelRequest = panel.asStateFlow()
+
+    init {
+        background.launch {
+            for (signal in cleanup) {
+                try {
+                    lock.withLock {
+                        val state = load()
+                        if (state.rows("edits").isEmpty()) finishRemovals(state) else drainDepartures(state)
+                        show(load())
+                    }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    // The journal is retried on the next foreground.
+                }
+            }
+        }
+    }
 
     fun receiveLink(url: String) {
         panel.value = SyncPanelRequest.fromLink(url, services.page)
@@ -104,15 +143,40 @@ class PhoneSync(
     private fun show(local: JsonObject) {
         val doc = local.book()
         val accounts = doc.members()
+        val saved = registry.accounts.value.mapNotNull { row ->
+            val server = registry.entries.value.singleOrNull { it.id == row.serverId } ?: return@mapNotNull null
+            val user = row.serverUserId ?: return@mapNotNull null
+            if (row.needsSignIn || row.localAccountId in shared || row == registry.activeAccount.value ||
+                accounts.any { it.accountId == user && it.serverId == server.verifiedServerId }) return@mapNotNull null
+            SavedSyncLogin(row.localAccountId, row.username ?: user, server.displayName)
+        }
         result.value = PhoneSyncState(
+            version = if ("record" in local) local.number("version") else 0,
+            recovery = local.recoveryId(),
+            recoveryPending = "pending_recovery" in local,
+            recoveryConfirmed = "recovery_confirmed" in local,
+            deletePending = "pending_delete" in local,
+            unavailable = "unavailable" in local,
+            reviewAgain = "review_again" in local,
+            logoutPending = local.rows("departures").isNotEmpty() || local.rows("device_removals").isNotEmpty() || doc.pendingCleanup(),
+            backupPending = "backup_pending" in local,
+            access = accounts.mapNotNull { account ->
+                val access = local.access(account) ?: return@mapNotNull null
+                val savedId = local.value("accounts").value(account.key()).optional("account")
+                if (access == AccountAccess.Connected && registry.accounts.value.none {
+                    it.localAccountId == savedId && it.serverUserId == account.accountId && !it.needsSignIn
+                }) return@mapNotNull null
+                account to access
+            }.toMap(),
+            savedLogins = saved,
             enabled = "record" in local,
             openerLost = "opener_lost" in local,
-            pending = "retire_openers" in local || local.rows("edits").isNotEmpty() || "creating" in local || SyncProfiles.pending(doc) ||
+            pending = local.rows("device_removals").isNotEmpty() || "retire_openers" in local || local.rows("edits").isNotEmpty() || "creating" in local || SyncProfiles.pending(doc) ||
                 doc.pendingCleanup() || local.rows("departures").isNotEmpty() ||
                 local.rows("invitations").any { "sent" !in it || "withdraw" in it },
             invitations = local.invitations(),
             hasRecovery = doc.objects("openers").any { it.str("type") == "recovery" },
-            canEnroll = registry.activeAccount.value?.serverUserId != null,
+            canEnroll = registry.activeAccount.value?.let { it.serverUserId != null && !it.needsSignIn && it.localAccountId !in shared } == true,
             unverified = accounts.filter { "unverified" in local.value("accounts").value("${it.serverId}/${it.accountId}") },
             pendingProfiles = (SyncProfiles.pendingProfiles(doc) + profiles.needsReview).distinct().filter { it in accounts },
             accounts = accounts,
@@ -140,11 +204,20 @@ class PhoneSync(
 
     internal suspend fun <T> run(block: suspend (JsonObject) -> T): T = withContext(Dispatchers.IO) {
         lock.withLock {
+            shared = tablet?.profileOwners()?.keys.orEmpty()
             val local = load()
             try {
                 block(local)
             } finally {
-                show(load())
+                val latest = load()
+                show(latest)
+                if (latest != local && (latest.book().pendingCleanup() || latest.rows("departures").isNotEmpty())) {
+                    cleanup.trySend(Unit)
+                    if (latest.rows("edits").any { it.str("type") == "leave" }) background.launch {
+                        delay(60_000)
+                        cleanup.trySend(Unit)
+                    }
+                }
             }
         }
     }
@@ -153,8 +226,14 @@ class PhoneSync(
 
     suspend fun reload() = run { show(it) }
     suspend fun refresh() = run {
-        val current = finishRemovals(store.refresh(it))
-        show(profiles.refresh(refreshConnections(current)))
+        val current = try {
+            finishRemovals(store.refresh(it))
+        } catch (e: java.io.IOException) {
+            drainDepartures(load())
+            throw e
+        }
+        val connected = introduceAccounts(current)
+        show(profiles.refresh(refreshConnections(connected)))
     }
 
     private fun rememberPin(server: JsonObject, route: SyncRoute) {
@@ -175,6 +254,18 @@ class PhoneSync(
             try {
                 val route = http.selectRoute(server, session.first, false, consent)
                 route.pinSighting(server)?.let { state = state.queue(it).also(vault::write) }
+                val capability = try {
+                    route.request(route.base + "/api/v2/auth/keys/capability").body
+                } catch (e: SyncProblem) {
+                    if (e.status != 404) throw e
+                    null
+                }
+                require(capability == null || capability.str("server_id") == sid)
+                val mode = if (capability?.str("state") == "available") "key" else "password"
+                if (server.text("sign_in") != mode) {
+                    state = state.queue(emptyBody.set("type", "sign_in").set("mode", mode).set("at", stamp())
+                        .set("server_id", sid).set("join", server.text("added_at"))).also(vault::write)
+                }
                 val bearer = session.second.getValue("Authorization").removePrefix("Bearer ")
                 val edit = route.connections(server, bearer) ?: continue
                 if (state.book().applyConnections(edit) != state.book()) {
@@ -212,9 +303,11 @@ class PhoneSync(
         if (tokens.hasTemporaryScope()) return null
         if ("unverified" in vault.read().value("accounts").value("${account.serverId}/${account.accountId}")) return null
         val generation = identities.generation.value
-        val server = registry.entries.value.singleOrNull { it.verifiedServerId == account.serverId } ?: return null
+        val owner = vault.read().value("accounts").value(account.key())
+        val server = verifiedEntry(registry.entries.value, registry.accounts.value, account.serverId, account.accountId,
+            null, owner.optional("account")) ?: return null
         val saved = registry.accounts.value.singleOrNull {
-            it.serverId == server.id && !it.needsSignIn && it.serverUserId == account.accountId
+            it.serverId == server.id && !it.needsSignIn && it.serverUserId == account.accountId && it.localAccountId !in shared
         } ?: return null
         val active = tokens.snapshotCurrentScope()
         val scope = active?.takeIf { it.serverId == server.id && it.accountId == saved.localAccountId }
@@ -226,6 +319,22 @@ class PhoneSync(
             scope.profileId?.let { put("X-Profile-Id", it) }
             scope.profileToken?.let { put("X-Profile-Token", it) }
         }
+    }
+
+    internal suspend fun captureDeparture(job: JsonObject): JsonObject? {
+        if (tokens.hasTemporaryScope()) return null
+        val saved = job.value("saved")
+        val sid = saved.str("server")
+        val uid = saved.str("account")
+        val server = registry.entries.value.singleOrNull { it.id == sid && it.verifiedServerId == job.str("server_id") } ?: return null
+        if (registry.accounts.value.none { it.serverId == sid && it.localAccountId == uid &&
+                it.serverUserId == job.str("account_id") && uid !in shared }) return null
+        val scope = org.siloserver.silo.network.AuthScopeSnapshot.profileless(sid, server.url, identities.generation.value, uid)
+        val token = tokens.getAccessTokenForScope(scope) ?: return null
+        val refresh = tokens.getRefreshTokenForScope(scope)
+        if (tokens.savedLoginId(sid, uid) != saved.str("login")) return null
+        val result = job.set("address", server.url.removeSuffix("/")).set("auth", "Bearer $token")
+        return if (refresh == null) result else result.set("refresh", refresh)
     }
 
     suspend fun foreground() {
@@ -246,36 +355,44 @@ class PhoneSync(
 
     suspend fun needsProfileSelection() = tokens.snapshotCurrentScope()?.profileId == null
     suspend fun enable() = run { show(store.create(it)) }
-    suspend fun revokeRecovery() = run { show(store.recovery(it, null, null)) }
+    suspend fun revokeRecovery(expected: String?) = run { show(store.recovery(it, null, null, expected)) }
+    suspend fun retryBackup() = run { show(store.retryBackup(it)) }
+    suspend fun clearNotice() = run { vault.write(JsonObject(it - "review_again" - "recovery_confirmed")) }
     suspend fun turnOff() = run {
-        val state = store.refresh(it)
-        require("record" in state)
-        val detached = state.detached()
+        require("record" in it)
+        val pending = it.value("pending_delete")
+        val detached = it.detached(keepKeys = pending["keep"] != JsonPrimitive(false), stop = pending["stop"] == JsonPrimitive(true))
         store.clearBackup()
         vault.write(detached)
     }
     suspend fun invite(device: SyncDevice, account: SyncAccount) = run {
         show(inviteTv(store.refresh(it), device.id, account))
     }
-    suspend fun remove(account: SyncAccount) = run { show(removeAccount(store.refresh(it), account)) }
+    suspend fun remove(account: SyncAccount) = run { show(removeAccount(it, account)) }
     suspend fun remove(device: SyncDevice) = run {
-        val local = store.refresh(it)
+        val local = it
         show(if (device.app) removeApp(local, device.id) else removeDevice(local, device.id))
     }
 
+    private var reviewedKit: Pair<String, String?>? = null
     suspend fun prepareRecovery(protected: Boolean): String = run {
-        SyncKit.create(it.str("store"), it.str("record"), protected = protected).item
+        val code = SyncKit.create(it.str("store"), it.str("record"), protected = protected).item
+        reviewedKit = code.encodeToByteArray().hash().b64() to it.recoveryId()
+        code
     }
 
     suspend fun saveRecovery(code: String, password: String?) = run {
-        show(store.recovery(it, SyncKit.parse(code), password))
+        val review = requireNotNull(reviewedKit)
+        require(review.first == code.encodeToByteArray().hash().b64())
+        show(store.recovery(it, SyncKit.parse(code), password, review.second))
+        reviewedKit = null
     }
 
     suspend fun restore(code: String, password: String?, selected: Set<SyncAccount>? = null) = run {
-        show(store.restore(it, SyncKit.parse(code), password, selected))
+        show(introduceAccounts(store.restore(it, SyncKit.parse(code), password, selected)))
     }
 
-    suspend fun delete() = run { show(store.delete(it)) }
+    suspend fun delete(expectedVersion: Long) = run { show(store.delete(it, expectedVersion)) }
 
     private suspend fun beforeJoin(local: JsonObject): JsonObject = try {
         store.refresh(local)
@@ -292,10 +409,11 @@ class PhoneSync(
     private val renewal = Channel<EnrollmentLogin>(Channel.RENDEZVOUS)
     val enrollmentRenewals = renewal.receiveAsFlow()
 
-    suspend fun enrollmentLogin(): EnrollmentLogin {
+    suspend fun enrollmentLogin(accountId: String? = registry.activeAccountId.value): EnrollmentLogin {
         require(!tokens.hasTemporaryScope())
-        val server = requireNotNull(registry.activeEntry.value)
-        val account = requireNotNull(registry.activeAccount.value)
+        val account = registry.accounts.value.single { it.localAccountId == accountId }
+        require(account.localAccountId !in tablet?.profileOwners()?.keys.orEmpty())
+        val server = registry.entries.value.single { it.id == account.serverId }
         require(account.serverId == server.id && !account.needsSignIn)
         val user = requireNotNull(account.serverUserId)
         return EnrollmentLogin(server.id, account.localAccountId, user, server.verifiedServerId,
@@ -303,6 +421,8 @@ class PhoneSync(
     }
 
     suspend fun renewEnrollment(target: EnrollmentLogin) {
+        require(target.matches(enrollmentLogin(target.account)))
+        if (registry.activeAccountId.value != target.account) requireNotNull(accountAuth).switchToAccount(target.server, target.account)
         require(target.matches(enrollmentLogin()))
         renewal.send(target)
         hidePanel()
@@ -311,10 +431,48 @@ class PhoneSync(
     suspend fun resumeEnrollment(target: EnrollmentLogin) {
         val current = try {
             enrollmentLogin()
-        } catch (_: IllegalArgumentException) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return
+        }
+        if (target.restored != null) {
+            if (current.server == target.server && current.user == target.user &&
+                (target.account.isEmpty() || current.account == target.account) && current.verifiedServer == target.verifiedServer) {
+                run { saved ->
+                    val member = target.restored
+                    val server = saved.book().server(member.serverId) ?: return@run
+                    val row = server.account(member.accountId) ?: return@run
+                    if (row.text("added_at") != target.restoredJoin) return@run
+                    // A regular login supplies no person-key proof. Ask before linking it.
+                    val request = if (server.text("sign_in") == "password") {
+                        current.forRestoredAccount(member, row.text("added_at"))
+                    } else current
+                    panel.compareAndSet(null, SyncPanelRequest(enrollment = request))
+                }
+            }
             return
         }
         if (target.matches(current, renewed = true)) panel.compareAndSet(null, SyncPanelRequest(enrollment = current))
+    }
+
+    suspend fun confirmRestoredLogin(target: EnrollmentLogin) = run { local ->
+        val account = requireNotNull(target.restored)
+        val state = beforeJoin(local)
+        val server = requireNotNull(state.book().server(account.serverId))
+        val row = requireNotNull(server.account(account.accountId))
+        if (row.text("added_at") != target.restoredJoin || server.text("sign_in") != "password") throw SyncReviewChanged()
+        require(target.matches(enrollmentLogin()) && target.user == account.accountId && target.verifiedServer == account.serverId)
+        val scope = requireNotNull(tokens.snapshotCurrentScope())
+        require(scope.accountId == target.account && scope.serverId == target.server)
+        val route = http.selectRoute(server, scope.serverUrl.removeSuffix("/"), true, consent)
+        val bearer = mapOf("Authorization" to "Bearer ${requireNotNull(tokens.getAccessTokenForScope(scope))}")
+        val me = route.request(route.base + "/api/v2/account/me", headers = bearer).body
+        require(me.str("id") == account.accountId && (me["impersonation"] == null || me["impersonation"] == kotlinx.serialization.json.JsonNull) && target.matches(enrollmentLogin()))
+        val owner = emptyBody.set("server", target.server).set("account", target.account)
+            .set("join", row.text("added_at")).set("login", requireNotNull(tokens.savedLoginId(target.server, target.account)))
+        vault.write(state.with("accounts" to state.value("accounts").with(account.key() to owner))
+            .accessStatus(account, AccountAccess.Connected))
     }
 
     suspend fun enroll(
@@ -322,8 +480,11 @@ class PhoneSync(
         review: ReviewIdentity = { IdentityChoice.Cancel },
     ) = run { local ->
         val state = beforeJoin(local)
-        val scope = requireNotNull(tokens.snapshotCurrentScope())
-        require(target.matches(enrollmentLogin()) && scope.serverId == target.server && scope.accountId == target.account)
+        val active = tokens.snapshotCurrentScope()
+        require(target.matches(enrollmentLogin(target.account)))
+        val server = registry.entries.value.single { it.id == target.server }
+        val scope = active?.takeIf { it.serverId == target.server && it.accountId == target.account }
+            ?: org.siloserver.silo.network.AuthScopeSnapshot.profileless(server.id, server.url, identities.generation.value, target.account)
         val token = requireNotNull(tokens.getAccessTokenForScope(scope))
         val headers = buildMap {
             put("Authorization", "Bearer $token")
@@ -333,20 +494,87 @@ class PhoneSync(
         connect(state, scope.serverUrl.removeSuffix("/"), useProfiles, review = review,
             expectedServer = target.verifiedServer, expectedAccount = target.user, enrollment = { route ->
                 val approved = route.enrollmentHeaders(headers, pinProfile, pin)
-                require(scope.isSameIdentityAs(tokens.snapshotCurrentScope()) && target.matches(enrollmentLogin()))
+                require(scope.identityGeneration == identities.generation.value && target.matches(enrollmentLogin(target.account)))
                 approved
             })
     }
 
     suspend fun signIn(account: SyncAccount) = run { state ->
-        val local = store.refresh(state)
+        val local = beforeJoin(state)
+        val result = attemptAccount(local, account)
+        when (result) {
+            AccountAccess.Connected -> true
+            AccountAccess.Approval -> false
+            AccountAccess.ChangedKey -> throw SyncPinMismatch()
+            else -> throw java.io.IOException()
+        }
+    }
+
+    suspend fun signInOnServer(account: SyncAccount) = run { local ->
+        val state = beforeJoin(local)
+        val server = requireNotNull(state.book().server(account.serverId))
+        val membership = requireNotNull(server.account(account.accountId))
+        val route = http.selectRoute(server, null, key = true, consent)
+        val known = verifiedEntry(registry.entries.value, registry.accounts.value, account.serverId, account.accountId, route.base)
+        require(registry.entries.value.none { it.url == route.base && it.verifiedServerId != null && it.verifiedServerId != route.serverId })
+        val id = known?.id ?: registry.addOrUpdate(route.base, account.server)
+        if (known == null) registry.setVerifiedServerId(id, account.serverId)
+        val saved = registry.accounts.value.singleOrNull { it.serverId == id && it.serverUserId == account.accountId }
+        require(saved?.localAccountId !in shared && !tokens.hasTemporaryScope())
+        requireNotNull(accountAuth).switchToAccount(id, saved?.takeUnless { it.needsSignIn }?.localAccountId)
+        renewal.send(EnrollmentLogin(id, saved?.localAccountId.orEmpty(), account.accountId, account.serverId,
+            "", account.name, account.server, restored = account, restoredJoin = membership.text("added_at")))
+        hidePanel()
+    }
+
+    internal suspend fun introduceAccounts(initial: JsonObject): JsonObject {
+        for (account in initial.book().members()) {
+            val local = load()
+            if (local.access(account) !in setOf(AccountAccess.Waiting, AccountAccess.Offline)) continue
+            val result = withTimeoutOrNull(20_000) { attemptAccount(local, account) }
+            if (result == null) vault.write(load().accessStatus(account, AccountAccess.Offline))
+            show(load())
+        }
+        return load()
+    }
+
+    private suspend fun attemptAccount(local: JsonObject, account: SyncAccount): AccountAccess {
         val server = requireNotNull(local.book().server(account.serverId))
-        requireNotNull(server.account(account.accountId))
-        val preferred = registry.entries.value.singleOrNull { it.verifiedServerId == account.serverId }?.url?.removeSuffix("/")
-        val existing = local.value("accounts").value("${account.serverId}/${account.accountId}")
-        require("unverified" !in existing)
-        val route = http.selectRoute(server, preferred, key = "alias" !in existing || "device_failed" in existing, consent)
-        connect(local, route.base, null, expectedServer = account.serverId, expectedAccount = account.accountId, selected = route)
+        val row = requireNotNull(server.account(account.accountId))
+        val entry = verifiedEntry(registry.entries.value, registry.accounts.value, account.serverId, account.accountId, null)
+        val existing = local.value("accounts").value(account.key())
+        val status = try {
+            val sharedLogin = registry.accounts.value.any { it.localAccountId in shared && it.serverId == entry?.id &&
+                it.serverUserId == account.accountId }
+            if (sharedLogin || "unverified" in existing || "alias" !in existing && "person_key" !in row) AccountAccess.SignIn
+            else {
+                val introduce = "alias" !in existing || "device_failed" in existing
+                val route = http.selectRoute(server, entry?.url?.removeSuffix("/"), key = introduce, consent)
+                val capability = route.request(route.base + "/api/v2/auth/keys/capability").body
+                require(capability.str("server_id") == account.serverId)
+                val available = capability.str("state") == "available"
+                val mode = if (available) "key" else "password"
+                val next = if (server.text("sign_in") == mode) local else local.queue(emptyBody.set("type", "sign_in")
+                    .set("mode", mode).set("at", stamp()).set("server_id", account.serverId)
+                    .set("join", server.text("added_at"))).also(vault::write)
+                if (!available) AccountAccess.SignIn
+                else if (connect(next, route.base, null, expectedServer = account.serverId,
+                        expectedAccount = account.accountId, selected = route)) AccountAccess.Connected
+                else AccountAccess.Approval
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: SyncPinMismatch) {
+            AccountAccess.ChangedKey
+        } catch (e: SyncProblem) {
+            if (e.status == 429 || e.status >= 500) AccountAccess.Offline else AccountAccess.SignIn
+        } catch (_: java.io.IOException) {
+            AccountAccess.Offline
+        } catch (_: Exception) {
+            AccountAccess.SignIn
+        }
+        vault.write(load().accessStatus(account, status))
+        return status
     }
 
     /** Reuse the device key only for the local login that enrolled it. The interceptor owns the fenced token write. */
@@ -363,9 +591,10 @@ class PhoneSync(
             val initial = vault.read()
             val saved = initial.value("accounts").value("$sid/$uid")
             if ("unverified" in saved || "device_failed" in saved || saved.optional("server") != scope.serverId || saved.optional("account") != accountId ||
-                saved.optional("login") == null || saved.optional("login") != tokens.savedLoginId(scope.serverId, accountId)
+                "alias" !in saved || saved.optional("login") == null || saved.optional("login") != tokens.savedLoginId(scope.serverId, accountId)
             ) return@withContext null
-            val local = store.refresh(initial)
+            val local = beforeJoin(initial)
+            if (local != initial && (local.book().pendingCleanup() || local.rows("departures").isNotEmpty())) cleanup.trySend(Unit)
             val doc = local.book()
             val server = doc.server(sid) ?: return@withContext null
             server.account(uid) ?: return@withContext null
@@ -426,6 +655,8 @@ class PhoneSync(
         }
         var route = selected ?: http.route(address, known, true, true, consent)
         val serverId = route.serverId
+        require(registry.entries.value.none { it.url.removeSuffix("/") == address &&
+            it.verifiedServerId != null && it.verifiedServerId != serverId })
         require(expectedServer == null || expectedServer == serverId)
         val server = local.book().server(serverId)
         if (known == null && server != null) route = http.route(address, server, true, true, consent)
@@ -524,10 +755,8 @@ class PhoneSync(
         val pending = updated.with("accounts" to updated.value("accounts").with(key to saved))
         vault.write(pending)
         rememberPin(requireNotNull(pending.book().server(serverId)), route)
-        val savedServerId = if (selected != null) registry.entries.value.singleOrNull {
-            it.verifiedServerId == serverId && it.url.removeSuffix("/") != address &&
-                server?.rows("addresses")?.any { row -> row.str("url") == it.url.removeSuffix("/") } == true
-        }?.id else null
+        val destination = verifiedEntry(registry.entries.value, registry.accounts.value, serverId, session.accountId, address)
+        val savedServerId = destination?.takeIf { it.url.removeSuffix("/") != address }?.id
         val committed = requireNotNull(auth.commitSyncSession(address, serverName, login.accessToken, login.refreshToken,
             login.expiresIn, fence, serverId, login.user, savedServerId))
         lastSignIn = SyncAccount(serverId, session.accountId, serverName, login.user.username)
@@ -536,7 +765,8 @@ class PhoneSync(
             .set("account", committed.accountId).let { owner ->
             tokens.savedLoginId(committed.serverId, committed.accountId)?.let { owner.set("login", it) } ?: owner
         }
-        val next = pending.with("accounts" to pending.value("accounts").with(key to row))
+        val next = pending.with("accounts" to pending.value("accounts").with(key to row),
+            "introductions" to JsonObject(pending.value("introductions") - key))
         vault.write(next)
         try {
             store.refresh(next)
@@ -554,23 +784,23 @@ class PhoneSync(
 
     suspend fun sendDevice(request: DevicePairRequest) = run { transfer.send(store.refresh(it), request) }
 
-    suspend fun receiveDevice(selected: Set<SyncAccount>? = null, advertise: (String?) -> Unit) = run { show(transfer.receive(it, selected, advertise)) }
+    suspend fun receiveDevice(selected: Set<SyncAccount>? = null, advertise: (String?) -> Unit) = run { show(introduceAccounts(transfer.receive(it, selected, advertise))) }
 
     private val sender = SyncTvSender(http, registry, approver)
 
     suspend fun prepareTv(link: String) = sender.start(link)
 
-    suspend fun pairTv(request: TvPairingRequest, choices: List<CompanionPairingDestination>) {
-        var failed = false
+    suspend fun pairTv(request: TvPairingRequest, choices: List<CompanionPairingDestination>): Map<String, Boolean> {
+        val results = linkedMapOf<String, Boolean>()
         try {
-            pairTv(request, choices, { _, _ -> true }) { _, error -> if (error != null) failed = true }
-            check(!failed)
+            pairTv(request, choices, { _, _ -> true }) { choice, error -> results[choice.key] = error == null }
         } catch (e: Exception) {
             e.pairDiagnostic()
-            throw e
+            if (e is CancellationException || results.isEmpty()) throw e
         } finally {
             request.disconnect()
         }
+        return results
     }
 
     internal suspend fun pairTv(

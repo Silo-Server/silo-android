@@ -140,7 +140,8 @@ class SiloSyncStoreTest {
             if ("record" in state) {
                 val headers = state.deviceHeaders()
                 val path = state.recordPath()
-                val result = transport.request(path, "DELETE", headers = headers)
+                val current = checkedTag(transport.request(path, headers = headers))
+                val result = transport.request(path, "DELETE", headers = headers + ("If-Match" to "\"$current\""))
                 assertEquals(204, result.status)
                 assertEquals(404, assertIs<SyncProblem>(assertFails { transport.request(path, headers = headers) }).status)
             }

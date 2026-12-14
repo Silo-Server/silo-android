@@ -20,7 +20,9 @@ class SiloSyncRemovalTest {
             val cursor = req.url.queryParameter("cursor")
             val path = req.url.encodedPath
             assertEquals("Bearer synthetic", req.header("Authorization"))
-            if (req.method == "DELETE") {
+            if (path.endsWith("/preapprovals")) {
+                SyncResponse(emptyBody.with("items" to noItems), 200, null)
+            } else if (req.method == "DELETE") {
                 ended.add(path.substringAfterLast("/"))
                 SyncResponse(emptyBody, 204, null)
             } else {
@@ -30,7 +32,7 @@ class SiloSyncRemovalTest {
                 val item = manual.set("id", "owned-session").set("binding", chosen)
                 val response = when (cursor) {
                     null -> emptyBody.with("items" to JsonArray(listOf(unrelated, manual))).set("next_cursor", "next page")
-                    "next page" -> emptyBody.with("items" to JsonArray(listOf(item)))
+                    "next page" -> emptyBody.with("items" to JsonArray(listOf(item).filter { ended.isEmpty() }))
                     else -> error("unexpected page")
                 }
                 SyncResponse(response, 200, null)
@@ -39,7 +41,7 @@ class SiloSyncRemovalTest {
         val route = SyncRoute("https://media.test", "s", true, null, transport)
         assertTrue(finishSessionWork { endVerifiedSessions(route, mapOf("Authorization" to "Bearer synthetic"), setOf(chosen)) })
         assertEquals(listOf("owned-session"), ended)
-        assertEquals(3, calls)
+        assertEquals(5, calls)
     }
 
     @Test

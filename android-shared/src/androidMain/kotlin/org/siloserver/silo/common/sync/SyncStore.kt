@@ -7,6 +7,33 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+/** A removal acquired from another copy must never be published under the old list key. */
+internal fun JsonObject.requiresRekeySince(remote: JsonObject): Boolean {
+    val removed = value("removed")
+    val prior = remote.value("removed")
+    return removed.rows("openers").any { prior.member("openers", it.str("id")) == null } ||
+        removed.rows("devices").any { device ->
+            device.requiresRotation() && prior.member("devices", device.str("id"))?.requiresRotation() != true
+        }
+}
+
+internal fun JsonObject.recoveryId(): String? =
+    book().objects("openers").singleOrNull { it.str("type") == "recovery" }?.openerKey()
+
+internal fun JsonObject.reconcileWrites(): JsonObject {
+    var next = JsonObject(this - "unavailable")
+    val version = number("version")
+    if ("pending_delete" in this && version > value("pending_delete").number("version"))
+        next = JsonObject(next - "pending_delete").set("review_again", "delete")
+    if ("pending_recovery" in this && version > value("pending_recovery").number("version")) {
+        val matches = value("pending_recovery").text("id") == recoveryId().orEmpty()
+        next = JsonObject(next - "pending_recovery")
+        if (!matches) next = next.set("review_again", "recovery")
+        else if (recoveryId() != null) next = next.set("recovery_confirmed", "recovery")
+    }
+    return if (next == this) this else next
+}
+
 internal fun JsonObject.deviceHeaders() = mapOf("Sync-Device-Token" to str("token"))
 internal fun JsonObject.recordPath() = "${httpsAddress(str("store"))}/v1/records/${str("record").also { it.raw(16) }}"
 internal fun JsonObject.book() = value("doc").replay(rows("edits"), str("id"))
@@ -53,6 +80,15 @@ internal class SyncStore(
 
     suspend fun clearBackup() { optionalBackup { clearBackup() } }
 
+    suspend fun retryBackup(local: JsonObject, item: String? = null): JsonObject {
+        if (platform == null || "backup_pending" !in local) return local
+        val saved = optionalBackup {
+            backup(item ?: vault.unlockAppKey(local.str("app_key")))
+            true
+        }
+        return if (saved == true) JsonObject(local - "backup_pending").also(vault::write) else local
+    }
+
     suspend fun transferredKey(): SyncKit? = optionalBackup {
         transferredItem()?.let(SyncKit::parse)?.takeIf { it.type == "app-key" && it.store == store }
     }
@@ -72,7 +108,7 @@ internal class SyncStore(
         val doc = base.replaceRow("openers", opener.row) { it.openerKey() }.bump()
         val opened = OpenedList(doc, key, record.raw(16), 1)
         val state = local.with("doc" to doc, "wrap" to wrap)
-            .set("store", store).set("record", record).set("app_key", locked)
+            .set("store", store).set("record", record).set("app_key", locked).set("backup_pending", 1)
             .set("token", token.b64()).set("key", key.b64()).set("epoch", 1).set("version", 0)
         val integrity = platform?.integrityToken(options.str("challenge").raw().hash().b64())
         val body = buildJsonObject {
@@ -87,8 +123,7 @@ internal class SyncStore(
         val result = http.request("$store/v1/records", "POST", body)
         require(result.status == 201 && result.body.str("record_id") == record && result.body.number("key_epoch") == 1L)
         val created = state.set("version", result.body.number("version")).also(vault::write)
-        optionalBackup { backup(kit.item) }
-        return created
+        return retryBackup(created, kit.item)
     }
 
     suspend fun restore(local: JsonObject, kit: SyncKit, password: String?, selected: Set<SyncAccount>? = null): JsonObject {
@@ -179,27 +214,34 @@ internal class SyncStore(
             val challenge = http.request("$store/v1/open/options", "POST", emptyBody).body.str("challenge")
             val id = random(16).b64()
             val combined = local.adopt(emptyBody.set("id", id).with("doc" to opened.doc), selected)
-            val opener = opened.opener("app-key", keyKit.secret(null), id, challenge)
+            val rotate = combined.book().requiresRekeySince(opened.doc)
+            val candidate = if (rotate) OpenedList(combined.book(), random(), opened.record, opened.epoch + 1) else opened
+            val opener = candidate.opener("app-key", keyKit.secret(null), id, challenge)
             val doc = register(combined, combined.book(), wrap, token).replaceRow("openers", opener.row) { it.openerKey() }.bump()
             var state = combined.with("doc" to doc, "wrap" to wrap).set("store", store).set("record", record)
-                .set("app_key", item).set("token", token.b64()).set("key", opened.listKey.b64())
+                .set("app_key", item).set("backup_pending", 1).set("token", token.b64()).set("key", opened.listKey.b64())
                 .set("epoch", opened.epoch).set("version", version)
-            val body = buildJsonObject {
-                put("sealed_list", OpenedList(doc, opened.listKey, opened.record, opened.epoch).seal())
-                put("add_devices", JsonArray(listOf(opened.device(doc.publicDevice(id)))))
-                put("add_openers", JsonArray(listOf(opener.upload)))
-            }
+            if (rotate) state = state.set("provisional", 1)
             if (revoke != null) state = state.with("retire_openers" to JsonArray(listOf(JsonPrimitive(revoke))))
             vault.write(local.with("creating" to state))
             val registered = try {
-                write(state, body).also(vault::write)
+                if (rotate) {
+                    rotateOnce(state, OpenedList(doc, candidate.listKey, opened.record, candidate.epoch), opener)
+                } else {
+                    val body = buildJsonObject {
+                        put("sealed_list", OpenedList(doc, opened.listKey, opened.record, opened.epoch).seal())
+                        put("add_devices", JsonArray(listOf(opened.device(doc.publicDevice(id)))))
+                        put("add_openers", JsonArray(listOf(opener.upload)))
+                    }
+                    write(state, body).also(vault::write)
+                }
             } catch (e: SyncProblem) {
                 if (e.status != 412) throw e
                 vault.write(local)
                 return@repeat
             }
-            optionalBackup { backup(keyKit.item) }
-            return if (revoke == null) registered else refresh(registered)
+            val backedUp = retryBackup(registered, keyKit.item)
+            return if (revoke == null && !rotate) backedUp else refresh(backedUp)
         }
         error("Sync record changed during registration")
     }
@@ -214,7 +256,9 @@ internal class SyncStore(
         if (!rekey) return saved
         require(response.body.number("key_epoch") == state.number("epoch"))
         val skipped = response.body.rows("skipped_openers").map { it.openerKey() }.toSet()
-        val completed = JsonObject(saved - "retire_openers")
+        val keep = saved.book().objects("openers").map { it.openerKey() }.toSet()
+        val pending = saved.stringList("retire_openers").filter { it in keep }
+        val completed = saved.putField("retire_openers", pending.takeIf { it.isNotEmpty() }?.asStrings())
         return completed.markMissing(skipped)
     }
 
@@ -229,14 +273,20 @@ internal class SyncStore(
     private suspend fun fetch(state: JsonObject): JsonObject {
         val version = state.number("version")
         val headers = state.deviceHeaders() + if (version > 0) mapOf("If-None-Match" to "\"$version\"") else emptyMap()
-        val response = http.request(state.recordPath(), headers = headers)
-        if (response.status == 304) return state
+        val response = try {
+            http.request(state.recordPath(), headers = headers)
+        } catch (problem: SyncProblem) {
+            if (version > 0 && problem.status == 404) vault.write(state.set("unavailable", 1))
+            throw problem
+        }
+        if (response.status == 304) return state.reconcileWrites().also { if (it !== state) vault.write(it) }
         val body = response.body
         require(body.str("record_id") == state.str("record"))
         val nextVersion = checkedTag(response)
         val epoch = body.number("key_epoch")
         require(nextVersion >= version && epoch >= state.number("epoch"))
         val record = state.str("record").raw(16)
+        if (version == 0L && "device_wrapped" !in body) throw SyncProblem(404, "registration_absent", null)
         val wrap = state.value("doc").str("wrap_secret").raw(32)
         val wrapKey = vault.wrapKey(state.value("wrap"))
         val key = wrapKey.unwrap(record, epoch, wrap, body.str("device_wrapped").raw(125))
@@ -251,7 +301,7 @@ internal class SyncStore(
         // A rekey may have succeeded while its response was lost.
         val missing = doc.objects("openers").map { it.openerKey() }.toSet() -
             body.objects("openers").map { it.openerKey() }.toSet()
-        return result.markMissing(missing).departures(state.book()).also(vault::write)
+        return result.markMissing(missing).departures(state.book()).introductions(state.book()).reconcileWrites().also(vault::write)
     }
 
     private suspend fun finishRetiring(local: JsonObject): JsonObject {
@@ -275,26 +325,37 @@ internal class SyncStore(
         var state = local
         if ("creating" in state) {
             try {
-                state = fetch(state.value("creating").set("version", 0))
+                state = retryBackup(fetch(state.value("creating").set("version", 0)))
             } catch (e: SyncProblem) {
                 if (e.status != 404) throw e
                 state = JsonObject(state - "creating").also(vault::write)
             }
         }
-        if ("record" !in state) return state
+        if ("record" !in state) return finishDeviceRemovals(state)
         repeat(3) {
             state = fetch(state)
             try {
-                state = finishRetiring(state)
+                state = finishDeviceRemovals(finishRetiring(state))
+                if ("provisional" in state) {
+                    val doc = state.book().bump()
+                    val opened = OpenedList(doc, state.str("key").raw(32), state.str("record").raw(16), state.number("epoch"))
+                    val body = buildJsonObject {
+                        put("sealed_list", opened.seal())
+                        put("add_devices", JsonArray(listOf(opened.device(doc.publicDevice(state.str("id"))))))
+                    }
+                    state = write(JsonObject(state - "provisional").with("doc" to doc), body).also(vault::write)
+                }
             } catch (e: SyncProblem) {
                 if (e.status != 412) throw e
+                state = vault.read()
                 return@repeat
             }
             if (state.rows("edits").isEmpty()) return state
             val doc = state.book()
             if (doc == state.value("doc")) return state.with("edits" to noItems).also(vault::write)
             val opened = OpenedList(doc, state.str("key").raw(32), state.str("record").raw(16), state.number("epoch"))
-            val body = buildJsonObject { put("sealed_list", opened.seal()) }
+            val removals = state.objects("edits").all { it.str("type") in setOf("leave", "disconnect") }
+            val body = buildJsonObject { put("sealed_list", opened.seal(revoking = removals)) }
             try {
                 return write(state.with("doc" to doc), body).also(vault::write)
             } catch (e: SyncProblem) {
@@ -302,6 +363,25 @@ internal class SyncStore(
             }
         }
         error("Sync record changed during upload")
+    }
+
+    private suspend fun finishDeviceRemovals(local: JsonObject): JsonObject {
+        var state = local
+        for (job in local.rows("device_removals")) {
+            val id = job.str("id")
+            require(id != state.str("id"))
+            val doc = state.book()
+            val device = doc.member("devices", id)
+            val next = state.dropRow("device_removals", id)
+            if (device == null || device.text("added_at") != job.text("join")) {
+                state = next.also(vault::write)
+                continue
+            }
+            val changed = doc.withoutDevice(id, job.str("at"))
+            state = if (device.requiresRotation() || doc["openers"] != changed["openers"]) rekey(next, changed)
+                else commitList(next.with("edits" to noItems), changed, revoking = true)
+        }
+        return state
     }
 
     suspend fun registerTransfer(state: JsonObject, device: JsonObject): JsonObject {
@@ -317,17 +397,19 @@ internal class SyncStore(
 
     suspend fun commitProfiles(local: JsonObject, doc: JsonObject): JsonObject = commitList(local, doc)
 
-    suspend fun commitList(local: JsonObject, doc: JsonObject): JsonObject {
+    suspend fun commitList(local: JsonObject, doc: JsonObject, revoking: Boolean = false): JsonObject {
         require(local.rows("edits").isEmpty())
+        if ("record" in local && doc.requiresRekeySince(local.book())) return rekey(local.with("doc" to doc).departures(local.book()), doc)
         val next = local.with("doc" to doc.bump()).departures(local.book())
         if ("record" !in next) return next.also(vault::write)
         val opened = OpenedList(next.book(), next.str("key").raw(32), next.str("record").raw(16), next.number("epoch"))
-        val body = buildJsonObject { put("sealed_list", opened.seal()) }
+        val body = buildJsonObject { put("sealed_list", opened.seal(revoking)) }
         return write(next, body).also(vault::write)
     }
 
-    suspend fun recovery(local: JsonObject, kit: SyncKit?, password: String?): JsonObject {
+    suspend fun recovery(local: JsonObject, kit: SyncKit?, password: String?, expected: String? = local.recoveryId()): JsonObject {
         val state = refresh(local)
+        if (state.recoveryId() != expected) throw SyncReviewChanged()
         val old = state.book().objects("openers").singleOrNull { it.str("type") == "recovery" }
         val record = state.str("record").raw(16)
         var doc = state.book()
@@ -344,12 +426,24 @@ internal class SyncStore(
         if (new != null) doc = doc.replaceRow("openers", new.row) { it.openerKey() }
         doc = doc.bump()
         val opened = OpenedList(doc, key, record, epoch)
-        if (old != null) return rotate(state, opened, new)
-        val body = buildJsonObject {
-            put("sealed_list", opened.seal())
-            put("add_openers", JsonArray(listOf(requireNotNull(new).upload)))
+        val intent = emptyBody.set("version", state.number("version")).set("id", new?.row?.openerKey().orEmpty())
+        vault.write(state.with("pending_recovery" to intent))
+        try {
+            if (old != null) return rotate(state, opened, new)
+            val body = buildJsonObject {
+                put("sealed_list", opened.seal())
+                put("add_openers", JsonArray(listOf(requireNotNull(new).upload)))
+            }
+            return write(state.with("doc" to doc), body).also(vault::write)
+        } catch (e: SyncListFull) {
+            vault.write(state)
+            throw e
+        } catch (e: SyncProblem) {
+            if (e.status != 412) throw e
+            vault.write(state)
+            refresh(state)
+            throw SyncReviewChanged()
         }
-        return write(state.with("doc" to doc), body).also(vault::write)
     }
 
     suspend fun rekey(state: JsonObject, doc: JsonObject): JsonObject {
@@ -379,13 +473,25 @@ internal class SyncStore(
         return write(next, body, true).also(vault::write)
     }
 
-    suspend fun delete(local: JsonObject, expectedVersion: Long? = null, keepKeys: Boolean = true): JsonObject {
+    suspend fun delete(
+        local: JsonObject, expectedVersion: Long, keepKeys: Boolean = true, stop: Boolean = false,
+    ): JsonObject {
         val state = refresh(local)
-        require(expectedVersion == null || state.number("version") == expectedVersion)
-        val detached = state.detached(keepKeys)
-        val headers = state.deviceHeaders() + ("If-Match" to "\"${state.number("version")}\"")
-        require(http.request(state.recordPath(), "DELETE", headers = headers).status == 204)
+        if (state.number("version") != expectedVersion) throw SyncReviewChanged()
+        val detached = state.detached(keepKeys, stop)
+        val headers = state.deviceHeaders() + ("If-Match" to "\"$expectedVersion\"")
+        val intent = emptyBody.set("version", expectedVersion).with("stop" to JsonPrimitive(stop), "keep" to JsonPrimitive(keepKeys))
+        vault.write(state.with("pending_delete" to intent))
+        try {
+            require(http.request(state.recordPath(), "DELETE", headers = headers).status == 204)
+        } catch (e: SyncProblem) {
+            if (e.status != 412) throw e
+            vault.write(state)
+            refresh(state)
+            throw SyncReviewChanged()
+        }
+        vault.write(detached)
         clearBackup()
-        return detached.also(vault::write)
+        return detached
     }
 }

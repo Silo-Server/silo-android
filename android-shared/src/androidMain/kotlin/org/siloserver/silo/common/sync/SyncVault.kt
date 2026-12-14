@@ -61,7 +61,7 @@ internal class SyncVault(context: Context, purpose: String) : RecordVault {
         return cipher.doFinal(bytes, 12, bytes.size - 12)
     }
 
-    fun read(): JsonObject {
+    override fun read(): JsonObject {
         val bytes = try { file.readFully() } catch (_: FileNotFoundException) {
             check(!file.baseFile.exists())
             return emptyBody
@@ -83,7 +83,7 @@ internal class SyncVault(context: Context, purpose: String) : RecordVault {
     }
 
     override fun lockAppKey(item: String) = lock("$name.app", item.encodeToByteArray(), true).b64()
-    fun unlockAppKey(sealed: String) = unlock("$name.app", sealed.raw(), true).decodeToString(throwOnInvalidSequence = true)
+    override fun unlockAppKey(sealed: String) = unlock("$name.app", sealed.raw(), true).decodeToString(throwOnInvalidSequence = true)
 
     fun signingKey(id: String, create: Boolean = false): SyncKey = deviceKey("sign", id, create)
 
@@ -111,7 +111,17 @@ internal class SyncVault(context: Context, purpose: String) : RecordVault {
             }
             val spec = KeyGenParameterSpec.Builder(alias, purpose).setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
             if (role == "sign") spec.setDigests(KeyProperties.DIGEST_SHA256)
-            KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").run {
+            if (Build.VERSION.SDK_INT >= 28 && role == "sign") {
+                try {
+                    KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").run {
+                        initialize(spec.setIsStrongBoxBacked(true).build())
+                        generateKeyPair()
+                    }
+                } catch (_: android.security.keystore.StrongBoxUnavailableException) {
+                    spec.setIsStrongBoxBacked(false)
+                }
+            }
+            if (!keys.containsAlias(alias)) KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").run {
                 initialize(spec.build())
                 generateKeyPair()
             }
@@ -122,8 +132,10 @@ internal class SyncVault(context: Context, purpose: String) : RecordVault {
 }
 
 internal interface RecordVault {
+    fun read(): JsonObject = error("No saved state")
     fun write(doc: JsonObject)
     fun lockAppKey(item: String): String
+    fun unlockAppKey(sealed: String): String = error("Device authentication required")
     fun newWrapKey(): JsonObject
     fun wrapKey(info: JsonObject): SyncKey
 }

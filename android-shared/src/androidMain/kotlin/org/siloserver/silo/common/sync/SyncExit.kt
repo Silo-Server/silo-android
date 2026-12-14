@@ -9,19 +9,34 @@ class SyncExitReview internal constructor(
     val needsPin: Boolean,
     val canAddPassword: Boolean,
     internal val identity: String,
+    internal val version: Long,
 )
 
-internal fun JsonObject.detached(keepKeys: Boolean = true): JsonObject {
+class SyncReviewChanged internal constructor() : Exception()
+class SyncExitPending internal constructor() : Exception()
+
+internal fun JsonObject.detached(keepKeys: Boolean = true, stop: Boolean = false): JsonObject {
+    if (rows("device_removals").isNotEmpty() || rows("edits").any { it.str("type") in setOf("leave", "disconnect") }) throw SyncExitPending()
+    val jobs = only(setOf("departures", "invitations"))
+    val leaving = jobs.with("invitations" to JsonArray(jobs.rows("invitations").map { it.set("withdraw", stamp()) }))
     val id = str("id")
     val list = book()
     val own = JsonObject(list.publicDevice(id) - "token_hash" - "wrap_key")
     if (!keepKeys) {
         val fresh = random(16).b64()
-        return emptyBody.set("id", fresh).with("doc" to initialList(fresh, own.str("name"), stamp()))
+        return leaving.set("id", fresh).with("doc" to initialList(fresh, own.str("name"), stamp()))
     }
-    val doc = list.with("devices" to JsonArray(listOf(own)), "openers" to noItems, "apps" to noItems)
+    var doc = list.with("devices" to JsonArray(listOf(own)), "openers" to noItems, "apps" to noItems)
         .set("wrap_secret", random().b64()).bump()
-    return emptyBody.set("id", id).with("doc" to doc, "accounts" to value("accounts"))
+    if (stop) {
+        doc = doc.with("profiles" to emptyBody.set("version", 0).with("items" to noItems))
+            .mapRows("servers", { it.str("server_id") }) { server ->
+                server.mapRows("accounts", { it.str("account_id") }) { row ->
+                    JsonObject(row - profileFields).with("changed" to JsonObject(row.value("changed") - profileFields))
+                }
+            }
+    }
+    return leaving.set("id", id).with("doc" to doc, "accounts" to value("accounts"))
 }
 
 internal fun JsonObject.members(): List<SyncAccount> = objects("servers").flatMap { server ->
@@ -71,11 +86,12 @@ suspend fun PhoneSync.reviewExit(account: SyncAccount, pin: String?, password: S
     val (route, headers) = authenticatedRoute(account, key = true)
     val identity = state.exitIdentity(account, headers.getValue("Authorization"))
     val (needsPin, canAdd) = route.checkExit(headers, pin, password)
-    SyncExitReview(account, needsPin, canAdd, identity)
+    SyncExitReview(account, needsPin, canAdd, identity, state.number("version"))
 }
 
-suspend fun PhoneSync.stop(confirmed: Set<SyncExitReview>, keepKeys: Boolean) = run { local ->
+suspend fun PhoneSync.stop(confirmed: Set<SyncExitReview>, keepKeys: Boolean, reviewedVersion: Long) = run { local ->
     val state = store.refresh(local)
+    if (state.number("version") != reviewedVersion || confirmed.any { it.version != reviewedVersion }) throw SyncReviewChanged()
     val members = state.book().members()
     require(confirmed.size == members.size && confirmed.map { it.account }.toSet() == members.toSet())
     for (review in confirmed) {
@@ -85,6 +101,6 @@ suspend fun PhoneSync.stop(confirmed: Set<SyncExitReview>, keepKeys: Boolean) = 
         require(state.exitIdentity(review.account, auth) == review.identity)
         route.request("${route.base}/api/v2/profiles", headers = mapOf("Authorization" to auth))
     }
-    store.delete(state, expectedVersion = state.number("version"), keepKeys = keepKeys)
+    store.delete(state, expectedVersion = reviewedVersion, keepKeys = keepKeys, stop = true)
     Unit
 }

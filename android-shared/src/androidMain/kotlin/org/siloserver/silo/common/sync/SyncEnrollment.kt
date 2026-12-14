@@ -11,7 +11,12 @@ class EnrollmentLogin internal constructor(
     private val login: String,
     val name: String,
     val serverName: String,
+    val restored: SyncAccount? = null,
+    internal val restoredJoin: String? = null,
 ) {
+    internal fun forRestoredAccount(member: SyncAccount, join: String) =
+        EnrollmentLogin(server, account, user, verifiedServer, login, name, serverName, member, join)
+
     internal fun matches(current: EnrollmentLogin, renewed: Boolean = false): Boolean =
         server == current.server && account == current.account && user == current.user &&
             (verifiedServer == null || verifiedServer == current.verifiedServer) &&

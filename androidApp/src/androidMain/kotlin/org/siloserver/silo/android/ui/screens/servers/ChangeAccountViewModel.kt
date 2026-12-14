@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.sync.PhoneSync
+import org.siloserver.silo.common.sync.groupVerifiedServers
 import org.siloserver.silo.common.sync.ProfileAccess
 import org.siloserver.silo.common.sync.ProfileFace
 import org.siloserver.silo.common.sync.useProfileAccess
@@ -77,7 +78,7 @@ class ChangeAccountViewModel(
                     entries, accounts, activeServerId, activeAccountId ->
                 // An account counts as open only while it has a session.
                 val open = activeAccountId?.takeIf { !tokenManager.getAccessToken().isNullOrBlank() }
-                buildAccountGroups(entries, accounts, activeServerId, open)
+                buildAccountGroups(entries, accounts, activeServerId, open).groupVerifiedServers()
             }.collect { groups ->
                 _uiState.update { it.copy(groups = groups) }
             }

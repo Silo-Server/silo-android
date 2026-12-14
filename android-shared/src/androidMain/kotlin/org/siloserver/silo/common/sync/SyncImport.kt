@@ -25,7 +25,9 @@ internal fun JsonObject.adopt(incoming: JsonObject, selected: Set<SyncAccount>?)
         var merged = mergeOffline(previous, remote)
         require(merged.value("removed").member("devices", id) == null)
         if (merged.member("devices", id) == null) merged = merged.replaceRow("devices", newDevice(id, own.str("name"), stamp()))
-        return incoming.with("doc" to merged, "accounts" to value("accounts"))
+        return incoming.with("doc" to merged, "accounts" to value("accounts"),
+            "departures" to (get("departures") ?: noItems), "invitations" to (get("invitations") ?: noItems))
+            .departures(previous, str("id")).introductions()
     }
     var doc = remote
     val accepted = mutableSetOf<String>()
@@ -64,5 +66,6 @@ internal fun JsonObject.adopt(incoming: JsonObject, selected: Set<SyncAccount>?)
         val key = "${member.serverId}/${member.accountId}"
         if (key !in accepted && doc.server(member.serverId)?.account(member.accountId) != null) result = result.unverified(key)
     }
-    return result
+    return result.with("departures" to (get("departures") ?: noItems),
+        "invitations" to JsonArray(rows("invitations").map { it.set("withdraw", stamp()) })).introductions()
 }

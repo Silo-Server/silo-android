@@ -277,12 +277,19 @@ val androidModule = module {
         )
     }
     single {
+        org.siloserver.silo.common.sync.TvSync(
+            androidContext(), get(), get(),
+            org.siloserver.silo.common.pairing.RegistryPairingAuthPort(get(), get(), get(), get()),
+        )
+    }
+    single {
         org.siloserver.silo.common.sync.PhoneSync(
             androidContext(), get(), get(),
             org.siloserver.silo.common.pairing.RegistryPairingAuthPort(get(), get(), get(), get()),
             get(), get(), get(),
             consent = get(),
             platform = org.siloserver.silo.android.sync.AndroidSyncPlatform(androidContext()),
+            tablet = get(), accountAuth = get(),
         )
     }
     // Saved servers with their accounts; each account approves with its own credentials.

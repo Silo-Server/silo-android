@@ -13,7 +13,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.bouncycastle.crypto.ec.CustomNamedCurves
 
-internal class UnsupportedListFormat : IllegalArgumentException()
+class UnsupportedListFormat : IllegalArgumentException()
 internal class DifferentListSecret : IllegalArgumentException()
 
 /** Bound nesting before deserialization, and detect repeated keys before the JSON parser collapses them. */
@@ -255,7 +255,13 @@ internal fun JsonObject.validateList(): JsonObject {
         for (record in removed.distinctRows(name)) {
             record.str("at").checkTime()
             if (name == "devices") record.checkDevice(removed = true)
-            if (name == "accounts" && "person_key_ids" in record) record.strings("person_key_ids")
+            if (name == "accounts") {
+                if ("person_key_ids" in record) record.strings("person_key_ids")
+                record.checkTimes("server_signout_at")
+                record.rows("tv_notices").forEach { job ->
+                    if ("delivered_position" in job) require(job.number("delivered_position") in 1..9_007_199_254_740_991)
+                }
+            }
         }
     }
     for (server in distinctRows("servers", "server_id")) {
