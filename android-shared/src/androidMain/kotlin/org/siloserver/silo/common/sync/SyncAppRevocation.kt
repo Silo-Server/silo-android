@@ -57,6 +57,6 @@ internal suspend fun PhoneSync.finishDepartureApps(
         }
         if (actions != results) updated = updated.replaceRow("apps", app.with("revocations" to JsonArray(results)))
     }
-    val next = if (updated == removed) state else store.commitList(state, doc.with("removed" to updated))
+    val next = if (updated == removed) state else store.commitList(state, doc.with("removed" to updated), revoking = true)
     return next to done
 }

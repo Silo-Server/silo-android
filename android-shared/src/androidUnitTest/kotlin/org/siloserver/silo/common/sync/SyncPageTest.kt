@@ -6,6 +6,7 @@ import kotlin.test.assertFails
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -52,6 +53,37 @@ class SyncPageTest {
         for (retired in listOf("preset:avatar-2", "preset:farm-unknown", "preset:farm-cat/..")) {
             assertFails { doc.pageChange(change.set("picture", retired), "phone") }
         }
+    }
+
+    @Test
+    fun revocationWaitsForLateGrantAndChecksServerResult() = runTest {
+        val issued = 1_700_000_000_000L
+        val job = emptyBody.set("issued_at", stamp(issued)).set("id", "app")
+        val key = json("""{"kid":"app","id":"915af828-cc33-44d7-88ee-8c32ab930451","kind":"app","enrolled_by":"grant","status":"active"}""")
+        val late = settleApp(job, { emptyList() }, { error("No key to revoke") }, issued + 359_999)
+        assertTrue(late.appPending())
+        assertFalse(settleApp(job, { emptyList() }, { error("No key to revoke") }, issued + 360_000).appPending())
+        assertTrue(settleApp(late, { listOf(key) }, {}, issued + 1_000).appPending())
+        var live = listOf(key, key.set("kid", "other"))
+        val confirmed = settleApp(late, { live }, { id ->
+            assertEquals(key.str("id"), id.toString())
+            live = live.drop(1)
+        }, issued + 2_000)
+        assertFalse(confirmed.appPending())
+        assertEquals("other", live.single().str("kid"))
+    }
+
+    @Test
+    fun removingMembershipKeepsPlayerRevocationVisibleWithoutPrivateState() {
+        val initial = doc()
+        val grants = initial.prepareGrants(player, initial.pageTargets().take(2), 123000)
+        val removed = grants.doc.withoutAccount("first", "1", stamp(124000))
+        assertEquals("2", removed.objects("apps").single().str("account_id"))
+        val departure = json("""{"server_id":"first","account_id":"1","auth":"secret"}""")
+        val pending = removed.pageView("phone", listOf(departure)).objects("pending")
+        assertEquals(setOf("app", "account"), pending.map { it.str("kind") }.toSet())
+        assertTrue(pending.all { it.str("account") == "1" && it.str("server") == "Silo" })
+        assertFalse(pending.toString().contains("secret"))
     }
 
     @Test
