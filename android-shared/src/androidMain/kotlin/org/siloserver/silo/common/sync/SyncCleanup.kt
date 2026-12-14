@@ -46,9 +46,7 @@ internal suspend fun finishSessionWork(end: suspend () -> Unit): Boolean {
 internal fun JsonObject.pendingCleanup(): Boolean {
     val removed = value("removed")
     if (removed.rows("accounts").any { it.rows("tv_notices").any { job -> "settled_at" !in job } }) return true
-    if (removed.rows("apps").any { it.rows("revocations").any { job ->
-        "settled_at" !in job || (job.optional("reopened_at") ?: "") >= job.str("settled_at")
-    } }) return true
+    if (removed.rows("apps").any { it.rows("revocations").any { job -> job.appPending() } }) return true
     return removed.rows("devices").any { device ->
         val marks = device.value("settled")
         device.stringList("reader_token_hashes").any { it !in marks } ||
@@ -89,11 +87,12 @@ internal suspend fun PhoneSync.finishRemovals(state: JsonObject): JsonObject {
         val actions = app.rows("revocations")
         if (actions.isEmpty()) continue
         val result = actions.map { row ->
-            if ("settled_at" in row && (row.optional("reopened_at") ?: "") < row.str("settled_at")) return@map row
+            if (!row.appPending()) return@map row
             attempt {
+                require(row.str("id") == app.str("id"))
                 val target = SyncAccount(row.str("server_id"), row.str("account_id"), "", "")
-                revoke(target, row.str("id"), "app")
-                row.set("settled_at", stamp())
+                val (route, headers) = authenticatedRoute(target, key = true)
+                route.settleAppJob(row, headers)
             } ?: row
         }
         pending = pending.replaceRow("apps", app.with("revocations" to JsonArray(result)))
