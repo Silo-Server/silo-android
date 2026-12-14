@@ -306,7 +306,7 @@ class AndroidServerRegistry(
         if (byId.size != choices.size || choices.isEmpty()) return@withLock false
         val target = destination?.let { byId[it] ?: return@withLock false }
         if (target != null && target.profileId == null) return@withLock false
-        val editor = prefs.edit()
+        val updates = mutableMapOf<String, String?>()
         val now = System.currentTimeMillis()
         for (choice in choices) {
             val account = state.accounts.singleOrNull { it.localAccountId == choice.accountId &&
@@ -320,8 +320,8 @@ class AndroidServerRegistry(
             } else if (account.profileId != choice.previousId || choice.token != null) return@withLock false
             val profileKey = key(EncryptedTokenManagerImpl.KEY_PROFILE_ID)
             val proofKey = key(EncryptedTokenManagerImpl.KEY_PROFILE_TOKEN)
-            if (id == null) editor.remove(profileKey) else editor.putString(profileKey, id)
-            if (choice.token == null) editor.remove(proofKey) else editor.putString(proofKey, choice.token)
+            updates[profileKey] = id
+            updates[proofKey] = choice.token
         }
         val next = state.copy(
             activeServerId = target?.serverId ?: state.activeServerId,
@@ -332,8 +332,18 @@ class AndroidServerRegistry(
                     lastUsedAtEpochMs = if (account.localAccountId == destination) now else account.lastUsedAtEpochMs)
             },
         )
-        editor.putString(KEY_REGISTRY_STATE, json.encodeToString(next))
-        if (!current() || !commitEditor(editor)) return@withLock false
+        updates[KEY_REGISTRY_STATE] = json.encodeToString(next)
+        val previous = updates.keys.associateWith { prefs.getString(it, null) }
+        fun edit(values: Map<String, String?>) = prefs.edit().apply {
+            for ((key, value) in values) if (value == null) remove(key) else putString(key, value)
+        }
+        if (!current()) return@withLock false
+        if (!commitEditor(edit(updates))) {
+            // SharedPreferences publishes to memory before reporting disk failure.
+            // Restore every touched slot before releasing the registry and token locks.
+            if (!commitEditor(edit(previous))) edit(previous).apply()
+            return@withLock false
+        }
         applyStateLocked(next)
         true
     }

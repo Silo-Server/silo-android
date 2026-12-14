@@ -7,6 +7,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
+import org.siloserver.silo.model.server.CachedProfile
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -15,6 +16,39 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class EncryptedTokenManagerScopeGenerationTest {
+
+    @Test
+    fun failedPairedProfileCommitRestoresSlotsEvenWhenRestoreReportsFailure() = runTest {
+        val prefs = seededRegistryPreferences(activeServerId = "server-a")
+        val barrier = DefaultIdentityTransitionBarrier()
+        var failures = 0
+        val registry = AndroidServerRegistry(prefs, barrier, commitEditor = { editor ->
+            editor.commit()
+            if (failures > 0) { failures--; false } else true
+        })
+        val tokens = EncryptedTokenManagerImpl(prefs, registry, barrier)
+        val choices = listOf("server-a", "server-b").map { server ->
+            val id = tokens.replaceAccountSession(serverId = server, accessToken = "access-$server",
+                refreshToken = "refresh", expiresIn = 3600, account = AccountSignIn(server, "Sam"))
+            registry.setCachedProfiles(id, listOf(CachedProfile("new", "Sam", hasPin = true, syncId = "sync")))
+            PairedProfileChoice(server, id, requireNotNull(tokens.savedLoginId(server, id)), "sync", "new", "new-proof")
+        }
+        tokens.setProfileIdentity("old", "old-proof")
+        registry.setAccountProfileId(choices.last().accountId, "old")
+        val before = prefs.all.toMap()
+        val scope = requireNotNull(tokens.snapshotCurrentScope())
+        failures = 2
+        assertFalse(tokens.commitPairedProfiles(scope, choices, choices.first().accountId) { true })
+        assertEquals(0, failures)
+        assertEquals(before, prefs.all)
+        assertEquals("server-b", registry.activeServerId.value)
+        assertEquals("old", tokens.getProfileId())
+        assertEquals("old-proof", tokens.getProfileToken())
+        prefs.edit().putString("later", "value").commit()
+        val reopened = EncryptedTokenManagerImpl(prefs, AndroidServerRegistry(prefs))
+        assertEquals("old", reopened.getProfileId())
+        assertEquals("old-proof", reopened.getProfileToken())
+    }
 
     @Test
     fun signOutTargetUsesTheLiveRegistryServerEvenBeforeTheCacheObserverRuns() = runTest {
