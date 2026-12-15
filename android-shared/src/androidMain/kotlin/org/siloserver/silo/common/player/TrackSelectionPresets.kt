@@ -11,6 +11,7 @@ import org.siloserver.silo.model.catalog.AudioTrack
 import org.siloserver.silo.model.playback.AudioPassthroughCapabilities
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.HdrCapabilities
+import org.siloserver.silo.model.settings.LanguageOptions
 import org.siloserver.silo.playback.canonicalSubtitleLanguage
 
 /**
@@ -32,11 +33,29 @@ import org.siloserver.silo.playback.canonicalSubtitleLanguage
  */
 @UnstableApi
 object TrackSelectionPresets {
+    /**
+     * The audio language to look for first. A set language wins. With none
+     * set, or with Original language (`x-silo-original`), it is the item's
+     * [originalLanguage] when known, else null so the file's default track
+     * decides, as the server does. The private-use tag never comes back,
+     * so it cannot reach Media3 or the ranking as a language.
+     */
     fun effectivePreferredAudioLanguage(
         settingsLanguage: String?,
         profileLanguage: String?,
-    ): String? = settingsLanguage?.trim()?.takeIf { it.isNotEmpty() }
-        ?: profileLanguage?.trim()?.takeIf { it.isNotEmpty() }
+        originalLanguage: String? = null,
+    ): String? {
+        val chosen = settingsLanguage?.trim()?.takeIf { it.isNotEmpty() }
+            ?: profileLanguage?.trim()?.takeIf { it.isNotEmpty() }
+        if (chosen != null && !LanguageOptions.isOriginalLanguage(chosen)) return chosen
+        // Match the server's itemOriginalLanguage for TMDB metadata.
+        val original = originalLanguage?.trim() ?: return null
+        return when (original.lowercase()) {
+            "cn" -> "yue"
+            "", "xx", "und", "zxx" -> null
+            else -> original
+        }
+    }
 
     /**
      * TV: prioritize passthrough and let Media3 use the platform's native
@@ -101,8 +120,8 @@ object TrackSelectionPresets {
             .setPreferredVideoMimeTypes(*videoMimes.toTypedArray())
             .setPreferredAudioMimeTypes(*audioMimes.toTypedArray())
 
-        preferredAudioLanguages(preferredAudioLanguage).takeIf { it.isNotEmpty() }
-            ?.let { builder.setPreferredAudioLanguages(*it.toTypedArray()) }
+        // Always set, so no language clears one copied from the live player.
+        builder.setPreferredAudioLanguages(*preferredAudioLanguages(preferredAudioLanguage).toTypedArray())
 
         return builder.build()
     }
@@ -139,8 +158,8 @@ object TrackSelectionPresets {
             )
             .setPreferredAudioMimeTypes(*audioMimes.toTypedArray())
 
-        explicitPreferredAudioLanguages(preferredAudioLanguage).takeIf { it.isNotEmpty() }
-            ?.let { builder.setPreferredAudioLanguages(*it.toTypedArray()) }
+        // Always set, so no language clears one copied from the live player.
+        builder.setPreferredAudioLanguages(*preferredAudioLanguages(preferredAudioLanguage).toTypedArray())
 
         preferredTextLanguage?.takeIf { it.isNotBlank() }
             ?.let { builder.setPreferredTextLanguage(it) }
@@ -236,42 +255,25 @@ object TrackSelectionPresets {
     }
 
     /**
-     * Media3 language preference order. The viewer's explicit language wins;
-     * English is the deterministic fallback instead of whatever track happens
-     * to be first in the container. ISO-639 aliases are deduplicated, so
-     * `eng` and `en` do not become two artificial tiers.
+     * Media3 language preference: the resolved language alone. There is no
+     * English tier; with no language, or none of its tracks in the file,
+     * Media3 keeps the default-flagged track, matching the server's order.
+     * Original language aliases are never passed on as a language.
      */
-    internal fun preferredAudioLanguages(preferred: String?): List<String> {
-        val result = mutableListOf<String>()
-        val seen = mutableSetOf<String>()
-        listOfNotNull(preferred?.trim()?.takeIf { it.isNotEmpty() }, "en").forEach { language ->
-            val canonical = canonicalSubtitleLanguage(language) ?: language.lowercase()
-            if (seen.add(canonical)) result += language
-        }
-        return result
-    }
-
-    /**
-     * Phone keeps the container/server default when no preference is set. Once
-     * the viewer explicitly chooses a language, English remains its fallback.
-     * TV intentionally calls [preferredAudioLanguages] directly so its Auto
-     * policy is deterministic even without an explicit setting.
-     */
-    internal fun explicitPreferredAudioLanguages(preferred: String?): List<String> =
-        preferred?.trim()?.takeIf { it.isNotEmpty() }
-            ?.let(::preferredAudioLanguages)
-            .orEmpty()
+    internal fun preferredAudioLanguages(preferred: String?): List<String> =
+        listOfNotNull(
+            preferred?.trim()?.takeIf { it.isNotEmpty() && !LanguageOptions.isOriginalLanguage(it) },
+        )
 
     /**
      * Resolve the catalog audio ordinal before the server creates a playback
      * plan. Explicit per-play choices are handled by the caller; this is the
      * automatic policy used when no override exists.
      *
-     * Selection is language-first (preferred, then English), then quality. A
-     * track only enters the first pass when the current device/output can
-     * decode it or carry it as passthrough at that channel count. If the file
-     * has no directly compatible track, a second pass still chooses the best
-     * source track so the server can adapt it rather than failing playback.
+     * Selection is language-first (the language from
+     * [effectivePreferredAudioLanguage]). Rank compatible mixes within
+     * that language. If none match, follow the file's default and then
+     * catalog order, as the server does.
      */
     fun selectBestCompatibleAudioTrackOrdinal(
         tracks: List<AudioTrack>,
@@ -291,14 +293,9 @@ object TrackSelectionPresets {
             }
         }
 
-        val mainMixes = withoutCommentaryWhenMainMixExists(candidates)
-        val directlyCompatible = mainMixes.filter {
-            isDirectlyCompatibleAudioTrack(it.track, capabilities)
-        }
-        return bestAudioCandidate(directlyCompatible.filter { it.track.isDefault })?.ordinal
-            ?: bestAudioCandidate(directlyCompatible)?.ordinal
-            ?: bestAudioCandidate(mainMixes.filter { it.track.isDefault })?.ordinal
-            ?: bestAudioCandidate(mainMixes)?.ordinal
+        // A later dub must not win on codec alone. The server can adapt
+        // the selected track when this output cannot play it directly.
+        return tracks.indexOfFirst { it.isDefault }.takeIf { it >= 0 } ?: 0
     }
 
     /**
