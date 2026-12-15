@@ -85,8 +85,11 @@ class DamagedVideoRecovery {
         lastFrameCount = null
     }
 
-    fun onFrame(mount: Long) {
-        if (pending(mount)) renderedFrame = true
+    fun onFrame(mount: Long, renderedFrames: Int? = null) {
+        if (!pending(mount) || renderedFrame) return
+        renderedFrame = true
+        // A short final segment can end before the first position tick.
+        lastFrameCount = renderedFrames?.coerceAtLeast(1)
     }
 
     // Audio can advance the clock while video is frozen. Take a fresh baseline
@@ -101,6 +104,10 @@ class DamagedVideoRecovery {
         return true
     }
 }
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+fun Player.renderedVideoFrames(): Int? =
+    (this as? androidx.media3.exoplayer.ExoPlayer)?.updatedVideoDecoderCounters()?.renderedOutputBufferCount
 
 /** A seek into the damaged region can fail before the next video sample is read. */
 fun PlaybackException.failedDamageSkip(): Boolean = when (errorCode) {

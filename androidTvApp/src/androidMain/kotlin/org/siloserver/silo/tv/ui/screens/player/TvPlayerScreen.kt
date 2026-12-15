@@ -163,6 +163,7 @@ import org.siloserver.silo.common.player.subtitlesForVideoMediaMount
 import org.siloserver.silo.common.player.mediaMountKey
 import org.siloserver.silo.common.player.mountedPlaybackKey
 import org.siloserver.silo.common.player.updatedVideoDecoderCounters
+import org.siloserver.silo.common.player.renderedVideoFrames
 import org.siloserver.silo.common.player.VideoPlaybackAnalyticsListener
 import org.siloserver.silo.common.player.videoMountToken
 import org.siloserver.silo.common.player.backend.VideoPlaybackBackend
@@ -1916,7 +1917,7 @@ fun TvPlayerScreen(
                     pictureShown = true
                     startupStallDetector.onFirstFrameRendered()
                     postResumeStallDetector.onFirstFrameRendered()
-                    viewModel.onFirstVideoFrameRendered(mountToken)
+                    viewModel.onFirstVideoFrameRendered(mountToken, player.renderedVideoFrames())
                 }
 
                 // Audio renders no frame, so a mount with audio and no video
@@ -3108,8 +3109,7 @@ private fun TvPlayerCommandEffects(
                 viewModel.onPositionChanged(
                     player.currentPosition,
                     player.duration.coerceAtLeast(0L),
-                    renderedFrames = (player as? androidx.media3.exoplayer.ExoPlayer)
-                        ?.updatedVideoDecoderCounters()?.renderedOutputBufferCount,
+                    renderedFrames = player.renderedVideoFrames(),
                 )
                 // Mounted-transport extent for the VM's native-first seek
                 // decision (see TvPlayerViewModel.mountedSeekableSourceRange).

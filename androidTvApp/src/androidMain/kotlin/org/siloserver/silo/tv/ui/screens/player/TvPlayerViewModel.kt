@@ -12,6 +12,7 @@ import org.siloserver.silo.common.player.failureDiagnostics
 import org.siloserver.silo.common.player.failureClassification
 import org.siloserver.silo.common.player.hasDamagedVideoSample
 import org.siloserver.silo.common.player.DamagedVideoRecovery
+import org.siloserver.silo.common.player.renderedVideoFrames
 import org.siloserver.silo.common.player.claimDamagedVideoSample
 import org.siloserver.silo.common.player.damagedSampleSeconds
 import org.siloserver.silo.common.player.failedDamageSkip
@@ -4096,6 +4097,7 @@ class TvPlayerViewModel(
         positionMs: Long,
         durationMs: Long,
         renderedFrames: Int? = null,
+        atEnd: Boolean = false,
     ) {
         if (positionMs < 0) return
         // A new recovery response updates the source/player timeline before Compose can run the
@@ -4136,10 +4138,12 @@ class TvPlayerViewModel(
         if (currentState.error == TvPlayerErrors.DAMAGED_VIDEO) return
         if (skippingDamage) {
             // A requested start is not a resume point until video actually advances.
-            if (!currentState.isPlaying || currentState.error != null ||
+            if ((!currentState.isPlaying && !atEnd) || currentState.error != null ||
                 !damageRecovery.resumed(currentState.transportMountNonce, rawPositionSec, renderedFrames)
             ) return
-            showPlayerMessage("Skipped a damaged section of the video.", textRes = CommonR.string.player_notice_skippedDamage)
+            if (!atEnd) {
+                showPlayerMessage("Skipped a damaged section of the video.", textRes = CommonR.string.player_notice_skippedDamage)
+            }
         }
         val durationSec = mappedDurationSec
         val seekWasActive = skippingDamage || activeSeekTargetSec != null
@@ -4217,9 +4221,9 @@ class TvPlayerViewModel(
         }
     }
 
-    fun onFirstVideoFrameRendered(transportMountNonce: Long?) {
+    fun onFirstVideoFrameRendered(transportMountNonce: Long?, renderedFrames: Int? = null) {
         if (transportMountNonce != _uiState.value.transportMountNonce) return
-        damageRecovery.onFrame(_uiState.value.transportMountNonce)
+        damageRecovery.onFrame(_uiState.value.transportMountNonce, renderedFrames)
         hasRenderedFirstFrame = true
         _uiState.update { it.copy(startedContentId = it.contentId) }
         playbackSessionManager.reportFirstVideoFrame(_uiState.value.stats)
@@ -5742,8 +5746,19 @@ class TvPlayerViewModel(
     fun onApproachingEnd(videoEnded: Boolean = false, servicePlayer: androidx.media3.common.Player? = null) {
         if (_uiState.value.error == TvPlayerErrors.DAMAGED_VIDEO) return
         if (damageRecovery.pending(_uiState.value.transportMountNonce)) {
-            if (videoEnded && damageRecovery.replacementEnded(servicePlayer)) stopDamagedVideo(servicePlayer)
-            return
+            if (!videoEnded || servicePlayer == null || !damageRecovery.replacementEnded(servicePlayer)) return
+            // ENDED clears isPlaying before the last position tick. Reconcile
+            // the verified replacement before deciding whether Up Next applies.
+            onPositionChanged(
+                servicePlayer.currentPosition,
+                servicePlayer.duration,
+                renderedFrames = servicePlayer.renderedVideoFrames(),
+                atEnd = true,
+            )
+            if (damageRecovery.pending(_uiState.value.transportMountNonce)) {
+                stopDamagedVideo(servicePlayer)
+                return
+            }
         }
         if (nextUpTransitionGate.isActive) return
         // Watch Together is authoritative — never auto-advance a room member

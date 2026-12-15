@@ -11,6 +11,7 @@ import org.siloserver.silo.common.player.failureDiagnostics
 import org.siloserver.silo.common.player.failureClassification
 import org.siloserver.silo.common.player.hasDamagedVideoSample
 import org.siloserver.silo.common.player.DamagedVideoRecovery
+import org.siloserver.silo.common.player.renderedVideoFrames
 import org.siloserver.silo.common.player.claimDamagedVideoSample
 import org.siloserver.silo.common.player.damagedSampleSeconds
 import org.siloserver.silo.common.player.failedDamageSkip
@@ -3580,6 +3581,7 @@ class PlayerViewModel(
         durationMs: Long,
         bufferedPositionMs: Long = 0L,
         renderedFrames: Int? = null,
+        atEnd: Boolean = false,
     ) {
         if (positionMs < 0) return
         // A recovery state update precedes the actual Media3 remount. Ignore
@@ -3631,10 +3633,12 @@ class PlayerViewModel(
         if (currentState.error == DAMAGED_VIDEO) return
         if (skippingDamage) {
             // A requested start is not a resume point until video actually advances.
-            if (!currentState.isPlaying || currentState.error != null ||
+            if ((!currentState.isPlaying && !atEnd) || currentState.error != null ||
                 !damageRecovery.resumed(currentState.mediaMountGeneration, rawPositionSec, renderedFrames)
             ) return
-            showVersionSwitchMessage(PlayerMessage.Res(CommonR.string.player_notice_skippedDamage))
+            if (!atEnd) {
+                showVersionSwitchMessage(PlayerMessage.Res(CommonR.string.player_notice_skippedDamage))
+            }
         }
         val durationSec = mappedDurationSec
         val bufferedSec = mappedBufferedSec
@@ -3792,9 +3796,9 @@ class PlayerViewModel(
         }
     }
 
-    fun onFirstVideoFrameRendered(mediaMountGeneration: Long?) {
+    fun onFirstVideoFrameRendered(mediaMountGeneration: Long?, renderedFrames: Int? = null) {
         if (mediaMountGeneration != _uiState.value.mediaMountGeneration) return
-        damageRecovery.onFrame(_uiState.value.mediaMountGeneration)
+        damageRecovery.onFrame(_uiState.value.mediaMountGeneration, renderedFrames)
         hasRenderedFirstFrame = true
         _uiState.update { it.copy(startedContentId = it.contentId) }
         playbackSessionManager.reportFirstVideoFrame(_uiState.value.stats)
@@ -6671,8 +6675,19 @@ class PlayerViewModel(
     fun onApproachingEnd(videoEnded: Boolean = false, servicePlayer: androidx.media3.common.Player? = null) {
         if (_uiState.value.error == DAMAGED_VIDEO) return
         if (damageRecovery.pending(_uiState.value.mediaMountGeneration)) {
-            if (videoEnded && damageRecovery.replacementEnded(servicePlayer)) stopDamagedVideo(servicePlayer)
-            return
+            if (!videoEnded || servicePlayer == null || !damageRecovery.replacementEnded(servicePlayer)) return
+            // ENDED clears isPlaying before the last position tick. Reconcile
+            // the verified replacement before deciding whether Up Next applies.
+            onPositionChanged(
+                servicePlayer.currentPosition,
+                servicePlayer.duration,
+                renderedFrames = servicePlayer.renderedVideoFrames(),
+                atEnd = true,
+            )
+            if (damageRecovery.pending(_uiState.value.mediaMountGeneration)) {
+                stopDamagedVideo(servicePlayer)
+                return
+            }
         }
         if (nextUpTransitionGate.isActive) return
         // Watch Party is authoritative — never auto-advance a room member.
