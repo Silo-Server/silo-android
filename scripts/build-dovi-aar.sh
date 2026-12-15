@@ -20,7 +20,7 @@ NDK="${ANDROID_NDK_HOME:-$SDK/ndk/$NDK_VERSION}"
 HOST_TAG="${ANDROID_NDK_HOST_TAG:-darwin-x86_64}"
 TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/$HOST_TAG"
 WORK_ROOT="${DOVI_WORK_ROOT:-$ROOT/android-shared/build/dovi-aar}"
-OUT="${DOVI_OUT:-$ROOT/android-shared/libs/silo-dovi-bridge-$VERSION.aar}"
+PINNED_AAR="$ROOT/android-shared/libs/silo-dovi-bridge-$VERSION.aar"
 JNI_SOURCE="$ROOT/android-shared/src/native/dovi/silo_dovi.cpp"
 PROVENANCE="$ROOT/android-shared/src/native/dovi/provenance.json"
 MANIFEST="$ROOT/android-shared/src/native/dovi/AndroidManifest.xml"
@@ -194,6 +194,7 @@ verify_provenance() {
 }
 
 if [[ "${1:-}" == "--verify-provenance" ]]; then
+  OUT="${DOVI_OUT:-$PINNED_AAR}"
   verify_provenance
   exit
 elif [[ $# -ne 0 ]]; then
@@ -203,6 +204,15 @@ fi
 verify_toolchains
 mkdir -p "$WORK_ROOT"
 WORK="$(mktemp -d "$WORK_ROOT/run.XXXXXX")"
+
+# Rebuilds are for comparison. Gradle consumes the pinned archive directly.
+OUT="${DOVI_OUT:-$WORK/silo-dovi-bridge-$VERSION.aar}"
+[[ "$OUT" == /* ]] || OUT="$PWD/$OUT"
+mkdir -p "$(dirname "$OUT")"
+if [[ "$OUT" == "$PINNED_AAR" || "$OUT" -ef "$PINNED_AAR" ]]; then
+  fail "Choose a DOVI_OUT outside the pinned AAR path: $PINNED_AAR"
+fi
+
 mkdir -p "$WORK/aar/jni" "$WORK/aar/META-INF"
 cp "$MANIFEST" "$WORK/aar/AndroidManifest.xml"
 cp "$NOTICES" "$WORK/aar/META-INF/SILO_DOVI_NOTICES.txt"
@@ -296,7 +306,6 @@ build_abi \
   x86_64-linux-android \
   CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER
 
-mkdir -p "$(dirname "$OUT")"
 rm -f "$OUT"
 TZ=UTC touch -t 198001010000 \
   "$WORK/aar/AndroidManifest.xml" \
