@@ -2,26 +2,42 @@ package org.siloserver.silo.android.ui.metadata
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
-import org.siloserver.silo.common.R.string as S
-import org.siloserver.silo.common.i18n.*
-import org.siloserver.silo.network.apiv2.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.siloserver.silo.android.ui.components.SiloDialog
+import org.siloserver.silo.android.ui.components.SiloDialogAction
+import org.siloserver.silo.android.ui.components.SiloDialogActionStyle
+import org.siloserver.silo.android.ui.components.SiloDialogColors
 import org.siloserver.silo.android.ui.components.SiloDropdownMenu
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
+import org.siloserver.silo.android.ui.theme.SiloBodyStyle
+import org.siloserver.silo.android.ui.theme.SiloDestructive
+import org.siloserver.silo.android.ui.theme.SiloForeground
+import org.siloserver.silo.android.ui.theme.SiloHeadlineStyle
+import org.siloserver.silo.android.ui.theme.SiloSecondaryText
+import org.siloserver.silo.android.ui.theme.SiloSurfaceContainerLow
+import org.siloserver.silo.common.i18n.*
+import org.siloserver.silo.common.R.string as S
 
 internal val LocalPart = compositionLocalOf<org.siloserver.silo.model.catalog.EpisodeRange.Part?> { null }
 
@@ -72,19 +88,39 @@ private fun ManagementDialog(panel: Panel) {
             val compact = maxWidth < 600.dp
             Surface(
                 modifier = Modifier.widthIn(max = if (menu) 440.dp else 760.dp)
-                    .padding(if (compact && !menu) 0.dp else 16.dp)
+                    .padding(if (compact && !menu) 0.dp else 22.dp)
                     .fillMaxWidth().then(if (menu) Modifier else Modifier.fillMaxHeight(if (compact) 1f else .93f)),
-                shape = RoundedCornerShape(if (compact && !menu) 0.dp else 24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(if (compact && !menu) 0.dp else 28.dp),
+                color = if (menu) SiloDialogColors.Surface else SiloSurfaceContainerLow,
+                contentColor = SiloForeground,
+                border = if (compact && !menu) null else BorderStroke(1.dp, SiloDialogColors.Stroke),
             ) {
-                Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(stringResource(panel.action.title), style = MaterialTheme.typography.titleLarge)
-                            Text(target.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                Column(
+                    Modifier.padding(horizontal = 18.dp, vertical = if (menu) 18.dp else 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                stringResource(panel.action.title),
+                                fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                target.title,
+                                style = SiloBodyStyle, color = SiloDialogColors.Body,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        IconButton(onClick = panel::close, enabled = !panel.busy) {
-                            Icon(Icons.Default.Close, stringResource(S.common_cancel))
+                        IconButton(
+                            onClick = panel::close,
+                            enabled = !panel.busy,
+                            colors = IconButtonDefaults.iconButtonColors(containerColor = SiloDialogColors.DefaultButton),
+                        ) {
+                            Icon(Icons.Default.Close, stringResource(S.common_cancel), Modifier.size(20.dp))
                         }
                     }
                     if (panel.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -111,25 +147,36 @@ private fun ManagementDialog(panel: Panel) {
 @Composable
 private fun ActionList(panel: Panel) {
     val item = panel.target
-    Column(Modifier.verticalScroll(rememberScrollState())) {
-        val actions = buildList {
-            if (!item.card) add(Action.Edit to Icons.Default.Edit)
-            if (panel.management.artwork(item)) add(Action.Artwork to Icons.Default.Image)
-            if (item.matchable) add(Action.Fix to Icons.Default.Search)
-            if (!item.card) add(Action.Refresh to Icons.Default.Refresh)
-        }
-        actions.forEach { (action, icon) ->
-            TextButton(onClick = { panel.action = action }, modifier = Modifier.fillMaxWidth()) {
-                Icon(icon, null)
-                Spacer(Modifier.width(16.dp))
-                Text(stringResource(action.title), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        ActionGroup {
+            if (!item.card) {
+                ActionRow(stringResource(Action.Edit.title), Icons.Outlined.Edit, Color(0xFF8CC8FF)) {
+                    panel.action = Action.Edit
+                }
+            }
+            if (panel.management.artwork(item)) {
+                ActionRow(stringResource(Action.Artwork.title), Icons.Outlined.PhotoLibrary, Color(0xFFCAA7FF)) {
+                    panel.action = Action.Artwork
+                }
+            }
+            if (item.matchable) {
+                ActionRow(stringResource(Action.Fix.title), Icons.Outlined.Search, Color(0xFF79DFCB)) {
+                    panel.action = Action.Fix
+                }
+            }
+            if (!item.card) {
+                ActionRow(stringResource(Action.Refresh.title), Icons.Outlined.Refresh, Color(0xFFFFC380)) {
+                    panel.action = Action.Refresh
+                }
             }
         }
-        if (item.children.isNotEmpty()) HorizontalDivider()
-        item.children.filter { it.supported }.forEach { child ->
-            TextButton(onClick = { panel.management.panel = Panel(panel.management, child) }) {
-                Text(child.title, Modifier.weight(1f))
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
+        val children = item.children.filter { it.supported }
+        if (children.isNotEmpty()) ActionGroup {
+            children.forEach { child ->
+                val icon = if (child.type == "season") Icons.Outlined.Layers else Icons.Outlined.Movie
+                ActionRow(child.title, icon, SiloForeground) {
+                    panel.management.panel = Panel(panel.management, child)
+                }
             }
         }
     }
@@ -141,22 +188,78 @@ private fun RefreshMenu(panel: Panel) {
     val running = panel.management.running[panel.target.id to false]
     Column(Modifier.verticalScroll(rememberScrollState())) {
         if (running != null) Text(running.text())
-        else for ((mode, label) in listOf("quick" to S.curation_quickRefresh, "complete" to S.curation_completeRefresh)) {
-            TextButton(onClick = { scope.launch { panel.refresh(mode) } }, enabled = !panel.busy, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(label))
+        else ActionGroup {
+            ActionRow(
+                stringResource(S.curation_quickRefresh), Icons.Outlined.Bolt, Color(0xFFFFC380),
+                enabled = !panel.busy, navigates = false,
+            ) {
+                scope.launch { panel.refresh("quick") }
+            }
+            ActionRow(
+                stringResource(S.curation_completeRefresh), Icons.Outlined.Sync, Color(0xFF8CC8FF),
+                enabled = !panel.busy, navigates = false,
+            ) {
+                scope.launch { panel.refresh("complete") }
             }
         }
     }
 }
 
 @Composable
+private fun ActionGroup(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+            .background(SiloDialogColors.DefaultButton),
+        content = content,
+    )
+}
+
+@Composable
+private fun ActionRow(
+    title: String,
+    icon: ImageVector,
+    tint: Color,
+    enabled: Boolean = true,
+    navigates: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(
+            Modifier.size(36.dp).background(tint.copy(alpha = .13f), RoundedCornerShape(11.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, Modifier.size(21.dp), tint = tint)
+        }
+        Text(title, Modifier.weight(1f), style = SiloHeadlineStyle)
+        if (navigates) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = SiloSecondaryText)
+    }
+}
+
+@Composable
 internal fun Confirm(title: Int, message: String, confirm: Int, dismiss: () -> Unit, cancel: Int = S.common_cancel, apply: () -> Unit) {
-    AlertDialog(
+    val destructive = title == S.curation_discardChangesTitle || title == S.curation_resetAlertTitle
+    SiloDialog(
+        title = stringResource(title),
+        message = message,
+        icon = when (title) {
+            S.curation_discardChangesTitle -> Icons.Outlined.Delete
+            S.curation_resetAlertTitle -> Icons.Outlined.Restore
+            else -> Icons.Outlined.Search
+        },
+        iconTint = if (destructive) SiloDestructive else SiloForeground,
         onDismissRequest = dismiss,
-        title = { Text(stringResource(title)) },
-        text = { Text(message) },
-        confirmButton = { TextButton(onClick = apply) { Text(stringResource(confirm)) } },
-        dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(cancel)) } },
+        actions = listOf(
+            SiloDialogAction(
+                stringResource(confirm), apply,
+                if (destructive) SiloDialogActionStyle.Destructive else SiloDialogActionStyle.Primary,
+            ),
+            SiloDialogAction(stringResource(cancel), dismiss, focusedByDefault = destructive),
+        ),
     )
 }
 
