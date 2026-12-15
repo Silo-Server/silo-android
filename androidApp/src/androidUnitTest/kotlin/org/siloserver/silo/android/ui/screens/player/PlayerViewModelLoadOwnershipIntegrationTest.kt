@@ -322,6 +322,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             vm.awaitState { it.sessionId == "session-1" && !it.isLoading }
             val damage = PlayerMessage.Res(org.siloserver.silo.common.R.string.player_error_damagedVideo)
             vm.mutableUiState().value = vm.uiState.value.copy(error = damage, isPlaying = false)
+            assertFalse(vm.claimSubtitleRefresh(1))
             fixture.lifecycle.reportPosition(45.0, 200.0, isPaused = true, expectedSessionId = "session-1")
             fixture.manager.progressResult = ApiResult.Error(404, "not_found", "Session expired")
             runCurrent()

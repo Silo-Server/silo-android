@@ -2862,6 +2862,7 @@ class PlayerViewModel(
             durationSeconds = state.serverDuration,
         )
         if (start != null) {
+            pendingApproachingEndVideoEnded = null
             outageRecoveryJob?.cancel()
             cancelPendingQuickSkip()
             seekPresentationGuard.cancel()
@@ -3553,7 +3554,8 @@ class PlayerViewModel(
     fun shouldApplyMediaMount(generation: Long): Boolean =
         awaitingMediaMountGeneration == generation
 
-    fun claimSubtitleRefresh(nonce: Int): Boolean = subtitleRefreshGate.claim(nonce)
+    fun claimSubtitleRefresh(nonce: Int): Boolean =
+        _uiState.value.error != DAMAGED_VIDEO && subtitleRefreshGate.claim(nonce)
 
     fun onMediaMountApplied(generation: Long) {
         if (awaitingMediaMountGeneration == generation) {
@@ -3573,7 +3575,12 @@ class PlayerViewModel(
     }
 
     /** Called by the player when the current position changes. */
-    fun onPositionChanged(positionMs: Long, durationMs: Long, bufferedPositionMs: Long = 0L) {
+    fun onPositionChanged(
+        positionMs: Long,
+        durationMs: Long,
+        bufferedPositionMs: Long = 0L,
+        renderedFrames: Int? = null,
+    ) {
         if (positionMs < 0) return
         // A recovery state update precedes the actual Media3 remount. Ignore
         // callbacks from the old media item during that gap so they cannot
@@ -3625,7 +3632,7 @@ class PlayerViewModel(
         if (skippingDamage) {
             // A requested start is not a resume point until video actually advances.
             if (!currentState.isPlaying || currentState.error != null ||
-                !damageRecovery.resumed(currentState.mediaMountGeneration, rawPositionSec)
+                !damageRecovery.resumed(currentState.mediaMountGeneration, rawPositionSec, renderedFrames)
             ) return
             showVersionSwitchMessage(PlayerMessage.Res(CommonR.string.player_notice_skippedDamage))
         }
@@ -6661,9 +6668,10 @@ class PlayerViewModel(
      * [videoEnded] is true on STATE_ENDED — the card reads "Playing Next"; a
      * repeat call while the card is showing only upgrades that flag.
      */
-    fun onApproachingEnd(videoEnded: Boolean = false) {
+    fun onApproachingEnd(videoEnded: Boolean = false, servicePlayer: androidx.media3.common.Player? = null) {
+        if (_uiState.value.error == DAMAGED_VIDEO) return
         if (damageRecovery.pending(_uiState.value.mediaMountGeneration)) {
-            if (videoEnded) stopDamagedVideo(null)
+            if (videoEnded && damageRecovery.replacementEnded(servicePlayer)) stopDamagedVideo(servicePlayer)
             return
         }
         if (nextUpTransitionGate.isActive) return

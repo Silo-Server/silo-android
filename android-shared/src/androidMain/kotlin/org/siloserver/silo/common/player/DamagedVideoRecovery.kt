@@ -1,7 +1,8 @@
 package org.siloserver.silo.common.player
 
-import androidx.media3.common.PlaybackException
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import org.siloserver.silo.common.player.seek.PlaybackSeekDecision
 import org.siloserver.silo.common.player.seek.decideSeek
 import org.siloserver.silo.common.player.seek.sourcePositionForPlayer
@@ -24,10 +25,20 @@ class DamagedVideoRecovery {
     private var target = 0.0
     private var pendingMount: Long? = null
     private var renderedFrame = false
+    private var lastFrameCount: Int? = null
 
     fun attempted(sessionId: String?): Boolean = sessionId == session && attempts > 0
 
     fun pending(mount: Long): Boolean = pendingMount == mount
+
+    // A controller END can arrive after the old item was stopped. Only the
+    // service player's current, ended replacement can exhaust a pending skip.
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun replacementEnded(player: Player?): Boolean {
+        if (player?.playbackState != Player.STATE_ENDED) return false
+        val tag = player.currentMediaItem?.localConfiguration?.tag as? SiloMediaTransformTag ?: return false
+        return pendingMount != null && tag.mountToken == pendingMount
+    }
 
     fun nextStart(
         sessionId: String?,
@@ -71,15 +82,21 @@ class DamagedVideoRecovery {
     fun expectMount(mount: Long) {
         pendingMount = mount
         renderedFrame = false
+        lastFrameCount = null
     }
 
     fun onFrame(mount: Long) {
         if (pending(mount)) renderedFrame = true
     }
 
-    /** A remount initially reports its requested start, even on a frozen frame. */
-    fun resumed(mount: Long, playerSeconds: Double): Boolean {
-        if (!pending(mount) || !renderedFrame || !playerSeconds.isFinite() || playerSeconds < target + 0.5) return false
+    // Audio can advance the clock while video is frozen. Take a fresh baseline
+    // after the first frame of this mount, including when the decoder resets.
+    fun resumed(mount: Long, playerSeconds: Double, renderedFrames: Int?): Boolean {
+        if (!pending(mount) || !renderedFrame || renderedFrames == null) return false
+        val previous = lastFrameCount
+        lastFrameCount = renderedFrames
+        if (previous == null || previous <= 0 || renderedFrames <= previous) return false
+        if (!playerSeconds.isFinite() || playerSeconds < target + 0.5) return false
         pendingMount = null
         return true
     }

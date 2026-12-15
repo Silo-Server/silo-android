@@ -129,7 +129,7 @@ internal class DolbyVisionAnnexBTransformer(
             throw MalformedVideoSample("Profile 7 access unit is not Annex-B framed")
         }
         var outputSize = 0
-        var keptNalCount = 0
+        var hasBaseLayer = false
         while (true) {
             val nalStart = start.offset + start.length
             val next = findStartCode(input, nalStart, length)
@@ -176,11 +176,11 @@ internal class DolbyVisionAnnexBTransformer(
                     replacement.copyInto(outputBuffer, outputSize)
                 }
                 outputSize += payloadSize
-                keptNalCount++
+                if (nalType != 62) hasBaseLayer = true
             }
             start = next ?: break
         }
-        if (keptNalCount == 0 || outputSize == 0) {
+        if (!hasBaseLayer) {
             throw MalformedVideoSample("Profile 7 sample has no base-layer NAL units")
         }
         sampleCount++

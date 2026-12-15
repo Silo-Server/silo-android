@@ -514,6 +514,7 @@ class DolbyVisionProfile7TransformerTest {
             checkFailure(mode, byteArrayOf(5, 6, 7, 8, 9))
             checkFailure(mode, byteArrayOf(7) + accessUnit(nal(1)))
             checkFailure(mode, accessUnit(nal(63)))
+            checkFailure(mode, accessUnit(nal(62)))
             // A zero-length NAL can stand alone or follow a valid slice.
             checkFailure(mode, byteArrayOf(0, 0, 1))
             checkFailure(mode, accessUnit(byteArrayOf()))

@@ -2050,7 +2050,7 @@ fun TvPlayerScreen(
                     // that teardown signal so the Up-Next surface does not
                     // briefly flash over the leaving player.
                     if (playbackState == Player.STATE_ENDED && !exitRequested) {
-                        viewModel.onApproachingEnd(videoEnded = true)
+                        viewModel.onApproachingEnd(videoEnded = true, servicePlayer = sessionPlayer)
                     }
                 }
                 override fun onTracksChanged(tracks: Tracks) {
@@ -2322,7 +2322,7 @@ fun TvPlayerScreen(
     // initial prepare effect above remains the only session-start path.
     LaunchedEffect(videoBackend, state.subtitleRefreshNonce) {
         if (exitRequested) return@LaunchedEffect
-        if (state.subtitleRefreshNonce == 0) return@LaunchedEffect
+        if (state.subtitleRefreshNonce == 0 || viewModel.uiState.value.error == TvPlayerErrors.DAMAGED_VIDEO) return@LaunchedEffect
         val backend = videoBackend ?: return@LaunchedEffect
         val url = state.streamUrl ?: return@LaunchedEffect
         val method = state.playMethod ?: return@LaunchedEffect
@@ -3108,6 +3108,8 @@ private fun TvPlayerCommandEffects(
                 viewModel.onPositionChanged(
                     player.currentPosition,
                     player.duration.coerceAtLeast(0L),
+                    renderedFrames = (player as? androidx.media3.exoplayer.ExoPlayer)
+                        ?.updatedVideoDecoderCounters()?.renderedOutputBufferCount,
                 )
                 // Mounted-transport extent for the VM's native-first seek
                 // decision (see TvPlayerViewModel.mountedSeekableSourceRange).

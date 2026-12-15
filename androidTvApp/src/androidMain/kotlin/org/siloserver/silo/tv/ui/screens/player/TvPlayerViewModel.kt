@@ -4092,7 +4092,11 @@ class TvPlayerViewModel(
         playerWindowEndPlayerMs = windowEndPlayerMs
     }
 
-    fun onPositionChanged(positionMs: Long, durationMs: Long) {
+    fun onPositionChanged(
+        positionMs: Long,
+        durationMs: Long,
+        renderedFrames: Int? = null,
+    ) {
         if (positionMs < 0) return
         // A new recovery response updates the source/player timeline before Compose can run the
         // matching backend.mount effect. Reports from the old MediaItem must not be interpreted
@@ -4133,7 +4137,7 @@ class TvPlayerViewModel(
         if (skippingDamage) {
             // A requested start is not a resume point until video actually advances.
             if (!currentState.isPlaying || currentState.error != null ||
-                !damageRecovery.resumed(currentState.transportMountNonce, rawPositionSec)
+                !damageRecovery.resumed(currentState.transportMountNonce, rawPositionSec, renderedFrames)
             ) return
             showPlayerMessage("Skipped a damaged section of the video.", textRes = CommonR.string.player_notice_skippedDamage)
         }
@@ -5735,9 +5739,10 @@ class TvPlayerViewModel(
      * panel reads "End of playback" / "Playing Next" and hides Keep Watching;
      * false at the before-end crossing while video is still rolling.
      */
-    fun onApproachingEnd(videoEnded: Boolean = false) {
+    fun onApproachingEnd(videoEnded: Boolean = false, servicePlayer: androidx.media3.common.Player? = null) {
+        if (_uiState.value.error == TvPlayerErrors.DAMAGED_VIDEO) return
         if (damageRecovery.pending(_uiState.value.transportMountNonce)) {
-            if (videoEnded) stopDamagedVideo(null)
+            if (videoEnded && damageRecovery.replacementEnded(servicePlayer)) stopDamagedVideo(servicePlayer)
             return
         }
         if (nextUpTransitionGate.isActive) return
@@ -8327,6 +8332,7 @@ class TvPlayerViewModel(
             durationSeconds = state.serverDuration,
         )
         if (start != null) {
+            pendingApproachingEndVideoEnded = null
             outageRecoveryJob?.cancel()
             cancelPendingQuickSkip()
             seekPresentationGuard.cancel()

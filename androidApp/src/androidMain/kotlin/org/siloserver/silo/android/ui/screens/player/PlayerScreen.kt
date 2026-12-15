@@ -1446,7 +1446,7 @@ fun PlayerScreen(
                         viewModel.onPlayingChanged(false)
                         // F2 fallback: surface (or upgrade) the Up Next card if
                         // no credits/prompt-seconds crossing fired first.
-                        viewModel.onApproachingEnd(videoEnded = true)
+                        viewModel.onApproachingEnd(videoEnded = true, servicePlayer = sessionPlayer)
                     }
                 }
 
@@ -1575,6 +1575,8 @@ fun PlayerScreen(
                         controller.currentPosition,
                         controller.duration,
                         controller.bufferedPosition.coerceAtLeast(0L),
+                        renderedFrames = (sessionPlayer as? androidx.media3.exoplayer.ExoPlayer)
+                            ?.updatedVideoDecoderCounters()?.renderedOutputBufferCount,
                     )
                 }
                 delay(500)
