@@ -11,6 +11,9 @@ import org.siloserver.silo.common.player.failedRendererTrackType
 import org.siloserver.silo.common.player.failureDiagnostics
 import org.siloserver.silo.common.player.failureClassification
 import org.siloserver.silo.common.player.hasDamagedVideoSample
+import org.siloserver.silo.common.player.DamagedVideoRecovery
+import org.siloserver.silo.common.player.damagedSampleSeconds
+import org.siloserver.silo.common.player.failedDamageSkip
 import org.siloserver.silo.common.player.resolveInProcessError
 import org.siloserver.silo.tv.BuildConfig
 import android.os.SystemClock
@@ -1258,6 +1261,7 @@ class TvPlayerViewModel(
     private var sameRouteSeekRecoveryAttempted = false
     private var seekSequence = 0L
     private var activeSeekId: Long? = null
+    private val damageRecovery = DamagedVideoRecovery()
     private var hasRenderedFirstFrame = false
     /** The On Deck row waits for the first frame so it never competes with startup. */
     private var pendingOnDeckLoad = false
@@ -2403,6 +2407,7 @@ class TvPlayerViewModel(
     }
 
     private fun nextTransportMountNonce(subtitleServerIndexToRestore: Int?): Long {
+        damageRecovery.cancelPending()
         // Media3 does not carry a live text-track override across MediaItem
         // replacement. Every same-content remount declares the stable server
         // subtitle index to restore; the first mount explicitly passes null.
@@ -2850,6 +2855,7 @@ class TvPlayerViewModel(
      * pass the adoption guard.
      */
     private fun resetSeekRecoveryForContentChange() {
+        damageRecovery.cancelPending()
         recoveryJob?.cancel()
         recoveryJob = null
         outageRecoveryJob?.cancel()
@@ -3566,12 +3572,20 @@ class TvPlayerViewModel(
     fun onUnsupportedPlayback(
         reason: org.siloserver.silo.common.player.Playability,
         transportMountNonce: Long,
+        servicePlayer: androidx.media3.common.Player? = null,
     ) {
         val state = _uiState.value
         if (transportMountNonce != state.transportMountNonce) return
         if (state.error == TvPlayerErrors.DAMAGED_VIDEO) return
         if (state.isNextUpTransitioning && state.isLoading) return
         if (state.sessionId == null) return
+
+        if (reason is org.siloserver.silo.common.player.Playability.StartupStalled &&
+            damageRecovery.pending(transportMountNonce)
+        ) {
+            recoverDamagedVideo(state, servicePlayer, null)
+            return
+        }
 
         val notice = when (reason) {
             is org.siloserver.silo.common.player.Playability.UnsupportedDvProfile ->
@@ -4113,8 +4127,14 @@ class TvPlayerViewModel(
         )
         if (positionDecision is SeekPositionDecision.Suppress) return
         val positionSec = (positionDecision as SeekPositionDecision.Publish).positionMs / 1000.0
+        val skippingDamage = damageRecovery.pending(currentState.transportMountNonce)
+        if (currentState.isPlaying && currentState.error == null &&
+            damageRecovery.resumed(currentState.transportMountNonce, rawPositionSec)
+        ) {
+            showPlayerMessage("Skipped a damaged section of the video.", textRes = CommonR.string.player_notice_skippedDamage)
+        }
         val durationSec = mappedDurationSec
-        val seekWasActive = activeSeekTargetSec != null
+        val seekWasActive = skippingDamage || activeSeekTargetSec != null
         activeSeekTargetSec?.let { target ->
             val landed = kotlin.math.abs(positionSec - target) <= 2.0
             if (landed || nowMs - activeSeekStartedAtMs >= SEEK_SETTLE_DEADLINE_MS) {
@@ -4191,6 +4211,7 @@ class TvPlayerViewModel(
 
     fun onFirstVideoFrameRendered(transportMountNonce: Long?) {
         if (transportMountNonce != _uiState.value.transportMountNonce) return
+        damageRecovery.onFrame(_uiState.value.transportMountNonce)
         hasRenderedFirstFrame = true
         _uiState.update { it.copy(startedContentId = it.contentId) }
         playbackSessionManager.reportFirstVideoFrame(_uiState.value.stats)
@@ -4665,6 +4686,7 @@ class TvPlayerViewModel(
     }
 
     private fun beginAndExecuteSeek(positionSec: Double) {
+        damageRecovery.cancelPending()
         val state = _uiState.value
         val target = positionSec
             .takeIf { it.isFinite() }
@@ -5709,6 +5731,10 @@ class TvPlayerViewModel(
      * false at the before-end crossing while video is still rolling.
      */
     fun onApproachingEnd(videoEnded: Boolean = false) {
+        if (damageRecovery.pending(_uiState.value.transportMountNonce)) {
+            if (videoEnded) stopDamagedVideo(null)
+            return
+        }
         if (nextUpTransitionGate.isActive) return
         // Watch Together is authoritative — never auto-advance a room member
         // (it would silently leave/desync the room). Mirrors the remote-control
@@ -8137,23 +8163,14 @@ class TvPlayerViewModel(
             return
         }
         if (state.error == TvPlayerErrors.DAMAGED_VIDEO) return
-        if (error.resolveInProcessError(servicePlayer).hasDamagedVideoSample()) {
-            contentLoadGeneration++
-            resetSeekRecoveryForContentChange()
-            resetBufferingQuality()
-            nextUpTransitionGate.cancel()
-            _uiState.update {
-                it.copy(
-                    error = TvPlayerErrors.DAMAGED_VIDEO,
-                    isLoading = false,
-                    isPlaying = false,
-                    isBuffering = false,
-                    showNextUp = false,
-                    isNextUpTransitioning = false,
-                )
-            }
-            subtitleTransactions.invalidate()
-            servicePlayer?.stop()
+        val resolved = error.resolveInProcessError(servicePlayer)
+        if (resolved.hasDamagedVideoSample() ||
+            (damageRecovery.pending(state.transportMountNonce) && resolved.failedDamageSkip())
+        ) {
+            // A late callback without an owning period cannot spend a second
+            // attempt or stop the replacement stream.
+            if (transportMountNonce == null) return
+            recoverDamagedVideo(state, servicePlayer, resolved.damagedSampleSeconds())
             return
         }
         val isAudioSinkFailure = error.errorCode in setOf(
@@ -8285,6 +8302,55 @@ class TvPlayerViewModel(
         }
     }
 
+    private fun recoverDamagedVideo(
+        state: UiState,
+        servicePlayer: androidx.media3.common.Player?,
+        sampleSeconds: Double?,
+    ) {
+        val start = damageRecovery.nextStart(
+            sessionId = state.sessionId,
+            plan = state.playbackPlan,
+            inRoom = roomId != null,
+            playerSeconds = servicePlayer?.currentPosition?.div(1000.0) ?: state.startPosition,
+            sampleSeconds = sampleSeconds,
+            durationSeconds = state.serverDuration,
+        )
+        if (start != null) {
+            outageRecoveryJob?.cancel()
+            cancelPendingQuickSkip()
+            seekPresentationGuard.cancel()
+            activeSeekTargetSec = null
+            activeSeekId = null
+            pendingNativeSeekAfterMount = null
+            // The loader can fail just before the playback thread goes idle.
+            // Stop first so prepare on the replacement cannot be a no-op.
+            servicePlayer?.stop()
+            reopenSameRoute(state, "client_retry=damaged_video", endLoading = false, startOverride = start)
+            damageRecovery.expectMount(_uiState.value.transportMountNonce)
+            return
+        }
+        stopDamagedVideo(servicePlayer)
+    }
+
+    private fun stopDamagedVideo(servicePlayer: androidx.media3.common.Player?) {
+        contentLoadGeneration++
+        resetSeekRecoveryForContentChange()
+        resetBufferingQuality()
+        nextUpTransitionGate.cancel()
+        _uiState.update {
+            it.copy(
+                error = TvPlayerErrors.DAMAGED_VIDEO,
+                isLoading = false,
+                isPlaying = false,
+                isBuffering = false,
+                showNextUp = false,
+                isNextUpTransitioning = false,
+            )
+        }
+        subtitleTransactions.invalidate()
+        servicePlayer?.stop()
+    }
+
     /**
      * Reopens the playing plan at the current position, a reload for the
      * buffering controller. The new transport mount nonce re-runs the
@@ -8296,10 +8362,11 @@ class TvPlayerViewModel(
         state: UiState,
         trace: String,
         endLoading: Boolean = true,
+        startOverride: Double? = null,
         edit: (PlaybackExecutionPlan) -> PlaybackExecutionPlan = { it },
     ) {
         val plan = state.playbackPlan?.let(edit) ?: return
-        val start = plan.timeline.playerPositionForSource(state.position) ?: plan.timeline.playerStartSeconds
+        val start = startOverride ?: plan.timeline.playerPositionForSource(state.position) ?: plan.timeline.playerStartSeconds
         val transportMountNonce = when (
             val restore = tvReopenSubtitleRestore(
                 adapterMountIdentity = lastAdapterMountIdentity,

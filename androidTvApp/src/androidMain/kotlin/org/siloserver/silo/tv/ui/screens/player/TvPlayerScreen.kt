@@ -2159,7 +2159,7 @@ fun TvPlayerScreen(
                         startupStallDetector.onStallHandedOff(SystemClock.elapsedRealtime())
                     } else {
                         Log.i(TAG, "Startup stall fallback: $reason")
-                        viewModel.onUnsupportedPlayback(reason, state.transportMountNonce)
+                        viewModel.onUnsupportedPlayback(reason, state.transportMountNonce, sessionPlayer)
                         return@repeatOnLifecycle
                     }
                 }

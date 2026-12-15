@@ -56,7 +56,9 @@ internal open class DolbyVisionTransformException(
 
 // Only malformed source data should stop playback without trying another route.
 // An extractor boundary mismatch or converter failure can still be route-specific.
-private class MalformedVideoSample(message: String) : DolbyVisionTransformException("dv7_transform_malformed", message)
+private class MalformedVideoSample(message: String) : DolbyVisionTransformException("dv7_transform_malformed", message) {
+    var timeUs: Long? = null
+}
 
 internal fun interface DolbyVisionRpuConverter {
     fun convertToProfile81(nal: ByteArray): ByteArray
@@ -460,7 +462,7 @@ internal class DolbyVisionTransformingTrackOutput(
         val transformed = try {
             transformer.transformSample(pendingMain, mainSize)
         } catch (error: DolbyVisionTransformException) {
-            damagedSample = error as? MalformedVideoSample
+            damagedSample = (error as? MalformedVideoSample)?.also { it.timeUs = timeUs }
             state = State.FAILED
             throw error
         }
@@ -649,6 +651,9 @@ internal fun buildDolbyVisionProfile81Config(level: Int): ByteArray = ByteArray(
 fun Throwable.dolbyVisionTransformClassification(): String? = transformFailure()?.classification
 
 fun Throwable.hasDamagedVideoSample(): Boolean = transformFailure() is MalformedVideoSample
+
+fun Throwable.damagedSampleSeconds(): Double? =
+    (transformFailure() as? MalformedVideoSample)?.timeUs?.takeIf { it >= 0 }?.div(1_000_000.0)
 
 private fun Throwable.transformFailure(): DolbyVisionTransformException? {
     var current: Throwable? = this

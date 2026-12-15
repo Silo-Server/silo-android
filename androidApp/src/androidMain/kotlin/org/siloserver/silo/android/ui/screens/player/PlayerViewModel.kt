@@ -10,6 +10,9 @@ import org.siloserver.silo.common.player.failedRendererTrackType
 import org.siloserver.silo.common.player.failureDiagnostics
 import org.siloserver.silo.common.player.failureClassification
 import org.siloserver.silo.common.player.hasDamagedVideoSample
+import org.siloserver.silo.common.player.DamagedVideoRecovery
+import org.siloserver.silo.common.player.damagedSampleSeconds
+import org.siloserver.silo.common.player.failedDamageSkip
 import org.siloserver.silo.common.player.resolveInProcessError
 import android.os.SystemClock
 import android.util.Log
@@ -1267,6 +1270,7 @@ class PlayerViewModel(
     private var sameRouteSeekRecoveryAttempted = false
     private var seekSequence = 0L
     private var activeSeekId: Long? = null
+    private val damageRecovery = DamagedVideoRecovery()
     private var hasRenderedFirstFrame = false
 
     val hdrEnabled: StateFlow<Boolean> = playerSettingsStore.hdrEnabledFlow
@@ -2569,12 +2573,23 @@ class PlayerViewModel(
      * reads differently than "DV Profile 7 not supported", and a single
      * "not supported" banner would hide both.
      */
-    fun onUnsupportedPlayback(reason: Playability, mediaMountGeneration: Long) {
+    fun onUnsupportedPlayback(
+        reason: Playability,
+        mediaMountGeneration: Long,
+        servicePlayer: androidx.media3.common.Player? = null,
+    ) {
         val state = _uiState.value
         if (mediaMountGeneration != state.mediaMountGeneration) return
         if (state.error == DAMAGED_VIDEO) return
         if (state.isNextUpTransitioning && state.isLoading) return
         state.sessionId ?: return
+
+        if (reason is org.siloserver.silo.common.player.Playability.StartupStalled &&
+            damageRecovery.pending(mediaMountGeneration)
+        ) {
+            recoverDamagedVideo(state, servicePlayer, null)
+            return
+        }
 
         val notice = when (reason) {
             is Playability.UnsupportedDvProfile ->
@@ -2703,22 +2718,14 @@ class PlayerViewModel(
             return
         }
         if (state.error == DAMAGED_VIDEO) return
-        if (error.resolveInProcessError(servicePlayer).hasDamagedVideoSample()) {
-            resetPlaybackRecoveryState()
-            resetBufferingQuality()
-            nextUpTransitionGate.cancel()
-            _uiState.update {
-                it.copy(
-                    error = DAMAGED_VIDEO,
-                    isLoading = false,
-                    isPlaying = false,
-                    isBuffering = false,
-                    showUpNext = false,
-                    isNextUpTransitioning = false,
-                )
-            }
-            mobileSubtitleTransactions.invalidate()
-            servicePlayer?.stop()
+        val resolved = error.resolveInProcessError(servicePlayer)
+        if (resolved.hasDamagedVideoSample() ||
+            (damageRecovery.pending(state.mediaMountGeneration) && resolved.failedDamageSkip())
+        ) {
+            // A late callback without an owning period cannot spend a second
+            // attempt or stop the replacement stream.
+            if (mediaMountGeneration == null) return
+            recoverDamagedVideo(state, servicePlayer, resolved.damagedSampleSeconds())
             return
         }
         val isAudioSinkFailure = error.errorCode in setOf(
@@ -2834,6 +2841,54 @@ class PlayerViewModel(
         }
     }
 
+    private fun recoverDamagedVideo(
+        state: PlayerUiState,
+        servicePlayer: androidx.media3.common.Player?,
+        sampleSeconds: Double?,
+    ) {
+        val start = damageRecovery.nextStart(
+            sessionId = state.sessionId,
+            plan = state.playbackPlan,
+            inRoom = inRoom,
+            playerSeconds = servicePlayer?.currentPosition?.div(1000.0) ?: state.startPosition,
+            sampleSeconds = sampleSeconds,
+            durationSeconds = state.serverDuration,
+        )
+        if (start != null) {
+            outageRecoveryJob?.cancel()
+            cancelPendingQuickSkip()
+            seekPresentationGuard.cancel()
+            activeSeekTargetSec = null
+            activeSeekId = null
+            pendingNativeSeekAfterMount = null
+            // The loader can fail just before the playback thread goes idle.
+            // Stop first so prepare on the replacement cannot be a no-op.
+            servicePlayer?.stop()
+            reopenSameRoute(state, "client_retry=damaged_video", endLoading = false, startOverride = start)
+            damageRecovery.expectMount(_uiState.value.mediaMountGeneration)
+            return
+        }
+        stopDamagedVideo(servicePlayer)
+    }
+
+    private fun stopDamagedVideo(servicePlayer: androidx.media3.common.Player?) {
+        resetPlaybackRecoveryState()
+        resetBufferingQuality()
+        nextUpTransitionGate.cancel()
+        _uiState.update {
+            it.copy(
+                error = DAMAGED_VIDEO,
+                isLoading = false,
+                isPlaying = false,
+                isBuffering = false,
+                showUpNext = false,
+                isNextUpTransitioning = false,
+            )
+        }
+        mobileSubtitleTransactions.invalidate()
+        servicePlayer?.stop()
+    }
+
     /**
      * Reopens the playing plan at the current position, [edit]ed, with
      * [trace] appended to its decision trace: a same-route remount on a new
@@ -2844,10 +2899,11 @@ class PlayerViewModel(
         state: PlayerUiState,
         trace: String,
         endLoading: Boolean = true,
+        startOverride: Double? = null,
         edit: (PlaybackExecutionPlan) -> PlaybackExecutionPlan = { it },
     ) {
         val plan = state.playbackPlan?.let(edit) ?: return
-        val start = plan.timeline.playerPositionForSource(state.position) ?: plan.timeline.playerStartSeconds
+        val start = startOverride ?: plan.timeline.playerPositionForSource(state.position) ?: plan.timeline.playerStartSeconds
         val mountGeneration = expectNextMediaMount()
         bufferingReloadMount = mountGeneration
         _uiState.update {
@@ -3435,6 +3491,7 @@ class PlayerViewModel(
     */
 
     private fun resetPlaybackRecoveryState() {
+        damageRecovery.cancelPending()
         // Invalidate callbacks before cancelling jobs. Some HTTP stacks can
         // still return a response while cancellation propagates; generation
         // checks prevent that response from adopting into the new content.
@@ -3475,6 +3532,7 @@ class PlayerViewModel(
     }
 
     private fun expectNextMediaMount(): Long {
+        damageRecovery.cancelPending()
         mediaMountSequence = if (mediaMountSequence == Long.MAX_VALUE) 1L else mediaMountSequence + 1L
         awaitingMediaMountGeneration = mediaMountSequence
         positionReportsBlockedForPendingLoad = false
@@ -3555,9 +3613,15 @@ class PlayerViewModel(
             return
         }
         val positionSec = (positionDecision as SeekPositionDecision.Publish).positionMs / 1000.0
+        val skippingDamage = damageRecovery.pending(currentState.mediaMountGeneration)
+        if (currentState.isPlaying && currentState.error == null &&
+            damageRecovery.resumed(currentState.mediaMountGeneration, rawPositionSec)
+        ) {
+            showVersionSwitchMessage(PlayerMessage.Res(CommonR.string.player_notice_skippedDamage))
+        }
         val durationSec = mappedDurationSec
         val bufferedSec = mappedBufferedSec
-        val seekWasActive = activeSeekTargetSec != null
+        val seekWasActive = skippingDamage || activeSeekTargetSec != null
         activeSeekTargetSec?.let { target ->
             val landed = kotlin.math.abs(positionSec - target) <= 2.0
             if (!serverSeekRecoveryInFlight &&
@@ -3713,6 +3777,7 @@ class PlayerViewModel(
 
     fun onFirstVideoFrameRendered(mediaMountGeneration: Long?) {
         if (mediaMountGeneration != _uiState.value.mediaMountGeneration) return
+        damageRecovery.onFrame(_uiState.value.mediaMountGeneration)
         hasRenderedFirstFrame = true
         _uiState.update { it.copy(startedContentId = it.contentId) }
         playbackSessionManager.reportFirstVideoFrame(_uiState.value.stats)
@@ -3848,6 +3913,7 @@ class PlayerViewModel(
         immediate: Boolean = false,
         mountedSeekableSourceRange: ClosedRange<Double>? = null,
     ) {
+        damageRecovery.cancelPending()
         val state = _uiState.value
         val target = position
             .takeIf { it.isFinite() }
@@ -6585,6 +6651,10 @@ class PlayerViewModel(
      * repeat call while the card is showing only upgrades that flag.
      */
     fun onApproachingEnd(videoEnded: Boolean = false) {
+        if (damageRecovery.pending(_uiState.value.mediaMountGeneration)) {
+            if (videoEnded) stopDamagedVideo(null)
+            return
+        }
         if (nextUpTransitionGate.isActive) return
         // Watch Party is authoritative — never auto-advance a room member.
         if (remoteTransportSuppressed) return

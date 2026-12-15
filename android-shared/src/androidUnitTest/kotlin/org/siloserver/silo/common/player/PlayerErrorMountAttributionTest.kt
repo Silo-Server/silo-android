@@ -18,6 +18,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
@@ -149,6 +150,7 @@ class PlayerErrorMountAttributionTest {
         }
         report(eventTime(timeline, 0, null), damage)
         report(eventTime(timeline, 0, MediaSource.MediaPeriodId("old"), period), damage)
+        report(eventTime(timeline, 0, period, bufferedMs = 8_000), damage)
         report(current, java.net.SocketTimeoutException())
         report(current, DolbyVisionTransformException("dv7_rpu_conversion_failed", "conversion failed"))
         assertTrue(failures.isEmpty())
@@ -156,6 +158,22 @@ class PlayerErrorMountAttributionTest {
         val failure = failures.single()
         assertTrue(failure.hasDamagedVideoSample())
         assertEquals(PlayerErrorMountAttribution.Attributed(7L), current.playerErrorMountAttribution(failure))
+    }
+
+    @Test
+    fun onlyVideoDecodeAndContainerFailuresCountAsFailedDamageSkips() {
+        fun failure(code: Int) = PlaybackException("failure", null, code)
+        fun decode(mime: String) = ExoPlaybackException.createForRenderer(
+            RuntimeException("decode failed"), "renderer", 0,
+            androidx.media3.common.Format.Builder().setSampleMimeType(mime).build(),
+            C.FORMAT_HANDLED, null, false, PlaybackException.ERROR_CODE_DECODING_FAILED,
+        )
+        assertTrue(decode("video/hevc").failedDamageSkip())
+        assertFalse(decode("audio/aac").failedDamageSkip())
+        assertTrue(failure(PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED).failedDamageSkip())
+        assertFalse(failure(PlaybackException.ERROR_CODE_TIMEOUT).failedDamageSkip())
+        assertFalse(failure(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT).failedDamageSkip())
+        assertFalse(failure(PlaybackException.ERROR_CODE_DECODING_FAILED).failedDamageSkip())
     }
 
     private fun videoTimeline(mountToken: Long): Timeline {
@@ -183,6 +201,7 @@ class PlayerErrorMountAttributionTest {
         windowIndex: Int,
         mediaPeriodId: MediaSource.MediaPeriodId?,
         currentPeriod: MediaSource.MediaPeriodId? = mediaPeriodId,
+        bufferedMs: Long = 0L,
     ): AnalyticsListener.EventTime = AnalyticsListener.EventTime(
         /* realtimeMs = */ 0L,
         /* timeline = */ timeline,
@@ -193,7 +212,7 @@ class PlayerErrorMountAttributionTest {
         /* currentWindowIndex = */ windowIndex,
         /* currentMediaPeriodId = */ currentPeriod,
         /* currentPlaybackPositionMs = */ 0L,
-        /* totalBufferedDurationMs = */ 0L,
+        /* totalBufferedDurationMs = */ bufferedMs,
     )
 
     private fun rendererError(periodId: MediaSource.MediaPeriodId): ExoPlaybackException =

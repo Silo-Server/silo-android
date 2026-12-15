@@ -494,7 +494,7 @@ class DolbyVisionProfile7TransformerTest {
             output.format(Format.Builder().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION).setCodecs("dvhe.07.06").build())
             output.sampleData(ParsableByteArray(sample), sample.size, TrackOutput.SAMPLE_DATA_PART_MAIN)
             val failure = assertFailsWith<DolbyVisionTransformException> {
-                output.sampleMetadata(1, 0, sample.size, 0, null)
+                output.sampleMetadata(347_222_000, 0, sample.size, 0, null)
             }
             assertEquals("dv7_transform_malformed", failure.classification)
             assertTrue(failure.hasDamagedVideoSample())
@@ -504,6 +504,7 @@ class DolbyVisionProfile7TransformerTest {
             }
             assertEquals("dv7_transform_malformed", afterSeek.classification)
             assertTrue(afterSeek.hasDamagedVideoSample())
+            assertEquals(347.222, afterSeek.damagedSampleSeconds())
             assertTrue(delegate.dataParts.isEmpty())
             assertTrue(delegate.samples.isEmpty())
         }

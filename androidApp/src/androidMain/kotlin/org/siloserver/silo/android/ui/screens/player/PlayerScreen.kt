@@ -1635,7 +1635,7 @@ fun PlayerScreen(
                     startupStallDetector.onStallHandedOff(SystemClock.elapsedRealtime())
                 } else if (reason != null) {
                     Log.i(TAG, "Startup stall fallback: $reason")
-                    viewModel.onUnsupportedPlayback(reason, uiState.mediaMountGeneration)
+                    viewModel.onUnsupportedPlayback(reason, uiState.mediaMountGeneration, sessionPlayer)
                     return@repeatOnLifecycle
                 }
                 val sanitizedSamples = PlaybackRuntimeCorrectionMetrics.consumeDolbyVisionHdr10PlusSamples()

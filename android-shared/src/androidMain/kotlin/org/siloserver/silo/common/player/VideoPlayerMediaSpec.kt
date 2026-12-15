@@ -217,6 +217,9 @@ interface VideoPlaybackAnalyticsListener : AnalyticsListener {
     ) {
         if (eventTime.mediaPeriodId == null || eventTime.mediaPeriodId != eventTime.currentMediaPeriodId) return
         if (eventTime.videoMountToken() == null || !error.hasDamagedVideoSample()) return
+        // Let Media3 deliver its fatal player error as the buffered prefix drains.
+        // Forward immediately only when the startup watchdog could win that race.
+        if (eventTime.totalBufferedDurationMs > DamagedVideoRecovery.MAX_READ_AHEAD_MS) return
         onPlayerError(
             eventTime,
             ExoPlaybackException.createForSource(error, PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED),
