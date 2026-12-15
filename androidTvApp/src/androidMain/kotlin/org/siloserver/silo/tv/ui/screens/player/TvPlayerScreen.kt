@@ -163,6 +163,8 @@ import org.siloserver.silo.common.player.subtitlesForVideoMediaMount
 import org.siloserver.silo.common.player.mediaMountKey
 import org.siloserver.silo.common.player.mountedPlaybackKey
 import org.siloserver.silo.common.player.updatedVideoDecoderCounters
+import org.siloserver.silo.common.player.renderedVideoFrames
+import org.siloserver.silo.common.player.VideoPlaybackAnalyticsListener
 import org.siloserver.silo.common.player.videoMountToken
 import org.siloserver.silo.common.player.backend.VideoPlaybackBackend
 import org.siloserver.silo.common.player.backend.VideoPlaybackBackendFactory
@@ -1854,7 +1856,7 @@ fun TvPlayerScreen(
                     )
                 },
             )
-            val listener = object : AnalyticsListener {
+            val listener = object : VideoPlaybackAnalyticsListener {
                 override fun onTracksChanged(
                     eventTime: AnalyticsListener.EventTime,
                     tracks: Tracks,
@@ -1915,7 +1917,7 @@ fun TvPlayerScreen(
                     pictureShown = true
                     startupStallDetector.onFirstFrameRendered()
                     postResumeStallDetector.onFirstFrameRendered()
-                    viewModel.onFirstVideoFrameRendered(mountToken)
+                    viewModel.onFirstVideoFrameRendered(mountToken, player.renderedVideoFrames())
                 }
 
                 // Audio renders no frame, so a mount with audio and no video
@@ -2049,7 +2051,7 @@ fun TvPlayerScreen(
                     // that teardown signal so the Up-Next surface does not
                     // briefly flash over the leaving player.
                     if (playbackState == Player.STATE_ENDED && !exitRequested) {
-                        viewModel.onApproachingEnd(videoEnded = true)
+                        viewModel.onApproachingEnd(videoEnded = true, servicePlayer = sessionPlayer)
                     }
                 }
                 override fun onTracksChanged(tracks: Tracks) {
@@ -2158,7 +2160,7 @@ fun TvPlayerScreen(
                         startupStallDetector.onStallHandedOff(SystemClock.elapsedRealtime())
                     } else {
                         Log.i(TAG, "Startup stall fallback: $reason")
-                        viewModel.onUnsupportedPlayback(reason, state.transportMountNonce)
+                        viewModel.onUnsupportedPlayback(reason, state.transportMountNonce, sessionPlayer)
                         return@repeatOnLifecycle
                     }
                 }
@@ -2321,7 +2323,7 @@ fun TvPlayerScreen(
     // initial prepare effect above remains the only session-start path.
     LaunchedEffect(videoBackend, state.subtitleRefreshNonce) {
         if (exitRequested) return@LaunchedEffect
-        if (state.subtitleRefreshNonce == 0) return@LaunchedEffect
+        if (state.subtitleRefreshNonce == 0 || viewModel.uiState.value.error == TvPlayerErrors.DAMAGED_VIDEO) return@LaunchedEffect
         val backend = videoBackend ?: return@LaunchedEffect
         val url = state.streamUrl ?: return@LaunchedEffect
         val method = state.playMethod ?: return@LaunchedEffect
@@ -3107,6 +3109,7 @@ private fun TvPlayerCommandEffects(
                 viewModel.onPositionChanged(
                     player.currentPosition,
                     player.duration.coerceAtLeast(0L),
+                    renderedFrames = player.renderedVideoFrames(),
                 )
                 // Mounted-transport extent for the VM's native-first seek
                 // decision (see TvPlayerViewModel.mountedSeekableSourceRange).

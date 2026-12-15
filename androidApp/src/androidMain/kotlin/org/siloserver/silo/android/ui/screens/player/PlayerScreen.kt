@@ -105,6 +105,8 @@ import org.siloserver.silo.common.player.plannedProgressiveBitrateBps
 import org.siloserver.silo.common.player.subtitlesForVideoMediaMount
 import org.siloserver.silo.common.player.mountedPlaybackKey
 import org.siloserver.silo.common.player.updatedVideoDecoderCounters
+import org.siloserver.silo.common.player.renderedVideoFrames
+import org.siloserver.silo.common.player.VideoPlaybackAnalyticsListener
 import org.siloserver.silo.common.player.videoMountToken
 import org.siloserver.silo.common.player.validatedColorRangeFallback
 import org.siloserver.silo.common.pip.SiloPictureInPictureCoordinator
@@ -1269,7 +1271,7 @@ fun PlayerScreen(
                     )
                 },
             )
-            val listener = object : AnalyticsListener {
+            val listener = object : VideoPlaybackAnalyticsListener {
                 override fun onTracksChanged(
                     eventTime: AnalyticsListener.EventTime,
                     tracks: Tracks,
@@ -1332,7 +1334,7 @@ fun PlayerScreen(
                     if (mountToken != viewModel.uiState.value.mediaMountGeneration) return
                     startupStallDetector.onFirstFrameRendered()
                     postResumeStallDetector.onFirstFrameRendered()
-                    viewModel.onFirstVideoFrameRendered(mountToken)
+                    viewModel.onFirstVideoFrameRendered(mountToken, player.renderedVideoFrames())
                 }
 
                 // Audio renders no frame, so a mount with audio and no video
@@ -1445,7 +1447,7 @@ fun PlayerScreen(
                         viewModel.onPlayingChanged(false)
                         // F2 fallback: surface (or upgrade) the Up Next card if
                         // no credits/prompt-seconds crossing fired first.
-                        viewModel.onApproachingEnd(videoEnded = true)
+                        viewModel.onApproachingEnd(videoEnded = true, servicePlayer = sessionPlayer)
                     }
                 }
 
@@ -1574,6 +1576,7 @@ fun PlayerScreen(
                         controller.currentPosition,
                         controller.duration,
                         controller.bufferedPosition.coerceAtLeast(0L),
+                        renderedFrames = sessionPlayer?.renderedVideoFrames(),
                     )
                 }
                 delay(500)
@@ -1634,7 +1637,7 @@ fun PlayerScreen(
                     startupStallDetector.onStallHandedOff(SystemClock.elapsedRealtime())
                 } else if (reason != null) {
                     Log.i(TAG, "Startup stall fallback: $reason")
-                    viewModel.onUnsupportedPlayback(reason, uiState.mediaMountGeneration)
+                    viewModel.onUnsupportedPlayback(reason, uiState.mediaMountGeneration, sessionPlayer)
                     return@repeatOnLifecycle
                 }
                 val sanitizedSamples = PlaybackRuntimeCorrectionMetrics.consumeDolbyVisionHdr10PlusSamples()

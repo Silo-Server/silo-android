@@ -201,6 +201,32 @@ fun plannedProgressiveBitrateBps(
     return bitrateKbps.toLong() * 1_000L
 }
 
+/**
+ * A fatal extractor error can leave Media3 playing a single buffered frame
+ * until the startup watchdog blames the decoder. Report damaged video through
+ * the same mount checks as player errors before that timeout can fire.
+ */
+@UnstableApi
+interface VideoPlaybackAnalyticsListener : AnalyticsListener {
+    override fun onLoadError(
+        eventTime: AnalyticsListener.EventTime,
+        loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
+        mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData,
+        error: java.io.IOException,
+        wasCanceled: Boolean,
+    ) {
+        if (eventTime.mediaPeriodId == null || eventTime.mediaPeriodId != eventTime.currentMediaPeriodId) return
+        if (eventTime.videoMountToken() == null || !error.hasDamagedVideoSample()) return
+        // Let Media3 deliver its fatal player error as the buffered prefix drains.
+        // Forward immediately only when the startup watchdog could win that race.
+        if (eventTime.totalBufferedDurationMs > DamagedVideoRecovery.MAX_READ_AHEAD_MS) return
+        onPlayerError(
+            eventTime,
+            ExoPlaybackException.createForSource(error, PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED),
+        )
+    }
+}
+
 /** Returns the mount identity carried by the media item that produced this event. */
 @UnstableApi
 fun AnalyticsListener.EventTime.videoMountToken(): Long? {
