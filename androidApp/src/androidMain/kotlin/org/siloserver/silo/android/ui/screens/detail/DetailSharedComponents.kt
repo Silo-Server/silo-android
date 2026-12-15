@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.android.ui.metadata.*
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.localizedResources
@@ -1882,7 +1883,7 @@ fun SeasonChips(
                         .height(36.dp)
                         .combinedClickable(
                             onClick = { onSeasonSelected(season.seasonNumber) },
-                            onLongClick = if (onSeasonWatchedChange != null && season.episodeCount > 0) {
+                            onLongClick = if (LocalManagement.current != null || (onSeasonWatchedChange != null && season.episodeCount > 0)) {
                                 { menuExpanded = true }
                             } else {
                                 null
@@ -1903,7 +1904,8 @@ fun SeasonChips(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
                 ) {
-                    SiloDropdownMenuItem(
+                    ManageRow(MetadataTarget(season.contentId, "season", label, series = LocalSeries.current)) { menuExpanded = false }
+                    if (onSeasonWatchedChange != null && season.episodeCount > 0) SiloDropdownMenuItem(
                         text = {
                             Text(
                                 stringResource(
