@@ -10,6 +10,7 @@ import org.siloserver.silo.model.profile.ProfileAccessLimits
 import org.siloserver.silo.model.profile.UpdateProfileRequest
 import org.siloserver.silo.model.profile.canonicalProfileQualityPreference
 import org.siloserver.silo.model.profile.hasProfileNamed
+import org.siloserver.silo.model.profile.needsProfileReload
 import org.siloserver.silo.model.profile.withAccessLimits
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.ProfileRepository
@@ -101,6 +102,7 @@ class EditProfileViewModel(
                                 selectedAvatarUrl = profile.avatarUrl,
                                 access = loadedAccess,
                                 pinEnabled = profile.hasPin,
+                                pin = "",
                                 qualityPreference = profile.qualityPreference,
                                 language = profile.language,
                                 subtitleLanguage = profile.subtitleLanguage,
@@ -259,20 +261,13 @@ class EditProfileViewModel(
                     _uiState.update { it.copy(isSaving = false, saveSuccess = true) }
                 }
 
-                is ApiResult.Error -> {
-                    // Surface the server's explanation (e.g. a name conflict)
-                    // instead of a generic failure.
+                is ApiResult.Error, is ApiResult.NetworkError -> {
                     _uiState.update {
                         it.copy(
                             isSaving = false,
+                            requestsAllowedSupported = requestsAllowedSupported.takeUnless { result.needsProfileReload() },
                             error = result.errorText(CommonR.string.profiles_error_updateFailed),
                         )
-                    }
-                }
-
-                is ApiResult.NetworkError -> {
-                    _uiState.update {
-                        it.copy(isSaving = false, error = UiText.Res(CommonR.string.profiles_error_network))
                     }
                 }
             }

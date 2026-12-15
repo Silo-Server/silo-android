@@ -6,6 +6,14 @@ import org.siloserver.silo.common.i18n.errorTextOrNull
 import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.network.ApiResult
 
+/**
+ * A PATCH can take effect even if its reply is lost. Re-read the profile before
+ * computing another diff, or reverting a limit could omit it from the next PATCH.
+ * A definite validation failure leaves the form editable.
+ */
+fun ApiResult<*>.needsProfileReload(): Boolean =
+    this is ApiResult.NetworkError || (this is ApiResult.Error && (code !in 400..499 || code == 408))
+
 /** The ceiling Child fills in when no rating was chosen, as on iOS and the web. */
 const val DEFAULT_CHILD_CONTENT_RATING = "PG"
 
