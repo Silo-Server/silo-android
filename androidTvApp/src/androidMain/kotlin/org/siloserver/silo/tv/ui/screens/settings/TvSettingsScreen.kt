@@ -1260,8 +1260,9 @@ private fun TvPlaybackSettingsPane(
     // Where focus goes when a skip-interval group drops the focused row and
     // has no row of its own left to take it (the row just above the groups).
     val seekFallbackFocus = remember { FocusRequester() }
-    // No "No preference" entry: on a device that means going back to the
-    // profile's language, which "Use profile setting" already says.
+    // Original language leads (stored as x-silo-original, so a device can
+    // choose it over the profile's language). Going back to the profile's
+    // language is "Use profile setting".
     val audioLanguages = remember(state.audioLanguage, state.audioLanguageSuggestions) {
         LanguageOptions.namedOptions(
             key = SettingKeys.PLAYBACK_AUDIO_LANGUAGE,

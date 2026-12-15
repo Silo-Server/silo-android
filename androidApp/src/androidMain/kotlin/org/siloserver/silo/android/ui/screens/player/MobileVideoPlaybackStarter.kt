@@ -176,6 +176,7 @@ internal class MobileVideoPlaybackStarter(
         return seriesTrackChoiceWriter?.subtitleResetToAuto(key) == true
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override suspend fun start(request: VideoPlaybackStartRequest): VideoPlaybackStartResult {
         // Pre-play gate: don't launch a doomed server session when the origin is
         // unreachable (issue #33). Playable local downloads are already served by
@@ -363,8 +364,11 @@ internal class MobileVideoPlaybackStarter(
                     MobilePlayerStartErrors.NO_PROFILE,
                     diagnosticsCode = PlaybackDiagnosticsCode.NO_ACTIVE_PROFILE,
                 )
-            val preferredAudioLanguage = configuredAudioLanguage
-                ?: activeProfile?.language.orNullIfBlank()
+            // The server knows the item's original language, so the phone leaves that choice to it.
+            val preferredAudioLanguage = TrackSelectionPresets.effectivePreferredAudioLanguage(
+                settingsLanguage = configuredAudioLanguage,
+                profileLanguage = activeProfile?.language,
+            )
             val accessToken = playbackSessionManager.getAccessToken()
                 ?: return failure(
                     request.contentId,

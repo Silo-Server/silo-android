@@ -25,6 +25,12 @@ plugins {
  * The output lands in androidTvApp/src/main/generated/baselineProfiles/ and is
  * merged into the release APK by the plugin applied in :androidTvApp.
  */
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
+    }
+}
+
 android {
     namespace = "org.siloserver.silo.baselineprofile.tv"
     compileSdk = 36
@@ -38,9 +44,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
-    }
-    kotlinOptions {
-        jvmTarget = "21"
     }
 
     targetProjectPath = ":androidTvApp"
