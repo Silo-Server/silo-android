@@ -2313,6 +2313,7 @@ class TvPlayerViewModel(
             sessionLifecycle.missingSessionEvents.collect { renewal ->
                 val state = _uiState.value
                 if (
+                    state.error != TvPlayerErrors.DAMAGED_VIDEO &&
                     state.sessionId == renewal.staleSessionId &&
                     renewal.startParams.contentId == contentId
                 ) {
@@ -2331,7 +2332,9 @@ class TvPlayerViewModel(
                 subtitleTransactionLaunchMutex.withLock {
                     val state = _uiState.value
                     if (state.sessionId == null || state.playbackPlan == null) return@withLock
+                    if (state.error == TvPlayerErrors.DAMAGED_VIDEO) return@withLock
                     val playbackContext = subtitlePlaybackContext(state)
+                    if (_uiState.value.error == TvPlayerErrors.DAMAGED_VIDEO) return@withLock
                     if (playbackSessionManager.activeVideoAttemptMatchesOutputRoute(
                             output = playbackContext.clientPlaybackContext.output,
                             sessionId = state.sessionId,
@@ -2532,6 +2535,7 @@ class TvPlayerViewModel(
         viewModelScope.launch {
             subtitleTransactionLaunchMutex.withLock {
                 updateSubtitlePlaybackContext(state)
+                if (_uiState.value.error == TvPlayerErrors.DAMAGED_VIDEO) return@withLock
                 transaction()
             }
         }
@@ -2540,6 +2544,7 @@ class TvPlayerViewModel(
     private suspend fun adoptSubtitlePlayback(
         adoption: TvSubtitlePlaybackAdoption,
     ): TvSubtitleAdoptionResult {
+        if (_uiState.value.error == TvPlayerErrors.DAMAGED_VIDEO) return TvSubtitleAdoptionResult.Superseded
         val ready = adoption.playback.ready ?: return TvSubtitleAdoptionResult.Superseded
         if (!adoption.isCurrent()) return TvSubtitleAdoptionResult.Superseded
         val before = _uiState.value
@@ -2703,6 +2708,8 @@ class TvPlayerViewModel(
         if (lastAdoptedSessionId == playback.sessionId) {
             lastAdoptedSessionId = predecessor?.sessionId
         }
+        // Settle ownership even after a damaged sample, but never remount the predecessor.
+        if (_uiState.value.error == TvPlayerErrors.DAMAGED_VIDEO) return true
         if (restoreUi && predecessor != null && inPlace) {
             // The MediaItem never changed: lay the predecessor's subtitle
             // decision back over the mounted plan, as the adoption did, and
@@ -3656,6 +3663,7 @@ class TvPlayerViewModel(
         allowStuckPlaybackQuarantine: Boolean = false,
         subtitleTrackIndexOverride: Int? = null,
     ) {
+        if (_uiState.value.error == TvPlayerErrors.DAMAGED_VIDEO) return
         if (recoveryJob?.isActive == true) {
             // Never silently drop a user selection: queue it (newest wins) and
             // re-drive it when the in-flight recovery completes. Failure-driven
@@ -8130,6 +8138,7 @@ class TvPlayerViewModel(
         }
         if (state.error == TvPlayerErrors.DAMAGED_VIDEO) return
         if (error.resolveInProcessError(servicePlayer).hasDamagedVideoSample()) {
+            contentLoadGeneration++
             resetSeekRecoveryForContentChange()
             resetBufferingQuality()
             nextUpTransitionGate.cancel()
@@ -8143,6 +8152,7 @@ class TvPlayerViewModel(
                     isNextUpTransitioning = false,
                 )
             }
+            subtitleTransactions.invalidate()
             servicePlayer?.stop()
             return
         }

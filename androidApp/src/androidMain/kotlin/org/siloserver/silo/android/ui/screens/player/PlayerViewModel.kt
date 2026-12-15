@@ -1684,6 +1684,7 @@ class PlayerViewModel(
                 val params = renewal.startParams
                 if (
                     !nextUpTransitionGate.isActive &&
+                    state.error != DAMAGED_VIDEO &&
                     state.sessionId == renewal.staleSessionId &&
                     state.contentId == params.contentId
                 ) {
@@ -2716,6 +2717,7 @@ class PlayerViewModel(
                     isNextUpTransitioning = false,
                 )
             }
+            mobileSubtitleTransactions.invalidate()
             servicePlayer?.stop()
             return
         }
@@ -2925,6 +2927,7 @@ class PlayerViewModel(
         /** The buffering-quality controller's replan; see [requestBufferingQualityReplan]. */
         bufferingQuality: BufferingQualityReplan? = null,
     ): Job? {
+        if (_uiState.value.error == DAMAGED_VIDEO) return null
         val queuedRequest = MobileRecoveryReplan(classification, notice, subtitleTrackIndexOverride)
         if (recoveryJob?.isActive == true || serverSeekRecoveryInFlight) {
             // Never silently drop a user selection: queue it (newest wins) and
@@ -5280,6 +5283,7 @@ class PlayerViewModel(
         val committed = adoption.committed
         val ready = playback.ready ?: return MobileSubtitleAdoptionResult.Adopted
         val before = _uiState.value
+        if (before.error == DAMAGED_VIDEO) return MobileSubtitleAdoptionResult.Superseded
         val predecessorFileId = before.mediaFileId
             ?: return MobileSubtitleAdoptionResult.Superseded
         val effectiveFileId = ready.session.mediaFileId.takeIf { it > 0 }
