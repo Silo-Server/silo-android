@@ -8,8 +8,8 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.api.DiagnosticsApi
+import org.siloserver.silo.network.api.ProfileApi
 import org.siloserver.silo.repository.AuthRepository
-import org.siloserver.silo.repository.ProfileRepository
 
 data class SavedDiagnosticsServer(
     val id: String,
@@ -54,14 +54,11 @@ class RepositoryDiagnosticsAccountProvider(
         (repository.getCurrentUser() as? ApiResult.Success)?.data?.id?.toString()
 }
 
-class RepositoryDiagnosticsProfileProvider(
-    private val repository: ProfileRepository,
+class ApiDiagnosticsProfileProvider(
+    private val api: ProfileApi,
 ) : DiagnosticsProfileProvider {
     override suspend fun isChild(profileId: String): Boolean? =
-        (repository.listProfiles() as? ApiResult.Success)
-            ?.data
-            ?.firstOrNull { it.id == profileId }
-            ?.isChild
+        (api.profileChildStatus(profileId) as? ApiResult.Success)?.data
 }
 
 data class DiagnosticsIdentityKey(
@@ -86,7 +83,12 @@ data class DiagnosticsCaptureContext(
     /** Source profile is retained only in encrypted/local state for privacy gating. */
     val sourceProfileId: String? = profileId,
     val destinationKind: DiagnosticsDestinationKind = DiagnosticsDestinationKind.SELF_HOSTED,
+    val isChild: Boolean = false,
 ) {
+    init {
+        require(!isChild || (profileId != null && destinationKind == DiagnosticsDestinationKind.SELF_HOSTED))
+    }
+
     val identityKey: DiagnosticsIdentityKey = DiagnosticsIdentityKey(
         binding = binding,
         profileId = profileId,
@@ -158,24 +160,19 @@ class DefaultDiagnosticsIdentityResolver(
                 if (identityTransitions.generation.value != generation) continue
                 return null
             }
-            val profileId = tokenManager.getProfileId()
-            val profileEligible = if (profileId == null) {
-                true
-            } else {
-                val child = profileProvider.isChild(profileId)
-                if (child == null) {
-                    if (identityTransitions.generation.value != generation) continue
-                    return null
-                }
-                !child
+            val profileId = tokenManager.getProfileId()?.takeIf(String::isNotBlank)
+            val isChild = profileId?.let { profileProvider.isChild(it) }
+            if (isChild == null) {
+                if (identityTransitions.generation.value != generation) continue
+                return null
             }
-
             val credentialFingerprint = currentCredentialFingerprint()
             if (identityTransitions.generation.value != generation) continue
             val context = DiagnosticsCaptureContext(
                 binding = DiagnosticsBinding(status.serverInstanceId, accountUserId),
                 profileId = profileId,
-                profileEligible = profileEligible,
+                profileEligible = true,
+                isChild = isChild,
                 noticeVersion = status.consentNoticeVersion,
                 status = status.status,
                 ownershipGeneration = generation,
@@ -205,7 +202,7 @@ class DefaultDiagnosticsIdentityResolver(
                 currentCredentialFingerprint()?.let { current ->
                     MessageDigest.isEqual(current.encodeToByteArray(), cachedCredential.encodeToByteArray())
                 } == true &&
-                tokenManager.getProfileId() == cached.profileId
+                !cached.profileId.isNullOrBlank() && tokenManager.getProfileId() == cached.profileId
             if (identityTransitions.generation.value != generation) continue
             return matches
         }

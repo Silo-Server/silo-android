@@ -186,6 +186,58 @@ class PlaybackErrorDiagnosticsTest {
     }
 
     @Test
+    fun progressiveMidBodySslRetryLogsClassWithoutMessageAndSkipsFatalTls() {
+        SiloLog.installSink { lines += it }
+        val policy = SiloMediaLoadErrorHandlingPolicy(
+            isResumableProgressiveDirectPlay = { true },
+            nowMs = { 0L },
+        )
+        val dataSpec = DataSpec.Builder().setUri(Uri.parse(STREAM_URL)).setPosition(2_097_152L).build()
+        val midBodyEvent = LoadEventInfo.Builder(8L, dataSpec, 0L)
+            .setBytesLoaded(1_048_576L)
+            .build()
+
+        policy.getRetryDelayMsFor(
+            LoadErrorHandlingPolicy.LoadErrorInfo(
+                midBodyEvent,
+                MediaLoadData(C.DATA_TYPE_MEDIA),
+                HttpDataSource.HttpDataSourceException(
+                    SSLException("Read error for $STREAM_URL: Connection reset by peer"),
+                    dataSpec,
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                    HttpDataSource.HttpDataSourceException.TYPE_READ,
+                ),
+                1,
+            ),
+        )
+
+        // Open-time handshake failure must not log a misleading "retry exhausted" line.
+        val openEvent = LoadEventInfo.Builder(9L, dataSpec, 0L).setBytesLoaded(0L).build()
+        policy.getRetryDelayMsFor(
+            LoadErrorHandlingPolicy.LoadErrorInfo(
+                openEvent,
+                MediaLoadData(C.DATA_TYPE_MEDIA),
+                HttpDataSource.HttpDataSourceException(
+                    SSLHandshakeException("handshake failed for $STREAM_URL"),
+                    dataSpec,
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                    HttpDataSource.HttpDataSourceException.TYPE_OPEN,
+                ),
+                1,
+            ),
+        )
+
+        val line = lines.single()
+        val json = Json.parseToJsonElement(line).jsonObject
+        assertEquals(
+            "progressive direct-play retry (SSLException, try 1, retry_delay_ms=1000)",
+            json.message(),
+        )
+        assertEquals("SSLException", json.attrs().text("error_class"))
+        assertNoPrivateStreamDetail(line)
+    }
+
+    @Test
     fun loadErrorKeepsTheDataSourceErrorCode() {
         SiloLog.installSink { lines += it }
         val error = DataSourceException(

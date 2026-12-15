@@ -126,6 +126,8 @@ data class PlaybackConnectionV2(
     /** The highest rate this device's playback received data at on this connection; a lower bound. */
     @SerialName("playback_sample") val playbackSample: PlaybackConnectionSampleV2? = null,
     @SerialName("auto_budget_kbps") val autoBudgetKbps: Int? = null,
+    /** Earliest RFC 3339 timestamp for an automatic recovery quick probe while constrained. */
+    @SerialName("retest_after") val retestAfter: String? = null,
 )
 
 /** The limit Auto plans under after buffering lowered it; RFC 3339 timestamps. */

@@ -8,6 +8,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,9 +19,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,8 +29,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -50,6 +49,11 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,13 +70,15 @@ import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.displayUppercase
-import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.profile.AssignableLibraries
 import org.siloserver.silo.model.profile.ProfileAccessLimits
 import org.siloserver.silo.common.ui.components.ThumbhashImage
+import org.siloserver.silo.common.ui.components.FarmAvatar
 import org.siloserver.silo.common.ui.components.ProfileAvatarRef
 import org.siloserver.silo.common.ui.components.isEmojiAvatar
 import org.siloserver.silo.common.ui.components.profileAvatarDisplayText
+import org.siloserver.silo.common.ui.components.rememberFarmAvatars
 import org.siloserver.silo.common.ui.components.rememberProfileAvatarImage
 import org.siloserver.silo.tv.ui.components.TvAuroraBackdrop
 import org.siloserver.silo.tv.ui.components.TvAuroraVariant
@@ -86,7 +92,6 @@ private val ProfileEditorContentPadding = 80.dp
 private val ProfileEditorPreviewWidth = 180.dp
 private val ProfileEditorColumnGap = 40.dp
 private val ProfileEditorColumnWidth = 584.dp
-private val ProfileEditorGridHeight = 154.dp
 private val ProfileEditorGridGap = 6.dp
 private val ProfileStyleChipGap = 4.dp
 private val ProfileEditorSectionGap = 8.dp
@@ -111,21 +116,21 @@ data class TvProfileFormState(
     val subtitle: String,
     val name: String,
     val selectedAvatar: String?,
+    val farmAvatarsSupported: Boolean,
     /**
      * Server-supplied URL for [selectedAvatar] as it was LOADED, so an uploaded
      * avatar shows in the preview tile. Null for create, and ignored once the
      * picker moves the selection off the stored ref.
      */
     val selectedAvatarUrl: String? = null,
-    val avatarStyleId: String,
-    val selectedAvatarSeed: String?,
-    val avatarBatch: Int,
     val access: ProfileAccessLimits,
     val libraries: AssignableLibraries,
     val pinEnabled: Boolean,
     val pin: String,
     val qualityPreference: String?,
     val subtitleMode: String?,
+    /** The Allow requests switch appears only when the server takes `requests_allowed`. */
+    val requestsAllowedSupported: Boolean = false,
     val pinHelper: String,
     val submitLabel: String,
     val isSubmitting: Boolean,
@@ -135,9 +140,6 @@ data class TvProfileFormState(
 data class TvProfileFormCallbacks(
     val onNameChanged: (String) -> Unit,
     val onAvatarSelected: (String) -> Unit,
-    val onAvatarStyleSelected: (String) -> Unit,
-    val onAvatarPresetSelected: (TvProfileAvatarPresets.Preset) -> Unit,
-    val onAvatarShuffle: () -> Unit,
     val onChildToggled: (Boolean) -> Unit,
     val onContentRatingSelected: (String?) -> Unit,
     val onLibraryRestrictionsToggled: (Boolean) -> Unit,
@@ -147,34 +149,31 @@ data class TvProfileFormCallbacks(
     val onPinChanged: (String) -> Unit,
     val onQualitySelected: (String) -> Unit,
     val onSubtitleModeSelected: (String) -> Unit,
+    val onRequestsAllowedToggled: (Boolean) -> Unit = {},
     val onSubmit: () -> Unit,
     val onCancel: (() -> Unit)? = null,
+    val onRetryProfiles: (() -> Unit)? = null,
 )
 
-@OptIn(ExperimentalTvMaterial3Api::class)
+@OptIn(ExperimentalTvMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TvProfileForm(
     state: TvProfileFormState,
     callbacks: TvProfileFormCallbacks,
 ) {
-    val previewAvatar = state.previewAvatarRef()
-    val presets = remember(state.avatarStyleId, state.avatarBatch) {
-        TvProfileAvatarPresets.batch(state.avatarStyleId, state.avatarBatch)
-    }
-    val activePresetSeed = state.selectedAvatarSeed
-        ?: TvProfileAvatarPresets.parseRef(state.selectedAvatar)?.seed
-        ?: presets.firstOrNull()?.seed
-    val isInitialsStyle = state.avatarStyleId == "initials"
+    val previewAvatar = ProfileAvatarRef(state.selectedAvatar, state.selectedAvatarUrl)
     val nameFocusRequester = remember { FocusRequester() }
     val pinFocusRequester = remember { FocusRequester() }
     val childFocusRequester = remember { FocusRequester() }
+    val requestsFocusRequester = remember { FocusRequester() }
     val submitFocusRequester = remember { FocusRequester() }
     val access = state.access
     val accessFocus = rememberTvProfileAccessFocus(
         access = access,
         libraries = state.libraries,
         childFocusRequester = childFocusRequester,
-        submitFocusRequester = submitFocusRequester,
+        // The Allow requests switch, when shown, sits between the limits and submit.
+        submitFocusRequester = if (state.requestsAllowedSupported) requestsFocusRequester else submitFocusRequester,
     )
     val formScrollState = rememberScrollState()
     var editingTextField by remember { mutableStateOf<ProfileTextField?>(null) }
@@ -263,54 +262,68 @@ fun TvProfileForm(
                         .padding(bottom = ProfileEditorBottomPadding),
                     verticalArrangement = Arrangement.spacedBy(ProfileEditorSectionGap),
                 ) {
-                    TvProfileFormSection(title = stringResource(CommonR.string.profiles_form_style)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(ProfileStyleChipGap)) {
-                            TvProfileAvatarPresets.styles.forEach { style ->
+                    callbacks.onRetryProfiles?.let { retry ->
+                        TvProfileFormSection(title = stringResource(CommonR.string.profiles_form_avatar)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = stringResource(CommonR.string.profiles_error_loadFailed),
+                                    color = Color.White,
+                                    modifier = Modifier.weight(1f),
+                                )
                                 TvChoiceChip(
-                                    label = stringResource(style.label),
-                                    isSelected = style.id == state.avatarStyleId,
-                                    onSelect = { callbacks.onAvatarStyleSelected(style.id) },
+                                    label = stringResource(CommonR.string.common_retry),
+                                    isSelected = false,
+                                    onSelect = {
+                                        // Retry removes this chip. Keep focus in the form.
+                                        nameFocusRequester.claimFocusOrReport(target = "profile_name", action = "retry_profiles")
+                                        retry()
+                                    },
                                 )
                             }
                         }
                     }
-
-                    if (isInitialsStyle) {
+                    if (state.farmAvatarsSupported) {
+                        val avatars = rememberFarmAvatars(state.selectedAvatar)
+                        val category = avatars.category
+                        val presets = category.presets
+                        val columns = 6
+                        val rows = (presets.size + columns - 1) / columns
+                        val lastPresetFocus = remember { FocusRequester() }
                         TvProfileFormSection(title = stringResource(CommonR.string.profiles_form_avatar)) {
-                            TvInitialsHint()
-                        }
-                    } else {
-                        TvProfileFormSection(
-                            title = stringResource(CommonR.string.profiles_form_avatar),
-                            trailing = {
-                                TvHeroActionPill(
-                                    label = stringResource(CommonR.string.profiles_form_shuffle),
-                                    icon = Icons.Filled.Refresh,
-                                    variant = TvPillVariant.Hollow,
-                                    heightOverride = 24.dp,
-                                    horizontalPaddingOverride = 10.dp,
-                                    labelStyle = MaterialTheme.typography.labelSmall,
-                                    onClick = callbacks.onAvatarShuffle,
-                                )
-                            },
-                        ) {
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(6),
-                                modifier = Modifier
-                                    .width(ProfileEditorColumnWidth)
-                                    .height(ProfileEditorGridHeight),
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(ProfileStyleChipGap),
+                            ) {
+                                avatars.categories.forEach { option ->
+                                    TvChoiceChip(
+                                        label = option.label.text(),
+                                        isSelected = option == category,
+                                        onSelect = { avatars.browse(option) },
+                                    )
+                                }
+                            }
+                            // Let the form be the only vertical scroller. A nested grid can
+                            // scroll focus out of view while moving between the longer rows.
+                            FlowRow(
+                                maxItemsInEachRow = columns,
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(ProfileEditorGridGap),
                                 verticalArrangement = Arrangement.spacedBy(ProfileEditorGridGap),
-                                userScrollEnabled = false,
                             ) {
-                                itemsIndexed(presets, key = { _, preset -> preset.id }) { index, preset ->
-                                    val isBottomRow = index >= 12
+                                presets.forEachIndexed { index, preset ->
+                                    val isBottomRow = index / columns == rows - 1
+                                    val cell = Modifier.weight(1f).then(
+                                        if (index == presets.lastIndex) Modifier.focusRequester(lastPresetFocus) else Modifier,
+                                    )
                                     TvPresetAvatarCell(
                                         preset = preset,
-                                        isSelected = preset.seed == activePresetSeed,
-                                        onSelect = { callbacks.onAvatarPresetSelected(preset) },
+                                        isSelected = preset.ref == state.selectedAvatar,
+                                        onSelect = {
+                                            avatars.browse(category)
+                                            callbacks.onAvatarSelected(if (state.selectedAvatar == preset.ref) "" else preset.ref)
+                                        },
                                         modifier = if (isBottomRow) {
-                                            Modifier
+                                            cell
                                                 .focusProperties { down = nameFocusRequester }
                                                 .onPreviewKeyEvent { event ->
                                                     if (
@@ -323,11 +336,16 @@ fun TvProfileForm(
                                                         false
                                                     }
                                                 }
+                                        } else if (index + columns >= presets.size) {
+                                            // A short final row has no cell directly below this one.
+                                            cell.focusProperties { down = lastPresetFocus }
                                         } else {
-                                            Modifier
+                                            cell
                                         },
                                     )
                                 }
+                                // Leave empty cells at the end so the last row keeps its columns.
+                                repeat(rows * columns - presets.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
                     }
@@ -421,6 +439,21 @@ fun TvProfileForm(
                             callbacks = callbacks,
                         )
 
+                        if (state.requestsAllowedSupported) {
+                            TvSwitchRow(
+                                title = stringResource(CommonR.string.newProfile_requestsAllowed),
+                                subtitle = stringResource(CommonR.string.newProfile_requestsAllowedHelp),
+                                isOn = access.requestsAllowed,
+                                onToggle = { callbacks.onRequestsAllowedToggled(!access.requestsAllowed) },
+                                modifier = Modifier
+                                    .focusRequester(requestsFocusRequester)
+                                    .focusProperties {
+                                        up = accessFocus.beforeSubmit
+                                        down = submitFocusRequester
+                                    },
+                            )
+                        }
+
                         val errorText = state.error
                             ?: stringResource(CommonR.string.profiles_error_enterName).takeIf { blankNameError }
                         if (errorText != null) {
@@ -436,7 +469,7 @@ fun TvProfileForm(
                             icon = Icons.Filled.Check,
                             variant = TvPillVariant.Filled,
                             focusRequester = submitFocusRequester,
-                            upFocusRequester = accessFocus.beforeSubmit,
+                            upFocusRequester = if (state.requestsAllowedSupported) requestsFocusRequester else accessFocus.beforeSubmit,
                             onClick = {
                                 when {
                                     state.isSubmitting -> Unit
@@ -734,7 +767,7 @@ internal fun TvChoiceChip(
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun TvPresetAvatarCell(
-    preset: TvProfileAvatarPresets.Preset,
+    preset: FarmAvatar,
     isSelected: Boolean,
     onSelect: () -> Unit,
     modifier: Modifier = Modifier,
@@ -781,47 +814,13 @@ private fun TvPresetAvatarCell(
             contentAlignment = Alignment.Center,
         ) {
             AsyncImage(
-                model = preset.previewUrl,
-                contentDescription = stringResourceWithNames(CommonR.string.profiles_avatar_preset, preset.seed),
+                model = rememberProfileAvatarImage(ProfileAvatarRef(preset.ref))?.url,
+                contentDescription = preset.label.text(),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(ProfileAvatarImageSize)
-                    .padding(2.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun TvInitialsHint() {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color.White.copy(alpha = 0.04f), RoundedCornerShape(12.dp))
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
-            .padding(14.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Icon(
-            imageVector = Icons.Filled.TextFields,
-            contentDescription = null,
-            tint = Color.White.copy(alpha = 0.50f),
-            modifier = Modifier.size(22.dp),
-        )
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = stringResource(CommonR.string.profiles_form_initialsTitle),
-                fontSize = 16.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Medium,
-                color = Color.White.copy(alpha = 0.85f),
-            )
-            Text(
-                text = stringResource(CommonR.string.profiles_form_initialsDetail),
-                fontSize = 14.sp,
-                lineHeight = 18.sp,
-                color = Color.White.copy(alpha = 0.50f),
+                    .padding(2.dp)
+                    .clip(CircleShape),
             )
         }
     }
@@ -862,7 +861,11 @@ internal fun TvSwitchRow(
                 shape = shape,
             ),
         ),
-        modifier = modifier,
+        // Surface handles the click; this only tells TalkBack the row is a switch and whether it's on.
+        modifier = modifier.semantics {
+            role = Role.Switch
+            toggleableState = ToggleableState(isOn)
+        },
     ) {
         Row(
             modifier = Modifier
@@ -929,20 +932,6 @@ private fun TvProfileBadge(icon: androidx.compose.ui.graphics.vector.ImageVector
             modifier = Modifier.size(18.dp),
         )
     }
-}
-
-private fun TvProfileFormState.previewAvatarRef(): ProfileAvatarRef {
-    val ref = TvProfileAvatarPresets.effectiveAvatarRef(
-        styleId = avatarStyleId,
-        selectedSeed = selectedAvatarSeed,
-        batch = avatarBatch,
-        name = name,
-        fallbackAvatar = selectedAvatar,
-    )
-    // The stored URL describes the stored ref only. Once the picker has moved
-    // the preview onto a preset, pairing it with the old URL would show the
-    // upload while the form is about to save something else.
-    return ProfileAvatarRef(ref, selectedAvatarUrl?.takeIf { ref == selectedAvatar })
 }
 
 private fun profilePreviewTint(key: String): Color {

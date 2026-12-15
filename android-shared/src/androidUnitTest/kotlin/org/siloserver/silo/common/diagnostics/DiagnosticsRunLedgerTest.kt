@@ -48,6 +48,25 @@ class DiagnosticsRunLedgerTest {
     }
 
     @Test
+    fun closedRunKeepsItsOriginalCutoffWhenAndroidRejectsSummaryUpdates() = runTest {
+        val root = temporaryFolder.newFolder()
+        val ledger = DiagnosticsRunLedger(
+            root,
+            ProcessStateSummaryPublisher { check(it.isNotEmpty()) },
+            directorySync = {},
+            atomicRename = ::testAtomicRename,
+        )
+        val token = ledger.beginRun(context("s", "u", "adult", 1), 100, "capture")
+        ledger.closeRun(token, 200)
+        ledger.closeRun(token, 300)
+
+        val run = requireNotNull(DiagnosticsRunLedger(root).find(token))
+        assertTrue(run.accepts(199))
+        assertFalse(run.accepts(200))
+        assertFalse(run.accepts(201))
+    }
+
+    @Test
     fun ledgerIsBoundedNewestFirstAndUnknownTokensDoNotResolve() = runTest {
         var tokenCounter = 0
         val ledger = DiagnosticsRunLedger(

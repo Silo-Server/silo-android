@@ -1,6 +1,8 @@
 package org.siloserver.silo.android.ui.screens.browse
 
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
@@ -14,13 +16,13 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -40,7 +42,8 @@ import org.siloserver.silo.network.api.SectionApi
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.PersonalDataRepository
 import org.siloserver.silo.repository.SectionRepository
-import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -51,9 +54,8 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class CatalogLetterIndexViewModelTest {
     @Test
-    fun titleOrderReadsTheLetterIndexBesideAWholeFirstPageAndJumpsByPosition() = runCatalogTest {
-        val server = FakeServer()
-        val viewModel = BrowseViewModel(server.catalog, SavedStateHandle(mapOf("libraryId" to "1")))
+    fun titleOrderReadsTheLetterIndexBesideAWholeFirstPageAndJumpsByPosition() = runCatalogTest { server ->
+        val viewModel = server.browse()
         awaitState("first page") { viewModel.uiState.value.items.isNotEmpty() }
         // Recently added: no rail, and no letter index asked for.
         assertNull(viewModel.letterJump.value)
@@ -90,9 +92,8 @@ class CatalogLetterIndexViewModelTest {
     }
 
     @Test
-    fun aServerWithoutALetterIndexShowsNoRailAndStopsAsking() = runCatalogTest {
-        val server = FakeServer(lettersStatus = HttpStatusCode.NotFound)
-        val viewModel = BrowseViewModel(server.catalog, SavedStateHandle(mapOf("libraryId" to "1")))
+    fun aServerWithoutALetterIndexShowsNoRailAndStopsAsking() = runCatalogTest(HttpStatusCode.NotFound) { server ->
+        val viewModel = server.browse()
         awaitState("first page") { viewModel.uiState.value.items.isNotEmpty() }
 
         viewModel.applyFilterState(CatalogFilterState(sort = "title", order = "asc"))
@@ -107,9 +108,8 @@ class CatalogLetterIndexViewModelTest {
     }
 
     @Test
-    fun leavingTitleOrderDropsTheRail() = runCatalogTest {
-        val server = FakeServer()
-        val viewModel = BrowseViewModel(server.catalog, SavedStateHandle(mapOf("libraryId" to "1")))
+    fun leavingTitleOrderDropsTheRail() = runCatalogTest { server ->
+        val viewModel = server.browse()
         viewModel.applyFilterState(CatalogFilterState(sort = "title", order = "asc"))
         awaitState("letter index") { viewModel.letterJump.value != null }
         val pager = assertNotNull(viewModel.letterJump.value).pager
@@ -122,19 +122,18 @@ class CatalogLetterIndexViewModelTest {
     }
 
     @Test
-    fun returningToALibraryShowsItsLetterIndexAtOnceAndRefreshesIt() = runCatalogTest {
-        val server = FakeServer()
+    fun returningToALibraryShowsItsLetterIndexAtOnceAndRefreshesIt() = runCatalogTest { server ->
         val titleOrder = CatalogFilterState(sort = "title", order = "asc")
-        val first = BrowseViewModel(server.catalog, SavedStateHandle(mapOf("libraryId" to "1")))
+        val first = server.browse()
         first.applyFilterState(titleOrder)
         awaitState("letter index") { first.letterJump.value != null }
 
         // The next read of the index waits; the session's copy shows meanwhile.
         val gate = CompletableDeferred<Unit>()
         server.lettersGate = gate
-        val second = BrowseViewModel(server.catalog, SavedStateHandle(mapOf("libraryId" to "1")))
+        val second = server.browse()
         second.applyFilterState(titleOrder)
-        assertNotNull(second.letterJump.value, "the rail shows before the fresh index arrives")
+        awaitState("cached letter index") { second.letterJump.value != null }
         awaitState("fresh letters request") { server.lettersRequests.size == 2 }
         gate.complete(Unit)
 
@@ -146,13 +145,8 @@ class CatalogLetterIndexViewModelTest {
     }
 
     @Test
-    fun librariesTitleSortJumpsWithinTheLibraryAndScope() = runCatalogTest {
-        val server = FakeServer()
-        val viewModel = LibrariesViewModel(
-            personalDataRepository = server.personal,
-            sectionRepository = server.sections,
-            catalogRepository = server.catalog,
-        )
+    fun librariesTitleSortJumpsWithinTheLibraryAndScope() = runCatalogTest { server ->
+        val viewModel = server.libraries()
         awaitState("libraries") { !viewModel.uiState.value.isLoadingLibraries }
         viewModel.selectTab(LibrariesSubtab.Browse)
         awaitState("first page") { viewModel.uiState.value.catalogItems.isNotEmpty() }
@@ -160,6 +154,8 @@ class CatalogLetterIndexViewModelTest {
 
         viewModel.selectBrowseSort(CatalogSortField.Title)
         awaitState("letter index") { viewModel.letterJump.value != null }
+        val jump = assertNotNull(viewModel.letterJump.value)
+        awaitState("seeded page") { jump.pager.isLoaded(0..99) }
         assertEquals("1", server.lettersRequests.single()["library_id"])
         assertEquals("asc", server.lettersRequests.single()["order"])
         assertEquals("100", server.catalogRequests.last { it["seek"] == null }["limit"])
@@ -170,9 +166,8 @@ class CatalogLetterIndexViewModelTest {
     }
 
     @Test
-    fun browseDensitySelectionUpdatesLayoutWithoutReloadingCatalog() = runCatalogTest {
-        val server = FakeServer()
-        val viewModel = BrowseViewModel(server.catalog, SavedStateHandle(mapOf("libraryId" to "1")))
+    fun browseDensitySelectionUpdatesLayoutWithoutReloadingCatalog() = runCatalogTest { server ->
+        val viewModel = server.browse()
         awaitState("first page") { viewModel.uiState.value.items.isNotEmpty() }
         val catalogRequestCount = server.catalogRequests.size
 
@@ -183,13 +178,8 @@ class CatalogLetterIndexViewModelTest {
     }
 
     @Test
-    fun librariesDensitySelectionUpdatesLayoutWithoutReloadingCatalog() = runCatalogTest {
-        val server = FakeServer()
-        val viewModel = LibrariesViewModel(
-            personalDataRepository = server.personal,
-            sectionRepository = server.sections,
-            catalogRepository = server.catalog,
-        )
+    fun librariesDensitySelectionUpdatesLayoutWithoutReloadingCatalog() = runCatalogTest { server ->
+        val viewModel = server.libraries()
         awaitState("libraries") { !viewModel.uiState.value.isLoadingLibraries }
         viewModel.selectTab(LibrariesSubtab.Browse)
         awaitState("first page") { viewModel.uiState.value.catalogItems.isNotEmpty() }
@@ -201,41 +191,57 @@ class CatalogLetterIndexViewModelTest {
         assertEquals(catalogRequestCount, server.catalogRequests.size)
     }
 
-    private fun runCatalogTest(block: suspend TestScope.() -> Unit) = runTest {
-        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
-        try {
-            block()
-        } finally {
-            Dispatchers.resetMain()
+    /**
+     * Run the test on a single-threaded main dispatcher, matching Android's
+     * main looper. [CatalogLetterJump] and [CatalogPositionPager] are
+     * main-thread-confined; `UnconfinedTestDispatcher` resumes Ktor's mock
+     * responses on Ktor's own worker threads, letting `install()` and `seed()`
+     * race concurrently.
+     */
+    private fun runCatalogTest(lettersStatus: HttpStatusCode = HttpStatusCode.OK, block: suspend (FakeServer) -> Unit) {
+        val mainDispatcher = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "catalog-letter-index-test-main").apply { isDaemon = true }
+        }.asCoroutineDispatcher()
+        mainDispatcher.use {
+            Dispatchers.setMain(mainDispatcher)
+            try {
+                runBlocking(mainDispatcher) {
+                    val server = FakeServer(lettersStatus)
+                    try {
+                        block(server)
+                    } finally {
+                        server.close()
+                    }
+                }
+            } finally {
+                Dispatchers.resetMain()
+            }
         }
     }
 
-    /** A jump's brief wait for its titles runs in real time, like the mock engine. */
-    private suspend fun jumpPosition(read: suspend () -> Int?): Int? = withContext(Dispatchers.IO) { read() }
+    /** Runs on the single-threaded main dispatcher in real time. */
+    private suspend fun jumpPosition(read: suspend () -> Int?): Int? = read()
 
     /**
      * Wait for the view model to reach a state, in real time: the Ktor mock
-     * engine answers on its own threads, which the test scheduler can neither
-     * see nor advance. The budget catches a hang, not latency on a loaded
-     * build machine.
+     * engine answers on its own threads, and `delay` yields the single main
+     * thread so pending `viewModelScope` resumptions can run.
      */
     private suspend fun awaitState(description: String, predicate: () -> Boolean) {
-        withContext(Dispatchers.IO) {
-            val reached = withTimeoutOrNull(30_000L) {
-                while (!predicate()) delay(10)
-                true
-            }
-            assertTrue(reached == true, "view model never reached $description")
+        val reached = withTimeoutOrNull(30_000L) {
+            while (!predicate()) delay(10)
+            true
         }
+        assertTrue(reached == true, "view model never reached $description")
     }
 
     /**
      * A library of [TOTAL] titles in title order, `t0`…, whose letter index
      * puts `#` at 0, A at 10, M at 210 and Z at 280.
      */
-    private class FakeServer(private val lettersStatus: HttpStatusCode = HttpStatusCode.OK) {
-        val catalogRequests: MutableList<Map<String, String?>> = Collections.synchronizedList(mutableListOf())
-        val lettersRequests: MutableList<Map<String, String?>> = Collections.synchronizedList(mutableListOf())
+    private class FakeServer(private val lettersStatus: HttpStatusCode) {
+        val catalogRequests: MutableList<Map<String, String?>> = CopyOnWriteArrayList()
+        val lettersRequests: MutableList<Map<String, String?>> = CopyOnWriteArrayList()
         @Volatile var lettersGate: CompletableDeferred<Unit>? = null
 
         private val client = HttpClient(
@@ -272,9 +278,26 @@ class CatalogLetterIndexViewModelTest {
             install(ContentNegotiation) { json(SiloJson) }
         }
 
-        val personal = PersonalDataRepository(PersonalDataApi(client))
-        val sections = SectionRepository(SectionApi(client))
-        val catalog = CatalogRepository(CatalogApi(client))
+        private val catalog = CatalogRepository(CatalogApi(client))
+        private val models = mutableListOf<ViewModel>()
+
+        fun browse() = BrowseViewModel(catalog, SavedStateHandle(mapOf("libraryId" to "1")))
+            .also { models.add(it) }
+
+        fun libraries() = LibrariesViewModel(
+            personalDataRepository = PersonalDataRepository(PersonalDataApi(client)),
+            sectionRepository = SectionRepository(SectionApi(client)),
+            catalogRepository = catalog,
+        ).also { models.add(it) }
+
+        suspend fun close() {
+            // A sort change can leave a page request in flight after the last assertion.
+            // Drain its callbacks before the next test replaces Dispatchers.Main.
+            lettersGate?.complete(Unit)
+            for (model in models) model.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+            client.close()
+            client.coroutineContext[Job]?.join()
+        }
 
         private fun page(start: Int, limit: Int): String {
             val count = minOf(limit, TOTAL - start).coerceAtLeast(0)

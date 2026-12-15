@@ -67,6 +67,22 @@ val networkModule = module {
     single { ProfileApi(get(), get(), get()) }
     single { LibrarySectionItemsV2Api(get(), get(), get()) }
     single { HomeSectionsV2Api(get(), get(), get()) }
+    single {
+        // The layout PUT must go through readback after an uncertain result.
+        ProfileSectionsV2Api(
+            client = get(),
+            nonReplayingClient = createSiloClient(
+                tokenManager = get(),
+                deviceMetadataProvider = getOrNull(),
+                diagnosticsObserver = getOrNull(),
+                cleartextOriginConsent = getOrNull(),
+                retryOnConnectionFailure = false,
+                accessChangeSignals = get(),
+            ),
+            tokens = get(),
+            gate = get(),
+        )
+    }
     single { org.siloserver.silo.network.api.SectionRowItemLimit(get<HomeSectionsV2Api>()) }
     single { SectionApi(get(), get(), get(), get(), get()) }
     single { SimilarCardsV2Api(get(), get(), get()) }

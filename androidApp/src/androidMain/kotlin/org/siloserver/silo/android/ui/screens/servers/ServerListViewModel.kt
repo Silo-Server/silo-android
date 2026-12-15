@@ -49,6 +49,7 @@ data class ServerListUiState(
     val isWorking: Boolean = false,
     /** The server a removal stopped on because one of its accounts didn't sign out. */
     val removeFailedServerId: String? = null,
+    val failedSwitch: FailedAccountSwitch? = null,
 ) {
     /** [serverId]'s accounts in the order they were added. */
     fun accountsOn(serverId: String): List<AccountEntry> =
@@ -130,16 +131,30 @@ class ServerListViewModel(
         switchForSignIn(account.serverId, accountId)
     }
 
+    fun dismissSwitchFailure() {
+        _uiState.update { it.copy(failedSwitch = null) }
+    }
+
+    fun retrySwitch() {
+        val failed = _uiState.value.failedSwitch ?: return
+        switchForSignIn(failed.serverId, failed.accountId)
+    }
+
     private fun switchForSignIn(serverId: String, accountId: String?) {
         if (_uiState.value.isWorking) return
-        _uiState.update { it.copy(isWorking = true) }
+        _uiState.update { it.copy(isWorking = true, failedSwitch = null) }
         viewModelScope.launch {
             try {
                 val switched = switchActiveAccount(
                     serverRegistry, authRepository, serverId, accountId, flushPendingSettings, clearProfileCaches,
-                )
-                if (!switched) return@launch
-                _uiState.update { it.copy(switchedTo = ServerSwitchDestination.Login) }
+                ) {
+                    _uiState.update { it.copy(switchedTo = ServerSwitchDestination.Login) }
+                }
+                if (!switched) _uiState.update { it.copy(failedSwitch = FailedAccountSwitch(serverId, accountId)) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                _uiState.update { it.copy(failedSwitch = FailedAccountSwitch(serverId, accountId)) }
             } finally {
                 _uiState.update { it.copy(isWorking = false) }
             }

@@ -29,6 +29,7 @@ import org.siloserver.silo.model.catalog.CastMember
 import org.siloserver.silo.model.catalog.withTranslatedDescription
 import org.siloserver.silo.model.catalog.withEpisodeDescription
 import org.siloserver.silo.model.catalog.EpisodeListItem
+import org.siloserver.silo.model.catalog.EpisodeRange
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.withLastPlayedFile
 import org.siloserver.silo.model.catalog.ItemDetail
@@ -64,6 +65,7 @@ import org.siloserver.silo.tv.ui.util.isTvHiddenMediaType
 import org.siloserver.silo.tv.ui.util.visibleOnTv
 import org.siloserver.silo.tv.ui.util.withTvShownCollections
 import org.siloserver.silo.viewmodel.applyLocalPlaybackProgress
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
@@ -180,6 +182,7 @@ data class TvItemDetailUiState(
     val selectedEditionId: String? = null,
     val preferredQuality: String = "auto",
     val preferredAudioLanguage: String? = null,
+    val seriesOriginalLanguage: String? = null,
     val audioSelectionCapabilities: ClientCodecCapabilities? = null,
     // Cascaded subtitle preferences that annotate the selector row's Auto
     // preview ("Auto - <track>" / "Auto - None") so it previews the SAME track
@@ -346,9 +349,17 @@ internal fun TvItemDetailUiState.automaticAudioOrdinal(playbackDetail: ItemDetai
     val key = playbackDetail?.let { org.siloserver.silo.model.playback.seriesTrackChoiceKey(it.seriesId, it.contentId) }
     val served = version.withPendingSeriesAudioChoice(key?.let(audioOverlayFor(playbackDetail)::get))
     served.effectiveAudioTrackIndex?.takeIf { it in served.audioTracks.orEmpty().indices }?.let { return it }
+    // No language set, or Original language: the item's original language
+    // (the page's series for an episode), then the file's default track.
     return resolveTvAutomaticAudioTrackOrdinal(
         version = version,
-        preferredAudioLanguage = preferredAudioLanguage,
+        preferredAudioLanguage = TrackSelectionPresets.effectivePreferredAudioLanguage(
+            settingsLanguage = preferredAudioLanguage,
+            profileLanguage = null,
+            originalLanguage = playbackDetail?.originalLanguage?.takeIf { it.isNotBlank() }
+                ?: detail?.originalLanguage?.takeIf { it.isNotBlank() }
+                ?: seriesOriginalLanguage,
+        ),
         capabilities = audioSelectionCapabilities,
     )
 }
@@ -783,6 +794,20 @@ class TvItemDetailViewModel(
             is ApiResult.Error,
             is ApiResult.NetworkError,
             -> false
+        }
+    }
+
+    /** A standalone episode or season may lack the original language that the player reads from its series. */
+    suspend fun loadSeriesAudioLanguage(seriesId: String) {
+        val language = try {
+            catalogRepository.getCachedItemDetail(seriesId)?.originalLanguage
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        _uiState.update { state ->
+            if (state.detail?.seriesId == seriesId) state.copy(seriesOriginalLanguage = language) else state
         }
     }
 
@@ -1921,6 +1946,27 @@ class TvItemDetailViewModel(
             _uiState.update {
                 it.copy(carouselJump = TvEpisodeCarouselJump(active.contentId, ++carouselJumpRevision))
             }
+            return
+        }
+        // An episode folded into another row's video (opened from search or an
+        // old link) has no card. The hero shows it, from its row's video, with
+        // a link to that row; the rail opens on the row.
+        val anchor = EpisodeRange.anchorOf(state.episodes, contentId) ?: return
+        val folded = EpisodeRange.foldedRow(anchor, contentId) ?: return
+        pendingCarouselSeasonJump = null
+        pendingCarouselEdge = null
+        activeSeriesEpisodeContentId = folded.contentId
+        updateNextUp(folded)
+        _uiState.update {
+            it.copy(carouselJump = TvEpisodeCarouselJump(anchor.contentId, ++carouselJumpRevision))
+        }
+    }
+
+    /** The "Part of …" link on a folded episode: show and focus the row whose video holds it. */
+    fun onFoldedEpisodeAnchorRequested(anchorContentId: String) {
+        onSeriesEpisodeActivated(anchorContentId)
+        _uiState.update {
+            it.copy(carouselJump = TvEpisodeCarouselJump(anchorContentId, ++carouselJumpRevision, requestFocus = true))
         }
     }
 
@@ -2405,8 +2451,11 @@ class TvItemDetailViewModel(
         // previous season as a placeholder. That load refreshes next-up when
         // it lands; resolving one now would let Play launch the old season.
         if (loadedSeason != _uiState.value.selectedSeason) return
-        val active = activeSeriesEpisodeContentId
-            ?.let { contentId -> episodes.firstOrNull { it.contentId == contentId } }
+        // A folded episode (opened directly) is rebuilt from its refreshed row,
+        // so its watch state is current, including one only this refresh
+        // folded. A list without that row (a stale cached season) skips it
+        // without forgetting it, so the fresh list can still restore it.
+        val active = EpisodeRange.rowFor(episodes, activeSeriesEpisodeContentId)
         updateNextUp(active ?: resolveNextUpEpisode(episodes))
     }
 

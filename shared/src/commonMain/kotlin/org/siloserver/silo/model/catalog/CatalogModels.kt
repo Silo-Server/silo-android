@@ -99,6 +99,9 @@ data class BrowseItem(
     @SerialName("series_title") val seriesTitle: String? = null,
     @SerialName("season_number") val seasonNumber: Int? = null,
     @SerialName("episode_number") val episodeNumber: Int? = null,
+    /** The series' episode labels: "air_date" when its numbers are synthetic (sports); absent shows numbers. */
+    @SerialName("episode_labels") val episodeLabels: String? = null,
+    @SerialName("air_date") val airDate: String? = null,
     @SerialName("item_source") val itemSource: String? = null,
     @SerialName("position_seconds") val positionSeconds: Double? = null,
     @SerialName("duration_seconds") val durationSeconds: Double? = null,
@@ -263,6 +266,8 @@ data class ItemDetail(
     @SerialName("episode_number") val episodeNumber: Int? = null,
     @SerialName("episode_count") val episodeCount: Int? = null,
     @SerialName("air_date") val airDate: String? = null,
+    /** The series' episode labels: "air_date" when its numbers are synthetic (sports); absent shows numbers. */
+    @SerialName("episode_labels") val episodeLabels: String? = null,
     @SerialName("is_specials") val isSpecials: Boolean? = null,
     @SerialName("user_data") val userData: LeafItemUserData? = null,
     /** The current user's personal star rating (1-5), when set. */
@@ -645,6 +650,23 @@ data class EpisodeListItem(
     @SerialName("pending_translation_language") val pendingTranslationLanguage: String? = null,
     /** Localized fields ("overview") whose text was machine-translated by AI. */
     @SerialName("machine_translated_fields") val machineTranslatedFields: List<String> = emptyList(),
+    /**
+     * The last episode number this row's video plays when one file holds
+     * several episodes (S12E15-E16 gives 16); null for a single episode.
+     */
+    @SerialName("episode_number_end") val episodeNumberEnd: Int? = null,
+    /** The later episodes this row's video also plays, in order; they are not rows of their own. */
+    @SerialName("spanned_episodes") val spannedEpisodes: List<SpannedEpisode> = emptyList(),
+)
+
+/** An episode a multi-episode row's video also plays; see [EpisodeListItem.spannedEpisodes]. */
+@Serializable
+data class SpannedEpisode(
+    @SerialName("content_id") val contentId: String,
+    @SerialName("episode_number") val episodeNumber: Int,
+    val title: String? = null,
+    val overview: String? = null,
+    @SerialName("machine_translated_fields") val machineTranslatedFields: List<String> = emptyList(),
 )
 
 @Serializable
@@ -707,6 +729,7 @@ data class WatchDetail(
     val year: Int? = null,
     val overview: String? = null,
     val versions: List<FileVersion> = emptyList(),
+    @SerialName("playback_variants") val playbackVariants: List<PlaybackVariant> = emptyList(),
     val subtitles: List<SubtitleInfo> = emptyList(),
     val intro: TimeRange? = null,
     val credits: TimeRange? = null,
@@ -717,6 +740,9 @@ data class WatchDetail(
     @SerialName("series_title") val seriesTitle: String? = null,
     @SerialName("season_number") val seasonNumber: Int? = null,
     @SerialName("episode_number") val episodeNumber: Int? = null,
+    /** The series' `episode_labels` for an episode; "air_date" (sports) labels it by [airDate]. */
+    @SerialName("episode_labels") val episodeLabels: String? = null,
+    @SerialName("air_date") val airDate: String? = null,
     @SerialName("effective_subtitle_language") val effectiveSubtitleLanguage: String? = null,
     @SerialName("effective_subtitle_mode") val effectiveSubtitleMode: String? = null,
     @SerialName("effective_show_forced_subtitles") val effectiveShowForcedSubtitles: Boolean? = null,

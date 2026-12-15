@@ -35,6 +35,7 @@ import org.siloserver.silo.common.settings.profileLaunchDescription
 import org.siloserver.silo.common.settings.profileLaunchTitle
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.TitleArtStore
+import org.siloserver.silo.common.settings.effectiveSubtitleBrightness
 import org.siloserver.silo.common.settings.UseProfileSettingsCopy
 import org.siloserver.silo.common.settings.shownIn
 import org.siloserver.silo.model.feature.MetadataAiFeatureStore
@@ -113,7 +114,7 @@ fun SettingsInterfaceScreen(viewModel: SettingsViewModel, onBackClick: () -> Uni
         item(key = "home") {
             SettingsSection(
                 title = stringResource(CommonR.string.settings_interface_home),
-                footer = stringResource(CommonR.string.settings_interface_homeFooter),
+                footer = stringResource(CommonR.string.settings_interface_homeProfileFooter),
             ) {
                 SettingsNavigationRow(
                     label = stringResource(CommonR.string.settings_homeSections_title),
@@ -256,6 +257,11 @@ fun SettingsSubtitlesScreen(viewModel: SettingsViewModel, onBackClick: () -> Uni
     val metadataAiStatus by metadataAiStore.status.collectAsState()
     val metadataLanguageEnabled = metadataAiStatus.enabled && metadataAiStatus.onView != MetadataAiOnView.Off
     val customAppearance = !state.subtitleMatchesDevice
+    // The range the Brightness preview stands for: SDR until the user picks
+    // another or changes a range's brightness.
+    var brightnessPreviewRange by rememberSaveable {
+        mutableStateOf(org.siloserver.silo.model.settings.SubtitleDynamicRange.Sdr)
+    }
 
     SettingsPageScaffold(title = stringResource(CommonR.string.settings_subtitles), onBackClick = onBackClick) {
         item(key = "profile") {
@@ -281,6 +287,14 @@ fun SettingsSubtitlesScreen(viewModel: SettingsViewModel, onBackClick: () -> Uni
         item(key = "appearance") {
             SubtitleAppearanceSection(
                 previewAppearance = state.effectiveSubtitleAppearance,
+                // The preview stands for SDR video, the range a settings page
+                // is drawn in, at the brightness the player would draw it.
+                previewBrightness = effectiveSubtitleBrightness(
+                    state.subtitleBrightness,
+                    state.subtitleMatchesDevice,
+                    org.siloserver.silo.model.settings.SubtitleDynamicRange.Sdr,
+                    state.subtitleBrightnessSupported,
+                ),
                 subtitleMatchesDevice = state.subtitleMatchesDevice,
                 onSubtitleMatchesDeviceChanged = viewModel::setSubtitleMatchesDevice,
                 subtitleUsesDeviceOverride = state.subtitleUsesDeviceOverride,
@@ -308,6 +322,21 @@ fun SettingsSubtitlesScreen(viewModel: SettingsViewModel, onBackClick: () -> Uni
                 enabled = customAppearance,
                 onEdit = viewModel::editSubtitleAppearance,
             )
+        }
+        if (state.subtitleBrightnessSupported) {
+            item(key = "brightness") {
+                SubtitleBrightnessSection(
+                    appearance = state.effectiveSubtitleAppearance,
+                    brightness = state.subtitleBrightness,
+                    previewRange = brightnessPreviewRange,
+                    onPreviewRangeChanged = { brightnessPreviewRange = it },
+                    enabled = customAppearance,
+                    deviceOverride = state.subtitleBrightnessDeviceOverride,
+                    onBrightnessChanged = viewModel::setSubtitleBrightness,
+                    onDeviceOverrideChanged = viewModel::setSubtitleBrightnessDeviceOverrideEnabled,
+                    onReset = viewModel::resetSubtitleBrightness,
+                )
+            }
         }
     }
 }
@@ -426,23 +455,8 @@ fun SettingsNotificationsScreen(viewModel: SettingsViewModel, onBackClick: () ->
             item(key = "topics") {
                 SettingsSection(
                     title = stringResource(CommonR.string.settings_notifications_topics),
-                    footer = stringResource(CommonR.string.settings_notifications_topicsFooter),
+                    footer = stringResource(CommonR.string.settings_notifications_nextUpFooter),
                 ) {
-                    SettingsSwitchRow(
-                        label = stringResource(CommonR.string.menu_favorites),
-                        checked = state.notifyFavorites,
-                        onCheckedChange = viewModel::setNotifyFavorites,
-                    )
-                    SettingsSwitchRow(
-                        label = stringResource(CommonR.string.menu_watchlist),
-                        checked = state.notifyWatchlist,
-                        onCheckedChange = viewModel::setNotifyWatchlist,
-                    )
-                    SettingsSwitchRow(
-                        label = stringResource(CommonR.string.home_section_continueWatching),
-                        checked = state.notifyContinueWatching,
-                        onCheckedChange = viewModel::setNotifyContinueWatching,
-                    )
                     SettingsSwitchRow(
                         label = stringResource(CommonR.string.home_section_nextUp),
                         checked = state.notifyNextUp,

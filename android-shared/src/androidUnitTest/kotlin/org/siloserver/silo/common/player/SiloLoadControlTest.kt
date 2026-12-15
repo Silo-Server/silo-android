@@ -46,6 +46,34 @@ class SiloLoadControlTest {
     }
 
     @Test
+    fun dolbyVisionUsesFixedHeapReserveWhenHeapLimitIsKnown() {
+        val mib = 1024 * 1024
+        val cases = listOf(
+            // (heapLimitMb, baseBudgetMb, expectedBudgetMb)
+            Triple(96L, 48, 24),    // Small non-low-RAM heap: keeps legacy halved budget
+            Triple(128L, 64, 32),   // 128 MiB phone heap: keeps legacy 32 MiB without regressing to 16 MiB
+            Triple(192L, 96, 48),   // Legacy Shield 192 MiB heap: keeps 48 MiB (#563 OOM fix)
+            Triple(256L, 128, 112), // 256 MiB heap: leaves 144 MiB reserve
+            Triple(384L, 192, 192), // Google TV Streamer 384 MiB heap: full cap, 192 MiB reserve
+            Triple(512L, 192, 192), // Shield TV largeHeap 512 MiB: full cap, 320 MiB reserve
+            Triple(512L, 140, 140), // Physical-RAM-capped 1.5 GiB box: never exceeds base budget
+            Triple(96L, 24, 16),    // Low-RAM 96 MiB heap: hits floor
+        )
+        for ((heapMb, baseMb, expectedMb) in cases) {
+            assertEquals(
+                "heap=${heapMb}MiB base=${baseMb}MiB",
+                expectedMb * mib,
+                playbackBufferBudgetBytes(
+                    baseBudgetBytes = baseMb * mib,
+                    hasDolbyVision = true,
+                    minimumBytes = SiloLoadControl.MIN_TARGET_BUFFER_BYTES,
+                    heapLimitBytes = heapMb * mib.toLong(),
+                ),
+            )
+        }
+    }
+
+    @Test
     fun dolbyVisionBufferTrackRecognizesMimeAndCodecSignals() {
         assertTrue(isDolbyVisionBufferTrack("video/dolby-vision", null))
         listOf("dvhe.08.06", "dvh1.05.06", "dva1.09.01", "dvav.09.01").forEach { codec ->
@@ -57,7 +85,7 @@ class SiloLoadControlTest {
     @Test
     fun `average bitrate takes precedence over peak bitrate`() {
         val selected =
-            selectBufferSizingBitrateBps(
+            resolveBufferSizingBitrate(
                 listOf(
                     BufferSizingTrackBitrates(
                         averageBitrateBps = 4_000_000,
@@ -65,7 +93,7 @@ class SiloLoadControlTest {
                         latestNetworkEstimateBps = 100_000_000L,
                     ),
                 ),
-            )
+            ).bitrateBps
 
         assertEquals(4_000_000L, selected)
     }
@@ -73,7 +101,7 @@ class SiloLoadControlTest {
     @Test
     fun `peak bitrate is used when average bitrate is invalid`() {
         val selected =
-            selectBufferSizingBitrateBps(
+            resolveBufferSizingBitrate(
                 listOf(
                     BufferSizingTrackBitrates(
                         averageBitrateBps = -1,
@@ -81,7 +109,7 @@ class SiloLoadControlTest {
                         latestNetworkEstimateBps = 100_000_000L,
                     ),
                 ),
-            )
+            ).bitrateBps
 
         assertEquals(9_000_000L, selected)
     }
@@ -89,12 +117,12 @@ class SiloLoadControlTest {
     @Test
     fun `known selected media bitrates are summed and network capacity is ignored`() {
         val selected =
-            selectBufferSizingBitrateBps(
+            resolveBufferSizingBitrate(
                 listOf(
                     BufferSizingTrackBitrates(4_000_000, 8_000_000, 100_000_000L),
                     BufferSizingTrackBitrates(-1, 192_000, 100_000_000L),
                 ),
-            )
+            ).bitrateBps
 
         assertEquals(4_192_000L, selected)
     }
@@ -102,12 +130,12 @@ class SiloLoadControlTest {
     @Test
     fun `known audio cannot hide an unknown high bitrate video track`() {
         val selected =
-            selectBufferSizingBitrateBps(
+            resolveBufferSizingBitrate(
                 listOf(
                     BufferSizingTrackBitrates(384_000, 384_000, 100_000_000L),
                     BufferSizingTrackBitrates(-1, -1, 100_000_000L),
                 ),
-            )
+            ).bitrateBps
 
         assertEquals(100_384_000L, selected)
     }
@@ -115,12 +143,12 @@ class SiloLoadControlTest {
     @Test
     fun `partial media metadata stays unknown until a network estimate exists`() {
         val selected =
-            selectBufferSizingBitrateBps(
+            resolveBufferSizingBitrate(
                 listOf(
                     BufferSizingTrackBitrates(384_000, 384_000, 100_000_000L),
                     BufferSizingTrackBitrates(-1, -1, -1L),
                 ),
-            )
+            ).bitrateBps
 
         assertNull(selected)
     }
@@ -128,12 +156,12 @@ class SiloLoadControlTest {
     @Test
     fun `largest network estimate is the last resort when all media metadata is invalid`() {
         val selected =
-            selectBufferSizingBitrateBps(
+            resolveBufferSizingBitrate(
                 listOf(
                     BufferSizingTrackBitrates(0, -1, 18_000_000L),
                     BufferSizingTrackBitrates(-1, 0, 25_000_000L),
                 ),
-            )
+            ).bitrateBps
 
         assertEquals(25_000_000L, selected)
     }
@@ -141,18 +169,53 @@ class SiloLoadControlTest {
     @Test
     fun `unknown bitrate remains unknown when metadata and network estimates are invalid`() {
         val selected =
-            selectBufferSizingBitrateBps(
+            resolveBufferSizingBitrate(
                 listOf(
                     BufferSizingTrackBitrates(-1, 0, -1L),
                 ),
-            )
+            ).bitrateBps
 
         assertNull(selected)
     }
 
     @Test
     fun `empty track selection remains unknown`() {
-        assertNull(selectBufferSizingBitrateBps(emptyList()))
+        assertEquals(
+            BufferSizingBitrateDecision(null, BufferSizingBitrateSource.FALLBACK),
+            resolveBufferSizingBitrate(emptyList(), plannedBitrateBps = 65_000_000L),
+        )
+    }
+
+    @Test
+    fun `complete media bitrates win over a planned progressive bitrate hint`() {
+        val decision = resolveBufferSizingBitrate(
+            tracks = listOf(
+                BufferSizingTrackBitrates(4_000_000, 8_000_000, 100_000_000L),
+                BufferSizingTrackBitrates(192_000, 192_000, 100_000_000L),
+            ),
+            plannedBitrateBps = 65_000_000L,
+        )
+
+        assertEquals(
+            BufferSizingBitrateDecision(4_192_000L, BufferSizingBitrateSource.TRACKS),
+            decision,
+        )
+    }
+
+    @Test
+    fun `progressive plan bitrate sizes incomplete MKV tracks without double-counting audio`() {
+        val decision = resolveBufferSizingBitrate(
+            tracks = listOf(
+                BufferSizingTrackBitrates(-1, -1, 200_000_000L, isDolbyVision = true),
+                BufferSizingTrackBitrates(1_536_000, 1_536_000, -1L),
+            ),
+            plannedBitrateBps = 65_000_000L,
+        )
+
+        assertEquals(
+            BufferSizingBitrateDecision(65_000_000L, BufferSizingBitrateSource.PLAN),
+            decision,
+        )
     }
 
     @Test
@@ -372,5 +435,19 @@ class SiloLoadControlTest {
             96 * mib,
             stalledStartCeilingBytes(targetBytes = 96 * mib, budgetBytes = 96 * mib),
         )
+    }
+
+    @Test
+    fun `switching media periods at the same position resets the stall guard`() {
+        val guard = StalledStartLoadGuard(stallMs = 1_000L)
+        assertFalse(guard.isStalled(nowMs = 0L, isPlaying = true, playbackPositionUs = 0L, periodUid = "p1"))
+        assertTrue(guard.isStalled(nowMs = 1_000L, isPlaying = true, playbackPositionUs = 0L, periodUid = "p1"))
+        assertTrue(guard.markLogged())
+        assertFalse(guard.markLogged())
+
+        assertFalse(guard.isStalled(nowMs = 1_010L, isPlaying = true, playbackPositionUs = 0L, periodUid = "p2"))
+        assertFalse(guard.isStalled(nowMs = 1_900L, isPlaying = true, playbackPositionUs = 0L, periodUid = "p2"))
+        assertTrue(guard.isStalled(nowMs = 2_010L, isPlaying = true, playbackPositionUs = 0L, periodUid = "p2"))
+        assertTrue(guard.markLogged())
     }
 }

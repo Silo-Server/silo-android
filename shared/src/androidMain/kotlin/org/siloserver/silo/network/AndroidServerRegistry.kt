@@ -87,9 +87,12 @@ class AndroidServerRegistry(
 
     override suspend fun addOrUpdate(url: String, fetchedName: String?): String {
         val normalized = normalizeUrl(url)
-        val id = idFor(normalized)
-        mutex.withLock {
-            val existing = _entries.value.firstOrNull { it.id == id }
+        return mutex.withLock {
+            // A verified Sync deployment keeps its original local ID when its working URL changes.
+            val existing = _entries.value.firstOrNull { it.url == normalized }
+            val derived = idFor(normalized)
+            val id = existing?.id ?: derived.takeUnless { candidate -> _entries.value.any { it.id == candidate } }
+                ?: java.util.UUID.randomUUID().toString()
             val entry = if (existing != null) {
                 existing.copy(
                     url = normalized,
@@ -106,8 +109,8 @@ class AndroidServerRegistry(
             }
             val newEntries = _entries.value.filter { it.id != id } + entry
             persistAndApplyLocked(newEntries, _activeServerId.value)
+            id
         }
-        return id
     }
 
     override suspend fun rename(serverId: String, userOverrideName: String?) {
@@ -162,7 +165,15 @@ class AndroidServerRegistry(
     }
 
     override suspend fun setCachedProfiles(accountId: String, profiles: List<CachedProfile>) {
-        mutex.withLock { updateAccountLocked(accountId) { it.copy(cachedProfiles = profiles) } }
+        mutex.withLock {
+            updateAccountLocked(accountId) { account ->
+                // Older servers can omit sync_id. Keep it only for the same account and profile.
+                val previous = account.cachedProfiles.associateBy { it.id }
+                account.copy(cachedProfiles = profiles.map { profile ->
+                    if (profile.syncId != null) profile else profile.copy(syncId = previous[profile.id]?.syncId)
+                })
+            }
+        }
     }
 
     override suspend fun setMaxProfiles(accountId: String, maxProfiles: Int?) {

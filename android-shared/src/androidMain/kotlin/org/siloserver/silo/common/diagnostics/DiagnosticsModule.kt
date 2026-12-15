@@ -18,6 +18,7 @@ import org.siloserver.silo.model.diagnostics.DiagnosticsDeviceSummary
 import org.siloserver.silo.model.diagnostics.DiagnosticsPlatform
 import org.siloserver.silo.network.NetworkDiagnosticsObserver
 import org.siloserver.silo.network.DiagnosticsUploadAuthorization
+import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.api.DefaultHostedDiagnosticsApi
 import org.siloserver.silo.network.api.HostedDiagnosticsApi
@@ -54,7 +55,7 @@ val diagnosticsModule = module {
     single<DiagnosticsSavedServerProvider> { RegistryDiagnosticsSavedServerProvider(get()) }
     single<DiagnosticsStatusProvider> { ApiDiagnosticsStatusProvider(get()) }
     single<DiagnosticsAccountProvider> { RepositoryDiagnosticsAccountProvider(get()) }
-    single<DiagnosticsProfileProvider> { RepositoryDiagnosticsProfileProvider(get()) }
+    single<DiagnosticsProfileProvider> { ApiDiagnosticsProfileProvider(get()) }
     single<DiagnosticsIdentityResolver>(SELF_HOSTED_DIAGNOSTICS_IDENTITY) {
         DefaultDiagnosticsIdentityResolver(
             tokenManager = get(),
@@ -260,10 +261,12 @@ val diagnosticsModule = module {
         }
     }
     single {
+        val registry = get<ServerRegistry>()
         DiagnosticsSettingsStore(
             dataStore = get(DIAGNOSTICS_DATA_STORE),
             bindingPurger = get(),
             allEvidencePurger = get(),
+            activeAccount = { registry.activeAccount.value },
         )
     }
     single<DiagnosticsUploadConsentProvider> {

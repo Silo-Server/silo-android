@@ -7,6 +7,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.repository.port.PlaybackWriteScope
+import org.siloserver.silo.watchtogether.WatchPartyPlaybackContext
+
+/** A canceled preload has no server progress to supersede an older local resume point. */
+fun PlaybackSessionManager.serverTrackedExitTime(sessionId: String?, room: WatchPartyPlaybackContext?): Long? {
+    if (sessionId == null || room?.preparation != null || !isSequenced(sessionId)) return null
+    return System.currentTimeMillis()
+}
 
 data class FinalPlaybackPosition(
     val scope: PlaybackWriteScope,
@@ -24,6 +31,8 @@ data class FinalPlaybackPosition(
     val runStartedAtMs: Long? = null,
     /** When the position was taken, so a write that runs late is not sent as newer. */
     val eventTimeMs: Long = System.currentTimeMillis(),
+    /** A downloaded run's position at or past its end credits; see `UserItemStatePort.recordPosition`. */
+    val reachedEndCredits: Boolean = false,
 )
 
 /**
