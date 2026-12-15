@@ -1,14 +1,8 @@
 name: Trusted Linux CI
 
-# Runner-group policy allows this file only at refs/heads/main.
-# The host controller checks live membership and creates a runner for this run.
 on:
   workflow_call:
     inputs:
-      self_hosted:
-        type: boolean
-        required: false
-        default: false
       build_ffmpeg_aar:
         type: boolean
         required: false
@@ -86,7 +80,7 @@ jobs:
     name: Media3 FFmpeg AAR
     needs: changes
     if: needs.changes.outputs.ffmpeg_aar == 'true'
-    runs-on: ${{ inputs.self_hosted && (github.repository == 'Silo-Server/silo-android' && ((github.event_name == 'pull_request' && contains(fromJSON(vars.SILO_CI_MEMBERS || '[]'), github.event.pull_request.user.login)) || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main'))) && fromJSON(format('["self-hosted","linux","x64","silo-linux","silo-run-{0}-{1}","silo-job-ffmpeg-aar"]', github.run_id, github.run_attempt)) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 45
 
     steps:
@@ -157,7 +151,7 @@ jobs:
       SILO_CI_PARALLEL_FLAG: --no-parallel
     needs: changes
     if: needs.changes.outputs.release_readiness == 'true'
-    runs-on: ${{ inputs.self_hosted && (github.repository == 'Silo-Server/silo-android' && ((github.event_name == 'pull_request' && contains(fromJSON(vars.SILO_CI_MEMBERS || '[]'), github.event.pull_request.user.login)) || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main'))) && fromJSON(format('["self-hosted","linux","x64","silo-linux","silo-run-{0}-{1}","silo-job-release-readiness"]', github.run_id, github.run_attempt)) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 45
 
     steps:
@@ -217,7 +211,7 @@ jobs:
       SILO_CI_PARALLEL_FLAG: --parallel
     needs: changes
     if: needs.changes.outputs.unit_tests == 'true'
-    runs-on: ${{ inputs.self_hosted && (github.repository == 'Silo-Server/silo-android' && ((github.event_name == 'pull_request' && contains(fromJSON(vars.SILO_CI_MEMBERS || '[]'), github.event.pull_request.user.login)) || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main'))) && fromJSON(format('["self-hosted","linux","x64","silo-linux","silo-run-{0}-{1}","silo-job-unit-tests"]', github.run_id, github.run_attempt)) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
 
     steps:
       - name: Check out sources
@@ -322,7 +316,7 @@ jobs:
     name: Lint
     needs: changes
     if: needs.changes.outputs.lint == 'true'
-    runs-on: ${{ inputs.self_hosted && (github.repository == 'Silo-Server/silo-android' && ((github.event_name == 'pull_request' && contains(fromJSON(vars.SILO_CI_MEMBERS || '[]'), github.event.pull_request.user.login)) || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main'))) && fromJSON(format('["self-hosted","linux","x64","silo-linux","silo-run-{0}-{1}","silo-job-lint"]', github.run_id, github.run_attempt)) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
 
     steps:
       - name: Check out sources
