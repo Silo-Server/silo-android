@@ -124,6 +124,10 @@ val playerInfraModule = module {
         )
     }
     single<PlaybackBandwidthEstimates> { get<BandwidthProbeScheduler>() }
+    // Opt-in app-packed IEC 61937 passthrough (#823): one switch per process,
+    // read by the TV capability manager and the player's audio output. Off
+    // unless the TV setting turns it on; the phone app never does.
+    single { org.siloserver.silo.common.player.audio.AppPackedPassthroughSwitch() }
     // The video player and its session manager, the same on phone and TV: the
     // subtitle manager each app registers carries the form factor's policy.
     single {
@@ -140,6 +144,7 @@ val playerInfraModule = module {
             playbackAnalytics = get(),
             throughputMeter = get(),
             sidecarSubtitleHttpDataSourceFactory = get(PLAYER_SIDECAR_SUBTITLE_HTTP_DATA_SOURCE_FACTORY_QUALIFIER),
+            appPackedPassthrough = get(),
         )
     }
     // Video starts send the bandwidth probe's estimate, and plan summaries the

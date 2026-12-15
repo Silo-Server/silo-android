@@ -155,7 +155,7 @@ class WatchPartyDetailActions internal constructor(
         val party = room ?: return if (canHost) DetailPartyAction(labels.host) { onHost(item) } else null
         val host = party.selfRole == MemberRole.Host && party.selfCanManageRoom
         return when {
-            host && party.phase == RoomPhase.Lobby && canStage ->
+            host && party.confirmedLobby && canStage ->
                 DetailPartyAction(labels.stage) { viewModel.stage(item) }
             // The server refuses a direct selection in a voting room; those suggest instead.
             host && party.phase == RoomPhase.Playing && party.selectionMode == RoomSelectionMode.HostPick ->

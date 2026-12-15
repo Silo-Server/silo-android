@@ -115,6 +115,7 @@ data class ProfileV2(
     @SerialName("requests_allowed") val requestsAllowed: Boolean = true,
     @SerialName("created_at") val createdAt: String,
     @SerialName("updated_at") val updatedAt: String,
+    @SerialName("sync_id") val syncId: String? = null,
 )
 
 /**

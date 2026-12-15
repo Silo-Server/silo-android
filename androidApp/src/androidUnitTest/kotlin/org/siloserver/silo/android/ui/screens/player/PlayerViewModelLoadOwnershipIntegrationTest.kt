@@ -291,6 +291,51 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     }
 
     @Test
+    fun missingSessionDoesNotRestartDamagedVideo() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        fixture.manager.sequenced = true
+        val vm = fixture.viewModel
+        val store = ViewModelStore().also { it.put("player", vm) }
+        try {
+            vm.loadContent(contentId = "movie", preferredFileId = 1)
+            starter.awaitRequestCount(1)
+            fixture.lifecycle.adoptActiveSession(
+                StartParams(
+                    contentId = "movie",
+                    fileId = 1,
+                    capabilities = ClientCodecCapabilities(),
+                    clientPlaybackContext = ClientPlaybackContext(formFactor = "mobile", appVersion = "test"),
+                    audioTrackIndex = null,
+                    qualityPreference = null,
+                ),
+                PlaybackSessionResponse(
+                    sessionId = "session-1",
+                    userId = 1,
+                    profileId = PROFILE_ID,
+                    mediaFileId = 1,
+                    playMethod = PlayMethod.DIRECT,
+                    streamUrl = "https://example.invalid/stream/session-1",
+                ),
+            )
+            starter.complete(0, ready(starter.request(0), "session-1"))
+            vm.awaitState { it.sessionId == "session-1" && !it.isLoading }
+            val damage = PlayerMessage.Res(org.siloserver.silo.common.R.string.player_error_damagedVideo)
+            vm.mutableUiState().value = vm.uiState.value.copy(error = damage, isPlaying = false)
+            assertFalse(vm.claimSubtitleRefresh(1))
+            fixture.lifecycle.reportPosition(45.0, 200.0, isPaused = true, expectedSessionId = "session-1")
+            fixture.manager.progressResult = ApiResult.Error(404, "not_found", "Session expired")
+            runCurrent()
+            testScheduler.advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+            runCurrent()
+            assertEquals(1, starter.startedRequestCount)
+            assertEquals(damage, vm.uiState.value.error)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
     fun staleMountPlayerErrorAndPreflightAreIgnoredOutsideNextUpTransition() = runTest(dispatcher) {
         val starter = DeferredNonCooperativeStarter()
         val fixture = playerViewModel(starter, backgroundScope)

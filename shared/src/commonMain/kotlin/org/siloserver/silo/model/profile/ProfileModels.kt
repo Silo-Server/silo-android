@@ -39,7 +39,8 @@ data class Profile(
     /** False when the household manager blocked this profile from requests and request discovery. */
     @SerialName("requests_allowed") val requestsAllowed: Boolean = true,
     @SerialName("created_at") val createdAt: String? = null,
-    @SerialName("updated_at") val updatedAt: String? = null
+    @SerialName("updated_at") val updatedAt: String? = null,
+    @SerialName("sync_id") val syncId: String? = null
 )
 
 /**

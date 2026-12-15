@@ -1,5 +1,7 @@
 package org.siloserver.silo.watchtogether
 
+import org.siloserver.silo.model.watchtogether.PartyTransition
+import org.siloserver.silo.util.formatEpochMillisRfc3339
 import org.siloserver.silo.model.watchtogether.MemberRole
 import org.siloserver.silo.model.watchtogether.RoomMember
 import org.siloserver.silo.model.watchtogether.RoomPhase
@@ -10,6 +12,7 @@ import org.siloserver.silo.model.watchtogether.TransportCommand
 import org.siloserver.silo.repository.RoomTransportAuthorization
 import org.siloserver.silo.repository.ScheduledTransportCommand
 import org.siloserver.silo.repository.WatchTogetherConnectionState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -59,6 +62,9 @@ class RoomPlaybackBindingTest {
         override val latestTransportCommand = MutableStateFlow<ScheduledTransportCommand?>(null)
         override val clock = MutableStateFlow(RoomClockEstimate(offsetMs = 0L, rttMs = 20L, generation = 0))
         val attaches = mutableListOf<String>()
+        val starts = mutableListOf<String>()
+        var startDelivered = true
+        override suspend fun partyStarted(sessionId: String): Boolean = startDelivered.also { starts += sessionId }
         val sent = mutableListOf<Sent>()
         val requests = mutableListOf<Pair<String, Double?>>()
         var echoAttaches = true
@@ -107,6 +113,8 @@ class RoomPlaybackBindingTest {
         val playing = mutableListOf<Boolean>()
         val rates = mutableListOf<Double?>()
         var buffered: (Double) -> Boolean = { true }
+        var confirmPlayback: suspend (String) -> Boolean = { true }
+        override suspend fun confirmPartyPlayback(sessionId: String) = confirmPlayback(sessionId)
 
         override fun seekTo(sourceSeconds: Double) {
             seeks += sourceSeconds
@@ -229,6 +237,142 @@ class RoomPlaybackBindingTest {
     }
 
     // ---- commands and readiness --------------------------------------------------------
+
+    @Test
+    fun `preparation buffers while paused and activates once on an advancing frame`() = runTest {
+        val room = FakeRoom()
+        room.roomSnapshot.value = playing(state = RoomPlaybackState.Waiting, paused = true, anchor = 0.0).copy(
+            upNext = PartyTransition("advance-1", formatEpochMillisRfc3339(WALL_ORIGIN + 10_000)),
+        )
+        val player = FakePlayer()
+        player.update { copy(
+            playWhenReady = false, isPlaying = false, sourcePositionSeconds = 0.0, sampledAtMs = 0L,
+            preparingParty = true, bufferedAheadSeconds = 0.5,
+        ) }
+        bind(room, player)
+        command(room, "prepare", TransportAction.Pause, 0.0, RoomPlaybackState.Waiting)
+        advanceTimeBy(2_000)
+        assertTrue(room.sent.isEmpty())
+        player.update { copy(bufferedAheadSeconds = 3.1) }
+        advanceTimeBy(500)
+        assertTrue(room.sent.any { it.kind == "ready" && it.commandId == "prepare" })
+        advanceTimeBy(8_000)
+        assertTrue(room.sent.none { it.kind == "report" })
+        assertFalse(true in player.playing)
+        assertTrue(room.starts.isEmpty())
+
+        room.roomSnapshot.value = playing(anchor = 0.0)
+        command(room, "release", TransportAction.Play, 0.0, RoomPlaybackState.Playing, executeInMs = 500)
+        advanceTimeBy(600)
+        assertTrue(player.playing.last())
+        assertTrue(room.starts.isEmpty())
+        // Play intent can precede the first frame by longer than the normal report hold.
+        player.update { copy(playWhenReady = true) }
+        advanceTimeBy(4_000)
+        assertTrue(room.sent.none { it.kind == "report" })
+        // An old player sample cannot prove this command has started the prepared item.
+        player.update { copy(isPlaying = true, sourcePositionSeconds = 0.15) }
+        advanceTimeBy(250)
+        assertTrue(room.starts.isEmpty())
+        player.update { copy(sampledAtMs = testScheduler.currentTime, sourcePositionSeconds = 0.4) }
+        advanceTimeBy(2_000)
+        assertEquals(listOf("ps-1"), room.starts)
+        assertTrue(room.sent.any { it.kind == "report" && it.commandId == "release" })
+    }
+
+    @Test
+    fun `a replaced preparation reports only the session the player confirmed`() = runTest {
+        val room = FakeRoom()
+        val player = FakePlayer()
+        player.update { copy(preparingParty = true, sampledAtMs = 0L) }
+        player.confirmPlayback = { id ->
+            if (id == "ps-1") player.update { copy(sessionId = "ps-2") }
+            id == "ps-2"
+        }
+        bind(room, player)
+        command(room, "release", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
+        advanceTimeBy(2_000)
+        assertEquals(listOf("ps-2"), room.starts)
+    }
+
+    @Test
+    fun `a new mount must advance before a suspended confirmation can report the same session`() = runTest {
+        val room = FakeRoom()
+        val player = FakePlayer()
+        val confirming = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        player.update { copy(preparingParty = true, sampledAtMs = 0L, mountGeneration = 1) }
+        player.confirmPlayback = {
+            confirming.complete(Unit)
+            release.await()
+            true
+        }
+        bind(room, player)
+        command(room, "release", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
+        confirming.await()
+        player.update { copy(mountGeneration = 2, isPlaying = false, seekPending = true) }
+        release.complete(Unit)
+        advanceTimeBy(1_000)
+        assertTrue(room.starts.isEmpty())
+        player.update { copy(isPlaying = true, seekPending = false, sampledAtMs = testScheduler.currentTime) }
+        advanceTimeBy(1_000)
+        assertEquals(listOf("ps-1"), room.starts)
+    }
+
+    @Test
+    fun `confirmed playback notifies each reattached socket once and never crosses membership`() = runTest {
+        val room = FakeRoom()
+        val player = FakePlayer()
+        player.update { copy(preparingParty = true, sampledAtMs = 0L, mountGeneration = 1) }
+        var confirmations = 0
+        player.confirmPlayback = {
+            confirmations++
+            player.update { copy(preparingParty = false) }
+            true
+        }
+        bind(room, player)
+        command(room, "release", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
+        advanceTimeBy(1_000)
+        assertEquals(listOf("ps-1"), room.starts)
+
+        // A locally accepted write can be lost with the old socket.
+        room.echoAttaches = false
+        room.connectionState.value = connection.copy(epoch = 2)
+        advanceTimeBy(1_000)
+        assertEquals(1, room.starts.size)
+        room.startDelivered = false
+        room.roomDeliveryEcho.value = RoomDeliveryEcho(1, 2, "ps-1")
+        runCurrent()
+        assertEquals(2, room.starts.size)
+
+        // A transient missing snapshot must preserve the confirmed mount too.
+        room.connectionState.value = connection.copy(epoch = 2, writable = false)
+        room.roomSnapshot.value = null
+        runCurrent()
+        room.echoAttaches = true
+        room.startDelivered = true
+        room.roomSnapshot.value = playing()
+        room.connectionState.value = connection.copy(epoch = 3)
+        advanceTimeBy(2_000)
+        assertEquals(listOf("ps-1", "ps-1", "ps-1"), room.starts)
+        assertEquals(1, confirmations)
+        room.connectionState.value = connection.copy(generation = 2, epoch = 1)
+        advanceTimeBy(1_000)
+        assertEquals(3, room.starts.size)
+    }
+
+    @Test
+    fun `a paused buffer cap relaxes near the deadline only for the current playable mount`() {
+        val room = playing(state = RoomPlaybackState.Waiting).copy(
+            upNext = PartyTransition("t", formatEpochMillisRfc3339(WALL_ORIGIN + 10_000)),
+        )
+        val sample = RoomPlayerObservation(state = RoomPlayerState.Ready, sampledAtMs = 5L, bufferedAheadSeconds = 1.0)
+        assertFalse(preparationReady(room, sample, WALL_ORIGIN))
+        assertTrue(preparationReady(room, sample, WALL_ORIGIN + 9_000))
+        assertFalse(preparationReady(room, sample.copy(seekPending = true), WALL_ORIGIN + 10_000))
+        assertFalse(preparationReady(room, sample.copy(suspended = true), WALL_ORIGIN + 10_000))
+        assertFalse(preparationReady(room, sample.copy(sampledAtMs = null), WALL_ORIGIN + 10_000))
+    }
 
     @Test
     fun `a waiting seek is applied at its execute time and acknowledged once landed`() = runTest {

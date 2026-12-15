@@ -44,6 +44,36 @@ class ProfileHouseholdV2Test {
         } finally { c.close() }
     }
 
+    @Test fun catalogUsesTheAccountAndOnlyShowsCanonicalDistinctPresets() = runTest {
+        scope = scope.copy(profileId = "1", profileToken = "proof")
+        val c = client {
+            assertEquals(scope.copy(profileId = null, profileToken = null), it.attributes[AuthScopeAttributeKey])
+            assertTrue(it.attributes[RequireSiloAuthAttributeKey])
+            assertEquals("/api/v2/profiles/avatar-catalog", it.url.encodedPath)
+            assertEquals("fr-CA", it.url.parameters["locale"])
+            respond(
+                """{"categories":[
+                    {"id":"empty","label":"Empty","presets":[]},
+                    {"id":"new","label":"Ferme","presets":[
+                        {"id":"farm-red-tractor","label":"Tracteur","url":"/profile-avatars/farm-red-tractor.png"},
+                        {"id":"farm-red-tractor","label":"Duplicate","url":"/profile-avatars/farm-red-tractor.png"},
+                        {"id":"farm-cow","label":"Remote","url":"https://example.invalid/cow.png"},
+                        {"id":"farm-../other","label":"Invalid","url":"/profile-avatars/farm-../other.png"},
+                        {"id":"farm-hen","label":"Poule","url":"/profile-avatars/farm-hen.png"}
+                    ]}
+                ]}""",
+                HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType, "application/json"),
+            )
+        }
+        try {
+            val result = ProfileApi(c, ApiV2Gate.Unrestricted, tokens).avatarCatalog("fr-CA")
+            val category = assertIs<ApiResult.Success<List<AvatarCategory>>>(result).data.single()
+            assertEquals("Ferme", category.label)
+            assertEquals(listOf("Tracteur", "Poule"), category.presets.map { it.label })
+        } finally { c.close() }
+    }
+
     @Test fun diagnosticsRequiresAnExplicitChildFlag() = runTest {
         val c = client {
             val items = listOf(

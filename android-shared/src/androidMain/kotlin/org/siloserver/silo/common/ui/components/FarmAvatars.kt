@@ -1,18 +1,75 @@
 package org.siloserver.silo.common.ui.components
 
 import androidx.annotation.StringRes
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalConfiguration
+import org.koin.core.context.GlobalContext
 import org.siloserver.silo.common.R
+import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.i18n.uiText
+import org.siloserver.silo.network.api.ProfileApi
+import org.siloserver.silo.network.getOrNull
 
-data class FarmAvatar(val id: String, @StringRes val label: Int) {
-    val ref = "preset:farm-$id"
-    val path = "/profile-avatars/farm-$id.png"
+data class FarmAvatar(val id: String, val label: UiText) {
+    constructor(name: String, @StringRes label: Int) : this("farm-$name", uiText(label))
+
+    val ref = "preset:$id"
 }
 
-data class FarmCategory(@StringRes val label: Int, val presets: List<FarmAvatar>)
+data class FarmCategory(val id: String, val label: UiText, val presets: List<FarmAvatar>) {
+    constructor(id: String, @StringRes label: Int, presets: List<FarmAvatar>) : this(id, uiText(label), presets)
+}
 
-object FarmAvatars {
-    val categories = listOf(
+@Stable
+class FarmAvatars internal constructor(private val initialRef: String?) {
+    var categories by mutableStateOf(bundledFarmCategories)
+        internal set
+
+    // Keep a category the viewer opened during the request. Otherwise follow the
+    // saved preset, which might be absent from the bundled choices.
+    private var browsedId by mutableStateOf<String?>(null)
+    val category: FarmCategory
+        get() = categories.firstOrNull { it.id == browsedId }
+            ?: categories.firstOrNull { group -> group.presets.any { it.ref == initialRef } }
+            ?: categories.first()
+
+    fun browse(category: FarmCategory) {
+        browsedId = category.id
+    }
+}
+
+/** Only composed on a farm-capable server. Older ones have the images but no catalog endpoint. */
+@Composable
+fun rememberFarmAvatars(selectedAvatar: String?): FarmAvatars {
+    val server = rememberProfileServerUrl()
+    val locale = LocalConfiguration.current.locales[0].toLanguageTag()
+    val avatars = remember(server, locale) { FarmAvatars(selectedAvatar) }
+    LaunchedEffect(avatars) {
+        val api = GlobalContext.get().get<ProfileApi>()
+        val categories = api.avatarCatalog(locale).getOrNull().orEmpty()
+        if (categories.isNotEmpty()) {
+            avatars.categories = categories.map { category ->
+                FarmCategory(
+                    category.id,
+                    UiText.Raw(category.label),
+                    category.presets.map { FarmAvatar(it.id, UiText.Raw(it.label)) },
+                )
+            }
+        }
+    }
+    return avatars
+}
+
+private val bundledFarmCategories =
+    listOf(
         FarmCategory(
+            "animals",
             R.string.profiles_farm_animals,
             listOf(
                 FarmAvatar("cow", R.string.profiles_farm_cow),
@@ -30,6 +87,7 @@ object FarmAvatars {
             ),
         ),
         FarmCategory(
+            "farmers",
             R.string.profiles_farm_farmers,
             listOf(
                 FarmAvatar("bea", R.string.profiles_farm_bea),
@@ -51,6 +109,7 @@ object FarmAvatars {
             ),
         ),
         FarmCategory(
+            "harvest",
             R.string.profiles_farm_harvest,
             listOf(
                 FarmAvatar("corn", R.string.profiles_farm_corn),
@@ -60,6 +119,7 @@ object FarmAvatars {
             ),
         ),
         FarmCategory(
+            "buildings",
             R.string.profiles_farm_buildings,
             listOf(
                 FarmAvatar("barn", R.string.profiles_farm_barn),
@@ -69,6 +129,7 @@ object FarmAvatars {
             ),
         ),
         FarmCategory(
+            "machines",
             R.string.profiles_farm_machines,
             listOf(
                 FarmAvatar("tractor", R.string.profiles_farm_tractor),
@@ -78,8 +139,3 @@ object FarmAvatars {
             ),
         ),
     )
-    val byRef = categories.flatMap { it.presets }.associateBy { it.ref }
-
-    fun categoryFor(ref: String?): FarmCategory =
-        categories.firstOrNull { group -> group.presets.any { it.ref == ref } } ?: categories.first()
-}
