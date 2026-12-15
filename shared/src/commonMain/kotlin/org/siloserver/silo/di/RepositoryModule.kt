@@ -1,5 +1,6 @@
 package org.siloserver.silo.di
 
+import org.siloserver.silo.watchtogether.WatchPartyAvailabilityRepository
 import org.siloserver.silo.domain.MediaActionsCoordinator
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.profile.ActiveProfileStore
@@ -185,6 +186,7 @@ val repositoryModule = module {
         val tokenManager: TokenManager = get()
         WatchTogetherRepository(
             api = get(),
+            supportsPartyUpgrades = { get<WatchPartyAvailabilityRepository>().features?.partyUpgrades == true },
             authScopeProvider = { tokenManager.snapshotCurrentScope() },
             realtimeFactory = {
                 org.siloserver.silo.network.DefaultWatchTogetherRealtimeClient(

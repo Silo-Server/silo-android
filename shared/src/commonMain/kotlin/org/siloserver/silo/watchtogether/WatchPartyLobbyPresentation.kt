@@ -106,7 +106,7 @@ private val RoomSnapshot.managedBySelf: Boolean
  * its leader; a host-pick room starts its staged title.
  */
 fun watchPartyCanStart(room: RoomSnapshot?, features: WatchPartyFeatures?, suggestions: List<Suggestion>): Boolean {
-    if (room == null || !room.managedBySelf || room.phase != RoomPhase.Lobby) return false
+    if (room == null || !room.managedBySelf || !room.confirmedLobby) return false
     return when (room.selectionMode) {
         // Starting a voting room promotes its leader, which needs the promote route.
         RoomSelectionMode.Vote -> features?.voteHostOverride == true && roomVoteWinner(suggestions) != null
@@ -122,12 +122,10 @@ fun watchPartyPrimaryAction(
     selectionUnavailable: Boolean = false,
 ): WatchPartyPrimaryAction {
     val manages = room.managedBySelf
-    when (room.phase) {
-        RoomPhase.Playing ->
-            return if (selectionUnavailable && !manages) WatchPartyPrimaryAction.None else WatchPartyPrimaryAction.ReturnToPlayback
-        RoomPhase.Lobby -> Unit
-        else -> return WatchPartyPrimaryAction.None
+    if (room.phase == RoomPhase.Playing) {
+        return if (selectionUnavailable && !manages) WatchPartyPrimaryAction.None else WatchPartyPrimaryAction.ReturnToPlayback
     }
+    if (!room.confirmedLobby) return WatchPartyPrimaryAction.None
     // A guest who cannot see the title has nothing to ready up for.
     if (selectionUnavailable && !manages) return WatchPartyPrimaryAction.None
     val canStart = watchPartyCanStart(room, features, suggestions)
@@ -149,7 +147,7 @@ fun watchPartyPrimaryAction(
 enum class WatchPartySecondaryAction { ChangeTitle, Suggest }
 
 fun watchPartySecondaryAction(room: RoomSnapshot, primary: WatchPartyPrimaryAction): WatchPartySecondaryAction? {
-    if (room.phase != RoomPhase.Lobby) return null
+    if (!room.confirmedLobby) return null
     val manages = room.managedBySelf
     return when {
         manages && room.selectionMode == RoomSelectionMode.HostPick && !room.selectedContentId.isNullOrBlank() &&
@@ -172,7 +170,7 @@ private fun text(key: SharedString, vararg args: Any): UiText = UiText.Key(key, 
 
 /** The quiet line under the lobby's buttons, or null. */
 fun watchPartyLobbyHint(room: RoomSnapshot, suggestions: List<Suggestion>): UiText? {
-    if (room.phase != RoomPhase.Lobby) return null
+    if (!room.confirmedLobby) return null
     val host = hostName(room)
     if (room.managedBySelf) {
         if (room.selectionMode == RoomSelectionMode.Vote && roomVoteWinner(suggestions) == null) {

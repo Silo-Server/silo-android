@@ -649,6 +649,12 @@ data class PlaybackTerminalV3(
 )
 
 @Serializable
+data class WatchPartyPreparation(
+    @SerialName("room_id") val roomId: String,
+    @SerialName("transition_id") val transitionId: String,
+)
+
+@Serializable
 data class PlaybackStartRequestV3(
     @SerialName("protocol_version") val protocolVersion: Int = PLAYBACK_PROTOCOL_V3,
     @SerialName("client_features") val clientFeatures: List<String>,
@@ -699,6 +705,7 @@ data class PlaybackStartRequestV3(
      * keeps the server default for solo playback.
      */
     @SerialName("allow_alternate_versions") val allowAlternateVersions: Boolean? = null,
+    @SerialName("watch_party_preparation") val watchPartyPreparation: WatchPartyPreparation? = null,
 )
 
 @Serializable
