@@ -88,6 +88,8 @@ class HomeViewModel(
     /** Home layout saves from the Home Sections editor; each one re-reads Home in the new order. */
     private val homeLayoutChanges: org.siloserver.silo.repository.HomeLayoutChanges? = null,
     private val homeLayouts: org.siloserver.silo.repository.ProfileHomeLayoutRepository? = null,
+    // A profile can have populated rows that only another client displays.
+    private val hasVisibleCards: (List<ResolvedSection>) -> Boolean = { rows -> rows.any { it.hasCards } },
 ) : ViewModel() {
 
     private val cacheLock = homeLayoutChanges?.cacheLock ?: Mutex()
@@ -464,7 +466,7 @@ class HomeViewModel(
                 val fullyResolved = hydration.fullyResolved
 
                 val overlaid = overlayLocalState(resolved)
-                val hasHiddenRows = if (resolved.none { it.hasCards }) {
+                val hasHiddenRows = if (!hasVisibleCards(resolved)) {
                     homeLayouts?.hasHiddenRows(owner) ?: _uiState.value.hasHiddenRows
                 } else false
                 // Checked AGAIN, after the overlay. It suspends, and a newer

@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.tv.di
 
+import org.siloserver.silo.tv.ui.util.visibleOnTv
 import org.siloserver.silo.network.getOrNull
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.SettingsRepository
@@ -579,7 +580,13 @@ val androidTvModule = module {
 
     // Content ViewModels
     // Starts hidden: the screens that show its rows report when they are on screen.
-    viewModel { HomeViewModel(get(), get(), get(), get(), getOrNull(), get(), get(), catalogLanguage = get(), startShown = false, homeLayoutChanges = get(), homeLayouts = get()) }
+    viewModel {
+        HomeViewModel(
+            get(), get(), get(), get(), getOrNull(), get(), get(),
+            catalogLanguage = get(), startShown = false, homeLayoutChanges = get(), homeLayouts = get(),
+            hasVisibleCards = { rows -> rows.visibleOnTv().isNotEmpty() },
+        )
+    }
     viewModel { org.siloserver.silo.tv.ui.screens.home.TvUpcomingViewModel(get()) }
     viewModel { RecommendationsViewModel(get(), catalogLanguage = get()) }
     // The Requests page loads its view models when it composes.
