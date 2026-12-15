@@ -58,6 +58,7 @@ internal open class DolbyVisionTransformException(
 // An extractor boundary mismatch or converter failure can still be route-specific.
 private class MalformedVideoSample(message: String) : DolbyVisionTransformException("dv7_transform_malformed", message) {
     var timeUs: Long? = null
+    val handled = java.util.concurrent.atomic.AtomicBoolean()
 }
 
 internal fun interface DolbyVisionRpuConverter {
@@ -651,6 +652,11 @@ internal fun buildDolbyVisionProfile81Config(level: Int): ByteArray = ByteArray(
 fun Throwable.dolbyVisionTransformClassification(): String? = transformFailure()?.classification
 
 fun Throwable.hasDamagedVideoSample(): Boolean = transformFailure() is MalformedVideoSample
+
+// The load callback and a later player error can wrap the same extractor failure.
+// Claim it only after the caller has checked the mount that reported it.
+fun Throwable.claimDamagedVideoSample(): Boolean =
+    (transformFailure() as? MalformedVideoSample)?.handled?.compareAndSet(false, true) == true
 
 fun Throwable.damagedSampleSeconds(): Double? =
     (transformFailure() as? MalformedVideoSample)?.timeUs?.takeIf { it >= 0 }?.div(1_000_000.0)

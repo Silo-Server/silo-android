@@ -25,6 +25,8 @@ class DamagedVideoRecovery {
     private var pendingMount: Long? = null
     private var renderedFrame = false
 
+    fun attempted(sessionId: String?): Boolean = sessionId == session && attempts > 0
+
     fun pending(mount: Long): Boolean = pendingMount == mount
 
     fun nextStart(
@@ -44,8 +46,10 @@ class DamagedVideoRecovery {
         if (attempts >= 2 || !playerSeconds.isFinite() || playerSeconds < 0) return null
         // Read-ahead can fail long before playback reaches the damaged frame.
         // Don't jump across good footage, or land on the end of the file.
-        val anchor = maxOf(playerSeconds, sampleSeconds ?: playerSeconds)
-        if (anchor > playerSeconds + MAX_READ_AHEAD_MS / 1000.0) return null
+        // During prepare, currentPosition may still describe the previous mount.
+        val position = if (pendingMount != null) maxOf(target, playerSeconds) else playerSeconds
+        val anchor = maxOf(position, sampleSeconds ?: position)
+        if (anchor > position + MAX_READ_AHEAD_MS / 1000.0) return null
         val next = when {
             attempts == 0 -> anchor + 5.0
             pendingMount != null -> target + 10.0

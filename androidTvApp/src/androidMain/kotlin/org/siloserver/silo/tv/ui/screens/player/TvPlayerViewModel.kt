@@ -12,6 +12,7 @@ import org.siloserver.silo.common.player.failureDiagnostics
 import org.siloserver.silo.common.player.failureClassification
 import org.siloserver.silo.common.player.hasDamagedVideoSample
 import org.siloserver.silo.common.player.DamagedVideoRecovery
+import org.siloserver.silo.common.player.claimDamagedVideoSample
 import org.siloserver.silo.common.player.damagedSampleSeconds
 import org.siloserver.silo.common.player.failedDamageSkip
 import org.siloserver.silo.common.player.resolveInProcessError
@@ -4128,9 +4129,12 @@ class TvPlayerViewModel(
         if (positionDecision is SeekPositionDecision.Suppress) return
         val positionSec = (positionDecision as SeekPositionDecision.Publish).positionMs / 1000.0
         val skippingDamage = damageRecovery.pending(currentState.transportMountNonce)
-        if (currentState.isPlaying && currentState.error == null &&
-            damageRecovery.resumed(currentState.transportMountNonce, rawPositionSec)
-        ) {
+        if (currentState.error == TvPlayerErrors.DAMAGED_VIDEO) return
+        if (skippingDamage) {
+            // A requested start is not a resume point until video actually advances.
+            if (!currentState.isPlaying || currentState.error != null ||
+                !damageRecovery.resumed(currentState.transportMountNonce, rawPositionSec)
+            ) return
             showPlayerMessage("Skipped a damaged section of the video.", textRes = CommonR.string.player_notice_skippedDamage)
         }
         val durationSec = mappedDurationSec
@@ -4649,6 +4653,7 @@ class TvPlayerViewModel(
 
     /** Coalesces rapid remote/button skips into one route-aware seek. */
     fun onSkipBy(deltaSeconds: Double): Double {
+        damageRecovery.cancelPending()
         resetPassOutStreak()
         val state = _uiState.value
         val nowMs = SystemClock.elapsedRealtime()
@@ -8167,9 +8172,15 @@ class TvPlayerViewModel(
         if (resolved.hasDamagedVideoSample() ||
             (damageRecovery.pending(state.transportMountNonce) && resolved.failedDamageSkip())
         ) {
-            // A late callback without an owning period cannot spend a second
-            // attempt or stop the replacement stream.
-            if (transportMountNonce == null) return
+            // An unattributed callback cannot authorize a jump. Only surface
+            // a fatal error still held by the player before any replacement.
+            if (transportMountNonce == null) {
+                if (servicePlayer?.playerError === resolved && !damageRecovery.attempted(state.sessionId)) {
+                    stopDamagedVideo(servicePlayer)
+                }
+                return
+            }
+            if (resolved.hasDamagedVideoSample() && !resolved.claimDamagedVideoSample()) return
             recoverDamagedVideo(state, servicePlayer, resolved.damagedSampleSeconds())
             return
         }

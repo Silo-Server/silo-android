@@ -157,6 +157,8 @@ class PlayerErrorMountAttributionTest {
         report(current, damage)
         val failure = failures.single()
         assertTrue(failure.hasDamagedVideoSample())
+        assertTrue(failure.claimDamagedVideoSample())
+        assertFalse(java.io.IOException(damage).claimDamagedVideoSample())
         assertEquals(PlayerErrorMountAttribution.Attributed(7L), current.playerErrorMountAttribution(failure))
     }
 

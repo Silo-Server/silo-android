@@ -28,7 +28,7 @@ class DamagedVideoRecoveryTest {
         recovery.onFrame(2)
         assertFalse(recovery.resumed(2, 352.2))
         assertFalse(recovery.resumed(2, Double.NaN))
-        assertEquals(362.2, next())
+        assertEquals(362.2, recovery.nextStart("a", original, false, 0.0, 352.3, 1330.0))
         recovery.expectMount(3)
         assertFalse(recovery.resumed(3, 363.0))
         recovery.onFrame(3)

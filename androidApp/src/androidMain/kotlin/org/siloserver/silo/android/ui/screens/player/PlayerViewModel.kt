@@ -11,6 +11,7 @@ import org.siloserver.silo.common.player.failureDiagnostics
 import org.siloserver.silo.common.player.failureClassification
 import org.siloserver.silo.common.player.hasDamagedVideoSample
 import org.siloserver.silo.common.player.DamagedVideoRecovery
+import org.siloserver.silo.common.player.claimDamagedVideoSample
 import org.siloserver.silo.common.player.damagedSampleSeconds
 import org.siloserver.silo.common.player.failedDamageSkip
 import org.siloserver.silo.common.player.resolveInProcessError
@@ -2722,9 +2723,15 @@ class PlayerViewModel(
         if (resolved.hasDamagedVideoSample() ||
             (damageRecovery.pending(state.mediaMountGeneration) && resolved.failedDamageSkip())
         ) {
-            // A late callback without an owning period cannot spend a second
-            // attempt or stop the replacement stream.
-            if (mediaMountGeneration == null) return
+            // An unattributed callback cannot authorize a jump. Only surface
+            // a fatal error still held by the player before any replacement.
+            if (mediaMountGeneration == null) {
+                if (servicePlayer?.playerError === resolved && !damageRecovery.attempted(state.sessionId)) {
+                    stopDamagedVideo(servicePlayer)
+                }
+                return
+            }
+            if (resolved.hasDamagedVideoSample() && !resolved.claimDamagedVideoSample()) return
             recoverDamagedVideo(state, servicePlayer, resolved.damagedSampleSeconds())
             return
         }
@@ -3614,9 +3621,12 @@ class PlayerViewModel(
         }
         val positionSec = (positionDecision as SeekPositionDecision.Publish).positionMs / 1000.0
         val skippingDamage = damageRecovery.pending(currentState.mediaMountGeneration)
-        if (currentState.isPlaying && currentState.error == null &&
-            damageRecovery.resumed(currentState.mediaMountGeneration, rawPositionSec)
-        ) {
+        if (currentState.error == DAMAGED_VIDEO) return
+        if (skippingDamage) {
+            // A requested start is not a resume point until video actually advances.
+            if (!currentState.isPlaying || currentState.error != null ||
+                !damageRecovery.resumed(currentState.mediaMountGeneration, rawPositionSec)
+            ) return
             showVersionSwitchMessage(PlayerMessage.Res(CommonR.string.player_notice_skippedDamage))
         }
         val durationSec = mappedDurationSec
@@ -3854,6 +3864,7 @@ class PlayerViewModel(
     /** Apple-parity quick skip: preview every tap, commit one engine command
      * after the 200ms trailing edge, and base repeats on the pending target. */
     fun onSkipBy(deltaSeconds: Double) {
+        damageRecovery.cancelPending()
         autoPlayGuard.recordUserAction()
         pendingApproachingEndVideoEnded = null
         if (_uiState.value.showUpNext) dismissUpNext()
