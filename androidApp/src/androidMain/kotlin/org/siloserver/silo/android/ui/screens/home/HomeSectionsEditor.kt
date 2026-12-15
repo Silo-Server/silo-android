@@ -27,6 +27,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -90,8 +91,20 @@ fun HomeSectionsEditor(
         viewModel.dismissSaveError()
     }
 
+    var closeAfterSave by remember { mutableStateOf(false) }
+    LaunchedEffect(closeAfterSave, state.pendingSaves, state.saveError) {
+        if (closeAfterSave && state.pendingSaves == 0) {
+            closeAfterSave = false
+            if (state.saveError == null) onDismiss()
+        }
+    }
+
+    fun close() {
+        if (viewModel.state.value.pendingSaves > 0) closeAfterSave = true else onDismiss()
+    }
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::close,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Scaffold(
@@ -101,14 +114,14 @@ fun HomeSectionsEditor(
             topBar = {
                 SiloTopBar(
                     title = stringResource(CommonR.string.home_editor_title),
-                    onBackClick = onDismiss,
+                    onBackClick = ::close,
                     containerColor = MaterialTheme.colorScheme.background,
                 )
             },
         ) { padding ->
             PullToRefreshBox(
                 isRefreshing = state.isLoading && rows.isNotEmpty(),
-                onRefresh = viewModel::load,
+                onRefresh = { if (state.pendingSaves == 0 && draggingId == null) viewModel.load(keepRows = true) },
                 modifier = Modifier.fillMaxSize().padding(padding),
             ) {
                 when {
@@ -118,7 +131,7 @@ fun HomeSectionsEditor(
                     ) { CircularProgressIndicator() }
                     state.loadError != null && rows.isEmpty() -> ErrorView(
                         message = state.loadError?.text() ?: stringResource(CommonR.string.home_editor_loadFailed),
-                        onRetry = viewModel::load,
+                        onRetry = { viewModel.load() },
                     )
                     rows.isEmpty() -> EmptyStateView(
                         title = stringResource(CommonR.string.home_editor_empty),
@@ -126,6 +139,8 @@ fun HomeSectionsEditor(
                     )
                     else -> HomeSectionReorderList(
                         rows = rows,
+                        separateNextUp = state.separateNextUp,
+                        onToggleNextUp = viewModel::toggleNextUp,
                         draggingId = draggingId,
                         onDraggingIdChange = { draggingId = it },
                         onDragFinished = { start -> viewModel.setOrder(start, rows.map { it.id }) },
@@ -141,6 +156,8 @@ fun HomeSectionsEditor(
 @Composable
 private fun HomeSectionReorderList(
     rows: MutableList<ProfileSectionSetting>,
+    separateNextUp: Boolean?,
+    onToggleNextUp: () -> Unit,
     draggingId: String?,
     onDraggingIdChange: (String?) -> Unit,
     onDragFinished: (List<String>) -> Unit,
@@ -148,7 +165,9 @@ private fun HomeSectionReorderList(
     onToggleHidden: (ProfileSectionSetting) -> Unit,
 ) {
     val listState = rememberLazyListState()
-    var dragOffset by remember { mutableFloatStateOf(0f) }
+    // Track the finger in list coordinates. Re-centering on every crossed
+    // row would turn each half-row of travel into a full move.
+    var draggedCenter by remember { mutableFloatStateOf(0f) }
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -163,6 +182,25 @@ private fun HomeSectionReorderList(
                 modifier = Modifier.padding(16.dp),
             )
         }
+        if (separateNextUp != null) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(CommonR.string.settingsManifest_ui_next_up_mode_label),
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onToggleNextUp) {
+                        Text(stringResource(
+                            if (separateNextUp) CommonR.string.settingsManifest_ui_next_up_mode_option_separate
+                            else CommonR.string.settingsManifest_ui_next_up_mode_option_combined,
+                        ))
+                    }
+                }
+            }
+        }
         items(rows, key = { it.id }) { section ->
             val isVisible = !section.hidden
             val isDragging = draggingId == section.id
@@ -173,7 +211,10 @@ private fun HomeSectionReorderList(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .graphicsLayer { translationY = if (isDragging) dragOffset else 0f }
+                    .graphicsLayer {
+                        val row = if (isDragging) listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == section.id } else null
+                        translationY = if (row == null) 0f else draggedCenter - row.offset - row.size / 2f
+                    }
                     .background(if (isDragging) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface)
                     .padding(horizontal = 8.dp, vertical = 6.dp)
                     .graphicsLayer { alpha = if (isVisible) 1f else 0.42f }
@@ -203,13 +244,13 @@ private fun HomeSectionReorderList(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(text = title, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-                    Text(
-                        text = stringResource(
-                            if (isVisible) CommonR.string.home_editor_rowShown else CommonR.string.home_editor_rowHidden,
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (!isVisible) {
+                        Text(
+                            text = stringResource(CommonR.string.home_editor_rowHidden),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 Box(
                     modifier = Modifier
@@ -219,28 +260,25 @@ private fun HomeSectionReorderList(
                             detectDragGestures(
                                 onDragStart = {
                                     startOrder = rows.map { it.id }
+                                    val row = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == section.id } ?: return@detectDragGestures
+                                    draggedCenter = row.offset + row.size / 2f
                                     onDraggingIdChange(section.id)
-                                    dragOffset = 0f
                                 },
                                 // A cancelled drag still keeps the moves it
                                 // made, so it saves like a finished one.
                                 onDragCancel = {
-                                    dragOffset = 0f
                                     onDragFinished(startOrder)
                                     onDraggingIdChange(null)
                                 },
                                 onDragEnd = {
-                                    dragOffset = 0f
                                     onDragFinished(startOrder)
                                     onDraggingIdChange(null)
                                 },
                                 onDrag = { change, amount ->
                                     change.consume()
-                                    dragOffset += amount.y
+                                    draggedCenter += amount.y
                                     val fromIndex = rows.indexOfFirst { it.id == section.id }
-                                    val fromInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == section.id }
-                                    if (fromIndex < 0 || fromInfo == null) return@detectDragGestures
-                                    val draggedCenter = fromInfo.offset + dragOffset + fromInfo.size / 2f
+                                    if (fromIndex < 0) return@detectDragGestures
                                     val targetInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
                                         info.key is String && draggedCenter.toInt() in info.offset..(info.offset + info.size)
                                     } ?: return@detectDragGestures
@@ -249,7 +287,6 @@ private fun HomeSectionReorderList(
                                     if (toIndex >= 0 && toIndex != fromIndex) {
                                         val moved = rows.removeAt(fromIndex)
                                         rows.add(toIndex, moved)
-                                        dragOffset = 0f
                                     }
                                 },
                             )

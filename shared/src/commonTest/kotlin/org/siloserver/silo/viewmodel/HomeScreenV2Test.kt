@@ -22,7 +22,6 @@ class HomeScreenV2Test {
     private var owner = AuthScopeSnapshot("s", "p", "https://example.invalid", "pin", identityGeneration = 1)
     private val tokens = object : TokenManager by TokenManagerImpl() { override suspend fun snapshotCurrentScope() = owner }
     private val language = org.siloserver.silo.domain.settings.CatalogLanguageRevision()
-    private val layoutChanges = HomeLayoutChanges()
     private var title = "Old"
     private var unresolved = false
     private var failFallback = false
@@ -38,6 +37,7 @@ class HomeScreenV2Test {
         override suspend fun getCachedHomeV2(owner: AuthScopeSnapshot): HomeCacheSnapshot? { val value = cached; cacheHook(); return value }
         override suspend fun cacheHomeV2(sections: List<ResolvedSection>, owner: AuthScopeSnapshot, artworkFingerprint: String?, stillCurrent: () -> Boolean) { cacheWrites++; cached = HomeCacheSnapshot(sections, 1) }
     }
+    private val layoutChanges = HomeLayoutChanges(cache)
     private val local = object : UserItemStatePort by NoOpUserItemStatePort {
         override suspend fun localPlaybackProgressForContent(contentIds: List<String>, includeSent: Boolean): Map<String, LocalPlaybackProgress> { overlayHook(); return emptyMap() }
     }
@@ -145,6 +145,55 @@ class HomeScreenV2Test {
         assertEquals("New", vm.uiState.value.sections.single().items.single().title)
         vm.runPendingRealtimeRefresh(); runCurrent()
         assertEquals(2, listReads, "the deferred refresh runs once")
+    }
+
+    @Test fun confirmedHideSurvivesAnOlderReadAndFailedRefresh() = scenario { vm ->
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        listHook = { gate.await() }
+        vm.refresh()
+        runCurrent()
+        val hidden = listOf(ProfileSectionSetting(id = "row/a", hidden = true))
+        layoutChanges.confirmed(owner, hidden)
+        runCurrent()
+        assertTrue(vm.uiState.value.sections.isEmpty())
+        assertTrue(cached!!.sections.isEmpty())
+        listHook = {}
+        failLayout = true
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.hasHiddenRows)
+        assertNull(vm.uiState.value.error)
+        assertTrue(vm.uiState.value.sections.isEmpty())
+        assertTrue(cached!!.sections.isEmpty())
+        failLayout = false
+        vm.refresh()
+        runCurrent()
+        assertEquals("row/a", vm.uiState.value.sections.single().id)
+        assertFalse(vm.uiState.value.hasHiddenRows)
+    }
+
+    @Test fun hiddenRowsStayHiddenOnAPartialRefreshAndOfflineRestart() = scenario(startShown = false) { vm ->
+        runCurrent()
+        val original = cached!!.sections.single()
+        val other = original.copy(id = "other")
+        cached = HomeCacheSnapshot(listOf(original, other), 1)
+        failLayout = true
+        vm.loadSections()
+        runCurrent()
+        layoutChanges.confirmed(owner, listOf(ProfileSectionSetting(id = "row/a", hidden = true)))
+        runCurrent()
+        assertEquals(listOf(other), cached!!.sections)
+        failLayout = false
+        unresolved = true
+        failFallback = true
+        vm.refresh()
+        runCurrent()
+        assertEquals(listOf(other), vm.uiState.value.sections)
+        failLayout = true
+        vm.loadSections()
+        runCurrent()
+        assertEquals(listOf(other), vm.uiState.value.sections)
     }
 
     // A Home layout saved from the editor shows on Home at once, and a hidden

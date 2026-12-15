@@ -12,6 +12,8 @@ import org.siloserver.silo.network.*
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.network.apiv2.ProfileSectionsV2Api
 import org.siloserver.silo.repository.HomeLayoutChanges
+import org.siloserver.silo.repository.LegacyHomeLayout
+import org.siloserver.silo.repository.LegacyHomeLayoutStore
 import org.siloserver.silo.repository.ProfileHomeLayoutRepository
 import kotlin.test.*
 
@@ -30,6 +32,11 @@ class HomeSectionsEditorViewModelTest {
         {"id":"ov-recent","section_id":"recent","position":null,"hidden":false,"removed":false,"section_type":"","title":"New this week","featured":null,"item_limit":null,"is_user_added":false,"user_section_type":"","user_title":"","created_at":null,"updated_at":null},
         {"id":"ov-gone","section_id":"gone","position":null,"hidden":false,"removed":true,"section_type":"","title":"","featured":null,"item_limit":null,"is_user_added":false,"user_section_type":"","user_title":"","created_at":null,"updated_at":null}
     ]}"""
+    private var legacy: LegacyHomeLayout? = null
+    private val storeOnDevice = object : LegacyHomeLayoutStore {
+        override suspend fun read(owner: AuthScopeSnapshot) = legacy
+        override suspend fun retire(owner: AuthScopeSnapshot) { legacy = null }
+    }
     private var flags = "{}"
     private var settingsBody = settings
     private var putStatus = HttpStatusCode.NoContent
@@ -101,6 +108,7 @@ class HomeSectionsEditorViewModelTest {
                 ProfileSectionsV2Api(client, tokens, ApiV2Gate.Unrestricted),
                 changes,
                 newId = { "new-continue" },
+                legacy = storeOnDevice,
             )
             val vm = HomeSectionsEditorViewModel(repository)
             store.put("editor", vm)
@@ -108,6 +116,59 @@ class HomeSectionsEditorViewModelTest {
             block(vm)
         } finally {
             store.clear(); client.close(); Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun upgradeKeepsServerOverridesAndDoesNotResurrectLocalChoicesAfterAReset() {
+        legacy = LegacyHomeLayout(hiddenSectionIds = setOf("recent"))
+        scenario { vm ->
+            runCurrent()
+            assertFalse(vm.state.value.rows.first().hidden)
+            assertNull(legacy)
+            overrides = """{"items":[]}"""
+            vm.load()
+            runCurrent()
+            assertTrue(puts.isEmpty())
+        }
+    }
+
+    @Test
+    fun failedImportCanRetryAndOnlyWritesRealRows() {
+        flags = """{"scoped_override_replace":true}"""
+        overrides = """{"items":[]}"""
+        legacy = LegacyHomeLayout(listOf("continue", "system-next-up", "recent"), setOf("recent", "missing"))
+        overrideStatuses.add(HttpStatusCode.ServiceUnavailable)
+        scenario { vm ->
+            runCurrent()
+            assertNotNull(legacy)
+            assertTrue(puts.isEmpty())
+            vm.load()
+            runCurrent()
+            assertNull(legacy)
+            assertEquals(listOf("continue", "recent"), vm.state.value.rows.map { it.id })
+            assertTrue(vm.state.value.rows.last().hidden)
+            assertEquals(setOf("continue", "recent"), puts.single().jsonObject.getValue("listed_ids")
+                .jsonArray.map { it.jsonPrimitive.content }.toSet())
+        }
+    }
+
+    @Test
+    fun aMoveSkipsReadingRowsWithoutMovingThemOnOtherDevices() {
+        settingsBody = """{"items":[
+            {"id":"recent","position":0},{"id":"books","position":1},{"id":"continue","position":2}
+        ]}"""
+        scenario {
+            runCurrent()
+            val tv = HomeSectionsEditorViewModel(repository) { { row -> row.id != "books" } }
+            store.put("tv", tv)
+            tv.load()
+            runCurrent()
+            tv.move("continue", -1)
+            runCurrent()
+            assertEquals(listOf("continue", "books", "recent"), tv.state.value.rows.map { it.id })
+            assertEquals(setOf("books"), tv.state.value.excludedIds)
+            assertNull(tv.state.value.saveError)
         }
     }
 

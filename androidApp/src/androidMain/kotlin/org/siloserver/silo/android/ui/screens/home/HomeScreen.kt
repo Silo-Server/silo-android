@@ -314,6 +314,10 @@ fun HomeScreen(
                 message = state.error?.text() ?: stringResource(CommonR.string.status_errorGeneric),
                 onRetry = { viewModel.loadSections() },
             )
+            regularSections.isEmpty() && state.hasHiddenRows -> EmptyStateView(
+                title = stringResource(CommonR.string.home_hiddenSections),
+                subtitle = stringResource(CommonR.string.home_hiddenSectionsBody),
+            )
             regularSections.isEmpty() -> EmptyStateView(
                 title = stringResource(CommonR.string.home_empty),
                 subtitle = stringResource(CommonR.string.home_emptyBody),

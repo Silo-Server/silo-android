@@ -5,6 +5,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.siloserver.silo.model.section.ResolvedSection
+import org.siloserver.silo.repository.port.HomeCachePort
+import org.siloserver.silo.repository.port.NoOpHomeCachePort
 import org.siloserver.silo.model.section.ProfileSectionSetting
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -12,15 +16,44 @@ import org.siloserver.silo.network.apiv2.ProfileSectionsV2Api
 import org.siloserver.silo.network.getOrNull
 import org.siloserver.silo.network.map
 
-/**
- * Bumped after the acting profile's Home layout changed on the server, so
- * every Home on this device re-reads its rows in the new order.
- */
-class HomeLayoutChanges {
+/** A confirmed change also applies to the last good Home while a refresh is unavailable. */
+internal class ConfirmedHomeLayout(val owner: AuthScopeSnapshot, rows: List<ProfileSectionSetting>) {
+    private val hidden = rows.filter { it.hidden }.mapTo(mutableSetOf()) { it.id }
+    private val rank = rows.mapIndexed { index, row -> row.id to index }.toMap()
+    val hasHiddenRows get() = hidden.isNotEmpty()
+
+    fun arrange(sections: List<ResolvedSection>): List<ResolvedSection> {
+        val visible = sections.filterNot { it.id in hidden }
+        val sorted = visible.filter { it.id in rank }.sortedBy { rank[it.id] }.iterator()
+        // Keep server-injected rows that have no corresponding setting in place.
+        return visible.map { if (it.id in rank) sorted.next() else it }
+    }
+}
+
+class HomeLayoutChanges(private val cache: HomeCachePort = NoOpHomeCachePort) {
     private val _revision = MutableStateFlow(0L)
     val revision: StateFlow<Long> = _revision.asStateFlow()
+    internal var latest: ConfirmedHomeLayout? = null
+        private set
+    internal val cacheLock = Mutex()
+
+    internal suspend fun confirmed(owner: AuthScopeSnapshot, rows: List<ProfileSectionSetting>) {
+        val change = ConfirmedHomeLayout(owner, rows)
+        cacheLock.withLock {
+            latest = change
+            _revision.update { it + 1 }
+            // Also update the cache if Settings is the only screen alive.
+            val artwork = cache.artworkFingerprint()
+            val cached = cache.getCachedHomeV2(owner) ?: return
+            val arranged = change.arrange(cached.sections)
+            if (arranged != cached.sections && artwork == cache.artworkFingerprint()) {
+                cache.cacheHomeV2(arranged, owner, artwork)
+            }
+        }
+    }
 
     fun changed() {
+        latest = null
         _revision.update { it + 1 }
     }
 }
@@ -48,6 +81,7 @@ class ProfileHomeLayoutRepository(
     private val api: ProfileSectionsV2Api,
     private val changes: HomeLayoutChanges,
     private val newId: () -> String = ::newOverrideId,
+    private val legacy: LegacyHomeLayoutStore? = null,
 ) {
     /**
      * Held by every editor's saves and reads. The repository outlives each
@@ -56,8 +90,46 @@ class ProfileHomeLayoutRepository(
      */
     internal val editorLock = Mutex()
 
+    internal fun nextUpChanged() = changes.changed()
+
+    suspend fun hasHiddenRows(owner: AuthScopeSnapshot): Boolean =
+        api.homeSettings(owner).getOrNull()?.any { it.hidden } == true
+
+    internal suspend fun pendingLayout(owner: AuthScopeSnapshot): LegacyHomeLayout? {
+        if (owner.credentialGenerationId != null || owner.profileId.isNullOrBlank()) return null
+        return legacy?.let { editorLock.withLock { it.read(owner) } }
+    }
+
+    suspend fun migrate(owner: AuthScopeSnapshot) {
+        if (legacy != null) editorLock.withLock { migrateLocked(owner) }
+    }
+
+    private suspend fun migrateLocked(owner: AuthScopeSnapshot) {
+        if (owner.credentialGenerationId != null || owner.profileId.isNullOrBlank()) return
+        val store = legacy ?: return
+        val local = store.read(owner) ?: return
+        val layout = read(owner).getOrNull() ?: return
+        val edit = local.edit(layout.rows)
+        if (edit.targetIds.isEmpty() || layout.rows.any { it.customized || it.isCustom || it.hidden }) {
+            changes.confirmed(owner, layout.rows)
+            store.retire(owner)
+            return
+        }
+        // The final override read inside save also sees removed and unlisted rows.
+        // A failed read or uncertain write leaves the old choices for a later check.
+        val result = save(layout, edit, importing = true).result
+        if (result is ApiResult.Success || (result is ApiResult.Error && result.error == "already_configured")) {
+            store.retire(owner)
+        }
+    }
+
     suspend fun load(): ApiResult<ProfileHomeLayout> {
         val owner = api.capture() ?: return noProfile()
+        migrateLocked(owner)
+        return read(owner)
+    }
+
+    private suspend fun read(owner: AuthScopeSnapshot): ApiResult<ProfileHomeLayout> {
         // Probe once per editor load. A failed probe must not silently turn
         // a scoped save into a replacement of the entire page.
         val scoped = when (val flags = api.supportsScopedReplace(owner)) {
@@ -76,6 +148,7 @@ class ProfileHomeLayoutRepository(
     internal suspend fun save(
         layout: ProfileHomeLayout,
         edit: HomeSectionEdit,
+        importing: Boolean = false,
     ): HomeLayoutSave {
         val owner = layout.owner
         val current = when (val read = api.homeSettings(owner)) {
@@ -87,6 +160,9 @@ class ProfileHomeLayoutRepository(
             is ApiResult.Success -> read.data
             is ApiResult.Error -> return HomeLayoutSave(read, putAttempted = false)
             is ApiResult.NetworkError -> return HomeLayoutSave(read, putAttempted = false)
+        }
+        if (importing && (saved.isNotEmpty() || current.any { it.customized || it.isCustom || it.hidden })) {
+            return HomeLayoutSave(ApiResult.Error(0, "already_configured", ""), putAttempted = false)
         }
         val targets = edit.targetIds
         val rows = edit.applyTo(current, layout.rows) ?: return HomeLayoutSave(layoutChanged(), putAttempted = false)
@@ -103,7 +179,6 @@ class ProfileHomeLayoutRepository(
         val overrides = buildHomeSectionOverrides(rows, saved, targets, edit.order != null, newId, layout.scopedReplace)
         val listedIds = if (layout.scopedReplace) targets.toList() else null
         val result = api.replaceHome(owner, overrides, listedIds).map {
-            changes.changed()
             // The server appends replaced custom rows after untouched ones.
             // Equal positions can therefore change order even on a hide.
             val tied = edit.order == null && rows.indices.any { i ->
@@ -111,7 +186,9 @@ class ProfileHomeLayoutRepository(
                 row.isCustom && row.id in targets &&
                     (rows.getOrNull(i - 1)?.position == row.position || rows.getOrNull(i + 1)?.position == row.position)
             }
-            if (tied) api.homeSettings(owner).getOrNull() ?: rows else rows
+            val confirmed = if (tied) api.homeSettings(owner).getOrNull() ?: rows else rows
+            changes.confirmed(owner, confirmed)
+            confirmed
         }
         return HomeLayoutSave(result, putAttempted = true)
     }
@@ -129,7 +206,7 @@ class ProfileHomeLayoutRepository(
         previous: List<ProfileSectionSetting>,
     ): List<ProfileSectionSetting>? {
         val rows = (api.homeSettings(owner) as? ApiResult.Success)?.data ?: return null
-        if (!rows.sameHomeLayout(previous)) changes.changed()
+        if (!rows.sameHomeLayout(previous)) changes.confirmed(owner, rows)
         return rows
     }
 

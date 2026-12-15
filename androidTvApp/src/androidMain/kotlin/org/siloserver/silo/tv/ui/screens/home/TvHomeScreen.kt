@@ -77,6 +77,7 @@ fun TvHomeScreen(
     onOpenForYou: () -> Unit = {},
     /** Opens a row's full page from its "Explore all" card. */
     onExploreSection: ((ResolvedSection) -> Unit)? = null,
+    onOpenSettings: () -> Unit = {},
     onInitialContentFocus: () -> Unit = {},
     focusRequest: Int = 0,
     detailReturnFocusRequest: Int = 0,
@@ -133,6 +134,8 @@ fun TvHomeScreen(
         )
         shouldShowHomeEmptyState(state.isLoading, state.error, visibleSections.size) ->
             TvHomeEmptyState(
+                onOpenSettings = onOpenSettings,
+                sectionsHiddenByPreference = state.hasHiddenRows,
                 onRefresh = viewModel::loadSections,
                 focusRequester = firstRowFocusRequester,
                 focusRequest = focusRequest,
@@ -167,6 +170,8 @@ fun TvHomeScreen(
 @Composable
 private fun TvHomeEmptyState(
     onRefresh: () -> Unit,
+    onOpenSettings: () -> Unit,
+    sectionsHiddenByPreference: Boolean,
     focusRequester: FocusRequester?,
     focusRequest: Int,
     onInitialContentFocus: () -> Unit,
@@ -195,22 +200,34 @@ private fun TvHomeEmptyState(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                text = stringResource(CommonR.string.home_empty),
+                text = if (sectionsHiddenByPreference) {
+                    stringResource(CommonR.string.home_hiddenSections)
+                } else {
+                    stringResource(CommonR.string.home_empty)
+                },
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
-                text = stringResource(CommonR.string.home_emptyBody),
+                text = if (sectionsHiddenByPreference) {
+                    stringResource(CommonR.string.home_hiddenSectionsBodyTv)
+                } else {
+                    stringResource(CommonR.string.home_emptyBody)
+                },
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Button(
-                onClick = onRefresh,
+                onClick = if (sectionsHiddenByPreference) onOpenSettings else onRefresh,
                 modifier = Modifier.focusRequester(refreshFocusRequester),
                 contentPadding = PaddingValues(horizontal = 32.dp, vertical = 12.dp),
             ) {
                 Text(
-                    text = stringResource(CommonR.string.states_refresh),
+                    text = if (sectionsHiddenByPreference) {
+                        stringResource(CommonR.string.home_openSettings)
+                    } else {
+                        stringResource(CommonR.string.states_refresh)
+                    },
                     style = MaterialTheme.typography.labelLarge,
                 )
             }

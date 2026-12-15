@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.tv.di
 
+import org.siloserver.silo.network.getOrNull
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.SettingsRepository
 import org.siloserver.silo.tv.BuildConfig
@@ -309,7 +310,16 @@ val androidTvModule = module {
 
     // Home Sections editor: the active profile's Home row order and
     // visibility, read from and saved to the server.
-    viewModel { org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel(get()) }
+    single<org.siloserver.silo.repository.LegacyHomeLayoutStore> {
+        org.siloserver.silo.tv.ui.screens.settings.LegacyTvHomeLayout(androidContext())
+    }
+    viewModel {
+        val data = get<org.siloserver.silo.repository.PersonalDataRepository>()
+        org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel(get(), get()) {
+            val libraries = data.knownUserLibraries().getOrNull().orEmpty()
+            org.siloserver.silo.tv.ui.screens.settings.tvHomeRowFilter(libraries)
+        }
+    }
 
     // One-shot legacy `tv_prefs` import (playback settings → server device
     // overrides; selected-library id → active profile's selection store).
@@ -569,7 +579,7 @@ val androidTvModule = module {
 
     // Content ViewModels
     // Starts hidden: the screens that show its rows report when they are on screen.
-    viewModel { HomeViewModel(get(), get(), get(), get(), getOrNull(), get(), get(), catalogLanguage = get(), startShown = false, homeLayoutChanges = get()) }
+    viewModel { HomeViewModel(get(), get(), get(), get(), getOrNull(), get(), get(), catalogLanguage = get(), startShown = false, homeLayoutChanges = get(), homeLayouts = get()) }
     viewModel { org.siloserver.silo.tv.ui.screens.home.TvUpcomingViewModel(get()) }
     viewModel { RecommendationsViewModel(get(), catalogLanguage = get()) }
     // The Requests page loads its view models when it composes.

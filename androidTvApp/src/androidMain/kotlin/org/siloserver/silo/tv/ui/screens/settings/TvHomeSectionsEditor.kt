@@ -82,7 +82,7 @@ internal fun TvHomeSectionsEditor(
     viewModel: HomeSectionsEditorViewModel = koinViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
-    val rows = state.rows
+    val rows = state.rows.filterNot { it.id in state.excludedIds }
     // Keyed by the set of rows, not their order, so a move keeps the
     // requesters the focus restoration below is aiming at.
     val rowFocusRequesters = remember(rows.map { it.id }.sorted()) {
@@ -100,8 +100,20 @@ internal fun TvHomeSectionsEditor(
     var focusedMoveControl by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var isClosing by remember { mutableStateOf(false) }
 
+    var closeAfterSave by remember { mutableStateOf(false) }
+    LaunchedEffect(closeAfterSave, state.pendingSaves, state.saveError) {
+        if (closeAfterSave && state.pendingSaves == 0) {
+            closeAfterSave = false
+            if (state.saveError == null) onDismiss()
+        }
+    }
+
     fun close() {
         if (isClosing) return
+        if (viewModel.state.value.pendingSaves > 0) {
+            closeAfterSave = true
+            return
+        }
         isClosing = true
         onDismiss()
     }
@@ -246,6 +258,30 @@ internal fun TvHomeSectionsEditor(
                             contentPadding = PaddingValues(bottom = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
+                            state.separateNextUp?.let { separate ->
+                                item {
+                                    HomeSectionsCard {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = stringResource(CommonR.string.settingsManifest_ui_next_up_mode_label),
+                                                color = Color.White,
+                                                modifier = Modifier.weight(1f),
+                                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                                            )
+                                            HomeSectionsControlButton(
+                                                label = stringResource(
+                                                    if (separate) CommonR.string.settingsManifest_ui_next_up_mode_option_separate
+                                                    else CommonR.string.settingsManifest_ui_next_up_mode_option_combined,
+                                                ),
+                                                onClick = viewModel::toggleNextUp,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             items(rows, key = { it.id }) { section ->
                                 val visible = !section.hidden
                                 val index = rows.indexOfFirst { it.id == section.id }
@@ -368,13 +404,13 @@ private fun HomeSectionEditorRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = stringResource(
-                        if (visible) CommonR.string.home_editor_rowShown else CommonR.string.home_editor_rowHidden,
-                    ),
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (!visible) {
+                    Text(
+                        text = stringResource(CommonR.string.home_editor_rowHidden),
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             if (editing) {

@@ -3,6 +3,11 @@ package org.siloserver.silo.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.serialization.json.JsonPrimitive
+import org.siloserver.silo.model.settings.SettingKeys
+import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.network.getOrNull
+import org.siloserver.silo.repository.SettingsRepository
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,6 +31,9 @@ data class HomeSectionsEditorState(
     /** The profile's Home rows in display order, hidden rows included. */
     val rows: List<ProfileSectionSetting> = emptyList(),
     val loadError: UiText? = null,
+    val pendingSaves: Int = 0,
+    val separateNextUp: Boolean? = null,
+    val excludedIds: Set<String> = emptySet(),
     /** The last change that could not be saved; unless a later change carries it, the rows are back as the server has them. */
     val saveError: UiText? = null,
 )
@@ -37,7 +45,11 @@ data class HomeSectionsEditorState(
  * and show in the admin's Home sections card. Saves run one at a time, in
  * the order they were made, carrying forward only unconfirmed choices.
  */
-class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepository) : ViewModel() {
+class HomeSectionsEditorViewModel(
+    private val repository: ProfileHomeLayoutRepository,
+    private val settings: SettingsRepository? = null,
+    private val rowFilter: (suspend () -> ((ProfileSectionSetting) -> Boolean))? = null,
+) : ViewModel() {
     private val _state = MutableStateFlow(HomeSectionsEditorState())
     val state: StateFlow<HomeSectionsEditorState> = _state.asStateFlow()
 
@@ -57,25 +69,35 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
     /** Counts edits and reloads, so a failed save can tell whether something later owns the rows on screen. */
     private var rowsGeneration = 0L
 
+    private var eligible: (ProfileSectionSetting) -> Boolean = { true }
+
+    private fun HomeSectionsEditorState.withRows(rows: List<ProfileSectionSetting>) =
+        copy(rows = rows, excludedIds = rows.filterNot(eligible).mapTo(mutableSetOf()) { it.id })
+
     /**
      * (Re)reads the profile's rows; the editors call it each time they open.
      * Until the read lands the editor shows its loading state and takes no
      * edits, so neither another profile's old rows nor an edit made before
      * the read can be saved over the layout it returns.
      */
-    fun load() {
+    fun load(keepRows: Boolean = false) {
         loadJob?.cancel()
         layout = null
         rowsGeneration++
-        _state.update { it.copy(isLoading = true, rows = emptyList(), loadError = null, saveError = null) }
+        _state.update {
+            if (keepRows) it.copy(isLoading = true, loadError = null)
+            else HomeSectionsEditorState(pendingSaves = it.pendingSaves)
+        }
         loadJob = viewModelScope.launch {
             saves.withLock {
                 pending = HomeSectionEdit()
                 when (val result = repository.load()) {
                     is ApiResult.Success -> {
+                        eligible = rowFilter?.invoke() ?: { true }
+                        val separate = nextUpMode(result.data.owner)
                         layout = result.data
                         confirmed = result.data.rows
-                        _state.update { it.copy(isLoading = false, rows = result.data.rows, loadError = null, saveError = null) }
+                        _state.update { it.withRows(confirmed).copy(isLoading = false, separateNextUp = separate, loadError = null, saveError = null) }
                     }
                     else -> _state.update {
                         it.copy(
@@ -91,11 +113,14 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
 
     /** Moves row [id] by [offset] places (−1 earlier, +1 later) and saves. */
     fun move(id: String, offset: Int) {
-        val rows = _state.value.rows.toMutableList()
-        val from = rows.indexOfFirst { it.id == id }
+        val state = _state.value
+        val visible = state.rows.filterNot { it.id in state.excludedIds }.toMutableList()
+        val from = visible.indexOfFirst { it.id == id }
         val to = from + offset
-        if (from < 0 || to !in rows.indices) return
-        rows.add(to, rows.removeAt(from))
+        if (from < 0 || to !in visible.indices) return
+        visible.add(to, visible.removeAt(from))
+        val moved = visible.iterator()
+        val rows = state.rows.map { if (it.id in state.excludedIds) it else moved.next() }
         commit(rows, HomeSectionEdit(order = rows.map { it.id }))
     }
 
@@ -113,6 +138,7 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
     }
 
     fun setHidden(id: String, hidden: Boolean) {
+        if (id in _state.value.excludedIds) return
         val rows = _state.value.rows.map { if (it.id == id) it.copy(hidden = hidden) else it }
         commit(rows, HomeSectionEdit(hidden = mapOf(id to hidden)))
     }
@@ -126,46 +152,87 @@ class HomeSectionsEditorViewModel(private val repository: ProfileHomeLayoutRepos
         if (next == _state.value.rows) return
         _state.update { it.copy(rows = next, saveError = null) }
         val edit = ++rowsGeneration
+        enqueue {
+            val baseline = if (pending.order != null) layout.copy(rows = confirmed) else layout
+            pending = pending.followedBy(change)
+            val (result, putAttempted) = repository.save(baseline, pending)
+            if (result is ApiResult.Success) {
+                pending = HomeSectionEdit()
+                confirmed = result.data
+                if (edit == rowsGeneration) _state.update { it.withRows(confirmed) }
+                return@enqueue
+            }
+            // The reply can be lost after the server stored the
+            // change, so read back what it has instead of assuming
+            // the old rows.
+            val serverRows = repository.readBack(layout.owner, previous = confirmed)
+            val conflict = result is ApiResult.Error && result.error == "layout_changed"
+            val landed = !conflict && serverRows != null && pending.matches(serverRows)
+            // A failed preflight sent nothing. A queued edit can carry
+            // those choices through a fresh preflight. Only a failed PUT
+            // can have committed despite a lost or ambiguous response.
+            val latest = edit == rowsGeneration
+            val ambiguous = result is ApiResult.NetworkError ||
+                (result is ApiResult.Error && (result.code == 408 || result.code in 500..599))
+            val changed = serverRows != null && !serverRows.sameHomeLayout(confirmed)
+            val discarded = conflict || changed || (putAttempted && (serverRows == null || ambiguous))
+            if (latest || landed || discarded) pending = HomeSectionEdit()
+            if (serverRows != null) confirmed = serverRows
+            _state.update { state ->
+                state.withRows(if (latest) confirmed else state.rows).copy(
+                    saveError = when {
+                        landed || state.isLoading -> state.saveError
+                        !latest && !discarded -> state.saveError
+                        else -> result.errorText(SharedString.HomeEditorSaveFailed)
+                    },
+                )
+            }
+        }
+    }
+
+    private suspend fun nextUpMode(owner: AuthScopeSnapshot): Boolean? {
+        val key = SettingKeys.UI_NEXT_UP_MODE
+        val resolved = settings?.getEffectiveValues(listOf(key), authority = owner)?.getOrNull()?.get(key) ?: return null
+        if (resolved.constrained) return null
+        return when ((resolved.value as? JsonPrimitive)?.content) {
+            "separate" -> true
+            "combined" -> false
+            else -> null
+        }
+    }
+
+    // Next Up is injected by Home, so it has a mode but no section override.
+    fun toggleNextUp() {
+        val owner = layout?.owner ?: return
+        val settings = settings ?: return
+        val current = _state.value
+        if (current.pendingSaves != 0) return
+        val separate = !(current.separateNextUp ?: return)
+        _state.update { it.copy(saveError = null) }
+        enqueue {
+            val result = settings.setProfileValue(
+                SettingKeys.UI_NEXT_UP_MODE, JsonPrimitive(if (separate) "separate" else "combined"), owner,
+            )
+            val actual = nextUpMode(owner) ?: if (result is ApiResult.Success) separate else current.separateNextUp
+            if (actual == separate) repository.nextUpChanged()
+            _state.update {
+                it.copy(
+                    separateNextUp = actual,
+                    saveError = if (actual == separate) it.saveError else result.errorText(SharedString.HomeEditorSaveFailed),
+                )
+            }
+        }
+    }
+
+    private fun enqueue(save: suspend () -> Unit) {
+        _state.update { it.copy(pendingSaves = it.pendingSaves + 1) }
         viewModelScope.launch {
-            // Leaving Settings clears this ViewModel; a change the user
-            // already sees saved must still reach the server.
+            // An owner can still be cleared by a navigation or configuration change.
             withContext(NonCancellable) {
-                saves.withLock {
-                    val baseline = if (pending.order != null) layout.copy(rows = confirmed) else layout
-                    pending = pending.followedBy(change)
-                    val (result, putAttempted) = repository.save(baseline, pending)
-                    if (result is ApiResult.Success) {
-                        pending = HomeSectionEdit()
-                        confirmed = result.data
-                        if (edit == rowsGeneration) _state.update { it.copy(rows = confirmed) }
-                        return@withLock
-                    }
-                    // The reply can be lost after the server stored the
-                    // change, so read back what it has instead of assuming
-                    // the old rows.
-                    val serverRows = repository.readBack(layout.owner, previous = confirmed)
-                    val conflict = result is ApiResult.Error && result.error == "layout_changed"
-                    val landed = !conflict && serverRows != null && pending.matches(serverRows)
-                    // A failed preflight sent nothing. A queued edit can carry
-                    // those choices through a fresh preflight. Only a failed PUT
-                    // can have committed despite a lost or ambiguous response.
-                    val latest = edit == rowsGeneration
-                    val ambiguous = result is ApiResult.NetworkError ||
-                        (result is ApiResult.Error && (result.code == 408 || result.code in 500..599))
-                    val changed = serverRows != null && !serverRows.sameHomeLayout(confirmed)
-                    val discarded = conflict || changed || (putAttempted && (serverRows == null || ambiguous))
-                    if (latest || landed || discarded) pending = HomeSectionEdit()
-                    if (serverRows != null) confirmed = serverRows
-                    _state.update { state ->
-                        state.copy(
-                            rows = if (latest) confirmed else state.rows,
-                            saveError = when {
-                                landed || state.isLoading -> state.saveError
-                                !latest && !discarded -> state.saveError
-                                else -> result.errorText(SharedString.HomeEditorSaveFailed)
-                            },
-                        )
-                    }
+                try {
+                    saves.withLock { save() }
+                } finally {
+                    _state.update { it.copy(pendingSaves = it.pendingSaves - 1) }
                 }
             }
         }
