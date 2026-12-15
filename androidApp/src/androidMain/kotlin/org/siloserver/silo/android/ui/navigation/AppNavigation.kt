@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.navigation
 
+import org.siloserver.silo.android.ui.metadata.*
 import org.siloserver.silo.common.R as CommonR
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -782,6 +783,7 @@ fun AppNavigation(
     LaunchedEffect(currentEntry?.destination?.route) {
         DiagnosticsLifecycleLogger.route(currentEntry?.destination?.route)
     }
+    val metadata: ManagementViewModel = koinViewModel()
     val overlaySessionKey by produceState<String?>(
         initialValue = null,
         currentEntry?.destination?.route,
@@ -802,6 +804,7 @@ fun AppNavigation(
     // deck used by the horizontally paged detail sheet.
     val heroSourceHandoff = remember { HeroSourceHandoff() }
     CompositionLocalProvider(
+        LocalManagement provides metadata.management,
         LocalSharedTransitionScope provides this,
         LocalHeroSourceHandoff provides heroSourceHandoff,
         LocalProfileSwitch provides switchProfile,
@@ -1941,7 +1944,8 @@ fun AppNavigation(
             // The reverse: a series opened for one of its episodes that cannot
             // load shows that episode, which then stays put.
             var fallbackEpisodeId by rememberSaveable(initialContentId) { mutableStateOf<String?>(null) }
-            val resolvedContentId = fallbackEpisodeId ?: resolvedSeriesId ?: initialContentId
+            var rematchedId by rememberSaveable(initialContentId) { mutableStateOf<String?>(null) }
+            val resolvedContentId = rematchedId ?: fallbackEpisodeId ?: resolvedSeriesId ?: initialContentId
             SideEffect {
                 // A redirected episode now displays Series. External links
                 // must compare against this identity, not the original args.
@@ -1964,7 +1968,21 @@ fun AppNavigation(
                     },
                 )
             }
-            CompositionLocalProvider(LocalHeroSourceHandoff provides heroSourceHandoff) {
+            OnMetadataChange { change ->
+                val replacement = change.replacement(resolvedContentId, libraryId?.toString())
+                if (replacement != null) {
+                    resolvedSeason = null
+                    resolvedEpisodeId = null
+                    rematchedId = replacement
+                } else if (resolvedContentId == change.target.id || resolvedContentId == change.target.series) {
+                    detailViewModel.refreshAfterMetadataChange()
+                }
+            }
+            CompositionLocalProvider(
+                LocalHeroSourceHandoff provides heroSourceHandoff,
+                LocalLibrary provides libraryId?.toString(),
+                LocalSeries provides resolvedContentId,
+            ) {
             key(resolvedContentId) {
             ItemDetailScreen(
                 openingArtworkUrl = openingArtworkUrl,
@@ -2504,6 +2522,8 @@ fun AppNavigation(
             enabled = currentRoute != null && currentRoute !in companionHiddenRoutes,
         )
         org.siloserver.silo.android.ui.screens.profiles.HouseholdReverifyHost()
+
+        if (!profileSwitching && currentRoute !in companionHiddenRoutes) ManagementHost(metadata.management)
 
         // While a profile switch pushes pending settings (bounded at a few
         // seconds), show that it is under way and take input, so nothing else

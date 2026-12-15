@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.android.ui.metadata.*
 import org.siloserver.silo.common.i18n.localizedResources
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
@@ -131,7 +132,8 @@ fun MovieDetailContent(
     val audioTracks = selectedVersion?.audioTracks.orEmpty()
     val subtitleTracks = selectedVersion?.subtitleTracks.orEmpty()
     val hasTrackSelectors = detail.versions.isNotEmpty()
-    val hasOverflow = onSeriesClick != null || partyAction != null
+    val target = MetadataTarget(detail.contentId, detail.type, detail.title, series = detail.seriesId)
+    val hasOverflow = onSeriesClick != null || partyAction != null || (LocalManagement.current != null && target.supported)
 
     val resources = localizedResources()
     val eyebrow = if (detail.type == "episode") {
@@ -251,6 +253,7 @@ fun MovieDetailContent(
                     onToggleWatched = onToggleWatched,
                     overflow = if (hasOverflow) {
                         { dismiss ->
+                            ManageRow(target, dismiss = dismiss)
                             if (onSeriesClick != null) {
                                 SiloDropdownMenuItem(
                                     text = { Text(stringResource(CommonR.string.detail_goToSeries)) },
