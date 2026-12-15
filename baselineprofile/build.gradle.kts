@@ -18,6 +18,12 @@ plugins {
  * The TV app shares the same profileinstaller wiring; it can add its own
  * generator (targetProjectPath = ":androidTvApp") later.
  */
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
+    }
+}
+
 android {
     namespace = "org.siloserver.silo.baselineprofile"
     compileSdk = 36
@@ -32,9 +38,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
-    }
-    kotlinOptions {
-        jvmTarget = "21"
     }
 
     // The phone app whose journeys we record.
