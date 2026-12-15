@@ -9,6 +9,7 @@ import org.siloserver.silo.model.section.ProfileSectionSetting
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.apiv2.ProfileSectionsV2Api
+import org.siloserver.silo.network.getOrNull
 import org.siloserver.silo.network.map
 
 /**
@@ -103,7 +104,14 @@ class ProfileHomeLayoutRepository(
         val listedIds = if (layout.scopedReplace) targets.toList() else null
         val result = api.replaceHome(owner, overrides, listedIds).map {
             changes.changed()
-            rows
+            // The server appends replaced custom rows after untouched ones.
+            // Equal positions can therefore change order even on a hide.
+            val tied = edit.order == null && rows.indices.any { i ->
+                val row = rows[i]
+                row.isCustom && row.id in targets &&
+                    (rows.getOrNull(i - 1)?.position == row.position || rows.getOrNull(i + 1)?.position == row.position)
+            }
+            if (tied) api.homeSettings(owner).getOrNull() ?: rows else rows
         }
         return HomeLayoutSave(result, putAttempted = true)
     }

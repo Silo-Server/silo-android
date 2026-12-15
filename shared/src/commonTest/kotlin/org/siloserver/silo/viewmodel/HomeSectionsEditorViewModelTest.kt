@@ -51,13 +51,16 @@ class HomeSectionsEditorViewModelTest {
     // Persist accepted writes between editor actions. Scoped replacement
     // keeps overrides outside listed_ids. A legacy PUT replaces the page.
     private fun storeWrite(body: JsonObject) {
-        val listed = body["listed_ids"]?.jsonArray?.toSet().orEmpty()
-        val kept = Json.parseToJsonElement(overrides).jsonObject.getValue("items").jsonArray
-            .filter { listed.isNotEmpty() && it.jsonObject["section_id"] !in listed }
+        val listed = body["listed_ids"]?.jsonArray?.toSet()
+        val kept = Json.parseToJsonElement(overrides).jsonObject.getValue("items").jsonArray.filter {
+            val section = it.jsonObject["section_id"]?.takeUnless { id -> id == JsonPrimitive("") }
+            listed != null && (section ?: it.jsonObject["id"]) !in listed
+        }
         val saved = kept + body.getValue("overrides").jsonArray
         overrides = buildJsonObject { put("items", JsonArray(saved)) }.toString()
         val rows = Json.parseToJsonElement(settingsBody).jsonObject.getValue("items").jsonArray.map { row ->
-            val override = saved.lastOrNull { it.jsonObject["section_id"] == row.jsonObject["id"] }?.jsonObject
+            val key = if (row.jsonObject["is_custom"] == JsonPrimitive(true)) "id" else "section_id"
+            val override = saved.lastOrNull { it.jsonObject[key] == row.jsonObject["id"] }?.jsonObject
             buildJsonObject {
                 row.jsonObject.forEach { (key, value) -> put(key, value) }
                 put("hidden", override?.get("hidden") ?: JsonPrimitive(false))
@@ -194,6 +197,24 @@ class HomeSectionsEditorViewModelTest {
             assertEquals(listOf("continue", "recent"), second.state.value.rows.map { it.id })
             assertTrue(second.state.value.rows.all { it.hidden })
         }
+    }
+
+    @Test
+    fun hidingACustomRowUsesTheServersOrderForTiedPositions() = scenario { vm ->
+        val a = """{"id":"a","is_custom":true,"position":8}"""
+        val b = """{"id":"b","is_custom":true,"position":8}"""
+        settingsBody = """{"items":[$a,$b]}"""
+        overrides = """{"items":[{"id":"a","position":8},{"id":"b","position":8}]}"""
+        flags = """{"scoped_override_replace":true}"""
+        runCurrent()
+        // The server appends the replaced override after the untouched one.
+        settingsAfterPut = """{"items":[$b,$a]}"""
+        vm.setHidden("a", true)
+        runCurrent()
+
+        assertEquals(listOf("b", "a"), vm.state.value.rows.map { it.id })
+        assertTrue(vm.state.value.rows.last().hidden)
+        assertEquals(JsonArray(listOf(JsonPrimitive("a"))), puts.single().jsonObject["listed_ids"])
     }
 
     @Test
