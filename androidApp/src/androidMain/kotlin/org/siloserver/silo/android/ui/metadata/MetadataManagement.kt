@@ -204,6 +204,8 @@ internal class Panel(val management: Management, val target: MetadataTarget) {
     var error by mutableStateOf<UiText?>(null)
     var draft by mutableStateOf<MetadataDraft?>(null)
     var discard by mutableStateOf(false)
+    var artworkSlot by mutableStateOf(target.slots(management.stills).firstOrNull())
+    var pendingUploadSlot: String? = null
     var images by mutableStateOf<CurationImages?>(null)
     var artworkDetail by mutableStateOf<kotlinx.serialization.json.JsonObject?>(null)
     val match = MatchForm(target)

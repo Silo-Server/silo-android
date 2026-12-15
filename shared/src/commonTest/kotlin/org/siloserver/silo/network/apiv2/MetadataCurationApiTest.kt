@@ -51,6 +51,37 @@ class MetadataCurationApiTest {
         } finally { client.close() }
     }
 
+    @Test fun authorityRecoversAfterTransientFailuresButStopsOnDenialOrProfileChange() = runTest {
+        var accounts = 0
+        var profiles = 0
+        val client = HttpClient(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/api/v2/account/me" -> when (++accounts) {
+                    1 -> respond("", HttpStatusCode.ServiceUnavailable)
+                    4 -> respond("", HttpStatusCode.Forbidden)
+                    5 -> {
+                        owner = owner.copy(profileId = "other")
+                        respond("", HttpStatusCode.ServiceUnavailable)
+                    }
+                    else -> respond("""{"id":"1","username":"demo","email":"","role":"user","permissions":["metadata_curation"]}""")
+                }
+                "/api/v2/profiles" -> {
+                    if (++profiles == 1) throw kotlinx.io.IOException("offline")
+                    respond("""{"items":[{"id":"p","name":"A","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","is_primary":true}]}""")
+                }
+                else -> error("Unexpected request")
+            }
+        })
+        try {
+            val api = api(client)
+            assertFalse(assertNotNull(api.connect(owner)).admin)
+            assertNull(api.connect(owner))
+            assertNull(api.connect(owner))
+            assertEquals(5, accounts)
+            assertEquals(2, profiles)
+        } finally { client.close() }
+    }
+
     @Test fun resetIsOneScopedRequestAndLaterWorkCannotFollowAProfileSwitch() = runTest {
         var writes = 0
         val client = HttpClient(MockEngine { request ->

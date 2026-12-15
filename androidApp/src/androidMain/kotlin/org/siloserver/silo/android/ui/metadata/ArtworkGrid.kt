@@ -84,11 +84,14 @@ internal fun ColumnScope.ArtworkGrid(panel: Panel) {
     val scope = rememberCoroutineScope()
     val api = panel.api
     val slots = panel.target.slots(panel.management.stills)
-    var slot by remember { mutableStateOf(slots.first()) }
-    var pickerSlot by remember { mutableStateOf(slot) }
+    val slot = panel.artworkSlot ?: return
     val resolver = LocalContext.current.contentResolver
     val picked: (Uri?) -> Unit = { uri ->
-        if (uri != null) scope.launch { panel.upload(resolver, uri, pickerSlot) }
+        val destination = panel.pendingUploadSlot
+        panel.pendingUploadSlot = null
+        if (uri != null && destination != null && destination in slots) {
+            scope.launch { panel.upload(resolver, uri, destination) }
+        }
     }
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia(), picked)
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), picked)
@@ -137,7 +140,7 @@ internal fun ColumnScope.ArtworkGrid(panel: Panel) {
     val ratio = if (slot == "poster") 2f / 3f else 16f / 9f
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         slots.forEach { type ->
-            FilterChip(selected = slot == type, onClick = { slot = type }, enabled = !panel.busy,
+            FilterChip(selected = slot == type, onClick = { panel.artworkSlot = type }, enabled = !panel.busy,
                 label = { Text(stringResource(slotLabels.getValue(type))) })
         }
     }
@@ -194,12 +197,12 @@ internal fun ColumnScope.ArtworkGrid(panel: Panel) {
             SiloDropdownMenu(menu, { menu = false }) {
                 SiloDropdownMenuItem(text = { Text(stringResource(S.curation_uploadFromPhotos)) }, onClick = {
                     menu = false
-                    pickerSlot = slot
+                    panel.pendingUploadSlot = slot
                     photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 })
                 SiloDropdownMenuItem(text = { Text(stringResource(S.curation_uploadFromFiles)) }, onClick = {
                     menu = false
-                    pickerSlot = slot
+                    panel.pendingUploadSlot = slot
                     files.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
                 })
             }

@@ -40,6 +40,16 @@ class MetadataDraftTest {
         assertFailsWith<IllegalArgumentException> { draft.setLock(17, false) }
     }
 
+    @Test fun revertingANullListSendsNeitherTheListNorALock() {
+        val original = JsonObject(item("") + ("genres" to JsonNull))
+        val draft = MetadataDraft(original, true)
+        draft.edit(Field.Genres, listOf("Drama"))
+        assertTrue(2 in draft.locks)
+        draft.edit(Field.Genres, emptyList())
+        assertFalse(draft.dirty)
+        assertTrue(draft.patch(original).isEmpty())
+    }
+
     @Test fun matchRequestAndRouteRetainTheChosenLibrary() {
         val target = MetadataTarget("a", "movie", "Example", library = "7")
         val form = MatchForm(target)

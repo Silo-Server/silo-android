@@ -5,6 +5,7 @@ import io.ktor.client.plugins.timeout
 import io.ktor.client.request.*
 import io.ktor.client.request.forms.*
 import io.ktor.http.*
+import kotlinx.coroutines.delay
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
@@ -111,12 +112,31 @@ class MetadataCurationApi(
 ) {
     suspend fun connect(owner: AuthScopeSnapshot): Session? {
         val profileId = owner.profileId?.takeIf { it.isNotBlank() } ?: return null
+        var backoff = 1_000L
+        while (owner.stillOwns(tokens) && !tokens.hasTemporaryScope()) {
+            try {
+                return discover(owner, profileId)
+            } catch (e: CurationException) {
+                val retry = when (val failure = e.failure) {
+                    is ApiResult.NetworkError -> true
+                    is ApiResult.Error -> failure.code in 500..599 || failure.code == 408 || failure.code == 429
+                    is ApiResult.Success -> false
+                }
+                if (!retry) return null
+                delay(backoff)
+                backoff = (backoff * 2).coerceAtMost(60_000L)
+            }
+        }
+        return null
+    }
+
+    private suspend fun discover(owner: AuthScopeSnapshot, profileId: String): Session? {
         val account = ownedV2Call<Account, Account>(gate, tokens, owner, block = {
             client.get("/api/v2/account/me") { authScope(owner); requireSiloAuth() }
-        }) { it }.getOrNull() ?: return null
+        }) { it }.value()
         val delegated = account.permissions.orEmpty().contains("metadata_curation")
         if (!delegated && account.role.wire != "admin") return null
-        val profile = profiles.listProfiles(owner).getOrNull()?.profiles?.singleOrNull { it.id == profileId } ?: return null
+        val profile = profiles.listProfiles(owner).value().profiles.singleOrNull { it.id == profileId } ?: return null
         val admin = account.role.wire == "admin" && profile.isPrimary
         if (!admin && !delegated) return null
         val capabilities = if (admin) ownedV2Call<CurationCapabilities, CurationCapabilities>(gate, tokens, owner, block = {

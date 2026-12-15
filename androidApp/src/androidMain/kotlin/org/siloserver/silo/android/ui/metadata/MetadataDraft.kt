@@ -94,7 +94,9 @@ internal class MetadataDraft(private val original: JsonObject, slotLocks: Boolea
     fun text(field: Field) = edits[field] ?: original.string(field.key)
         .takeUnless { (field == Field.Runtime || field == Field.Year) && it == "0" }.orEmpty()
 
-    fun values(field: Field) = lists[field] ?: original[field.key]?.takeUnless { it == JsonNull }
+    fun values(field: Field) = lists[field] ?: originalValues(field)
+
+    private fun originalValues(field: Field) = original[field.key]?.takeUnless { it == JsonNull }
         ?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
 
     fun edit(field: Field, value: String) {
@@ -111,8 +113,7 @@ internal class MetadataDraft(private val original: JsonObject, slotLocks: Boolea
             if (parsed != field.parse(original.string(field.key))) put(field, parsed)
         }
         lists.forEach { (field, values) ->
-            val array = JsonArray(values.map(::JsonPrimitive))
-            if (array != (original[field.key] ?: JsonArray(emptyList()))) put(field, array)
+            if (values != originalValues(field)) put(field, JsonArray(values.map(::JsonPrimitive)))
         }
     }
     val invalid get() = edits.keys.firstOrNull { it.parse(text(it)) == null }
