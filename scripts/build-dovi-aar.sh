@@ -9,7 +9,8 @@ SOURCE_ARCHIVE_URL="https://codeload.github.com/quietvoid/dovi_tool/tar.gz/$SOUR
 SOURCE_ARCHIVE_SHA256="595b1c756c9ad4acd5c1ddd851726eb3f0bd1786627c3d374998efc2929209ad"
 ROOT_CARGO_LOCK_SHA256="a2d6127f9e4bad347fc98602282eb1cd8f711fc46ddf28723abfedc47ef30eac"
 UPSTREAM_CARGO_LOCK_SHA256="e415cb414098495667f07a732633b632393adc1de2e0fa23c38c675b4fa81286"
-CARGO_LOCK_SHA256="d6e609177b9cf349734f3972b41dca11c05f42aea1d7fac62a6869cb48f7d276"
+CARGO_LOCK_SHA256="de55d2fbbb42fe924e7e375685add5341d1a964b9ec902502799c48b3fdab1d8"
+PACKAGED_CARGO_LOCK_SHA256="d6e609177b9cf349734f3972b41dca11c05f42aea1d7fac62a6869cb48f7d276"
 RUST_VERSION="1.85.0"
 NDK_VERSION="26.3.11579264"
 SOURCE_DATE_EPOCH="1755858563"
@@ -101,6 +102,7 @@ verify_provenance_document() {
     "$ROOT_CARGO_LOCK_SHA256" \
     "$UPSTREAM_CARGO_LOCK_SHA256" \
     "$CARGO_LOCK_SHA256" \
+    "$PACKAGED_CARGO_LOCK_SHA256" \
     "$RUST_VERSION" \
     "$NDK_VERSION" \
     "$SOURCE_DATE_EPOCH" <<'NODE'
@@ -115,6 +117,7 @@ const [
   rootCargoLockSha256,
   upstreamCargoLockSha256,
   cargoLockSha256,
+  packagedCargoLockSha256,
   rust,
   ndk,
   sourceDateEpoch,
@@ -130,6 +133,7 @@ const expected = {
   "source.rootCargoLockSha256": rootCargoLockSha256,
   "source.upstreamCargoLockSha256": upstreamCargoLockSha256,
   "source.cargoLockSha256": cargoLockSha256,
+  "outputs.packagedCargoLockSha256": packagedCargoLockSha256,
   "toolchains.rust": rust,
   "toolchains.ndk": ndk,
   "build.sourceDateEpoch": sourceDateEpoch,
@@ -218,6 +222,7 @@ UPSTREAM="$WORK/dovi_tool-$SOURCE_COMMIT"
 #   cargo update -p bitvec_helpers --precise 4.0.2
 #   cargo update -p anyhow --precise 1.0.103
 #   cargo update -p crossbeam-epoch --precise 0.9.20
+#   cargo update -p serde_json --precise 1.0.157
 cp "$BUILD_CARGO_LOCK" "$UPSTREAM/dolby_vision/Cargo.lock"
 
 node - "$UPSTREAM/dolby_vision/Cargo.toml" <<'NODE'
