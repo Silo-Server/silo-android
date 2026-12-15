@@ -323,6 +323,8 @@ android {
             // LAN-pairing engine) + jspecify each ship this OSGi multi-release
             // stub; drop the duplicates so the APK packages.
             excludes += "/META-INF/versions/*/OSGI-INF/MANIFEST.MF"
+            // Preserve the license files shipped by all three Bouncy Castle modules.
+            merges += "/META-INF/LICENSE.md"
         }
     }
 

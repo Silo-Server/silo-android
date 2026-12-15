@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.i18n
 
+import android.os.LocaleList
 import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -14,10 +15,10 @@ import kotlin.test.assertEquals
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class LocaleFormatTest {
-    private val defaultBefore = Locale.getDefault()
+    private val defaultBefore = LocaleList.getDefault()
 
     @After fun restoreDefault() {
-        Locale.setDefault(defaultBefore)
+        LocaleList.setDefault(defaultBefore)
         LocaleFormat.resetForTests()
     }
 
@@ -154,8 +155,9 @@ class LocaleFormatTest {
         LocaleFormat.refresh(androidx.test.core.app.ApplicationProvider.getApplicationContext())
         Locale.setDefault(Locale.ENGLISH)
         assertEquals(Locale.UK, LocaleFormat.locale())
-        // German without a catalog formats as English (D64); once German ships, as German.
-        Locale.setDefault(de)
+        // Locale.setDefault(de) can retain en-GB as the next preference.
+        // With only German requested, an absent German catalog falls back to English.
+        LocaleList.setDefault(LocaleList(de))
         assertEquals(Locale.ENGLISH, LocaleFormat.locale())
         LocaleFormat.resetForTests(shipped = listOf("en", "de"))
         LocaleFormat.refresh(androidx.test.core.app.ApplicationProvider.getApplicationContext())
