@@ -9,9 +9,11 @@ import org.siloserver.silo.model.profile.CreateProfileRequest
 import org.siloserver.silo.model.profile.ProfileAccessLimits
 import org.siloserver.silo.model.profile.withAccessLimits
 import org.siloserver.silo.model.profile.Profile
+import org.siloserver.silo.model.profile.ProfilesResponse
 import org.siloserver.silo.model.profile.hasProfileNamed
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.ProfileRepository
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +34,11 @@ data class CreateProfileUiState(
     val language: String? = null,
     val subtitleLanguage: String? = null,
     val subtitleMode: String? = null,
+    /**
+     * The server takes `requests_allowed`, so the form shows the switch and
+     * sends it. Null until the household list has been read.
+     */
+    val requestsAllowedSupported: Boolean? = null,
     val isLoading: Boolean = false,
     val error: UiText? = null,
     val createSuccess: Boolean = false,
@@ -57,23 +64,34 @@ class CreateProfileViewModel(
      *  effort: if the load fails the server still enforces the rule. */
     private var existingProfiles: List<Profile> = emptyList()
 
+    private var householdLoad: Job? = null
+
     init {
         loadProfiles()
         loadLibraries()
     }
 
     fun loadProfiles() {
+        if (householdLoad?.isActive == true || _uiState.value.isLoading) return
         _uiState.update { it.copy(profileLoadFailed = false) }
-        viewModelScope.launch {
-            when (val result = profileRepository.householdProfiles()) {
-                is ApiResult.Success -> {
-                    existingProfiles = result.data.profiles
-                    _uiState.update { it.copy(farmAvatarsSupported = result.data.farmAvatarsSupported) }
-                }
-                is ApiResult.Error, is ApiResult.NetworkError ->
-                    _uiState.update { it.copy(profileLoadFailed = true) }
+        householdLoad = viewModelScope.launch { loadHousehold() }
+    }
+
+    private suspend fun loadHousehold(): ApiResult<ProfilesResponse> {
+        val result = profileRepository.householdProfiles()
+        if (result is ApiResult.Success) {
+            existingProfiles = result.data.profiles
+            _uiState.update {
+                it.copy(
+                    profileLoadFailed = false,
+                    farmAvatarsSupported = result.data.farmAvatarsSupported,
+                    requestsAllowedSupported = result.data.requestsAllowedSupported,
+                )
             }
+        } else {
+            _uiState.update { it.copy(profileLoadFailed = true) }
         }
+        return result
     }
 
     fun loadLibraries() {
@@ -93,11 +111,15 @@ class CreateProfileViewModel(
     }
 
     fun onChildToggled(checked: Boolean) {
-        _uiState.update { it.copy(access = it.access.withChild(checked), error = null) }
+        _uiState.update { if (it.isLoading) it else it.copy(access = it.access.withChild(checked), error = null) }
     }
 
     fun onContentRatingSelected(rating: String?) {
         _uiState.update { it.copy(access = it.access.withContentRating(rating)) }
+    }
+
+    fun onRequestsAllowedToggled(allowed: Boolean) {
+        _uiState.update { if (it.isLoading) it else it.copy(access = it.access.withRequestsAllowed(allowed)) }
     }
 
     fun onLibraryRestrictionsToggled(enabled: Boolean) {
@@ -134,6 +156,7 @@ class CreateProfileViewModel(
 
     fun onCreateClick() {
         val current = _uiState.value
+        if (current.isLoading) return
 
         if (current.name.isBlank()) {
             _uiState.update { it.copy(error = UiText.Res(CommonR.string.profiles_error_nameRequired)) }
@@ -155,6 +178,29 @@ class CreateProfileViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
 
+            // Without the support answer a Child Profile would be created with
+            // requests allowed, the server's default.
+            householdLoad?.join()
+            val requestsAllowedSupported = _uiState.value.requestsAllowedSupported ?: run {
+                val household = loadHousehold()
+                if (household !is ApiResult.Success) {
+                    // Worded as a failed create below: the server's explanation
+                    // when it refused, else the network error.
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            error = if (household is ApiResult.Error) {
+                                household.errorText(CommonR.string.newProfile_error_createFailed)
+                            } else {
+                                UiText.Res(CommonR.string.profiles_error_network)
+                            },
+                        )
+                    }
+                    return@launch
+                }
+                household.data.requestsAllowedSupported
+            }
+
             val request = CreateProfileRequest(
                 name = current.name,
                 avatar = current.selectedAvatar,
@@ -162,7 +208,7 @@ class CreateProfileViewModel(
                 language = current.language,
                 subtitleLanguage = current.subtitleLanguage,
                 subtitleMode = current.subtitleMode,
-            ).withAccessLimits(current.access)
+            ).withAccessLimits(current.access, requestsAllowedSupported)
 
             when (val result = profileRepository.createProfile(request)) {
                 is ApiResult.Success -> {
