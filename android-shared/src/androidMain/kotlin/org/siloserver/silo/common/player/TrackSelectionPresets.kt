@@ -48,7 +48,13 @@ object TrackSelectionPresets {
         val chosen = settingsLanguage?.trim()?.takeIf { it.isNotEmpty() }
             ?: profileLanguage?.trim()?.takeIf { it.isNotEmpty() }
         if (chosen != null && !LanguageOptions.isOriginalLanguage(chosen)) return chosen
-        return originalLanguage?.trim()?.takeIf { canonicalSubtitleLanguage(it) != null }
+        // Match the server's itemOriginalLanguage for TMDB metadata.
+        val original = originalLanguage?.trim() ?: return null
+        return when (original.lowercase()) {
+            "cn" -> "yue"
+            "", "xx", "und", "zxx" -> null
+            else -> original
+        }
     }
 
     /**

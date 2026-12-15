@@ -64,4 +64,13 @@ class TrackSelectionOriginalLanguageTest {
         assertEquals("ko", TrackSelectionPresets.effectivePreferredAudioLanguage("x-silo-original", "de", "ko"))
         assertEquals("de", TrackSelectionPresets.effectivePreferredAudioLanguage("", "de", "ko"))
     }
+
+    @Test
+    fun `TMDB Cantonese matches yue and nonspoken metadata leaves the default track in control`() {
+        fun resolve(tag: String) = TrackSelectionPresets.effectivePreferredAudioLanguage(null, null, tag)
+        assertEquals("yue", resolve(" CN "))
+        assertNull(resolve("xx"))
+        assertNull(resolve("und"))
+        assertNull(resolve("zxx"))
+    }
 }

@@ -101,15 +101,6 @@ internal data class MobileInitialTrackSelection(
  * Local/downloaded subtitle identities deliberately resolve to null and stay
  * on the Media3-only restore path after the server plan is mounted.
  */
-/**
- * The language the phone asks for. Original language resolves to null, like
- * no language: the phone leaves the choice to the server, which knows the
- * item's original language.
- */
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal fun mobilePreferredAudioLanguage(settingsLanguage: String?, profileLanguage: String?): String? =
-    TrackSelectionPresets.effectivePreferredAudioLanguage(settingsLanguage, profileLanguage)
-
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun resolveMobileInitialTrackSelection(
     explicitAudioTrackIndex: Int?,
@@ -185,6 +176,7 @@ internal class MobileVideoPlaybackStarter(
         return seriesTrackChoiceWriter?.subtitleResetToAuto(key) == true
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override suspend fun start(request: VideoPlaybackStartRequest): VideoPlaybackStartResult {
         // Pre-play gate: don't launch a doomed server session when the origin is
         // unreachable (issue #33). Playable local downloads are already served by
@@ -372,7 +364,8 @@ internal class MobileVideoPlaybackStarter(
                     MobilePlayerStartErrors.NO_PROFILE,
                     diagnosticsCode = PlaybackDiagnosticsCode.NO_ACTIVE_PROFILE,
                 )
-            val preferredAudioLanguage = mobilePreferredAudioLanguage(
+            // The server knows the item's original language, so the phone leaves that choice to it.
+            val preferredAudioLanguage = TrackSelectionPresets.effectivePreferredAudioLanguage(
                 settingsLanguage = configuredAudioLanguage,
                 profileLanguage = activeProfile?.language,
             )
