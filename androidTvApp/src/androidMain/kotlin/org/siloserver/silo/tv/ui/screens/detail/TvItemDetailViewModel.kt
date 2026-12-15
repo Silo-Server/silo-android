@@ -65,6 +65,7 @@ import org.siloserver.silo.tv.ui.util.isTvHiddenMediaType
 import org.siloserver.silo.tv.ui.util.visibleOnTv
 import org.siloserver.silo.tv.ui.util.withTvShownCollections
 import org.siloserver.silo.viewmodel.applyLocalPlaybackProgress
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
@@ -181,6 +182,7 @@ data class TvItemDetailUiState(
     val selectedEditionId: String? = null,
     val preferredQuality: String = "auto",
     val preferredAudioLanguage: String? = null,
+    val seriesOriginalLanguage: String? = null,
     val audioSelectionCapabilities: ClientCodecCapabilities? = null,
     // Cascaded subtitle preferences that annotate the selector row's Auto
     // preview ("Auto - <track>" / "Auto - None") so it previews the SAME track
@@ -355,7 +357,8 @@ internal fun TvItemDetailUiState.automaticAudioOrdinal(playbackDetail: ItemDetai
             settingsLanguage = preferredAudioLanguage,
             profileLanguage = null,
             originalLanguage = playbackDetail?.originalLanguage?.takeIf { it.isNotBlank() }
-                ?: detail?.originalLanguage,
+                ?: detail?.originalLanguage?.takeIf { it.isNotBlank() }
+                ?: seriesOriginalLanguage,
         ),
         capabilities = audioSelectionCapabilities,
     )
@@ -791,6 +794,20 @@ class TvItemDetailViewModel(
             is ApiResult.Error,
             is ApiResult.NetworkError,
             -> false
+        }
+    }
+
+    /** A standalone episode or season may lack the original language that the player reads from its series. */
+    suspend fun loadSeriesAudioLanguage(seriesId: String) {
+        val language = try {
+            catalogRepository.getCachedItemDetail(seriesId)?.originalLanguage
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        _uiState.update { state ->
+            if (state.detail?.seriesId == seriesId) state.copy(seriesOriginalLanguage = language) else state
         }
     }
 

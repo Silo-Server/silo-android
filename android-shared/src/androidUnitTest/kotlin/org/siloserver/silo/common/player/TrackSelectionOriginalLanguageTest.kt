@@ -52,6 +52,20 @@ class TrackSelectionOriginalLanguageTest {
     }
 
     @Test
+    fun `without a language match or default the first track wins even when it needs adaptation`() {
+        val unflagged = listOf(
+            AudioTrack(codec = "truehd", channels = 8, language = "kor"),
+            AudioTrack(codec = "aac", channels = 2, language = "eng"),
+        )
+        for (language in listOf(null, "fr")) {
+            assertEquals(
+                0,
+                TrackSelectionPresets.selectBestCompatibleAudioTrackOrdinal(unflagged, language, capabilities),
+            )
+        }
+    }
+
+    @Test
     fun `a set language still wins`() {
         assertEquals(2, pick(settings = "en", profile = null, original = "ko"))
         assertEquals(2, pick(settings = null, profile = "eng", original = "ko"))

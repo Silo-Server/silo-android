@@ -271,11 +271,9 @@ object TrackSelectionPresets {
      * automatic policy used when no override exists.
      *
      * Selection is language-first (the language from
-     * [effectivePreferredAudioLanguage]), then the default-flagged track when
-     * no track has that language, then any track. Within each of those, a
-     * track the current device/output can decode or pass through at that
-     * channel count wins; otherwise the best source track, so the server can
-     * adapt it rather than failing playback.
+     * [effectivePreferredAudioLanguage]). Rank compatible mixes within
+     * that language. If none match, follow the file's default and then
+     * catalog order, as the server does.
      */
     fun selectBestCompatibleAudioTrackOrdinal(
         tracks: List<AudioTrack>,
@@ -295,14 +293,9 @@ object TrackSelectionPresets {
             }
         }
 
-        // No track in that language: the default-flagged track, as the server
-        // picks it, even when it needs adapting. A directly playable track in
-        // another language must not win on codec alone.
-        val mainMixes = withoutCommentaryWhenMainMixExists(candidates)
-        return bestCompatibleOrAdaptableAudioCandidate(
-            mainMixes.filter { it.track.isDefault },
-            capabilities,
-        )?.ordinal ?: bestCompatibleOrAdaptableAudioCandidate(mainMixes, capabilities)?.ordinal
+        // A later dub must not win on codec alone. The server can adapt
+        // the selected track when this output cannot play it directly.
+        return tracks.indexOfFirst { it.isDefault }.takeIf { it >= 0 } ?: 0
     }
 
     /**
