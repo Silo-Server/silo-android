@@ -3400,7 +3400,13 @@ class TvPlayerViewModel(
                                     unpublishedTvLoadUi.confirm(publishedSessionId)
                                     // A failed version switch keeps the previous file playing.
                                     val playingFile = result.fileId ?: result.mediaFileId
-                                    qualityOverridePicked = qualityOverridePicked?.takeIf { it.fileId == playingFile }
+                                    qualityOverridePicked = if (retryPick != null) {
+                                        // The same request can now play a different version.
+                                        playbackSessionManager.activeVideoPickedQuality(retryPick.pair.qualityPreference)
+                                            ?.takeIf { it.requestedFileId == retryPick.requestedFileId && it.fileId == playingFile }
+                                    } else {
+                                        qualityOverridePicked?.takeIf { it.fileId == playingFile }
+                                    }
                                 }
                             }
                         }
