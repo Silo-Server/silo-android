@@ -201,15 +201,19 @@ class ConnectionSpeedSettingsModel(
             try {
                 val outcome = probe.runNow()
                 message = when (outcome) {
-                    is ProbeOutcome.Measured -> if (outcome.saved) null else ConnectionSpeedMessage.NotSaved
-                    is ProbeOutcome.RateLimited -> {
-                        waitEnds = timeSource.markNow() + outcome.retryAfterSeconds.seconds
-                        ConnectionSpeedMessage.TryAgainIn(outcome.retryAfterSeconds)
+                    is ProbeOutcome.Measured -> when {
+                        !outcome.saved -> ConnectionSpeedMessage.NotSaved
+                        outcome.retryAfterSeconds != null -> ConnectionSpeedMessage.TryAgainIn(outcome.retryAfterSeconds)
+                        else -> null
                     }
+                    is ProbeOutcome.RateLimited -> ConnectionSpeedMessage.TryAgainIn(outcome.retryAfterSeconds)
                     ProbeOutcome.PlaybackActive -> ConnectionSpeedMessage.StopPlayback
                     // The row already says speed tests are skipped here.
                     ProbeOutcome.Metered -> null
                     else -> ConnectionSpeedMessage.Failed
+                }
+                if (message is ConnectionSpeedMessage.TryAgainIn) {
+                    waitEnds = timeSource.markNow() + message.seconds.seconds
                 }
                 // A read that fails keeps the rows, so the answer stays under them.
                 readConnection(keepOnFailure = true)

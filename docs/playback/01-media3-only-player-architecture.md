@@ -355,8 +355,12 @@ runs it, and `SpeedTestMeter` (`shared/`) holds its arithmetic, which
   the original signed URL without API credentials. The five downloads each
   request 200 MB, keeping the maximum at 1 GB. The parallel phase counts all
   arrivals together for up to 7 seconds, with one clock and one set of 500 ms
-  windows. A failed member cancels the comparison. Older servers keep the
-  original accurate test. An older proxy returns just the baseline.
+  windows. The baseline report starts as soon as its download ends. A failed
+  member, playback start or background transition cancels the comparison
+  while the report finishes. Settings falls back to the baseline and shows
+  any remaining retry delay after a 429. A server, profile or network change
+  cancels the whole run. Older servers keep the original accurate test.
+  An older proxy returns just the baseline.
   Diagnostics log both rates. Settings shows the combined rate until another
   measurement or a change of profile, server or network. Only the baseline
   goes to the server and Auto.

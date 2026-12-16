@@ -34,7 +34,7 @@ sealed interface BandwidthProbeResult {
     /** What the windows measured. */
     data class Measured(
         val measurement: SpeedTestResult,
-        val parallel: SpeedTestResult? = null,
+        val comparison: ParallelProbeDownload? = null,
     ) : BandwidthProbeResult
 
     /** HTTP 429: the server allows another probe after [retryAfterSeconds]. */
@@ -94,19 +94,7 @@ class BandwidthProbe(private val clock: () -> Long = { SystemClock.elapsedRealti
         val missedFirstByte = AtomicBoolean(false)
         val transfer = async {
             try {
-                var next: ParallelProbeDownload? = null
-                val single = download { response ->
-                    if (mode == SpeedTestMode.BASELINE && response is BandwidthProbeResponseV2.Body) {
-                        next = response.parallel
-                    }
-                    read(response, SpeedTestMeter(mode, targetKbps), firstByte)
-                }
-                // Close the baseline before opening more sockets. A proxy that predates
-                // grouped tests simply supplies the one reading.
-                val parallel = next
-                if (single is BandwidthProbeResult.Measured && parallel != null) {
-                    measureParallel(parallel, single)
-                } else single
+                download { response -> read(response, SpeedTestMeter(mode, targetKbps), firstByte) }
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (failure: Exception) {
@@ -140,10 +128,7 @@ class BandwidthProbe(private val clock: () -> Long = { SystemClock.elapsedRealti
      * scheduler confines the readers to one dispatcher. The deadline includes
      * opening the sockets, and cancellation closes every HTTP response.
      */
-    private suspend fun measureParallel(
-        download: ParallelProbeDownload,
-        single: BandwidthProbeResult.Measured,
-    ): BandwidthProbeResult {
+    internal suspend fun measureParallel(download: ParallelProbeDownload): BandwidthProbeResult {
         val mode = SpeedTestMode.PARALLEL
         val meter = SpeedTestMeter(mode, null)
         val group = UUID.randomUUID().toString()
@@ -163,10 +148,14 @@ class BandwidthProbe(private val clock: () -> Long = { SystemClock.elapsedRealti
             if (complete == null) meter.advanceTo(mode.maxMs) else meter.onEnd(clock() - origin)
         } catch (failure: Rejected) {
             return failure.result
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (failure: Exception) {
+            return BandwidthProbeResult.NetworkError(failure)
         }
         if (received.any { it == 0L }) return BandwidthProbeResult.TooLittleData
         val aggregate = meter.result() ?: return BandwidthProbeResult.TooLittleData
-        return single.copy(parallel = aggregate)
+        return BandwidthProbeResult.Measured(aggregate)
     }
 
     private suspend fun readMember(
@@ -203,7 +192,7 @@ class BandwidthProbe(private val clock: () -> Long = { SystemClock.elapsedRealti
         is BandwidthProbeResponseV2.Unavailable -> BandwidthProbeResult.Unavailable(response.status)
         is BandwidthProbeResponseV2.Body -> {
             time(response.read, meter, firstByte)
-            meter.result()?.let(BandwidthProbeResult::Measured) ?: BandwidthProbeResult.TooLittleData
+            meter.result()?.let { BandwidthProbeResult.Measured(it, response.parallel) } ?: BandwidthProbeResult.TooLittleData
         }
     }
 

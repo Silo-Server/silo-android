@@ -10,6 +10,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -35,6 +36,7 @@ import org.siloserver.silo.common.player.PlaybackThroughputMeter
 import org.siloserver.silo.common.player.usesCellularQuality
 import org.siloserver.silo.domain.player.SpeedTestMeter
 import org.siloserver.silo.domain.player.SpeedTestMode
+import org.siloserver.silo.domain.player.SpeedTestResult
 import org.siloserver.silo.model.diagnostics.DiagnosticsLogCategory
 import org.siloserver.silo.model.playback.CONNECTION_SPEED_V1_FEATURE
 import org.siloserver.silo.model.playback.PARALLEL_BANDWIDTH_PROBE_V1_FEATURE
@@ -124,7 +126,12 @@ sealed interface ProbeOutcome {
      * it: starts send it only when the report failed in transport, and
      * Settings can still show a separate local parallel measurement.
      */
-    data class Measured(val estimate: BandwidthEstimate, val saved: Boolean) : ProbeOutcome
+    data class Measured(
+        val estimate: BandwidthEstimate,
+        val saved: Boolean,
+        /** Remaining wait when only the optional comparison was rate limited. */
+        val retryAfterSeconds: Int? = null,
+    ) : ProbeOutcome
 
     /**
      * An automatic check ended without a test: a current reading proves the
@@ -455,8 +462,9 @@ class BandwidthProbeScheduler(
         /** Past reading the server's readings and the wait, and into the download. */
         var testing = false
 
-        /** The test is over and its result is being POSTed. */
+        /** The single connection result is complete. Only the optional downloads can still be stopped. */
         var reporting = false
+        var comparison: Job? = null
     }
 
     private val context = requireNotNull(scope.coroutineContext[ContinuationInterceptor]) {
@@ -626,7 +634,8 @@ class BandwidthProbeScheduler(
         checkJob = null
         cancelRetestWakeup()
         // A result already measured still goes to the server.
-        if (inFlight?.reporting != true) cancelInFlight(ProbeOutcome.Interrupted)
+        if (inFlight?.reporting == true) inFlight?.comparison?.cancel()
+        else cancelInFlight(ProbeOutcome.Interrupted)
     }
 
     private fun onNetworkChanged() {
@@ -684,7 +693,9 @@ class BandwidthProbeScheduler(
      * finishes them and then does not test.
      */
     private fun cancelTest(reason: ProbeOutcome) {
-        if (inFlight?.let { it.testing || (it.manual && !it.reporting) } == true) cancelInFlight(reason)
+        val run = inFlight ?: return
+        if (run.reporting) run.comparison?.cancel()
+        else if (run.testing || run.manual) cancelInFlight(reason)
     }
 
     /** Starts a check now, in the foreground; its test waits inside it. */
@@ -786,6 +797,12 @@ class BandwidthProbeScheduler(
         }
     }
 
+    private fun noteRateLimit(serverId: String, seconds: Int): Long {
+        val now = elapsedClock()
+        rateLimits.values.removeAll { it <= now }
+        return (now + seconds * 1_000L).also { rateLimits[serverId] = it }
+    }
+
     private suspend fun measureAndReport(run: ProbeRun): ProbeOutcome {
         val manual = run.manual
         val target = when (val lookup = server.target()) {
@@ -864,9 +881,7 @@ class BandwidthProbeScheduler(
             // SpeedTestMeter keeps it within the bounds a start may carry.
             is BandwidthProbeResult.Measured -> result
             is BandwidthProbeResult.RateLimited -> {
-                val now = elapsedClock()
-                rateLimits.values.removeAll { it <= now }
-                rateLimits[target.serverId] = now + result.retryAfterSeconds * 1_000L
+                noteRateLimit(target.serverId, result.retryAfterSeconds)
                 return ProbeOutcome.RateLimited(result.retryAfterSeconds)
             }
             is BandwidthProbeResult.Unavailable -> return ProbeOutcome.Unavailable
@@ -884,10 +899,67 @@ class BandwidthProbeScheduler(
             measuredAtEpochMs = wallClock(),
             lowerBound = measured.lowerBound,
         )
-        val aggregate = readings.parallel?.let { estimate.copy(kbps = it.kbps, lowerBound = it.lowerBound) }
-        _parallelMeasurement.value = aggregate
+        // Report immediately. A failed or cancelled comparison must not undo a
+        // completed baseline. Changing identity or network still cancels the parent.
+        _parallelMeasurement.value = null
         run.testing = false
         run.reporting = true
+        var retryAt: Long? = null
+        var comparison = ""
+        val report = coroutineScope {
+            val download = readings.comparison
+            if (mode == SpeedTestMode.BASELINE && download != null) {
+                run.comparison = launch {
+                    val result = probe.measureParallel(download)
+                    ensureActive()
+                    if (activeServer.value != target.serverId ||
+                        networkKey(network.snapshot(), localRoute.value) != networkKey
+                    ) return@launch
+                    if (result is BandwidthProbeResult.RateLimited) {
+                        retryAt = noteRateLimit(target.serverId, result.retryAfterSeconds)
+                    }
+                    if (result is BandwidthProbeResult.Measured) {
+                        val rate = result.measurement
+                        val aggregate = estimate.copy(
+                            kbps = rate.kbps,
+                            lowerBound = rate.lowerBound,
+                            measuredAtEpochMs = wallClock(),
+                        )
+                        _parallelMeasurement.value = aggregate
+                        comparison = ", four connections ${aggregate.describe()}"
+                    } else {
+                        comparison = ", four connections unavailable (${result::class.simpleName})"
+                    }
+                }
+            }
+            reportBaseline(target, networkKey, manual, estimate, measured)
+        }
+        run.reporting = false
+        SiloLog.i(
+            DiagnosticsLogCategory.PLAYBACK,
+            TAG,
+            "bandwidth probe: ${mode.name.lowercase()} test ${estimate.describe()} over ${measured.durationMs} ms " +
+                "on ${estimate.transport}$comparison" + when (report) {
+                    ProbeReport.STORED -> ""
+                    ProbeReport.REFUSED -> " (refused, not kept)"
+                    ProbeReport.UNSENT -> " (report failed)"
+                },
+        )
+        val remainingMs = retryAt?.let { it - elapsedClock() }?.takeIf { it > 0 }
+        return ProbeOutcome.Measured(
+            estimate,
+            saved = report == ProbeReport.STORED,
+            retryAfterSeconds = remainingMs?.let { ((it + 999) / 1_000).toInt() },
+        )
+    }
+
+    private suspend fun reportBaseline(
+        target: BandwidthProbeTarget,
+        networkKey: String,
+        manual: Boolean,
+        estimate: BandwidthEstimate,
+        measured: SpeedTestResult,
+    ): ProbeReport {
         val report = try {
             server.report(
                 target,
@@ -913,19 +985,7 @@ class BandwidthProbeScheduler(
             ProbeReport.UNSENT -> remember(target, networkKey, estimate, sample = null, stored = false, keepSample = !manual)
             ProbeReport.REFUSED -> Unit
         }
-        run.reporting = false
-        val comparison = aggregate?.let { ", four connections ${it.describe()}" }.orEmpty()
-        SiloLog.i(
-            DiagnosticsLogCategory.PLAYBACK,
-            TAG,
-            "bandwidth probe: ${mode.name.lowercase()} test ${estimate.describe()} over ${measured.durationMs} ms " +
-                "on ${estimate.transport}$comparison" + when (report) {
-                    ProbeReport.STORED -> ""
-                    ProbeReport.REFUSED -> " (refused, not kept)"
-                    ProbeReport.UNSENT -> " (report failed)"
-                },
-        )
-        return ProbeOutcome.Measured(estimate, saved = report == ProbeReport.STORED)
+        return report
     }
 
     /**

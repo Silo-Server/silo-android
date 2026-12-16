@@ -139,9 +139,7 @@ class BandwidthProbeTest {
                 closed++
             }
         }
-        val result = probe().measure(SpeedTestMode.BASELINE, null) { read ->
-            read(BandwidthProbeResponseV2.Body(parallel, steady.read))
-        }
+        val result = probe().measureParallel(parallel)
         assertEquals(BandwidthProbeResult.RateLimited(17), result)
         assertEquals(4, closed)
     }
