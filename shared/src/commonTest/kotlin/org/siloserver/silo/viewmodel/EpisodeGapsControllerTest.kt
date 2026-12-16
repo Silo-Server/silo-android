@@ -21,6 +21,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.RequestActionMessage
+import org.siloserver.silo.model.request.SeasonRequestOffer
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.api.CatalogApi
 import org.siloserver.silo.network.api.DefaultRequestsApi
@@ -699,6 +700,21 @@ class EpisodeGapsControllerTest {
         gaps.toggleFollow(38)
         advanceUntilIdle()
         assertEquals(GapRequestState.NotifyMe, gaps.state.value.requestState(37))
+    }
+
+    @Test
+    fun aReplacementTitleCannotConfirmARejectedToggle() = runTest {
+        for (following in listOf(false, true)) {
+            val server = Server().apply { othersRequested += 38; this.following = following }
+            val gaps = loaded(server)
+            server.followFails = HttpStatusCode.Conflict
+            server.othersFields = """"requested_by_viewer":false,"following":${!following},"tmdb_id":789"""
+            gaps.toggleFollow(38)
+            advanceUntilIdle()
+
+            assertEquals(SeasonRequestOffer.Follow(789, !following), gaps.state.value.seasonRequests[38]?.follow)
+            assertIs<RequestActionMessage.Failed>(gaps.state.value.requestError)
+        }
     }
 
     @Test

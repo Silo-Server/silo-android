@@ -391,7 +391,9 @@ class EpisodeGapsController(
             // follow overtook is asked again.
             val offer = readRequestStates(seasonIds.values.toSet() + missingSeasons, holdOnFailure = false)[seasonId]
             _state.update { it.copy(followPending = false) }
-            showError(error.takeUnless { offer?.follow?.following == on }, action, seasonNumber)
+            // A rematch can yield the desired setting on a different title.
+            val confirmed = offer?.follow == follow.copy(following = on)
+            showError(error.takeUnless { confirmed }, action, seasonNumber)
         }
     }
 
