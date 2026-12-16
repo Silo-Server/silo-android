@@ -150,6 +150,23 @@ Subtitle artifact delivery is independent of video delivery. For example,
 `original_http` may include a server-converted sidecar subtitle without remuxing
 otherwise compatible video/audio.
 
+For remote `original_http` video, Android reads 4 MiB ranges over up to
+four HTTP/1.1 connections to the issued stream URL. It streams the first
+range immediately and starts reading ahead after 64 KiB. Playback starts
+with one second buffered to cover the first handoff. The player reserves
+20 MiB from the playback budget for the current piece and four queued pieces.
+Devices without room for this reserve alongside the minimum player buffer
+keep a single connection. Local routes, loopback gateways, bounded reads,
+remuxes, HLS and subtitles use the ordinary transport.
+
+Every piece must match the file’s strong ETag, total size and requested
+offsets. If a later request fails, Android cancels the queued reads and
+reopens one authenticated stream at the first byte the extractor still needs.
+A changed file stops the read. Closing the source cancels pending ranges,
+including on a seek. Parallel reads signal playback activity without raising
+the single connection estimate used by Auto. Speed tests still use one
+connection.
+
 ### 3.4 Direct eligibility
 
 Original HTTP is allowed only when all of these pass:

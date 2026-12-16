@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.common.di
 
+import org.siloserver.silo.common.player.parallelRangeFactory
 import org.siloserver.silo.common.i18n.AppLanguageStore
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
 import org.siloserver.silo.common.pip.SiloPictureInPictureCoordinator
@@ -145,6 +146,7 @@ val playerInfraModule = module {
             throughputMeter = get(),
             sidecarSubtitleHttpDataSourceFactory = get(PLAYER_SIDECAR_SUBTITLE_HTTP_DATA_SOURCE_FACTORY_QUALIFIER),
             appPackedPassthrough = get(),
+            rangeFactory = parallelRangeFactory(get(PLAYER_TRANSPORT_OKHTTP_QUALIFIER)),
         )
     }
     // Video starts send the bandwidth probe's estimate, and plan summaries the

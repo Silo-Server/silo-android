@@ -46,6 +46,8 @@ internal data class SiloMediaTransformTag(
      * from the active timeline period's [androidx.media3.common.MediaItem].
      */
     val runtimeCorrections: Set<String> = emptySet(),
+    /** Reserve space for the original file's HTTP reads alongside the Media3 allocator. */
+    val parallelRanges: Boolean = false,
 )
 
 internal open class DolbyVisionTransformException(
