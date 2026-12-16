@@ -75,8 +75,8 @@ data class ConnectionSpeedUiState(
     /** The server advertises `connection_speed_v1` with a probe URL. */
     val visible: Boolean = false,
     /**
-     * The latest speed test on this connection, the server's or this
-     * device's own when newer; without one, the server's playback sample.
+     * Show the latest local parallel test when available. Otherwise use the
+     * latest single connection test or the server's playback sample.
      */
     val reading: ConnectionSpeedReading? = null,
     /** `auto_budget_kbps`, computed by the server; null hides the line. */
@@ -140,13 +140,15 @@ class ConnectionSpeedSettingsModel(
     val settings: StateFlow<PlaybackConnectionSettings?> = server.asStateFlow()
 
     val state: StateFlow<ConnectionSpeedUiState> =
-        combine(server, probe.lastMeasurement, probe.networkUpdates, local) { settings, own, network, local ->
+        combine(
+            server, probe.lastMeasurement, probe.parallelMeasurement, probe.networkUpdates, local,
+        ) { settings, own, parallel, network, local ->
             val skipped = skipFor(network)
             // Epoch milliseconds: a server time ahead of it counts as now.
             val now = System.currentTimeMillis()
             ConnectionSpeedUiState(
                 visible = settings?.connectionSpeed == true,
-                reading = newer(settings?.connection?.probe?.reading(now), own?.reading())
+                reading = parallel?.reading() ?: newer(settings?.connection?.probe?.reading(now), own?.reading())
                     ?: settings?.connection?.playbackSample?.reading(now),
                 autoBudgetKbps = settings?.connection?.autoBudgetKbps.takeIf { skipped == null },
                 testing = local.testing,

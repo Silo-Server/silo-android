@@ -85,6 +85,7 @@ const val PLAYBACK_PLAN_SUMMARY_V1_FEATURE = "playback_plan_summary_v1"
 
 /** The server serves a bandwidth probe on the media path and takes probe results. */
 const val CONNECTION_SPEED_V1_FEATURE = "connection_speed_v1"
+const val PARALLEL_BANDWIDTH_PROBE_V1_FEATURE = "parallel_bandwidth_probe_v1"
 
 /** The server supports post-stall playback recovery diagnostics and connection retest_after. */
 const val CONNECTION_RECOVERY_V1_FEATURE = "connection_recovery_v1"

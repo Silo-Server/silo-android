@@ -37,6 +37,7 @@ import org.siloserver.silo.domain.player.SpeedTestMeter
 import org.siloserver.silo.domain.player.SpeedTestMode
 import org.siloserver.silo.model.diagnostics.DiagnosticsLogCategory
 import org.siloserver.silo.model.playback.CONNECTION_SPEED_V1_FEATURE
+import org.siloserver.silo.model.playback.PARALLEL_BANDWIDTH_PROBE_V1_FEATURE
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.TokenManager
@@ -121,7 +122,7 @@ sealed interface ProbeOutcome {
     /**
      * [estimate] was measured. With [saved] false the server did not store
      * it: starts send it only when the report failed in transport, and
-     * Settings goes on showing the server's reading.
+     * Settings can still show a separate local parallel measurement.
      */
     data class Measured(val estimate: BandwidthEstimate, val saved: Boolean) : ProbeOutcome
 
@@ -205,6 +206,7 @@ class BandwidthProbeTarget(
     val automatic: Boolean = true,
     /** `bandwidth_probe_max_age_seconds`, or [BANDWIDTH_READING_LIFETIME_MS] when the server sends none. */
     val readingLifetimeMs: Long = BANDWIDTH_READING_LIFETIME_MS,
+    val parallel: Boolean = false,
 ) {
     /** `ServerEntry.id` of the server the probe measures. */
     val serverId: String get() = scope.serverId
@@ -299,6 +301,7 @@ class PlaybackV2BandwidthProbeServer(
                 BandwidthProbeTargetLookup.Found(
                     BandwidthProbeTarget(
                         url = url,
+                        parallel = PARALLEL_BANDWIDTH_PROBE_V1_FEATURE in capabilities.features,
                         scope = scope,
                         targetKbps = capabilities.bandwidthProbeTargetKbps?.takeIf { it > 0 },
                         automatic = capabilities.bandwidthProbeAutomatic,
@@ -404,7 +407,7 @@ class PlaybackV2BandwidthProbeServer(
  *   of unknown type ([linkTypeUnknown]), where Test speed still runs. A check
  *   still reads the server's readings while media plays, since the next start
  *   needs them; media starting cancels a running test, not that read.
- * - **Reporting**: every result is POSTed with the transport it was taken on,
+ * - **Reporting**: only the single connection result is POSTed with its transport,
  *   and `lower_bound` when it is one. It is kept for starts once the server
  *   stored it, or when the POST got no answer; a result the server refused
  *   is never kept. Media starting or Silo leaving the foreground does not
@@ -491,6 +494,11 @@ class BandwidthProbeScheduler(
      * Settings can show it. Null once the network or server changes.
      */
     val lastMeasurement: StateFlow<BandwidthEstimate?> = _lastMeasurement.asStateFlow()
+
+    // The combined speed belongs only to Settings and diagnostics. It must
+    // never enter Cached, the server report or the learned-limit logic.
+    private val _parallelMeasurement = MutableStateFlow<BandwidthEstimate?>(null)
+    val parallelMeasurement = _parallelMeasurement.asStateFlow()
 
     /** The network as the probe sees it, for Settings. */
     val networkUpdates: Flow<PlaybackNetworkSnapshot> get() = network.updates
@@ -646,6 +654,7 @@ class BandwidthProbeScheduler(
 
     /** Another profile on the same server: its target and credentials apply now. */
     private fun onProfileSwitched() {
+        _parallelMeasurement.value = null
         cancelInFlight(ProbeOutcome.Interrupted)
         if (activeServer.value != null) check()
     }
@@ -660,6 +669,7 @@ class BandwidthProbeScheduler(
         constrained = false
         cancelRetestWakeup()
         _lastMeasurement.value = null
+        _parallelMeasurement.value = null
     }
 
     private fun cancelInFlight(reason: ProbeOutcome) {
@@ -843,12 +853,16 @@ class BandwidthProbeScheduler(
             return outcome
         }
         run.testing = true
-        val mode = if (manual) SpeedTestMode.ACCURATE else SpeedTestMode.QUICK
-        val measured = when (
+        val mode = when {
+            !manual -> SpeedTestMode.QUICK
+            target.parallel -> SpeedTestMode.BASELINE
+            else -> SpeedTestMode.ACCURATE
+        }
+        val readings = when (
             val result = probe.measure(mode, target.targetKbps) { read -> server.download(target, mode, read) }
         ) {
             // SpeedTestMeter keeps it within the bounds a start may carry.
-            is BandwidthProbeResult.Measured -> result.measurement
+            is BandwidthProbeResult.Measured -> result
             is BandwidthProbeResult.RateLimited -> {
                 val now = elapsedClock()
                 rateLimits.values.removeAll { it <= now }
@@ -863,12 +877,15 @@ class BandwidthProbeScheduler(
         if (networkKey(network.snapshot(), localRoute.value) != networkKey || activeServer.value != target.serverId) {
             return ProbeOutcome.Interrupted
         }
+        val measured = readings.measurement
         val estimate = BandwidthEstimate(
             kbps = measured.kbps,
             transport = reportedTransport(snapshot),
             measuredAtEpochMs = wallClock(),
             lowerBound = measured.lowerBound,
         )
+        val aggregate = readings.parallel?.let { estimate.copy(kbps = it.kbps, lowerBound = it.lowerBound) }
+        _parallelMeasurement.value = aggregate
         run.testing = false
         run.reporting = true
         val report = try {
@@ -897,11 +914,12 @@ class BandwidthProbeScheduler(
             ProbeReport.REFUSED -> Unit
         }
         run.reporting = false
+        val comparison = aggregate?.let { ", four connections ${it.describe()}" }.orEmpty()
         SiloLog.i(
             DiagnosticsLogCategory.PLAYBACK,
             TAG,
             "bandwidth probe: ${mode.name.lowercase()} test ${estimate.describe()} over ${measured.durationMs} ms " +
-                "on ${estimate.transport}" + when (report) {
+                "on ${estimate.transport}$comparison" + when (report) {
                     ProbeReport.STORED -> ""
                     ProbeReport.REFUSED -> " (refused, not kept)"
                     ProbeReport.UNSENT -> " (report failed)"

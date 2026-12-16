@@ -26,7 +26,7 @@ import kotlin.test.assertNull
  * of this app's credentials.
  */
 class PlaybackBandwidthProbeApiTest {
-    private data class Seen(val url: String, val authorization: String?, val profileId: String?, val body: String)
+    private data class Seen(val url: String, val authorization: String?, val profileId: String?, val body: String, val group: String?)
 
     private val scope = AuthScopeSnapshot(
         serverId = "server-a",
@@ -44,6 +44,7 @@ class PlaybackBandwidthProbeApiTest {
                     request.headers[HttpHeaders.Authorization],
                     request.headers["X-Profile-Id"],
                     request.body.toByteArray().decodeToString(),
+                    request.headers["Silo-Probe-Group"],
                 )
                 val (status, body, headers) = answer(request.url.toString())
                 respond(body, status, headersOf(*headers.map { it.key to listOf(it.value) }.toTypedArray()))
@@ -86,6 +87,24 @@ class PlaybackBandwidthProbeApiTest {
         assertEquals("profile-a", seen[0].profileId)
         assertNull(seen[1].authorization)
         assertNull(seen[1].profileId)
+    }
+
+    @Test
+    fun groupedRequestsStayOnTheSelectedProxyWithoutApiCredentials() = runTest {
+        val seen = mutableListOf<Seen>()
+        val probe = "https://silo.example/probe?size=100"
+        val proxy = "https://node.example/stream/bandwidth-probe/opaque?size=100"
+        val group = "25df7422-4988-46b2-b3ac-0b4f85b8a7f8"
+        val api = api(seen) { url ->
+            if (url == probe) Triple(HttpStatusCode.TemporaryRedirect, "", mapOf(HttpHeaders.Location to proxy))
+            else Triple(HttpStatusCode.OK, "bytes", mapOf("Silo-Probe-Group" to (seen.last().group ?: "supported")))
+        }
+        val parallel = api.bandwidthProbe(scope, probe) { assertIs<BandwidthProbeResponseV2.Body>(it).parallel }
+        checkNotNull(parallel).download(group) { assertEquals(5, readAll(it)) }
+        assertEquals(listOf(probe, proxy, proxy), seen.map { it.url })
+        assertEquals(group, seen.last().group)
+        assertNull(seen.last().authorization)
+        assertNull(seen.last().profileId)
     }
 
     @Test

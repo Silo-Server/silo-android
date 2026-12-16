@@ -3,6 +3,8 @@
 package org.siloserver.silo.common.di
 
 import org.siloserver.silo.common.player.parallelRangeFactory
+import org.siloserver.silo.network.apiv2.PlaybackV2Api
+import org.siloserver.silo.network.createSiloClient
 import org.siloserver.silo.common.i18n.AppLanguageStore
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
 import org.siloserver.silo.common.pip.SiloPictureInPictureCoordinator
@@ -82,7 +84,18 @@ val playerInfraModule = module {
     single<org.siloserver.silo.repository.PlaybackJournalStore> {
         org.siloserver.silo.common.player.AndroidPlaybackJournalStore(androidContext())
     }
-    single { org.siloserver.silo.network.apiv2.PlaybackV2Api(get(), get()) }
+    single {
+        val parallelClient = createSiloClient(
+            tokenManager = get(),
+            deviceMetadataProvider = getOrNull(),
+            diagnosticsObserver = getOrNull(),
+            cleartextOriginConsent = getOrNull(),
+            accessChangeSignals = get(),
+            retryOnConnectionFailure = false,
+            http1Only = true,
+        )
+        PlaybackV2Api(get(), get(), parallelClient)
+    }
     // The plan summaries in flight, which playback starts and connection reads wait for.
     single { org.siloserver.silo.common.player.PlanSummaryWrites() }
     // The buffering-quality connection state and learned-limit reset Settings shows.

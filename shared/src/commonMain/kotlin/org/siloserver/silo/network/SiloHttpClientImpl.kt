@@ -42,8 +42,9 @@ fun createSiloClient(
     cleartextOriginConsent: CleartextOriginConsent? = null,
     retryOnConnectionFailure: Boolean = true,
     accessChangeSignals: AccessChangeSignals? = null,
+    http1Only: Boolean = false,
 ): HttpClient {
-    val platformClient = createPlatformHttpClient(retryOnConnectionFailure)
+    val platformClient = createPlatformHttpClient(retryOnConnectionFailure, http1Only)
 
     return platformClient.config {
         install(ContentNegotiation) {
