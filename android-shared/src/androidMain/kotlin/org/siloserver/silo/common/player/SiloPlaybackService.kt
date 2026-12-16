@@ -469,7 +469,7 @@ private object ModeSwitchMediaButtonCallback : MediaSession.Callback {
     ): Boolean {
         val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
             ?: return false
-        if (!DisplayModeSwitchGuard.shouldIgnorePauseKey(key.keyCode, session.player.playWhenReady)) {
+        if (!DisplayModeSwitchGuard.shouldIgnorePauseKey(key.keyCode, session.player.isPlaying)) {
             return false
         }
         // One line per press: the release that follows is swallowed quietly.

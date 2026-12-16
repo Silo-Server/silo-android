@@ -1304,7 +1304,7 @@ fun TvPlayerScreen(
             // passed on, it would reveal the controls on its way to the session.
             if (DisplayModeSwitchGuard.shouldIgnorePauseKey(
                     keyCode = event.keyCode,
-                    playWhenReady = mediaController?.playWhenReady == true,
+                    isPlaying = activePlayerHolder.player.value?.isPlaying == true,
                 )
             ) {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
@@ -1681,7 +1681,7 @@ fun TvPlayerScreen(
                 }
             }
         }
-        TvPlayerRemoteKeyBridge.install(handler)
+        TvPlayerRemoteKeyBridge.install(handler, inWatchParty = watchParty != null)
         onDispose { TvPlayerRemoteKeyBridge.clear(handler) }
     }
 

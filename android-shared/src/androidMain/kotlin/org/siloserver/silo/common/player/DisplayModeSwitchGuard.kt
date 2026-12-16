@@ -11,8 +11,8 @@ import android.view.KeyEvent
  * an AV receiver, that re-handshake was seen to deliver a pause key to the
  * media session about half a second later, with nobody touching the remote
  * (most likely HDMI-CEC). Playback then sat paused behind a black or frozen
- * frame until the viewer pressed play. A pause the viewer means to make in
- * the first moments after a mode switch is rare, and they can press it again.
+ * frame until the viewer pressed play. While solo playback is advancing, a
+ * deliberate pause during this window also requires a second press later.
  */
 object DisplayModeSwitchGuard {
     const val LOG_TAG = "SiloModeSwitchGuard"
@@ -23,9 +23,17 @@ object DisplayModeSwitchGuard {
     @Volatile
     private var lastSwitchAtMs: Long? = null
 
-    /** Records that a display mode was just applied. */
+    private var soloPlaybackActive = false
+
+    /** Called on the main thread when the TV installs or releases its key handler. */
+    fun setSoloPlaybackActive(active: Boolean) {
+        soloPlaybackActive = active
+        lastSwitchAtMs = null
+    }
+
+    /** Records a switch only while the solo player owns the remote. */
     fun markSwitched(nowMs: Long = SystemClock.elapsedRealtime()) {
-        lastSwitchAtMs = nowMs
+        if (soloPlaybackActive) lastSwitchAtMs = nowMs
     }
 
     fun isSettling(nowMs: Long = SystemClock.elapsedRealtime()): Boolean {
@@ -34,21 +42,15 @@ object DisplayModeSwitchGuard {
     }
 
     /**
-     * True when [keyCode] would pause playback that should be running and the
-     * link is still settling. Play keys, other keys and an already paused
-     * player are never affected.
+     * Only filter while playback is advancing. A viewer can still cancel
+     * pending playback during startup or a rebuffer.
      */
     fun shouldIgnorePauseKey(
         keyCode: Int,
-        playWhenReady: Boolean,
+        isPlaying: Boolean,
         nowMs: Long = SystemClock.elapsedRealtime(),
     ): Boolean =
-        playWhenReady &&
+        isPlaying &&
             (keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) &&
             isSettling(nowMs)
-
-    /** Test hook: forgets the last switch. */
-    internal fun reset() {
-        lastSwitchAtMs = null
-    }
 }
