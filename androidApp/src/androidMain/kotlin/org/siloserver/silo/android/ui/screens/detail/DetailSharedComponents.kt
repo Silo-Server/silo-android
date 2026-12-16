@@ -124,7 +124,7 @@ import org.siloserver.silo.model.catalog.ExternalRatings
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.titleRatings
 import org.siloserver.silo.model.catalog.Season
-import org.siloserver.silo.model.catalog.isSpecialsForDisplay
+import org.siloserver.silo.common.ui.seasonLabel
 import org.siloserver.silo.model.settings.EpisodeSpoilers
 import java.util.Locale
 import kotlinx.coroutines.flow.first
@@ -1982,18 +1982,10 @@ object HeroMetadata {
 }
 
 internal fun phoneSeasonLabel(resources: Resources, season: Season): String =
-    if (season.isSpecialsForDisplay()) {
-        resources.getString(CommonR.string.detail_specials)
-    } else {
-        phoneSeasonNumberLabel(resources, season.seasonNumber)
-    }
+    resources.seasonLabel(season)
 
 internal fun phoneSeasonNumberLabel(resources: Resources, seasonNumber: Int): String =
-    if (seasonNumber == 0) {
-        resources.getString(CommonR.string.detail_specials)
-    } else {
-        resources.getString(CommonR.string.detail_season, LocaleFormat.integer(seasonNumber))
-    }
+    resources.seasonLabel(seasonNumber)
 
 /** "S1·E2", the short episode code on play buttons and party subtitles. */
 internal fun episodeCode(resources: Resources, seasonNumber: Int, episodeNumber: Int): String =
