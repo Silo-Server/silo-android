@@ -211,6 +211,8 @@ data class SeasonRequestOffer(
     val request: CreateMediaRequest? = null,
     /** Someone else requested the season ([State.Requested]): the viewer can follow that request. */
     val follow: Follow? = null,
+    /** Coverage alone does not confirm a submission by this viewer. */
+    val requestedByViewer: Boolean? = null,
 ) {
     enum class State { Requestable, Requested, None }
 

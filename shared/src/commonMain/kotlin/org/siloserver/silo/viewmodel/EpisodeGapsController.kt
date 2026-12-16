@@ -85,6 +85,8 @@ data class EpisodeGapsState(
      * it, so they offer no Request until their own read answers.
      */
     val staleSeasons: Set<Int> = emptySet(),
+    /** A lost notification reply needs a fresh read before the next toggle. */
+    val uncertainFollows: Set<Int> = emptySet(),
     /** Seasons whose request the server refused (4xx): not offered again on this page. */
     val refusedSeasons: Set<Int> = emptySet(),
     /**
@@ -105,10 +107,11 @@ data class EpisodeGapsState(
         if (!requestsOffered) return GapRequestState.None
         val offer = seasonRequests[seasonNumber]
         return when (offer?.state) {
-            SeasonRequestOffer.State.Requested -> when (offer.follow?.takeIf { followSupported }?.following) {
-                null -> GapRequestState.Requested
-                true -> GapRequestState.Notifying
-                false -> GapRequestState.NotifyMe
+            SeasonRequestOffer.State.Requested -> when {
+                !followSupported || offer.follow == null -> GapRequestState.Requested
+                seasonNumber in uncertainFollows -> GapRequestState.Pending
+                offer.follow.following -> GapRequestState.Notifying
+                else -> GapRequestState.NotifyMe
             }
             SeasonRequestOffer.State.Requestable ->
                 if (seasonNumber in refusedSeasons) GapRequestState.None
@@ -213,7 +216,7 @@ class EpisodeGapsController(
                 val number = seasonIds.entries.firstOrNull { it.value == seasonContentId }?.key
                 // Unread, stale or held: ask again for this season (sharing a
                 // read in flight), and never re-POST.
-                if (number == null || number in current.staleSeasons || current.awaitingReRead) {
+                if (number == null || number in current.staleSeasons || number in current.uncertainFollows || current.awaitingReRead) {
                     reads.withPermit { readRequestState(seasonContentId) }
                 }
             } finally {
@@ -283,6 +286,7 @@ class EpisodeGapsController(
             it.copy(
                 seasonRequests = it.seasonRequests + (offer.seasonNumber to offer),
                 staleSeasons = it.staleSeasons - offer.seasonNumber,
+                uncertainFollows = it.uncertainFollows - offer.seasonNumber,
                 awaitingReRead = false,
             )
         }
@@ -335,7 +339,7 @@ class EpisodeGapsController(
             _state.update { it.copy(awaitingReRead = true, staleSeasons = it.staleSeasons + seasonIds.keys) }
             val offer = readRequestStates(seasonIds.values.toSet() + missingSeasons)[seasonId]
             _state.update { it.copy(requestingSeason = null) }
-            showError(error.takeUnless { offer?.state == SeasonRequestOffer.State.Requested }, action, seasonNumber)
+            showError(error.takeUnless { offer?.requestedByViewer == true }, action, seasonNumber)
         }
     }
 
@@ -383,6 +387,12 @@ class EpisodeGapsController(
                             staleSeasons = it.staleSeasons + seasonNumber,
                         )
                     }
+                }
+                // A lost reply may hide a committed title-wide toggle. Only
+                // the affected notification offers need confirmation.
+                _state.update { s ->
+                    val affected = s.seasonRequests.filterValues { it.follow?.tmdbId == follow.tmdbId }.keys
+                    s.copy(uncertainFollows = s.uncertainFollows + affected)
                 }
                 RequestActionMessage.failure(result, SharedString.RequestFollowFailed)
             }

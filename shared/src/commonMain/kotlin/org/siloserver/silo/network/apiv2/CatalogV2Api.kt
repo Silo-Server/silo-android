@@ -365,7 +365,7 @@ internal data class CatalogItemRequestStateV2(
     val state: String = "",
     @kotlinx.serialization.SerialName("season_number") val seasonNumber: Int = 0,
     val request: CreateMediaRequest? = null,
-    /** Absent on servers before following from a season page: read as the viewer's own request. */
+    /** Older servers omit this, so the viewer cannot confirm ownership or follow. */
     @kotlinx.serialization.SerialName("requested_by_viewer") val requestedByViewer: Boolean? = null,
     val following: Boolean = false,
     @kotlinx.serialization.SerialName("tmdb_id") val tmdbId: Int? = null,
@@ -383,6 +383,7 @@ internal data class CatalogItemRequestStateV2(
         state == "requested" -> SeasonRequestOffer(
             seasonNumber,
             SeasonRequestOffer.State.Requested,
+            requestedByViewer = requestedByViewer,
             follow = tmdbId?.takeIf { it > 0 && requestedByViewer == false }?.let { SeasonRequestOffer.Follow(it, following) },
         )
         else -> SeasonRequestOffer(seasonNumber, SeasonRequestOffer.State.None)

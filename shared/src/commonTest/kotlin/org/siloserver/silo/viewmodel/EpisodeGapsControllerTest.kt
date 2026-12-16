@@ -663,6 +663,17 @@ class EpisodeGapsControllerTest {
     }
 
     @Test
+    fun anotherViewersRequestCannotConfirmMySubmission() = runTest {
+        val server = Server().apply { create = HttpStatusCode.Conflict to PROBLEM }
+        val gaps = loaded(server)
+        server.othersRequested += 38
+        gaps.request(38)
+        advanceUntilIdle()
+        assertEquals(GapRequestState.NotifyMe, gaps.state.value.requestState(38))
+        assertIs<RequestActionMessage.Failed>(gaps.state.value.requestError)
+    }
+
+    @Test
     fun aFailedFollowOrUnfollowSaysWhyAndReadsTheTitleAgain() = runTest {
         for (following in listOf(false, true)) {
             val server = Server().apply { othersRequested += 38; this.following = following; followFails = HttpStatusCode.ServiceUnavailable }
@@ -738,14 +749,20 @@ class EpisodeGapsControllerTest {
         val server = Server().apply { othersRequested += 38; requestableSeasons += 37 }
         val gaps = loaded(server, "season-37", "season-38")
         assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(37))
-        // The network drops: the follow and its re-read both fail.
+        // The server saves the follow, but both the reply and the next read are lost.
+        server.followFailsAfterSaving = true
         server.followFails = HttpStatusCode.ServiceUnavailable
         server.requestStateFails = HttpStatusCode.ServiceUnavailable
         gaps.toggleFollow(38)
         advanceUntilIdle()
         // A follow can't change what another season offers, so it isn't held as if requesting.
         assertEquals(GapRequestState.Requestable, gaps.state.value.requestState(37))
-        assertEquals(GapRequestState.NotifyMe, gaps.state.value.requestState(38))
+        assertEquals(GapRequestState.Pending, gaps.state.value.requestState(38))
+        server.requestStateFails = null
+        gaps.load("season-38")
+        advanceUntilIdle()
+        assertEquals(GapRequestState.Notifying, gaps.state.value.requestState(38))
+        assertEquals(1, server.followSeasonIds.size)
     }
 
     private companion object {
