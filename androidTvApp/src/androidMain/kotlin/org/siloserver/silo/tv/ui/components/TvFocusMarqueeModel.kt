@@ -128,14 +128,14 @@ data class TvMarqueeContent(
     /**
      * Fold a landed [TvMarqueeEnrichment] into this content (tvOS
      * `TVFocusMarqueeModel.backdropURL` + `detailLine`). The aired/cast line
-     * applies to every item; the backdrop upgrade applies to episodes only —
-     * non-episodes keep their own section backdrop. The crossfade [id] is
+     * applies to every item; detail can replace an episode still or a framed
+     * poster with a real backdrop. An existing section backdrop wins. The crossfade [id] is
      * preserved, so the swap reads as an in-place refresh, not a new block.
      */
     fun withEnrichment(enrichment: TvMarqueeEnrichment): TvMarqueeContent {
         // A card that carries its series backdrop already shows the art the
         // detail would bring, so the hero never swaps a second time.
-        val upgradeBackdrop = isEpisode && source.seriesHeroBackdrop() == null &&
+        val upgradeBackdrop = (coverAspect != null || (isEpisode && source.seriesHeroBackdrop() == null)) &&
             !enrichment.backdropUrl.isNullOrBlank() &&
             (!hidesStills || enrichment.backdropIsEpisodeStill == false)
         val enrichedLine = enrichment.detailLine != null || enrichment.airDate != null
@@ -145,6 +145,7 @@ data class TvMarqueeContent(
         )
         return when {
             upgradeBackdrop -> withLine.copy(
+                coverAspect = null,
                 backdropUrl = enrichment.backdropUrl,
                 backdropThumbhash = enrichment.backdropThumbhash ?: backdropThumbhash,
                 backdropIsEpisodeStill = enrichment.backdropIsEpisodeStill,
@@ -404,31 +405,28 @@ class TvFocusMarqueeState internal constructor() {
     var enrichment: TvMarqueeEnrichment? by mutableStateOf(null)
         private set
 
-    /** Detail posters that have finished loading. A framed cover upgrades to
-     *  its detail poster only once that image is here, so a slow or failed
-     *  load never replaces a cover already on screen. */
-    private var loadedCoverUrls by mutableStateOf(emptySet<String>())
+    // A previous visit cannot guarantee the decode is still in Coil's cache.
+    private var loadedCoverUrl by mutableStateOf<String?>(null)
 
-    /** Base content with only its effective artwork upgraded for the backdrop. */
+    /** Keep the row cover visible until the preferred detail image is ready. */
     val backdropContent: TvMarqueeContent?
         get() = content?.let { base ->
-            enrichment?.let { base.withEnrichment(it.withLoadedCoverOnly()) } ?: base
+            val detail = enrichment ?: return@let base
+            val ready = if (pendingCover == null) detail else detail.copy(backdropUrl = null, posterUrl = null)
+            base.withEnrichment(ready)
         }
 
-    private fun TvMarqueeEnrichment.withLoadedCoverOnly(): TvMarqueeEnrichment =
-        if (posterUrl == null || posterUrl in loadedCoverUrls) this else copy(posterUrl = null)
-
-    /** The detail poster the displayed framed cover is waiting on; the feed
-     *  loads it and reports back through [markCoverLoaded]. */
     internal val pendingCover: TvPendingCover?
         get() {
             val aspect = content?.coverAspect ?: return null
-            val url = enrichment?.posterUrl?.takeIf { it !in loadedCoverUrls } ?: return null
-            return TvPendingCover(url, aspect)
+            val detail = enrichment ?: return null
+            val url = detail.backdropUrl ?: detail.posterUrl ?: return null
+            if (url == loadedCoverUrl) return null
+            return TvPendingCover(url, aspect.takeIf { detail.backdropUrl == null })
         }
 
     internal fun markCoverLoaded(url: String) {
-        loadedCoverUrls = loadedCoverUrls + url
+        if (pendingCover?.url == url) loadedCoverUrl = url
     }
 
     internal var candidate: TvMarqueeContent? by mutableStateOf(null)
@@ -498,6 +496,7 @@ class TvFocusMarqueeState internal constructor() {
     internal fun commit(value: TvMarqueeContent?) {
         // Apply cached enrichment in the same snapshot as the base-content swap,
         // so revisiting an item presents one complete frame without a refetch.
+        if (value?.id != content?.id) loadedCoverUrl = null
         enrichment = value?.contentId?.let(enrichmentCache::get)
         content = value?.withCurrentSpoilers()
     }
@@ -539,8 +538,8 @@ internal fun SectionItem.heroCoverAspect(): Float? = when {
     else -> tvArtworkAspectRatioForMediaType(type) ?: TvPosterCoverAspect
 }
 
-/** A framed cover's detail poster, and the width over height it is drawn at. */
-internal data class TvPendingCover(val url: String, val aspect: Float)
+/** Detail image replacing a framed cover. A null aspect requests a landscape backdrop. */
+internal data class TvPendingCover(val url: String, val aspect: Float?)
 
 /** [TvMarqueeContent.coverAspect] for a square audiobook cover. */
 const val TvSquareCoverAspect = 1f

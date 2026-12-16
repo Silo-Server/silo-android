@@ -173,6 +173,15 @@ fun TvRootHeroBackdrop(
             CornerFade(washStops = washStops)
         }
 
+        // Older TVs lack shader dithering. Keep their grain below the framed
+        // cover so it only breaks up bands in the surrounding wash.
+        if ((hasTintOnlyWash || hasEmptyWash || content?.coverAspect != null) && Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            DitheredWashOverlay(
+                alpha = if (hasEmptyWash) EmptyWashDitherAlpha else TintOnlyDitherAlpha,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
         // Above the fade: a framed cover is drawn whole, and the fade would
         // wash out its leading and bottom edges. Over an empty art slot the
         // fade paints the page's own wash, so it leaves nothing behind here.
@@ -196,15 +205,6 @@ fun TvRootHeroBackdrop(
             } else {
                 Box(modifier = Modifier.fillMaxSize())
             }
-        }
-
-        // From Android 9 the wash is dithered in its shader; this white grain
-        // would only lift an OLED's black.
-        if ((hasTintOnlyWash || hasEmptyWash) && Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-            DitheredWashOverlay(
-                alpha = if (hasEmptyWash) EmptyWashDitherAlpha else TintOnlyDitherAlpha,
-                modifier = Modifier.fillMaxSize(),
-            )
         }
     }
 }

@@ -619,19 +619,22 @@ fun TvSkylineSectionFeed(
             }.awaitAll()
         }
     }
-    // Without a backdrop the hero frames the detail's sharper poster, once
-    // that image has loaded, whichever request fetched the detail.
+    // A framed cover prefers a real backdrop from detail, then a sharper poster.
     LaunchedEffect(marquee, heroPreload) {
         snapshotFlow { marquee.pendingCover }.collectLatest { cover ->
             if (cover == null) return@collectLatest
             // The same size and FILL scale the framed cover's Crop request
             // resolves to, so its memory-cache lookup accepts this decode. A
             // FIT decode of an off-shape cover comes back too small for it.
-            val width = with(density) { (TvHeroCoverHeight * cover.aspect).roundToPx() }
+            val aspect = cover.aspect
+            val width = if (aspect == null) heroPreload.backdropWidth else with(density) {
+                (TvHeroCoverHeight * aspect).roundToPx()
+            }
+            val height = if (aspect == null) heroPreload.backdropHeight else heroPreload.coverHeight
             val result = SingletonImageLoader.get(context).execute(
                 ImageRequest.Builder(context)
                     .data(cover.url)
-                    .size(width, heroPreload.coverHeight)
+                    .size(width, height)
                     .scale(Scale.FILL)
                     .build(),
             )
