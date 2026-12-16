@@ -41,6 +41,7 @@ import org.siloserver.silo.common.player.PlaybackSessionManager
 import org.siloserver.silo.common.player.FollowedSession
 import org.siloserver.silo.common.player.NetworkQualityFollower
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
+import org.siloserver.silo.common.player.PickedQuality
 import org.siloserver.silo.common.player.PlaybackQualityPair
 import org.siloserver.silo.common.player.inPlayerQualityPair
 import org.siloserver.silo.common.player.networkTier
@@ -772,13 +773,15 @@ class PlayerViewModel(
 
     private val mobileSubtitleTransactions = MobileSubtitleTransactionAdapter(
         scope = viewModelScope,
-        // An Auto picked in the player takes the saved cap for the connection.
+        // An Auto picked in the player takes the saved cap for the connection;
+        // a picked rung takes its own bitrate.
         stagedPort = PlaybackSessionManagerMobileSubtitleStagedReplanPort(
             playbackSessionManager,
             inPlayerQuality = { preference ->
                 playerSettingsStore.inPlayerQualityPair(
                     preference,
                     tier = networkEvidenceProvider.snapshot().networkTier,
+                    available = playbackSessionManager.activeVideoAvailableQualities(),
                 )
             },
             onPausedTimeout = { sessionId ->
@@ -1874,7 +1877,7 @@ class PlayerViewModel(
             room = room,
             currentRoom = currentRoomContext,
         )
-        if (room == null && !carriesPickedQuality) sessionQualityOverride = null
+        if (room == null && !carriesPickedQuality) clearSessionQualityOverride()
         val loadQuality = sessionQualityOverride.takeIf { carriesPickedQuality } ?: effectivePreferredQuality
         loadJob?.cancel()
         val loadOwner = loadOwners.begin(
@@ -1985,6 +1988,7 @@ class PlayerViewModel(
                         preferredFileId = preferredFileId,
                         versionChosen = versionChosen,
                         preferredQualityOverride = loadQuality,
+                        pickedQuality = sessionPickedQuality.takeIf { carriesPickedQuality && sessionQualityOverride != null },
                         roomId = room?.roomId,
                         resumePositionOverride = resumePositionOverride,
                         audioTrackIndex = initialAudioTrackIndex,
@@ -3215,7 +3219,7 @@ class PlayerViewModel(
                         retainedOwnedSessionId = decision.session.sessionId
                         // Before the publication below, so the subtitle
                         // context and the Quality menu carry the lowered rung.
-                        bufferingPickedQuality?.let(::noteQualityCommitted)
+                        bufferingPickedQuality?.let { noteQualityCommitted(it, fromMenu = false) }
                         currentCoroutineContext().ensureActive()
                         if (recoveryGeneration != playbackRecoveryGeneration) return@launch
                         val before = _uiState.value
@@ -4617,6 +4621,14 @@ class PlayerViewModel(
     // Quality menu or the lower-quality offer).
     private var sessionQualityOverride: String? = null
 
+    /** Last committed menu pick, retained while a reload has no active attempt. */
+    private var sessionPickedQuality: PickedQuality? = null
+
+    private fun clearSessionQualityOverride() {
+        sessionQualityOverride = null
+        sessionPickedQuality = null
+    }
+
     /**
      * Prepares the room's playback epoch. A context for the epoch already
      * loading or playing (the screen collecting again after recreation) is a
@@ -4645,7 +4657,7 @@ class PlayerViewModel(
             previous.roomId != room.roomId ||
             previous.selectionRevision != room.selectionRevision
         ) {
-            sessionQualityOverride = null
+            clearSessionQualityOverride()
         }
         currentRoomContext = room
         syncBufferingQualityEnabled()
@@ -4847,7 +4859,7 @@ class PlayerViewModel(
     fun lowerRoomQuality(): Boolean {
         val label = lowerRoomQualityLabel() ?: return false
         mobileSubtitleTransactions.updatePlaybackContext(mobileSubtitleContext(_uiState.value))
-        mobileSubtitleTransactions.selectQuality(label)
+        mobileSubtitleTransactions.selectQuality(label, fromMenu = false)
         return true
     }
 
@@ -4886,9 +4898,12 @@ class PlayerViewModel(
      * Keeps a committed quality for later replans, seek recoveries and
      * restarts of this title, which otherwise fall back to the route's.
      */
-    private fun noteQualityCommitted(committed: String?) {
+    private fun noteQualityCommitted(committed: String?, fromMenu: Boolean) {
         if (committed == null || committed == currentMobileQualityPreference()) return
         sessionQualityOverride = committed
+        // Only a menu pick carries its cap: a rung an offer or the buffering
+        // controller moved to keeps the saved one on a later start.
+        sessionPickedQuality = if (fromMenu) playbackSessionManager.activeVideoPickedQuality(committed) else null
         if (inRoom) _roomQualityChanges.tryEmit(Unit)
     }
 
@@ -5353,7 +5368,8 @@ class PlayerViewModel(
                 ),
             )
         }
-        noteQualityCommitted(snapshot.transition.committed.qualityPreference)
+        val committed = snapshot.transition.committed
+        noteQualityCommitted(committed.qualityPreference, committed.qualityFromMenu)
         // A failure while a newer pick is queued is the older pick's, which settles nothing.
         // Any failure counts, as on TV: a pick of the committed preference changes no quality.
         if (snapshot.failureMessage != null && !mobileSubtitleTransactions.hasActiveTransaction) {
@@ -7224,7 +7240,7 @@ class PlayerViewModel(
             routeIntentState.beginVersionSelection(state.contentId, version.fileId)
             // Choosing a file drops a picked quality: a quality served by
             // another version would move playback straight off this one.
-            sessionQualityOverride = null
+            clearSessionQualityOverride()
             // A pick: once its plan plays, it is a quality change (adoptBufferingQualityPlan).
             cancelBufferingRestore()
             lastVersionPick = bufferingPicks.sent(
