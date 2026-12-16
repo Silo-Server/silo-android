@@ -11,6 +11,9 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import org.siloserver.silo.player.DolbyVisionPolicy
 
+/** The default of `playback.connection_path`; the other value is `direct_only`. */
+const val CONNECTION_PATH_AUTOMATIC = "automatic"
+
 /**
  * How far the phone player may expand a picture whose letterbox is encoded into
  * the video (see the player's `LetterboxMatte`). Expansion never crops picture —
@@ -119,6 +122,14 @@ interface PlayerSettingsStore {
     val downloadsWifiOnlyFlow: Flow<Boolean>
     val keepWatchedDownloadsFlow: Flow<Boolean>
     val defaultDownloadQualityFlow: Flow<String>
+
+    /**
+     * `playback.connection_path`, the Silo Direct connection path: `automatic`
+     * or `direct_only`. Local-only per profile, like the other client-local
+     * keys. Read only; there is no control for it yet.
+     */
+    val connectionPathFlow: Flow<String>
+        get() = flowOf(CONNECTION_PATH_AUTOMATIC)
 
     // Doubles
     val playbackSpeedFlow: Flow<Double>

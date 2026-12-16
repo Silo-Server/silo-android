@@ -110,6 +110,25 @@ class SiloTvApplication : Application(), Configuration.Provider, SingletonImageL
         }.onFailure {
             android.util.Log.w("SiloTvApplication", "Local route starter init failed", it)
         }
+        // Silo Direct: enrolls this device for a direct path to the active
+        // server; no playback uses it yet. Guarded — without it playback
+        // stays on the regular path, as before.
+        runCatching {
+            org.siloserver.silo.common.direct.SiloDirectStarter.create(
+                context = this@SiloTvApplication,
+                registry = koinApp.koin.get(),
+                tokenManager = koinApp.koin.get(),
+                deviceMetadata = koinApp.koin.getOrNull(),
+                identities = koinApp.koin.get(),
+                authorities = koinApp.koin.get(),
+                api = koinApp.koin.get(),
+                settings = koinApp.koin.get(),
+                accessChanges = koinApp.koin.get(),
+                identityTransitions = koinApp.koin.get(),
+            ).start(androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle)
+        }.onFailure {
+            android.util.Log.w("SiloTvApplication", "Silo Direct starter init failed: ${it::class.simpleName}")
+        }
         // Measure the connection in the background after sign-in and each
         // return to the foreground, for Auto quality and Settings. Guarded —
         // without it playback sends no estimate.

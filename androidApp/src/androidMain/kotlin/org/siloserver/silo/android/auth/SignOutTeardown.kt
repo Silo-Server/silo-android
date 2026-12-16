@@ -49,6 +49,13 @@ class SignOutTeardown(
     private val unregisterPush: suspend (serverEntryId: String, accountId: String?) -> PushRemoval? = { _, _ -> null },
     /** Undoes that removal when the sign-out then stops ([AndroidPushRegistrar.restoreRegistration]). */
     private val restorePush: suspend (PushRemoval) -> Unit = {},
+    /**
+     * Runs the credential discard of the account leaving after withdrawing its
+     * Silo Direct enrollment and closing its client
+     * ([org.siloserver.silo.common.direct.SiloDirect.signingOut]).
+     */
+    private val directSignOut: suspend (serverEntryId: String, accountId: String?, discard: suspend () -> Boolean) -> Boolean =
+        { _, _, discard -> discard() },
 ) {
     /**
      * Push settings still waiting to sync. Call before switching servers so
@@ -92,7 +99,13 @@ class SignOutTeardown(
             removal?.let { tolerateFailure { restorePush(it) } }
             return false
         }
-        if (!authRepository.logout(target)) return false
+        // Silo Direct's order: withdraw, close, then discard the credentials.
+        val loggedOut = if (signedOutOf != null) {
+            directSignOut(signedOutOf, signedOutAccount) { authRepository.logout(target) }
+        } else {
+            authRepository.logout(target)
+        }
+        if (!loggedOut) return false
         nativeSignIn.discardPending()
         if (signedOutOf != null) nativeSignIn.requestAccountChoice(signedOutOf, autoStart = startSignIn)
         libraryPlaybackPrefsStore.clear()

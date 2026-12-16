@@ -358,6 +358,11 @@ class AndroidPlayerSettingsStore(
     override val downloadsWifiOnlyFlow: Flow<Boolean> =
         profileScopedFlow(true) { p, s -> p.boolFor(s, PlaybackSettingsKeys.DownloadsWifiOnly, true) }
 
+    override val connectionPathFlow: Flow<String> =
+        profileScopedFlow(CONNECTION_PATH_AUTOMATIC) { p, s ->
+            p.stringFor(s, SettingKeys.PLAYBACK_CONNECTION_PATH, CONNECTION_PATH_AUTOMATIC)
+        }
+
     override val keepWatchedDownloadsFlow: Flow<Boolean> =
         profileScopedFlow(false) { p, s -> p.boolFor(s, PlaybackSettingsKeys.KeepWatchedDownloads, false) }
 

@@ -186,6 +186,8 @@ internal class MobileVideoPlaybackStarter(
         if (!shouldReachServerForPlayback(reachabilityMonitor, request.force)) {
             return VideoPlaybackStartResult.ServerUnreachable(request.contentId)
         }
+        // A committed play from the server: Silo Direct starts its engine.
+        org.siloserver.silo.common.direct.SiloDirect.playCommitted()
         val expectedMetadataOwner = catalogRepository.captureWatchAuthority()
             ?: return failure(request.contentId, MobilePlayerStartErrors.IDENTITY_UNAVAILABLE + MobilePlayerStartErrors.METADATA_NEEDS_PROFILE, diagnosticsCode = PlaybackDiagnosticsCode.NOT_AUTHENTICATED)
         suspend fun ownerCurrent(): Boolean {

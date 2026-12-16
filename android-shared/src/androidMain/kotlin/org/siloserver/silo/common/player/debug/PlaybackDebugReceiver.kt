@@ -8,6 +8,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import org.json.JSONArray
 import org.json.JSONObject
 import org.koin.java.KoinJavaComponent
 import org.siloserver.silo.common.BuildConfig
@@ -15,6 +16,7 @@ import org.siloserver.silo.cast.SiloCastProtocol
 import org.siloserver.silo.common.cast.SiloCastNsdAdvertiser
 import org.siloserver.silo.common.cast.SiloCastNsdBrowser
 import org.siloserver.silo.common.cast.SiloCastTarget
+import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.common.player.ActivePlayerHolder
 import org.siloserver.silo.common.player.updatedVideoDecoderCounters
 import org.siloserver.silo.common.player.audio.AppPackedFallback
@@ -112,6 +114,7 @@ class PlaybackDebugReceiver : BroadcastReceiver() {
         json.put("sampledElapsedMs", SystemClock.elapsedRealtime())
         json.put("sampledWallMs", System.currentTimeMillis())
         partyJson()?.let { json.put("party", it) }
+        directJson()?.let { json.put("direct", it) }
         PlaybackDebugState.screenError?.let { json.put("screenError", it) }
         PlaybackDebugState.screenPositionSec?.let { json.put("screenPositionSec", it) }
         PlaybackDebugState.screenDurationSec?.let { json.put("screenDurationSec", it) }
@@ -161,6 +164,22 @@ class PlaybackDebugReceiver : BroadcastReceiver() {
                 json.put("droppedFrames", counters.droppedBufferCount)
                 json.put("renderedFrames", counters.renderedOutputBufferCount)
             }
+        }
+        return json
+    }
+
+    /** Silo Direct's client and status; never a ticket, node key or capability document. */
+    private fun directJson(): JSONObject? {
+        val state = SiloDirect.coordinator?.state?.value ?: return null
+        val json = JSONObject().put("client", state.hasClient)
+        state.reason?.let { json.put("reason", it) }
+        state.status?.let { status ->
+            json.put("engine", status.engine)
+            json.put("path", status.path)
+            json.put("advice", status.advice)
+            json.put("adviceReason", status.adviceReason)
+            json.put("facts", JSONArray(status.facts))
+            json.put("pendingActions", JSONArray(status.actions.map { it.type }))
         }
         return json
     }
