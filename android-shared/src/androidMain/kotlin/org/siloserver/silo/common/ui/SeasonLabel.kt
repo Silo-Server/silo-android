@@ -16,7 +16,7 @@ fun Resources.seasonLabel(number: Int): String =
 
 /** A season can open on its own when its parent series is unavailable. */
 fun ItemDetail.withSeasonDisplayTitle(resources: Resources): ItemDetail {
-    val number = seasonNumber ?: return this
     if (!type.equals("season", ignoreCase = true)) return this
+    val number = if (isSpecials == true) 0 else seasonNumber ?: return this
     return copy(title = resources.seasonLabel(number), logoUrl = null)
 }
