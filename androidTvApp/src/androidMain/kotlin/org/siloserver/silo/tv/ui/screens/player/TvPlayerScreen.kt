@@ -1590,7 +1590,7 @@ fun TvPlayerScreen(
                     -> {
                         if (event.action == KeyEvent.ACTION_DOWN) {
                             qualityOffer.dismissed = true
-                            switchTvPlaybackQuality(viewModel, watchParty, offeredQuality.id)
+                            switchTvPlaybackQuality(viewModel, watchParty, offeredQuality.id, roomOffer = true)
                         }
                         return@handler true
                     }

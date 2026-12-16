@@ -146,7 +146,11 @@ jobs:
           if-no-files-found: error
 
   release-readiness:
-    name: Release readiness
+    name: Release readiness (${{ matrix.module }})
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [androidApp, androidTvApp]
     env:
       SILO_CI_PARALLEL_FLAG: --no-parallel
     needs: changes
@@ -163,11 +167,13 @@ jobs:
       # Match release.yml: the pinned Ruby and frozen lockfile must work
       # before a release reaches the Google Play job.
       - name: Set up Ruby and install release dependencies
+        if: matrix.module == 'androidApp'
         uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           bundler-cache: true
 
       - name: Load the release lane and Play client
+        if: matrix.module == 'androidApp'
         run: |
           bundle exec fastlane lanes
           bundle exec ruby -e "require 'supply'"
@@ -192,18 +198,19 @@ jobs:
       - name: Record build inputs
         run: ./scripts/ci-build-metadata.py
 
-      # Exercise both Play artifacts, including R8 and bundle packaging.
+      # Run R8 on separate runners so the two apps keep their memory limits.
       # Signing and publishing remain in release.yml.
-      - name: Build phone and TV release bundles
+      - name: Build release bundle
+        env:
+          MODULE: ${{ matrix.module }}
         run: |
           ./gradlew \
             -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" \
             -Pandroid.r8.maxWorkers=1 \
-            :androidApp:bundleRelease :androidTvApp:bundleRelease \
+            ":${MODULE}:bundleRelease" \
             "${SILO_CI_CACHE_FLAG}" "${SILO_CI_PARALLEL_FLAG}" "${SILO_CI_CONFIGURATION_FLAG}" \
             --max-workers=2
-          test -s androidApp/build/outputs/bundle/release/androidApp-release.aab
-          test -s androidTvApp/build/outputs/bundle/release/androidTvApp-release.aab
+          test -s "${MODULE}/build/outputs/bundle/release/${MODULE}-release.aab"
 
   unit-tests:
     name: Unit tests

@@ -778,6 +778,7 @@ fun ItemDetailScreen(
                             seriesResume
                         }
                         SeriesDetailContent(
+                            libraryId = libraryId,
                             translatingSeasonContentId = translatingSeasonContentId,
                             translation = translationSlot,
                             detail = detail,
