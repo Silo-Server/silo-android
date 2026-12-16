@@ -46,6 +46,18 @@ class PlaybackThroughputMeterTest {
     }
 
     @Test
+    fun parallelPlaybackSignalsActivityWithoutRaisingTheNextEstimate() {
+        val listener = meter.activityOnly()
+        val source = Source()
+        listener.onBytesTransferred(source, spec, true, 1024)
+        now = 2500
+        listener.onBytesTransferred(source, spec, true, 2_000_000)
+        listener.onTransferEnd(source, spec, true)
+        assertEquals(now, meter.lastByteAtMs())
+        assertNull(meter.takeKbps())
+    }
+
+    @Test
     fun overlappingRequestsCountTheirTimeOnce() {
         val video = Source()
         val audio = Source()
