@@ -426,6 +426,8 @@ fun ItemDetailScreen(
         }
     }
 
+    val resources = localizedResources()
+    val displayDetail = state.detail?.withSeasonDisplayTitle(resources)
     val detailScroll = remember { DetailScrollState() }
     Box(
         modifier = modifier
@@ -476,8 +478,7 @@ fun ItemDetailScreen(
             }
 
             else -> {
-                val resources = localizedResources()
-                val detail = state.detail?.withSeasonDisplayTitle(resources) ?: return@Crossfade
+                val detail = displayDetail ?: return@Crossfade
                 val metadataAiStore: MetadataAiFeatureStore = koinInject()
                 val metadataAiStatus by metadataAiStore.status.collectAsState()
                 val translationPhase by viewModel.translationPhase.collectAsState()
@@ -1235,7 +1236,7 @@ fun ItemDetailScreen(
 
         DetailTopChrome(
             // An audiobook's title without the series locator, as its hero shows it.
-            title = state.detail
+            title = displayDetail
                 ?.let { if (isAudiobookItemType(it.type)) AudiobookText.title(it) else it.title }
                 .orEmpty(),
             scroll = detailScroll,
