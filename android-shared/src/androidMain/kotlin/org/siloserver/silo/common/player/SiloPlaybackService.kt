@@ -473,7 +473,7 @@ private object ModeSwitchMediaButtonCallback : MediaSession.Callback {
             return false
         }
         // One line per press: the release that follows is swallowed quietly.
-        if (key.action == KeyEvent.ACTION_DOWN) {
+        if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
             android.util.Log.i(
                 DisplayModeSwitchGuard.LOG_TAG,
                 "Ignored media pause during display mode switch " +
