@@ -34,6 +34,7 @@ sealed interface TvAccountsNavigation {
 
 data class TvAccountsUiState(
     val servers: List<TvAccountsServer> = emptyList(),
+    val loaded: Boolean = false,
     val activeAccountId: String? = null,
     val navigation: TvAccountsNavigation? = null,
     /** Set once when removing a server failed to save; cleared by [TvAccountsViewModel.onRemoveFailedConsumed]. */
@@ -77,7 +78,7 @@ class TvAccountsViewModel(
                 }
                 servers to activeAccountId
             }.collect { (servers, activeAccountId) ->
-                _uiState.update { it.copy(servers = servers, activeAccountId = activeAccountId) }
+                _uiState.update { it.copy(servers = servers, activeAccountId = activeAccountId, loaded = true) }
             }
         }
     }

@@ -52,10 +52,16 @@ internal class SyncSignIn(private val transport: SyncTransport, private val name
         transport.request("${httpsAddress(address)}/api/v2/system/identity").body.str("server_id")
 
     suspend fun enrollmentCapability(address: String, serverId: String): JsonObject {
-        val body = transport.request("${serverAddress(address)}/api/v2/auth/keys/capability").body
+        val body = try {
+            transport.request("${serverAddress(address)}/api/v2/auth/keys/capability").body
+        } catch (failure: SyncProblem) {
+            if (failure.status != 404) throw failure
+            throw EnrollmentRefused(signInAgain = false, disabled = true, passwordOnly = true)
+        }
         require(body.str("server_id") == serverId)
-        if (body.str("state") == "disabled" || body["enroll"] == JsonPrimitive(false)) {
-            throw EnrollmentRefused(signInAgain = false, disabled = true)
+        val passwordOnly = body.str("state") in setOf("disabled", "unsupported", "not_configured")
+        if (passwordOnly || body["enroll"] == JsonPrimitive(false)) {
+            throw EnrollmentRefused(signInAgain = false, disabled = true, passwordOnly = passwordOnly)
         }
         require(body.str("state") == "available" && body["enroll"] == JsonPrimitive(true))
         return body

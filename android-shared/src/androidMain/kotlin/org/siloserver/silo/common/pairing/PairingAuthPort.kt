@@ -150,6 +150,7 @@ class RegistryPairingAuthPort(
         verifiedServerId: String?,
         user: User?,
         savedServerId: String?,
+        preserveActiveAccountId: String? = null,
         beforeLoginCommit: ((serverId: String, loginId: String) -> Unit)? = null,
     ): PairingCommittedAccount? = withContext(NonCancellable) {
         commitMutex.withLock {
@@ -182,12 +183,14 @@ class RegistryPairingAuthPort(
                         ).copy(
                             keepsRememberedProfile = true,
                             verifiedRouteServerId = verifiedServerId.takeIf { savedServerId != null },
+                            preserveActiveAccountId = preserveActiveAccountId,
                             beforeLoginCommit = beforeLoginCommit,
                         ),
                 )
             } catch (changed: AccountSessionChangedException) {
                 throw changed
             } catch (error: Throwable) {
+                if (preserveActiveAccountId != null) throw error
                 if (previousServerId != null && serverRegistry.activeServerId.value != previousServerId) {
                     serverRegistry.switchTo(previousServerId)
                     tokenManager.switchActiveServer(previousServerId)
@@ -215,9 +218,10 @@ class RegistryPairingAuthPort(
             // state alone — which passes the gate for UNKNOWN but not for a
             // stale UPDATE_REQUIRED — so, like switchToServer, a replacement
             // probe is handed to the repository's background scope.
-            authRepository?.refreshServerContractWithFallback(serverId)
+            if (preserveActiveAccountId == null) authRepository?.refreshServerContractWithFallback(serverId)
             if (verifiedServerId != null) serverRegistry.setVerifiedServerId(serverId, verifiedServerId)
-            if (expectedIdentity != null && tokenManager.captureAccountSessionExpectation()?.generation != expectedIdentity.generation + 1) throw AccountSessionChangedException()
+            if (preserveActiveAccountId == null && expectedIdentity != null &&
+                tokenManager.captureAccountSessionExpectation()?.generation != expectedIdentity.generation + 1) throw AccountSessionChangedException()
             // An approval that named no user (an older server) whose /me
             // couldn't be read leaves the account without its server
             // identity; fill it in later, in the background.

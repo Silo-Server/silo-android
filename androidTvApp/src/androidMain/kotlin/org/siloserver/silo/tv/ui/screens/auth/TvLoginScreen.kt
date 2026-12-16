@@ -140,26 +140,33 @@ fun TvLoginScreen(
     }
     if (state.pairingRequired != false) {
         if (state.pairingRequired == true) {
+            // A renewal can sign in only this saved membership. Keep its
+            // receiver restricted even though it shares setup's QR and focus.
+            val sync = koinInject<org.siloserver.silo.common.sync.TvSync>()
+            val code by sync.code.collectAsState()
+            val connected by sync.qrConnected.collectAsState()
+            val unavailable by sync.codeUnavailable.collectAsState()
+            var attempt by remember { mutableIntStateOf(0) }
+            val retry = { attempt += 1 }
+            BackHandler(enabled = connected, onBack = retry)
             AdvertiseSyncCode(
                 advertisement = org.siloserver.silo.common.pairing.PairingAdvertisement.Setup,
                 renewal = requireNotNull(viewModel.expiredAccount),
+                sync = sync,
+                retry = attempt,
                 onPaired = {
                     SignInHandoff.skipsSingleProfilePicker = true
                     onLoginSuccess()
                 },
             )
-            Column(
-                Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                TvSyncCode(renewal = true)
-                TvMarqueeButton(
-                    text = stringResource(CommonR.string.common_changeServer),
-                    onClick = { viewModel.onChangeServer(onChangeServer) },
-                    kind = TvMarqueeButtonKind.Plain,
-                )
-            }
+            TvSyncSetupWelcome(
+                code = code,
+                connected = connected,
+                unavailable = unavailable,
+                mode = TvSyncSetupMode.Renewal,
+                onAction = { viewModel.onChangeServer(onChangeServer) },
+                retry = retry,
+            )
         }
         return
     }

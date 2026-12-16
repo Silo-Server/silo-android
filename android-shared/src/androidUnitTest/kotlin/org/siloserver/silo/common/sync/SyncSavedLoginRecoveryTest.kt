@@ -79,8 +79,8 @@ class SyncSavedLoginRecoveryTest {
         }
     }
 
-    private fun reply(envelope: JsonObject): JsonObject {
-        check(envelope.str("kid") == device.kid)
+    private fun reply(envelope: JsonObject, person: String? = null): JsonObject {
+        check(envelope.str("kid") == (person ?: device.kid))
         val reply = envelope.str("payload").raw().json().str("reply_key").raw(65)
         val scalar = SyncKey.scalar()
         val ephemeral = SyncKey.fromScalar(scalar).point
@@ -91,9 +91,92 @@ class SyncSavedLoginRecoveryTest {
         val tokens = emptyBody.set("access_token", "fresh").set("refresh_token", "rotated").set("expires_in", 3600).with("user" to user)
         val data = emptyBody.set("status", "signed_in").set("account_id", "saved").with("tokens" to tokens,
             "local_route" to emptyBody.set("spki_sha256", Base64.getEncoder().encodeToString(pin)))
-        val sealed = key.seal(data.toString().encodeToByteArray(), byteArrayOf())
+        val body = if (person == null) data else data.set("person_key_id", person)
+        val sealed = key.seal(body.toString().encodeToByteArray(), byteArrayOf())
         return emptyBody.set("epk", ephemeral.b64()).set("nonce", sealed.copyOf(12).b64())
             .set("ciphertext", sealed.copyOfRange(12, sealed.size).b64())
+    }
+
+    @Test fun enrollingAnotherSavedLoginRotatesOnlyItsOwnCredentials() = enrollment(password = false)
+    @Test fun passwordOnlyMembershipUsesTheReviewedLoginWithoutCreatingKeys() = enrollment(password = true)
+
+    private fun enrollment(password: Boolean) = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("sync-enrollment", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val barrier = DefaultIdentityTransitionBarrier()
+        val registry = AndroidServerRegistry(prefs, barrier)
+        val tokens = EncryptedTokenManagerImpl(prefs, registry, barrier)
+        val server = registry.addOrUpdate(url)
+        registry.setVerifiedServerId(server, target.serverId)
+        val slot = tokens.replaceAccountSession(serverId = server, accessToken = "saved", refreshToken = "old",
+            expiresIn = 3600, account = AccountSignIn("saved", "Saved"))
+        val marker = requireNotNull(tokens.savedLoginId(server, slot))
+        val viewer = tokens.replaceAccountSession(serverId = server, accessToken = "active", refreshToken = "current",
+            expiresIn = 3600, account = AccountSignIn("current", "Current"))
+        registry.setAccountProfileId(viewer, "viewer")
+        tokens.setProfileIdentity("viewer", "proof")
+        val original = enrolled(server, slot, marker, false)
+        val vault = object : RecordVault by original {
+            var local = emptyBody
+            override fun read() = local
+            override fun write(doc: JsonObject) { local = doc }
+            override fun signingKey(id: String, create: Boolean): SyncKey {
+                check(!password && create)
+                return device
+            }
+        }
+        var enrollments = 0
+        val transport = SyncTransport { request ->
+            if (request.url.pathSegments.last() == "options") throw IOException("store unavailable")
+            request.header("Authorization")?.let {
+                assertEquals(if (request.url.pathSegments.last() == "connections") "Bearer fresh" else "Bearer saved", it)
+            }
+            val body = when (request.url.pathSegments.last()) {
+                "identity" -> emptyBody.set("server_id", target.serverId)
+                "capability" -> if (password) emptyBody.set("server_id", target.serverId).set("state", "disabled") else
+                    """{"server_id":"deployment","state":"available","protocol":"silo-sync-v1",
+                        "signature_suites":["ES256"],"sealed_reply_suites":["P256-HKDF-SHA256-AES256GCM"],"enroll":true}"""
+                        .encodeToByteArray().json()
+                "me" -> emptyBody.set("id", "saved").set("username", "Saved").set("role", "user").also { enrollments++ }
+                "session" -> """{"manage":true,"approve":false}""".encodeToByteArray().json()
+                "profiles" -> """{"items":[{"id":"main","is_primary":true,"has_pin":false}]}""".encodeToByteArray().json()
+                "keys", "connections" -> emptyBody
+                "challenge" -> emptyBody.set("server_id", target.serverId).set("challenge", challenge.b64()).set("server_time", 1)
+                "enroll" -> {
+                    enrollments++
+                    val input = Buffer().also { request.body!!.writeTo(it) }.readByteArray().json()
+                    reply(input.value("message"), input.str("person_key").raw(65).kid())
+                }
+                else -> error("Unexpected request")
+            }
+            SyncResponse(body, 200, null)
+        }
+        val phone = PhoneSync(context, registry, tokens, RegistryPairingAuthPort(tokens, registry),
+            RegistryCompanionPairingServerStore(registry, tokens, barrier), object : CompanionDeviceLoginApprover {
+                override suspend fun lookup(destination: CompanionPairingDestination, code: String) = error("Unexpected")
+                override suspend fun approve(destination: CompanionPairingDestination, code: String) = error("Unexpected")
+                override suspend fun deny(destination: CompanionPairingDestination, code: String) = error("Unexpected")
+            }, barrier, object : CleartextOriginConsent {
+                override suspend fun isApproved(origin: String) = false
+            }, vault = vault, http = transport)
+        phone.reload()
+        val saved = phone.state.value.savedLogins.single { it.localId == slot }
+        val session = phone.prepareEnrollment(SyncPanelRequest(entry = SyncEntry.Enroll, login = saved))
+        session.start { IdentityChoice.Cancel }
+        assertEquals(MembershipOutcome.Enrolled, session.state.value.results.getValue(slot).membership)
+        assertEquals(EnrollmentFailure.Retry, session.state.value.activationFailure)
+        session.retryActivation()
+        assertEquals(1, enrollments)
+        assertEquals(viewer, registry.activeAccountId.value)
+        assertEquals("active", tokens.getAccessToken())
+        assertEquals("proof", tokens.getProfileToken())
+        assertEquals(marker, tokens.savedLoginId(server, slot))
+        val scope = AuthScopeSnapshot.profileless(server, url, barrier.generation.value, slot)
+        assertEquals(if (password) "saved" else "fresh", tokens.getAccessTokenForScope(scope))
+        val listing = requireNotNull(vault.read().book().server(target.serverId))
+        assertEquals(if (password) "password" else "key", listing.str("sign_in"))
+        assertEquals(!password, "person_key" in requireNotNull(listing.account(target.accountId)))
     }
 
     @Test fun committedIntroductionSurvivesAStalledStore() = restore(stallBeforeCommit = false)

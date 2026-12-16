@@ -21,12 +21,15 @@ interface SyncPasskeys {
 }
 
 class SyncPrfUnavailable : Exception()
+class SyncPasskeyServiceMismatch : IllegalArgumentException()
 
 internal class PasskeyResult(val id: String, val secret: ByteArray, val proof: JsonObject)
 
 internal class PasskeyRequest(options: JsonObject) {
     val challenge = options.str("challenge").also { require(it.raw().size >= 16) }
-    private val rp = options.str("rp_id").also { require(it == SyncDefaults.page.toHttpUrl().host) }
+    private val rp = options.str("rp_id").also {
+        if (it != SyncDefaults.page.toHttpUrl().host) throw SyncPasskeyServiceMismatch()
+    }
     private val extensions = emptyBody.with("prf" to emptyBody.with("eval" to
         emptyBody.set("first", "silo-sync-v1.prf".encodeToByteArray().b64())))
 
@@ -71,7 +74,11 @@ internal class PasskeyRequest(options: JsonObject) {
         val id = answer.credentialId()
         val prf = answer.prf()
         if (prf["enabled"] != JsonPrimitive(true)) throw SyncPrfUnavailable()
-        val secret = if ("results" in prf) answer.secret() else assertion(provider, id).secret()
+        val secret = if ("results" in prf) answer.secret() else {
+            val assertion = assertion(provider, id)
+            require(assertion.value("response").str("userHandle") == record)
+            assertion.secret()
+        }
         val response = answer.value("response")
         val proof = emptyBody.set("challenge", challenge).set("client_data_json", response.str("clientDataJSON"))
             .set("attestation_object", response.str("attestationObject"))

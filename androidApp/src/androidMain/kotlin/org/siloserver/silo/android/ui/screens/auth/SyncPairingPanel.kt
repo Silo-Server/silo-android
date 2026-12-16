@@ -78,7 +78,8 @@ internal fun SyncPairingPanel(
 ) {
     var link by remember { mutableStateOf(initialLink) }
     var input by remember { mutableStateOf("") }
-    var scanning by remember { mutableStateOf(false) }
+    val startScanner = initialLink == null && cameraReady()
+    var scanning by remember { mutableStateOf(startScanner) }
     var review by remember { mutableStateOf<PairReview?>(null) }
 
     LaunchedEffect(link) {
@@ -210,7 +211,6 @@ internal fun SyncPairingPanel(
                     }
                     null -> when {
                         link != null -> CircularProgressIndicator()
-                        scanning -> SyncScanner { if (link == null) { scanning = false; link = it.trim() } }
                         else -> {
                             val title = when (expected) {
                                 PairPurpose.Tv -> CommonR.string.sync_pairTv
@@ -218,12 +218,21 @@ internal fun SyncPairingPanel(
                                 else -> CommonR.string.sync_pageOpen
                             }
                             Text(stringResource(title), style = MaterialTheme.typography.headlineSmall)
-                            Button(onClick = { scanning = true }) { Text(stringResource(CommonR.string.sync_scan)) }
-                            OutlinedTextField(input, { input = it }, singleLine = true,
-                                label = { Text(stringResource(CommonR.string.sync_code)) },
-                                visualTransformation = PasswordVisualTransformation())
-                            TextButton(onClick = { link = input.trim(); input = "" }, enabled = input.isNotBlank()) {
-                                Text(stringResource(CommonR.string.companion_continue))
+                            if (scanning) {
+                                SyncScanner { code ->
+                                    if (scanning && link == null) {
+                                        scanning = false
+                                        link = code.trim()
+                                    }
+                                }
+                            } else {
+                                Button(onClick = { scanning = true }) { Text(stringResource(CommonR.string.sync_scan)) }
+                                OutlinedTextField(input, { input = it }, singleLine = true,
+                                    label = { Text(stringResource(CommonR.string.sync_code)) },
+                                    visualTransformation = PasswordVisualTransformation())
+                                TextButton(onClick = { link = input.trim(); input = "" }, enabled = input.isNotBlank()) {
+                                    Text(stringResource(CommonR.string.companion_continue))
+                                }
                             }
                         }
                     }

@@ -87,7 +87,7 @@ class TvInstallationReceiptTest {
         val now = System.currentTimeMillis()
         val offer = emptyBody.set("type", "addServer").set("serverId", "verified").set("accountId", "sam")
             .set("joinId", stamp(now)).set("issuedAt", stamp(now)).set("expiresAt", stamp(now + 300_000))
-            .set("deviceCode", "code").set("fingerprint", slot.rows("secrets").first().str("id"))
+            .set("serverName", "Media").set("deviceCode", "code").set("fingerprint", slot.rows("secrets").first().str("id"))
             .with("endpoints" to JsonArray(listOf(emptyBody.set("url", url))))
         saved = emptyBody.replaceRow("slots", slot.mail(offer, 1, 1, Instant.now()))
         return App()
@@ -136,6 +136,105 @@ class TvInstallationReceiptTest {
             assertTrue(journal.rows("offers").isEmpty())
             assertEquals(1L, journal.number("acked"))
             assertNull(app.tokens.getAccessToken())
+        } finally {
+            reader.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun acceptingAnotherAccountKeepsTheViewerAndPairsOnlyTheInstalledLogin() = runBlocking {
+        val app = pendingInvitation()
+        interrupt = false
+        val server = app.registry.addOrUpdate(url)
+        app.registry.setVerifiedServerId(server, "verified")
+        val viewer = app.tokens.replaceAccountSession(serverId = server, accessToken = "viewer", refreshToken = "old",
+            expiresIn = 3600, profileId = "protected", profileToken = "proof", account = AccountSignIn("other", "Other"))
+        val generation = requireNotNull(app.tokens.captureAccountSessionExpectation()).generation
+        val receiver = TvSync(context, app.registry, app.tokens, RegistryPairingAuthPort(app.tokens, app.registry),
+            vault) { request ->
+            if (request.url.pathSegments.last() == "ack") SyncResponse(emptyBody, 204, null) else http.execute(request)
+        }
+        val reader = launch { receiver.foregroundTv() }
+        try {
+            val item = withTimeout(5_000) { receiver.accountInbox.first { it.isNotEmpty() }.single() }
+            assertEquals("Media", item.serverName)
+            assertEquals("sam\n$url", item.label)
+            assertFalse(receiver.hasLivePairing.value)
+            assertEquals(TvInvitationResult.Success, receiver.respondToInvitation(item, true))
+            withTimeout(5_000) { receiver.hasLivePairing.first { it } }
+            val current = requireNotNull(app.tokens.snapshotCurrentScope())
+            assertEquals(viewer, current.accountId)
+            assertEquals(generation, current.identityGeneration)
+            assertEquals(viewer, App().active.localAccountId)
+            assertEquals("protected", current.profileId)
+            assertEquals("proof", current.profileToken)
+            assertEquals("viewer", app.tokens.getAccessToken())
+            assertNull(receiver.inboxSessionChange.value)
+            assertEquals(TvInvitationResult.Ended, receiver.respondToInvitation(item, true))
+            app.tokens.replaceAccountSession(serverId = server, accessToken = "manual", refreshToken = "manual-refresh",
+                expiresIn = 3600, account = AccountSignIn("sam", "Sam"))
+            receiver.requestInboxRefresh()
+            assertFalse(withTimeout(5_000) { receiver.hasLivePairing.first { !it } })
+        } finally {
+            reader.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun quietRetryKeepsCachedInvitationAndDistinguishesAnEndedApproval() = runBlocking {
+        val app = pendingInvitation()
+        interrupt = false
+        val offline = java.util.concurrent.atomic.AtomicBoolean(true)
+        val receiver = TvSync(context, app.registry, app.tokens, RegistryPairingAuthPort(app.tokens, app.registry),
+            vault) { request ->
+            if (offline.get()) throw SyncProblem(503, null, null)
+            when (request.url.pathSegments.last()) {
+                "poll" -> throw SyncProblem(410, null, null)
+                "ack" -> SyncResponse(emptyBody, 204, null)
+                else -> http.execute(request)
+            }
+        }
+        val reader = launch { receiver.foregroundTv() }
+        try {
+            withTimeout(5_000) { receiver.inboxFailed.first { it } }
+            val item = receiver.accountInbox.value.single()
+            assertEquals(TvInvitationResult.Failed, receiver.respondToInvitation(item, true))
+            offline.set(false)
+            receiver.requestInboxRefresh()
+            withTimeout(5_000) { receiver.inboxFailed.first { !it } }
+            assertEquals(item.key, receiver.accountInbox.value.single().key)
+            assertEquals(TvInvitationResult.Ended, receiver.respondToInvitation(item, true))
+            assertTrue(journal.rows("offers").isEmpty())
+            assertNull(app.tokens.getAccessToken())
+        } finally {
+            reader.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun failedDeclineDeliveryKeepsTheNoteForRetryWithoutReopeningTheOffer() = runBlocking {
+        val app = pendingInvitation()
+        interrupt = false
+        val offline = java.util.concurrent.atomic.AtomicBoolean(true)
+        val receiver = TvSync(context, app.registry, app.tokens, RegistryPairingAuthPort(app.tokens, app.registry),
+            vault) { request ->
+            when (request.url.pathSegments.last()) {
+                "ack" -> if (offline.get()) throw SyncProblem(503, null, null) else SyncResponse(emptyBody, 204, null)
+                else -> http.execute(request)
+            }
+        }
+        val reader = launch { receiver.foregroundTv() }
+        try {
+            val item = withTimeout(5_000) { receiver.accountInbox.first { it.isNotEmpty() }.single() }
+            assertEquals(TvInvitationResult.Failed, receiver.respondToInvitation(item, false))
+            withTimeout(5_000) { receiver.inboxFailed.first { it } }
+            assertTrue(receiver.accountInbox.value.isEmpty())
+            assertTrue("pendingNote" in journal)
+            offline.set(false)
+            receiver.requestInboxRefresh()
+            withTimeout(5_000) { receiver.inboxFailed.first { !it } }
+            assertFalse("pendingNote" in journal)
+            assertEquals(1L, journal.number("acked"))
         } finally {
             reader.cancelAndJoin()
         }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.runtime.Composable
@@ -19,15 +20,20 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
@@ -36,7 +42,9 @@ import androidx.tv.material3.Text
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.sync.TvInboxItem
 import org.siloserver.silo.common.sync.TvSync
 import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.model.server.ServerEntry
@@ -47,7 +55,9 @@ import org.siloserver.silo.tv.ui.components.TvDialogOption
 import org.siloserver.silo.tv.ui.components.TvOptionDialog
 import org.siloserver.silo.tv.ui.components.TvSignOutDialog
 import org.siloserver.silo.tv.ui.components.TvTextInputDialog
-import org.siloserver.silo.tv.ui.focus.rememberTvContentInitialFocus
+import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
+import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
+import org.siloserver.silo.tv.ui.screens.auth.TvSyncServiceDialog
 import org.siloserver.silo.tv.ui.screens.settings.SettingsActionRow
 import org.siloserver.silo.tv.ui.screens.settings.SettingsBackground
 import org.siloserver.silo.tv.ui.screens.settings.SettingsFooterText
@@ -64,6 +74,9 @@ import org.siloserver.silo.tv.ui.theme.Spacing
  * ```
  * [≡] Accounts
  *     Servers and the accounts signed in to them on this TV.
+ * SILO SYNC
+ *   Set Up with Silo Sync                         ›
+ *   Invitations and removal notices
  * HOME
  *   alex                               1 profile  ›
  *   sam                               2 profiles  ›
@@ -71,6 +84,7 @@ import org.siloserver.silo.tv.ui.theme.Spacing
  *   Rename Server                   10.0.0.5:8413 ›
  *   Remove Server
  * Add a server                                    ›
+ * Advanced options
  * Signing out of an account removes it …
  * ```
  *
@@ -81,6 +95,7 @@ import org.siloserver.silo.tv.ui.theme.Spacing
 @Composable
 fun TvAccountsScreen(
     onAddServer: () -> Unit,
+    onSyncPairing: () -> Unit,
     /** Sign in on the now-active server; a saved account's username fills the form. */
     onSignIn: (username: String?) -> Unit,
     onSwitched: (TvServerSwitchDestination) -> Unit,
@@ -88,11 +103,11 @@ fun TvAccountsScreen(
     viewModel: TvAccountsViewModel = koinViewModel(),
 ) {
     val receiver = koinInject<TvSync>()
-    LaunchedEffect(receiver) { receiver.requestInboxRefresh() }
+    val review = rememberTvInboxReview(receiver)
     val inbox by receiver.accountInbox.collectAsState()
-    var reviewKey by remember { mutableStateOf<String?>(null) }
-    var pendingKey by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
+    val inboxFailed by receiver.inboxFailed.collectAsState()
+    var advanced by rememberSaveable { mutableStateOf(false) }
+    var services by remember { mutableStateOf(false) }
     val state by viewModel.uiState.collectAsState()
     var openAccount by remember { mutableStateOf<AccountEntry?>(null) }
     var confirmSignOut by remember { mutableStateOf<AccountEntry?>(null) }
@@ -118,21 +133,46 @@ fun TvAccountsScreen(
         }
     }
 
-    val rows = remember(state.servers) { accountsRows(state.servers) }
+    val rows = remember(state.servers, inbox, inboxFailed, advanced) {
+        accountsRows(state.servers, inbox, inboxFailed, advanced)
+    }
     fun serverName(serverId: String): String? =
         state.servers.firstOrNull { it.server.id == serverId }?.server?.displayName
-    val firstFocus = remember { FocusRequester() }
-    val firstFocusKey = rows.firstOrNull { it is AccountsRow.Account }?.key
-        ?: rows.firstOrNull { it is AccountsRow.AddAccount }?.key
-        ?: AccountsRow.AddServer.key
-    // The rows are lazy, so the first request can land before placement; this
-    // retries until focus is actually observed.
-    val contentInitialFocus = rememberTvContentInitialFocus(target = firstFocus, contentKey = firstFocusKey)
+    val list = rememberLazyListState()
+    val requester = remember { FocusRequester() }
+    var requested by remember { mutableStateOf<String?>(null) }
+    var focused by remember { mutableStateOf<String?>(null) }
+    var previousInvitations by remember { mutableStateOf(emptyList<String>()) }
+    val keys = rows.map { it.key }
+    LaunchedEffect(keys, state.loaded) {
+        if (!state.loaded) return@LaunchedEffect
+        val invitations = inbox.filter { it.invitation }.map { it.key }
+        val target = when {
+            focused == null -> invitations.firstOrNull()
+                ?: rows.firstOrNull { it is AccountsRow.Account }?.key
+                ?: SyncPairingKey
+            focused in keys -> null
+            else -> removedInvitationTarget(focused, previousInvitations, invitations) ?: SyncPairingKey
+        }
+        previousInvitations = invitations
+        if (target == null) return@LaunchedEffect
+        requested = target
+        // The first saved account may follow several empty servers. Place
+        // the lazy row before asking for focus, including on a long inbox.
+        val index = keys.indexOf(target)
+        withFrameNanos { }
+        if (list.layoutInfo.visibleItemsInfo.none { it.key == target }) list.scrollToItem(index)
+        requestFocusUntilObserved(
+            maxAttempts = TvContentInitialFocusMaxAttempts,
+            awaitAttempt = { withFrameNanos { } },
+            requestFocus = requester::requestFocus,
+            isFocused = { focused == target },
+        )
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .then(contentInitialFocus)
             .background(SettingsBackground)
             .padding(start = 64.dp, top = Spacing.safeArea, end = 44.dp),
     ) {
@@ -142,13 +182,53 @@ fun TvAccountsScreen(
             blurb = stringResource(CommonR.string.servers_accounts_blurb),
         )
         LazyColumn(
+            state = list,
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(SettingsGroupRowSpacing),
             contentPadding = PaddingValues(bottom = Spacing.xxxl),
         ) {
             items(rows, key = { it.key }) { row ->
-                val focus = if (row.key == firstFocusKey) Modifier.focusRequester(firstFocus) else Modifier
+                val focus = Modifier
+                    .then(if (row.key == requested) Modifier.focusRequester(requester) else Modifier)
+                    .onFocusChanged { if (it.isFocused) focused = row.key }
                 when (row) {
+                    AccountsRow.SyncHeader -> ServerSectionLabel(stringResource(CommonR.string.sync_title))
+                    AccountsRow.Pair -> SettingsActionRow(
+                        label = stringResource(CommonR.string.siloSync_showQR),
+                        onClick = onSyncPairing,
+                        modifier = focus,
+                    )
+                    AccountsRow.InvitationsHeader -> ServerSectionLabel(stringResource(CommonR.string.sync_tvInvitations))
+                    is AccountsRow.Inbox -> {
+                        val label = if (row.entry.invitation) row.entry.rowLabel()
+                            else stringResource(CommonR.string.sync_tvRemoved) + " · " + row.entry.label.replace('\n', ' ')
+                        SettingsActionRow(
+                            label = if (review.pendingKey == row.key) stringResource(CommonR.string.common_loading) else label,
+                            onClick = { review.open(row.entry) },
+                            modifier = focus.semantics { if (review.pendingKey != null) disabled() },
+                        )
+                    }
+                    AccountsRow.SyncFailure -> SettingsFooterText(stringResource(CommonR.string.sync_retry))
+                    AccountsRow.Retry -> SettingsActionRow(
+                        label = stringResource(CommonR.string.common_tryAgain),
+                        onClick = receiver::requestInboxRefresh,
+                        modifier = focus,
+                    )
+                    AccountsRow.Advanced -> {
+                        val description = stringResource(
+                            if (advanced) CommonR.string.setup_advanced_expanded else CommonR.string.setup_advanced_collapsed,
+                        )
+                        SettingsActionRow(
+                            label = stringResource(if (advanced) CommonR.string.setup_advanced_hide else CommonR.string.setup_advanced_show),
+                            onClick = { advanced = !advanced },
+                            modifier = focus.semantics { stateDescription = description },
+                        )
+                    }
+                    AccountsRow.Services -> SettingsActionRow(
+                        label = stringResource(CommonR.string.sync_selectService),
+                        onClick = { services = true },
+                        modifier = focus,
+                    )
                     is AccountsRow.Server -> ServerSectionLabel(row.server.displayName)
                     is AccountsRow.Account -> SettingsValueRow(
                         label = row.account.displayName(),
@@ -165,10 +245,12 @@ fun TvAccountsScreen(
                         label = stringResource(CommonR.string.settings_accounts_rename),
                         value = serverHost(row.server.url),
                         onClick = { renameServer = row.server },
+                        modifier = focus,
                     )
                     is AccountsRow.Remove -> SettingsActionRow(
                         label = stringResource(CommonR.string.settings_accounts_remove),
                         onClick = { confirmRemove = row.server },
+                        modifier = focus,
                         destructive = true,
                     )
                     AccountsRow.AddServer -> SettingsActionRow(
@@ -182,49 +264,11 @@ fun TvAccountsScreen(
                     )
                 }
             }
-            // Stable keys and the existing firstFocusKey keep a background arrival
-            // from moving focus away from the current account.
-            items(inbox, key = { it.key }) { entry ->
-                SettingsValueRow(
-                    label = stringResource(if (entry.invitation) CommonR.string.sync_tvInvitations else CommonR.string.sync_tvRemoved),
-                    value = if (pendingKey == entry.key) stringResource(CommonR.string.common_loading) else entry.label.replace('\n', ' '),
-                    onClick = { if (pendingKey == null) reviewKey = entry.key },
-                )
-            }
         }
     }
 
-    val review = inbox.firstOrNull { it.key == reviewKey }
-    LaunchedEffect(reviewKey, review) {
-        if (review == null) reviewKey = null
-    }
-    if (review != null) {
-        fun respond(accept: Boolean) {
-            if (pendingKey != null) return
-            pendingKey = review.key
-            reviewKey = null
-            scope.launch {
-                try {
-                    if (!receiver.respond(review, accept)) {
-                        Toast.makeText(context, CommonR.string.sync_retry, Toast.LENGTH_LONG).show()
-                    }
-                } finally {
-                    pendingKey = null
-                }
-            }
-        }
-        TvDialog(
-            title = stringResource(if (review.invitation) CommonR.string.sync_offer else CommonR.string.sync_tvRemoved),
-            message = review.label,
-            width = 620.dp,
-            onDismissRequest = { reviewKey = null },
-            actions = if (review.invitation) listOf(
-                TvDialogAction(stringResource(CommonR.string.sync_tvLater), { reviewKey = null }),
-                TvDialogAction(stringResource(CommonR.string.accounts_addAccount), { respond(true) }, TvDialogActionStyle.Primary),
-                TvDialogAction(stringResource(CommonR.string.sync_tvDecline), { respond(false) }, TvDialogActionStyle.Destructive),
-            ) else listOf(TvDialogAction(stringResource(CommonR.string.common_done), { respond(false) })),
-        )
-    }
+    TvInboxDialogs(receiver, inbox, review)
+    if (services) TvSyncServiceDialog(sync = receiver, onDismiss = { services = false })
 
     // An account's page: who it is, its profiles, Sign in again and Sign out.
     openAccount?.let { account ->
@@ -309,6 +353,15 @@ fun TvAccountsScreen(
 private sealed interface AccountsRow {
     val key: String
 
+    data object SyncHeader : AccountsRow { override val key = "sync-header" }
+    data object Pair : AccountsRow { override val key = SyncPairingKey }
+    data object InvitationsHeader : AccountsRow { override val key = "invitations-header" }
+    data class Inbox(val entry: TvInboxItem) : AccountsRow { override val key = entry.key }
+    data object SyncFailure : AccountsRow { override val key = "sync-failure" }
+    data object Retry : AccountsRow { override val key = "sync-retry" }
+    data object Advanced : AccountsRow { override val key = "advanced" }
+    data object Services : AccountsRow { override val key = "sync-services" }
+
     data class Server(val server: ServerEntry) : AccountsRow {
         override val key = "server/${server.id}"
     }
@@ -338,7 +391,22 @@ private sealed interface AccountsRow {
     }
 }
 
-private fun accountsRows(servers: List<TvAccountsServer>): List<AccountsRow> = buildList {
+private fun accountsRows(
+    servers: List<TvAccountsServer>,
+    inbox: List<TvInboxItem>,
+    inboxFailed: Boolean,
+    advanced: Boolean,
+): List<AccountsRow> = buildList {
+    add(AccountsRow.SyncHeader)
+    add(AccountsRow.Pair)
+    val (offers, removals) = inbox.partition { it.invitation }
+    if (offers.isNotEmpty()) add(AccountsRow.InvitationsHeader)
+    offers.forEach { add(AccountsRow.Inbox(it)) }
+    if (inboxFailed) {
+        add(AccountsRow.SyncFailure)
+        add(AccountsRow.Retry)
+    }
+    removals.forEach { add(AccountsRow.Inbox(it)) }
     servers.forEach { group ->
         add(AccountsRow.Server(group.server))
         group.accounts.forEach { add(AccountsRow.Account(it)) }
@@ -347,6 +415,8 @@ private fun accountsRows(servers: List<TvAccountsServer>): List<AccountsRow> = b
         add(AccountsRow.Remove(group.server))
     }
     add(AccountsRow.AddServer)
+    add(AccountsRow.Advanced)
+    if (advanced) add(AccountsRow.Services)
     add(AccountsRow.Footer)
 }
 
@@ -391,11 +461,11 @@ private fun accountPageMessage(account: AccountEntry, serverName: String): Strin
 @Composable
 private fun ServerSectionLabel(name: String) {
     Text(
-        text = name.uppercase(),
+        text = name.displayUppercase(),
         style = SettingsGroupHeaderStyle(),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(start = 12.dp, top = 12.dp, bottom = 2.dp),
+        modifier = Modifier.padding(start = 12.dp, top = 12.dp, bottom = 2.dp).semantics { heading() },
     )
 }

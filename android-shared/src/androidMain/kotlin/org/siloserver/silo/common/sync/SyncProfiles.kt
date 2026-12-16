@@ -29,6 +29,8 @@ class SyncProfile internal constructor(
     val needsClear: Boolean = false,
     val needsRecovery: Boolean = false,
     val awaitingLibraries: Boolean = false,
+    val requestsBlocked: Boolean = false,
+    val maximumRating: String = "",
 )
 
 class ProfileField internal constructor(val name: String, val field: String, val value: String?)
@@ -39,6 +41,13 @@ class ProfileReview internal constructor(
     val mainPin: Boolean, internal val revision: String,
     val offline: Boolean = false, val detaching: Boolean = false,
     val pendingDeletion: Boolean = false,
+    internal val excludedSettings: Set<String>? = null,
+    internal val listVersion: Long? = null,
+    val suggestedImports: Set<String> = emptySet(),
+)
+
+data class ProfileRestrictionEdit(
+    val child: Boolean? = null, val requestsBlocked: Boolean? = null, val maximumRating: String? = null,
 )
 
 class ProfileChoice(
@@ -47,6 +56,7 @@ class ProfileChoice(
     val acceptChanges: Boolean? = null, val order: List<String> = emptyList(),
     val names: Map<String, String> = emptyMap(),
     val adopt: Map<String, Set<String>> = emptyMap(),
+    val restrictions: Map<String, ProfileRestrictionEdit> = emptyMap(),
 )
 
 class ProfileDeletion internal constructor(
@@ -384,14 +394,16 @@ internal class SyncProfiles(
         val base = route.base + "/api/v2"
         val response = route.request("$base/auth/keys/capability")
         val cap = response.body
-        require(cap.str("server_id") == target.serverId && cap.yes("profile_set_v2"))
+        require(cap.str("server_id") == target.serverId)
+        if (!cap.yes("profile_set_v2")) throw UnsupportedProfileSet()
         val slot = target.membership(row)
         val key = address to slot
         val last = cache[key]
         val result = route.request("$base/profiles/set", headers = if (last != null) headers + ("If-None-Match" to last.tag) else headers)
         val held = if (result.status == 304) requireNotNull(last).held else result.body
         held.version()
-        require(held.number("max_profiles") <= Int.MAX_VALUE && held.optional("edits_token") != null)
+        if (held.optional("edits_token") == null || "participating" !in held) throw UnsupportedProfileSet()
+        require(held.number("max_profiles") in 0..Int.MAX_VALUE.toLong())
         val local = held.objects("local_only")
         val members = held.items()
         val active = held.flag("participating")
@@ -416,7 +428,7 @@ internal class SyncProfiles(
     private suspend fun verify(dest: Destination, id: String, pin: String): String {
         require(pinPattern.matches(pin) && id.matches(Regex("[A-Za-z0-9_-]+")))
         val response = dest.http.request(dest.base + "/profiles/$id/verify-pin", "POST", emptyBody.set("pin", pin), dest.headers).body
-        require(response.yes("valid"))
+        if (!response.yes("valid")) throw ProfilePinRequired()
         return response.str("profile_token")
     }
 
@@ -457,7 +469,99 @@ internal class SyncProfiles(
         val main = dest.held.main()
         val id = main.str("id")
         val headers = (dest.headers - "X-Profile-Token") + ("X-Profile-Id" to id)
-        return if (main.flag("has_pin")) headers + ("X-Profile-Token" to verify(dest, id, requireNotNull(pin))) else headers
+        if (!main.flag("has_pin")) return headers
+        if (pin == null || !pinPattern.matches(pin)) throw ProfilePinRequired()
+        return headers + ("X-Profile-Token" to verify(dest, id, pin))
+    }
+
+    private class EnrollmentDelivery(private val checkCurrent: suspend () -> Unit) {
+        var committed = false
+        var checking = false
+        suspend fun check() {
+            checking = true
+            checkCurrent()
+            checking = false
+        }
+    }
+
+    private suspend fun enrollmentOutcome(
+        local: JsonObject, account: SyncAccount, checkCurrent: suspend () -> Unit,
+        action: suspend (EnrollmentDelivery) -> EnrollmentProfileOutcome,
+    ): EnrollmentProfileOutcome {
+        val attempt = EnrollmentDelivery(checkCurrent)
+        attempt.check()
+        if ("unverified" in local.value("accounts").value(account.key())) throw SyncReviewChanged()
+        return try {
+            action(attempt)
+        } catch (failure: Exception) {
+            if (attempt.checking || failure is CancellationException || failure is SyncReviewChanged) throw failure
+            when {
+                failure is UnsupportedProfileSet -> EnrollmentProfileOutcome.Unsupported
+                failure is ProfilePinRequired -> EnrollmentProfileOutcome.RequiresPin
+                !attempt.committed && (failure is IllegalArgumentException ||
+                    failure is SyncProblem && failure.status in setOf(409, 412, 422)) -> EnrollmentProfileOutcome.ReviewRequired
+                else -> EnrollmentProfileOutcome.Unavailable
+            }
+        }
+    }
+
+    private fun delivered(doc: JsonObject, account: SyncAccount): EnrollmentProfileOutcome =
+        if (account.membership(doc.row(account)) in outstanding) EnrollmentProfileOutcome.AwaitingLibraries
+        else EnrollmentProfileOutcome.Synced
+
+    suspend fun enroll(
+        local: JsonObject, account: SyncAccount, syncProfiles: Boolean, retry: Boolean, pin: String?,
+        checkCurrent: suspend () -> Unit,
+    ): EnrollmentProfileOutcome = enrollmentOutcome(local, account, checkCurrent) { attempt ->
+        val doc = local.book()
+        val row = doc.row(account)
+        if ("uses_profiles" in row) {
+            if (!row.enabled()) return@enrollmentOutcome EnrollmentProfileOutcome.Separate
+            if (!retry) return@enrollmentOutcome EnrollmentProfileOutcome.Synced
+            attempt.committed = true
+            // The choice is already in the list. Deliver it without rebuilding the selection.
+            val dest = read(doc, account)
+            attempt.check()
+            val auth = main(dest, pin)
+            val excluded = manifest(dest, auth)
+            val folded = foldEdits(doc, dest, excluded)
+            attempt.check()
+            val state = if (folded == doc) local else store.commitProfiles(local, folded)
+            send(state, dest, auth, excluded, attempt)
+        } else if (!syncProfiles) {
+            attempt.check()
+            store.commitProfiles(local, doc.update(account, emptyBody.with("uses_profiles" to JsonPrimitive(false))))
+            return@enrollmentOutcome EnrollmentProfileOutcome.Separate
+        } else {
+            val dest = read(doc, account)
+            val held = dest.held
+            require(held.rows("deleted_here").none { it.str("by") == "account" })
+            require(held.items().none { doc.value("removed").member("profiles", it.sid()) != null })
+            val draft = review(doc, dest, enrollment = true)
+            val choice = draft.defaultChoice(pin)
+            applyChoice(local, draft, choice, attempt, automatic = true)
+        }
+        delivered(doc, account)
+    }
+
+    suspend fun enrollmentReview(
+        local: JsonObject, account: SyncAccount, checkCurrent: suspend () -> Unit,
+    ): ProfileReview {
+        checkCurrent()
+        val doc = local.book()
+        if ("uses_profiles" in doc.row(account) || "unverified" in local.value("accounts").value(account.key())) {
+            throw SyncReviewChanged()
+        }
+        val draft = review(doc, read(doc, account), enrollment = true)
+        checkCurrent()
+        return draft
+    }
+
+    suspend fun applyEnrollment(
+        local: JsonObject, review: ProfileReview, choice: ProfileChoice, checkCurrent: suspend () -> Unit,
+    ): EnrollmentProfileOutcome = enrollmentOutcome(local, review.account, checkCurrent) { attempt ->
+        applyChoice(local, review, choice, attempt, automatic = false)
+        delivered(local.book(), review.account)
     }
 
     suspend fun review(local: JsonObject, account: SyncAccount): ProfileReview {
@@ -470,10 +574,16 @@ internal class SyncProfiles(
             return ProfileReview(account, row.enabled(), 0, 0, emptyList(), emptyList(), emptyList(),
                 false, "", offline = true, detaching = row.yes("profile_detach"))
         }
+        return review(doc, dest, enrollment = false)
+    }
+
+    private suspend fun review(doc: JsonObject, dest: Destination, enrollment: Boolean): ProfileReview {
+        val account = dest.account
+        val row = doc.row(account)
         val held = dest.held
         val members = held.items()
         val locals = held.objects("local_only")
-        val excluded = if (held.rows("overrides").any { it.str("field").startsWith("settings.") }) {
+        val excluded = if (enrollment || held.rows("overrides").any { it.str("field").startsWith("settings.") }) {
             manifest(dest)
         } else emptySet()
         val source = doc.profiles().items()
@@ -486,34 +596,47 @@ internal class SyncProfiles(
             } else p
         }
         val missing = members.filter { p -> source.none { it.sid() == p.sid() } && doc.value("removed").member("profiles", p.sid()) == null }
+        val deleted = if (enrollment) held.rows("deleted_here").filter { it.str("by") == "account" }.map { it.sid() }
+            else row.webDeletes(held, doc)
+        val sensitive = if (enrollment) JsonObject(row - "profile_selection")
+            .with("uses_profiles" to JsonPrimitive(true)).sensitive(held) else row.sensitive(held)
         val shared = (reviewed + missing).ifEmpty { listOf(held.main()) }.mapIndexed { index, p ->
             val id = p.optional("sync_id") ?: p.str("id")
             val active = byId[id]
             val suggested = when {
                 index == 0 -> held.main()
                 active != null -> active
-                else -> locals.singleOrNull { !it.flag("is_primary") && it.str("name").equals(p.str("name"), true) }
+                else -> locals.singleOrNull { !it.flag("is_primary") && it.str("name").equals(p.str("name"), ignoreCase = !enrollment) }
             }
-            val on = index == 0 || initial || (p in reviewed && (!row.enabled() || row.selects(id)))
+            val on = enrollment || index == 0 || initial || (p in reviewed && (!row.enabled() || row.selects(id)))
             SyncProfile(id, p.str("name"), index == 0, p.value("pin").containsKey("set") || p.needsRecovery() || suggested?.yes("has_pin") == true ||
                 active?.changeFields(held)?.contains("pin") == true,
                 on, suggested?.str("id"), index == 0 || active != null, p.optional("picture"), p in reviewed && row.selects(id),
                 held.rows("overrides").any { it.sid() == id } || id in held.ids("hidden_by_owner"),
-                id in row.webDeletes(held, doc), p.yes("is_child"),
+                id in deleted, p.yes("is_child"),
                 overrides = held.rows("overrides").filter { it.sid() == id && it.eligibleOverride(excluded) }.map {
                     val value = it["value"]
                     ProfileField(p.str("name"), it.str("field"), if (value is JsonPrimitive) value.content else value?.toString())
                 },
                 needsClear = p.value("pin").yes("clear") &&
                     (active == null || !row.enabled() || held.version() > doc.profiles().version()),
-                needsRecovery = p.needsRecovery(),
-                awaitingLibraries = active?.yes("awaiting_libraries") == true)
+                needsRecovery = p.needsRecovery() || (enrollment && p !in reviewed && p.yes("has_pin")),
+                awaitingLibraries = active?.yes("awaiting_libraries") == true,
+                requestsBlocked = p.yes("requests_blocked"), maximumRating = p.optional("max_content_rating").orEmpty())
         }
-        return ProfileReview(account, row.enabled(), held.number("max_profiles").toInt(), members.size + locals.size, shared,
-            locals.filterNot { it.flag("is_primary") }.map {
-                SyncProfile(it.str("id"), it.str("name"), false, it.flag("has_pin"), false, null, false, null, false, false, false, false)
-            }, row.sensitive(held), held.main().flag("has_pin"), doc.fingerprint(account, held),
-            detaching = row.yes("profile_detach"), pendingDeletion = row.value("profile_deletions").isNotEmpty())
+        val local = locals.filterNot { it.flag("is_primary") }.map {
+            SyncProfile(it.str("id"), it.str("name"), false, it.flag("has_pin"), false, null, false, null, false, false, false, false)
+        }
+        val suggested = if (enrollment && sensitive.isEmpty() && deleted.isEmpty()) {
+            val names = shared.map { it.name.lowercase() }.toMutableSet()
+            val matched = shared.mapNotNull { it.match }.toSet()
+            local.filter { it.id !in matched && names.add(it.name.lowercase()) }.map { it.id }.toSet()
+        } else emptySet()
+        return ProfileReview(account, row.enabled(), held.number("max_profiles").toInt(), members.size + locals.size,
+            shared, local, sensitive, held.main().flag("has_pin"), doc.fingerprint(account, held),
+            suggestedImports = suggested,
+            detaching = row.yes("profile_detach"), pendingDeletion = row.value("profile_deletions").isNotEmpty(),
+            excludedSettings = excluded.takeIf { enrollment }, listVersion = if (enrollment) doc.version() else null)
     }
 
     private suspend fun localDetails(dest: Destination, headers: Map<String, String> = dest.headers): Map<String, JsonObject> {
@@ -522,8 +645,15 @@ internal class SyncProfiles(
     }
 
     suspend fun apply(local: JsonObject, review: ProfileReview, choice: ProfileChoice) {
+        applyChoice(local, review, choice, null, automatic = false)
+    }
+
+    private suspend fun applyChoice(
+        local: JsonObject, review: ProfileReview, choice: ProfileChoice, enrollment: EnrollmentDelivery?, automatic: Boolean,
+    ) {
         val doc = local.book()
         val target = review.account
+        if (enrollment != null) require(review.listVersion == doc.version() && "uses_profiles" !in doc.row(target))
         val dest = read(doc, target)
         val held = dest.held
         require(doc.fingerprint(target, held) == review.revision)
@@ -532,14 +662,19 @@ internal class SyncProfiles(
         val selected = choice.selected
         val main = review.shared.first()
         require(main.id in selected && selected.all { id -> review.shared.any { it.id == id } })
+        require(choice.restrictions.keys.all { enrollment != null && !automatic && it != main.id && it in selected })
         require(choice.bring.all { id -> review.local.any { it.id == id } && id !in choice.matches.values })
         require(choice.matches.keys.all { it in selected } && choice.matches.values.distinct().size == choice.matches.size)
         require(choice.pins.values.all { pinPattern.matches(it) } && choice.pins.keys.none { it in choice.clearPins })
         require((choice.pins.keys + choice.clearPins).all { it in selected || it in choice.bring })
-        if (review.sensitive.isNotEmpty() || old.webDeletes(held, doc).isNotEmpty()) require(choice.acceptChanges != null)
-        require(choice.acceptChanges != true || old.webDeletes(held, doc).isEmpty())
-        val auth = main(dest, choice.pin)
-        val excluded = manifest(dest, auth)
+        val deleted = review.shared.any { it.deleted } || old.webDeletes(held, doc).isNotEmpty()
+        if (review.sensitive.isNotEmpty() || deleted) require(choice.acceptChanges != null)
+        require(choice.acceptChanges != true || !deleted)
+        enrollment?.check()
+        // Automatic enrollment validates the complete proposed set before requesting a PIN.
+        val verified = if (automatic) null else main(dest, choice.pin)
+        val excluded = manifest(dest, verified ?: dest.headers)
+        if (enrollment != null) require(review.excludedSettings == excluded)
         val items = mutableListOf<JsonObject>()
         val matches = mutableMapOf<String, JsonElement>()
         val order = choice.order.ifEmpty { review.shared.map { it.id } }
@@ -553,6 +688,7 @@ internal class SyncProfiles(
                 existing == null -> {
                     // Older summaries omit the source hash and restrictions. Never infer defaults
                     // that would clear these on the profile we are importing.
+                    if (enrollment != null) requireNotNull(source).requireProfileSummary()
                     if (localRow != null) require(localRow.keys.containsAll(limits + setOf("settings", "picture")))
                     importProfile(requireNotNull(source), id, excluded, held)
                 }
@@ -562,7 +698,7 @@ internal class SyncProfiles(
             }
             if (key in selected || key in choice.bring) {
                 if (match != null) matches[id] = JsonPrimitive(match)
-                val edits = if (member != null && old.selects(id)) member.changeFields(held) else emptySet()
+                val edits = if (member != null && (enrollment != null || old.selects(id))) member.changeFields(held) else emptySet()
                 if (edits.isNotEmpty()) {
                     val allowed = if (choice.acceptChanges == true) edits else edits - limits
                     item = item.mergeFields(requireNotNull(member), allowed, excluded, now)
@@ -573,10 +709,25 @@ internal class SyncProfiles(
                         item = item.stamped("name", JsonPrimitive(name), now)
                     }
                 }
+                choice.restrictions[key]?.let { change ->
+                    change.child?.let { item = item.stamped("is_child", JsonPrimitive(it), now) }
+                    change.requestsBlocked?.let { item = item.stamped("requests_blocked", JsonPrimitive(it), now) }
+                    change.maximumRating?.let { item = item.stamped("max_content_rating", JsonPrimitive(it), now) }
+                }
+                if (automatic && id !in held.ids("hidden_by_owner")) {
+                    require(!item.needsRecovery())
+                    // Recovery can change a shared limit even when the resulting item
+                    // agrees with this server. Check both sides before committing.
+                    for (prior in listOfNotNull(existing, source)) {
+                        require(limits.all { it in prior && prior[it] == item[it] })
+                    }
+                }
                 val declined = "pin" in edits && choice.acceptChanges == false
                 val pin = when {
                     declined -> null
                     key == main.id && "pin" in edits && member?.yes("has_pin") == true -> choice.pin
+                    enrollment != null && key == main.id && item.needsRecovery() &&
+                        key !in choice.clearPins && source?.yes("has_pin") == true -> choice.pin
                     else -> choice.pins[key]
                 }
                 val clear = !declined && key in choice.clearPins
@@ -629,10 +780,15 @@ internal class SyncProfiles(
                 }.array())
             }
         })
+        require(items.size <= 64)
         profileBody(updated, target, held, excluded)
+        enrollment?.check()
+        val auth = verified ?: main(dest, choice.pin)
+        enrollment?.check()
         val saved = store.commitProfiles(local, updated)
-        val sent = send(saved, dest, auth, excluded)
-        refresh(sent)
+        enrollment?.committed = true
+        val sent = send(saved, dest, auth, excluded, enrollment)
+        if (enrollment == null) refresh(sent)
     }
 
     suspend fun retryDeletion(local: JsonObject, review: ProfileReview, pin: String?) {
@@ -762,7 +918,9 @@ internal class SyncProfiles(
     }
 
     // A server can resize an upload. Only its original hash travels with later copies.
-    private suspend fun copyPicture(doc: JsonObject, dest: Destination, item: JsonObject, auth: Map<String, String>?) {
+    private suspend fun copyPicture(
+        doc: JsonObject, dest: Destination, item: JsonObject, auth: Map<String, String>?, enrollment: EnrollmentDelivery?,
+    ) {
         val id = item.sid()
         val picture = item.str("picture")
         require(Regex("sha256:[a-f0-9]{64}").matches(picture))
@@ -795,6 +953,7 @@ internal class SyncProfiles(
             val request = Request.Builder().url(current.base + "/profiles/$localId/avatar").put(form)
             val headers = if (current.base == dest.base && auth != null) auth else main(current, null)
             headers.forEach { (k, v) -> request.header(k, v) }
+            enrollment?.check()
             current.http.execute(request.build())
             return
         }
@@ -802,14 +961,18 @@ internal class SyncProfiles(
 
     private suspend fun send(
         state: JsonObject, dest: Destination, auth: Map<String, String>? = null, excluded: Set<String>? = null,
+        enrollment: EnrollmentDelivery? = null,
     ): JsonObject {
         val doc = state.book()
-        val updated = deliver(doc, dest, auth, excluded)
+        enrollment?.check()
+        val updated = deliver(doc, dest, auth, excluded, enrollment)
+        enrollment?.check()
         return if (updated == doc) state else store.commitProfiles(state, updated)
     }
 
     private suspend fun deliver(
         doc: JsonObject, dest: Destination, auth: Map<String, String>?, excluded: Set<String>?,
+        enrollment: EnrollmentDelivery? = null,
     ): JsonObject {
         val row = doc.row(dest.account)
         val held = dest.held
@@ -838,6 +1001,7 @@ internal class SyncProfiles(
                     require(challenge.str("server_id") == dest.account.serverId)
                     val envelope = signSyncEnvelope("profile-set", challenge, body.set("account_id", dest.account.accountId),
                         SyncKey.fromScalar(row.str("person_key").raw(32)))
+                    enrollment?.check()
                     dest.http.request(url, "PUT", envelope)
                 } else {
                     dest.http.request(url, "PUT", body, auth ?: main(dest, null))
@@ -855,7 +1019,7 @@ internal class SyncProfiles(
         for (item in doc.profiles().items()) {
             if (!row.selects(item.sid()) || item.optional("picture")?.startsWith("sha256:") != true) continue
             if (item.sid() in awaiting || done && ids.any { it.sid() == item.sid() && it["picture"] != item["picture"] }) {
-                copyPicture(doc, dest, item, auth)
+                copyPicture(doc, dest, item, auth, enrollment)
             }
         }
         if (awaitingLibraries && !detach) outstanding[slot] = dest.account else outstanding.remove(slot)
@@ -871,6 +1035,23 @@ internal class SyncProfiles(
     }
 
     private fun JsonObject.strOrEmptyToken() = requireNotNull(optional("edits_token"))
+
+    private fun foldEdits(doc: JsonObject, dest: Destination, excluded: Set<String>): JsonObject {
+        val row = doc.row(dest.account)
+        val held = dest.held
+        require(held.version() <= doc.profiles().version())
+        if (!row.enabled() || !held.flag("participating") || held.strOrEmptyToken().isEmpty() ||
+            row.optional("profile_reviewed_edits") == held.digest()) return doc
+        require(row.webDeletes(held, doc).isEmpty() && row.sensitive(held).isEmpty())
+        val changes = row.activeEdits(held).associateBy { it.sid() }
+        val items = doc.profiles().items().map { p ->
+            val source = changes[p.sid()] ?: return@map p
+            p.mergeFields(source, source.changeFields(held), excluded, stamp())
+        }
+        return if (items != doc.profiles().items() || held.version() == doc.profiles().version()) {
+            doc.revise(items, held.version())
+        } else doc
+    }
 
     /** Read every participating source before writing. Each account can finish independently. */
     suspend fun refresh(local: JsonObject, verified: SyncAccount? = null, auth: Map<String, String>? = null, wakeServer: String? = null): JsonObject {
@@ -888,22 +1069,10 @@ internal class SyncProfiles(
             if (!row.enabled() && !row.yes("profile_detach")) continue
             try {
                 val dest = read(doc, target)
-                val held = dest.held
-                if (held.version() > doc.profiles().version()) continue
                 val excluded = manifest(dest)
-                if (row.enabled() && held.flag("participating") && held.strOrEmptyToken().isNotEmpty() &&
-                    row.optional("profile_reviewed_edits") != held.digest()) {
-                    if (row.webDeletes(held, doc).isNotEmpty() || row.sensitive(held).isNotEmpty()) continue
-                    val changes = row.activeEdits(held).associateBy { it.sid() }
-                    val items = doc.profiles().items().map { p ->
-                        val source = changes[p.sid()] ?: return@map p
-                        p.mergeFields(source, source.changeFields(held), excluded, stamp())
-                    }
-                    if (items != doc.profiles().items() || held.version() == doc.profiles().version()) {
-                        propagate = propagate || items != doc.profiles().items()
-                        doc = doc.revise(items, held.version())
-                    }
-                }
+                val folded = foldEdits(doc, dest, excluded)
+                propagate = propagate || folded.profiles().items() != doc.profiles().items()
+                doc = folded
                 ready.add(dest to excluded)
             } catch (cancel: CancellationException) {
                 throw cancel

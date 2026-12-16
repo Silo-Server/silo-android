@@ -44,6 +44,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
+import kotlinx.coroutines.CancellationException
+import org.koin.compose.koinInject
+import org.siloserver.silo.common.sync.PhoneSync
+import org.siloserver.silo.common.sync.PhoneSyncState
+import org.siloserver.silo.model.profile.ActiveProfileStore
+import org.siloserver.silo.model.server.AccountEntry
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -146,16 +153,25 @@ fun SettingsScreen(
     val matchesFavorites = search.matches(*searchTerms(CommonR.string.settings_search_terms_favorites, "library", "favorites"))
     val matchesHistory = search.matches(*searchTerms(CommonR.string.settings_search_terms_history, "library", "history", "watch history"))
     val matchesCollections = search.matches(*searchTerms(CommonR.string.settings_search_terms_collections, "library", "collections"))
-    val sync = org.koin.compose.koinInject<org.siloserver.silo.common.sync.PhoneSync>()
-    val syncState by sync.state.collectAsState()
-    val matchesSync = search.matches(
+    val sync = koinInject<PhoneSync>()
+    val syncState = sync.settingsState()
+    val matchesConnection = search.matches(stringResource(CommonR.string.settings_overview_connection), "connection")
+    val matchesSync = syncState != null && (matchesConnection || search.matches(
+        "silo sync", "sync", "passkey", "recovery", "recovery kit", "backup", "devices", "profiles",
+        stringResource(CommonR.string.sync_description),
         stringResource(CommonR.string.sync_title), stringResource(CommonR.string.sync_join),
         stringResource(CommonR.string.sync_devices), stringResource(CommonR.string.sync_pairTv),
         stringResource(CommonR.string.siloSync_security), stringResource(CommonR.string.sync_recoveryCode),
         stringResource(CommonR.string.siloSync_addDevice), stringResource(CommonR.string.sync_addPasskey),
+    ))
+    val matchesServer = matchesConnection || search.matches(
+        *searchTerms(CommonR.string.settings_search_terms_server, "server", "account", "accounts", "sign out"),
+        stringResource(CommonR.string.accounts_title), serverLabel,
     )
-    val matchesServer = search.matches(*searchTerms(CommonR.string.settings_search_terms_server, "server", "connection", "accounts"), serverLabel)
-    val matchesPairDevice = search.matches(*searchTerms(CommonR.string.settings_search_terms_pairDevice, "connection", "pair", "device", "tv", "link", "sign in"))
+    val matchesPairDevice = matchesConnection || search.matches(
+        *searchTerms(CommonR.string.settings_search_terms_pairDevice, "pair", "device", "tv", "link", "sign in", "approve", "code", "app"),
+        stringResource(CommonR.string.signInTv_settingsLabel),
+    )
     // External sign-in (OIDC/LDAP): shown only on servers that have it.
     val matchesSignIn = signInState.visible &&
         search.matches(*searchTerms(CommonR.string.settings_search_terms_signIn, "sign-in", "sign in", "account", "provider", "connect", "disconnect", "sso"))
@@ -340,6 +356,16 @@ fun SettingsScreen(
             if (matchesSync || matchesServer || matchesPairDevice) {
                 item(key = "connection") {
                     SettingsSection(title = stringResource(CommonR.string.settings_overview_connection)) {
+                        if (matchesSync) {
+                            SettingsNavigationRow(
+                                label = stringResource(CommonR.string.sync_title),
+                                modifier = Modifier.testTag("settings.siloSync"),
+                                description = stringResource(CommonR.string.sync_description),
+                                icon = Icons.Filled.Sync,
+                                value = org.siloserver.silo.android.ui.screens.auth.syncStatusLabel(syncState),
+                                onClick = { sync.showPanel() },
+                            )
+                        }
                         if (matchesServer) {
                             // Settings › Accounts: every saved server and account (spec §4.5).
                             SettingsNavigationRow(
@@ -347,14 +373,6 @@ fun SettingsScreen(
                                 icon = Icons.Filled.Dns,
                                 value = serverLabel,
                                 onClick = onNavigateToServers,
-                            )
-                        }
-                        if (matchesSync) {
-                            SettingsNavigationRow(
-                                label = stringResource(CommonR.string.sync_title),
-                                icon = Icons.Filled.Sync,
-                                value = org.siloserver.silo.android.ui.screens.auth.syncStatusLabel(syncState),
-                                onClick = { sync.showPanel() },
                             )
                         }
                         if (matchesPairDevice) {
@@ -475,3 +493,31 @@ private fun searchTerms(@StringRes id: Int, vararg english: String): Array<Strin
 private fun diagnosticsAvailabilityLabel(availability: DiagnosticsAvailabilityUi): String? =
     availability.takeIf { it != DiagnosticsAvailabilityUi.INELIGIBLE }
         ?.let { stringResource(diagnosticsAvailabilityTitle(it)) }
+
+/** Refresh local membership when returning from Sync or when saved accounts change. */
+@Composable
+internal fun PhoneSync.settingsState(accountsKey: List<AccountEntry>? = null): PhoneSyncState? {
+    val viewer by koinInject<ActiveProfileStore>().activeProfile.collectAsState()
+    if (viewer?.isChild != false) return null
+    val panel by panelRequest.collectAsState()
+    val current by state.collectAsState()
+    var ready by remember(this, viewer?.id, accountsKey) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(this, viewer?.id, accountsKey, panel) {
+        if (panel == null) {
+            try {
+                reload()
+                ready = true
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // Keep recovery reachable, but never offer a stale saved login.
+                ready = false
+            }
+        }
+    }
+    return when (ready) {
+        true -> current
+        false -> PhoneSyncState(unavailable = true)
+        null -> current.takeIf { accountsKey == null }
+    }
+}

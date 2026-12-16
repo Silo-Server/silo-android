@@ -29,6 +29,11 @@ internal class SyncKit private constructor(
             record.raw(16)
             return SyncKit(if (app) APP else if (protected) PASSWORD else RECOVERY, httpsAddress(store), record, random())
         }
+        fun parseRecovery(item: String): SyncKit {
+            require(item.length <= 4096)
+            return parse(item).also { require(it.type == "recovery") }
+        }
+
         fun parse(item: String): SyncKit {
             val parts = item.trim().split(".")
             require(parts.size in 3..4 && parts[0] in setOf(RECOVERY, PASSWORD, APP))
@@ -38,6 +43,8 @@ internal class SyncKit private constructor(
         }
     }
 }
+
+fun isSyncRecoveryKit(item: String): Boolean = runCatching { SyncKit.parseRecovery(item) }.isSuccess
 
 internal class OpenedList(val doc: JsonObject, val listKey: ByteArray, val record: ByteArray, val epoch: Long) {
     val wrapSecret = doc.str("wrap_secret").raw(32)

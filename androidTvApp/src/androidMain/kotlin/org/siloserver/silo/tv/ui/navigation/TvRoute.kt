@@ -19,6 +19,7 @@ sealed class TvRoute(val route: String) {
     // --- Auth flow (no drawer) ---
     data object ServerSetup : TvRoute("server_setup")
     data object ServerList : TvRoute("server_list")
+    data object SyncPairing : TvRoute("sync_pairing")
 
     /**
      * Change Account (owner decision 2026-11-02): saved servers and their

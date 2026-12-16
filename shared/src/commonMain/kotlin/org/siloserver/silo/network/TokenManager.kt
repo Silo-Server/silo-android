@@ -80,6 +80,8 @@ data class AccountSignIn(
     val keepsRememberedProfile: Boolean = false,
     /** A successful Sync key sign-in may move this verified deployment to an alternate URL. */
     val verifiedRouteServerId: String? = null,
+    /** A TV invitation can save another login without selecting it or interrupting this viewer. */
+    val preserveActiveAccountId: String? = null,
     /** Persist a pairing journal before the new login and its credentials become visible. */
     val beforeLoginCommit: ((serverId: String, loginId: String) -> Unit)? = null,
 )
@@ -136,6 +138,7 @@ interface TokenManager {
         expectedIdentity: AccountSessionExpectation? = null,
         account: AccountSignIn?,
     ): String? {
+        check(account?.preserveActiveAccountId == null) { "Saving an inactive account requires account storage" }
         replaceAccountSession(serverId, serverUrl, accessToken, refreshToken, expiresIn, profileId, profileToken, expectedIdentity)
         return null
     }

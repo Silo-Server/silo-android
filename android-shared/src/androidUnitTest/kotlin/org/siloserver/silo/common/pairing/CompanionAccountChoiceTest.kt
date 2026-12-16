@@ -34,7 +34,7 @@ class CompanionAccountChoiceTest {
         CompanionAccountChoice("Living Room", listOf(home, work), mode, limit)
 
     @Test
-    fun onlyThePhonesOwnAccountStartsSelectedAndExpiredOnesCantBePicked() {
+    fun fallbackUsesOnlyThePhonesAccountAndExpiredOnesCantBePicked() {
         val choice = choice(CompanionSelectionMode.Several)
         assertEquals(setOf(alex), choice.initialSelection())
         assertFalse(choice.isEnabled(setOf(alex), wkim))
@@ -45,9 +45,16 @@ class CompanionAccountChoiceTest {
     }
 
     @Test
-    fun approvalNamesTheOnlyEligibleAccountOrRequiresAnExplicitSelection() {
+    fun reviewSelectsEligibleAccountsInSendOrderWithinReceiverLimits() {
         val many = choice(CompanionSelectionMode.Several)
-        assertTrue(many.approvalSelection().isEmpty())
+        assertEquals(listOf(alex, sam, wsam), many.approvalSelection().toList())
+        assertEquals(setOf(alex, sam), many.copy(limit = 2).approvalSelection())
+        assertEquals(setOf(alex, wsam), many.copy(mode = CompanionSelectionMode.OnePerServer).approvalSelection())
+        val reversed = many.copy(servers = listOf(work, home))
+        assertEquals(setOf(alex), reversed.copy(mode = CompanionSelectionMode.One).approvalSelection())
+        assertEquals(listOf(alex, wsam), reversed.copy(limit = 2).approvalSelection().toList())
+        assertEquals(setOf(sam, wsam), many.toggle(many.approvalSelection(), alex))
+        assertTrue(many.copy(servers = listOf(work.copy(accounts = work.accounts.take(1)))).approvalSelection().isEmpty())
         val single = many.copy(servers = listOf(work))
         assertEquals(setOf(wsam), single.approvalSelection())
         assertEquals("wsam", single.resolve(single.approvalSelection()).single().account.username)

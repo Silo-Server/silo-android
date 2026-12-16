@@ -290,6 +290,37 @@ class EncryptedTokenManagerImpl(
             ?: error("account replacement requires a registered server")
         val androidRegistry = registry as? AndroidServerRegistry
             ?: error("persistent account replacement requires AndroidServerRegistry")
+        val viewer = account?.preserveActiveAccountId
+        if (viewer != null) {
+            val expected = requireNotNull(expectedIdentity)
+            require(!account.serverUserId.isNullOrBlank() && account.verifiedRouteServerId == null)
+            // Save the invited login under the same locks as a switch, but never publish it as
+            // the active identity. A restart at the commit boundary must still open the viewer.
+            return tokenWriteMutex.withLock {
+                identityTransitions.withCurrentGeneration(expected.generation) {
+                    mutex.withLock {
+                        ensureCacheMatchesRegistryLocked()
+                        if (!expected.installationAllowed() || temporaryScope != null || activeAccountId != viewer ||
+                            registry.activeAccount.value?.needsSignIn != false) throw AccountSessionChangedException()
+                        val loginId = java.util.UUID.randomUUID().toString()
+                        account.beforeLoginCommit?.invoke(targetServerId, loginId)
+                        val lifetime = expiresIn * 1_000L
+                        val saved = androidRegistry.commitAccountReplacement(
+                            serverId = targetServerId, reauthAccountId = null,
+                            serverUserId = account.serverUserId, username = account.username,
+                            profileId = null, profileToken = null,
+                            accessToken = accessToken, refreshToken = refreshToken,
+                            expiryEpochMs = System.currentTimeMillis() + lifetime, lifetimeMs = lifetime,
+                            keepRememberedProfile = account.keepsRememberedProfile,
+                            loginId = loginId, preserveActiveAccountId = viewer,
+                        )
+                        failedAuthorityWrites.remove(saved.accountId)
+                        afterAccountSessionCommit()
+                        saved.accountId
+                    }
+                } ?: throw AccountSessionChangedException()
+            }
+        }
         return tokenWriteMutex.withLock {
             identityTransitions.changing(
                 kind = IdentityTransitionKind.ACCOUNT_REPLACE,

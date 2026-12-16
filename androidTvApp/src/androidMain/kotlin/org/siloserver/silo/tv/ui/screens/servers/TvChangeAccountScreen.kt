@@ -28,12 +28,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -55,6 +58,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -63,11 +70,13 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
+import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.context.GlobalContext
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.sync.TvSync
 import org.siloserver.silo.common.ui.marquee.MarqueeColors
 import org.siloserver.silo.common.ui.marquee.MarqueeScene
 import org.siloserver.silo.common.ui.marquee.MarqueeScrim
@@ -133,10 +142,9 @@ private fun addAccountKey(serverId: String) = "add/$serverId"
  *
  * Left and Right move between the rail and the accounts, Up and Down within
  * them. Focus starts on the open account, or with [addAccountOn] on that
- * server's "Add an account". On the root screen ([isRoot]: no account is
- * open, or Profile Selection asked with several accounts saved, so no profile
- * is) Back goes from the accounts to the rail first, and choosing the open
- * account opens it like any other.
+ * server's "Add an account". Back goes from the accounts to the rail first.
+ * When this is the root screen ([isRoot]), choosing the open account
+ * opens it like any other.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -146,10 +154,16 @@ fun TvChangeAccountScreen(
     onOpenPicker: (switched: Boolean) -> Unit,
     onSignIn: (username: String?, switched: Boolean) -> Unit,
     onAddServer: () -> Unit,
+    onSyncPairing: () -> Unit,
     viewModel: TvChangeAccountViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
     val groups = state.groups
+    val sync = koinInject<TvSync>()
+    val review = rememberTvInboxReview(sync)
+    val inbox by sync.accountInbox.collectAsState()
+    val invitations = inbox.filter { it.invitation }
+    val invitationKeys = invitations.map { it.key }
 
     LaunchedEffect(Unit) { MarqueeScene.focus = MarqueeScene.Focus.Account }
 
@@ -171,43 +185,45 @@ fun TvChangeAccountScreen(
     fun railRequester(key: String) = railRequesters.getOrPut(key) { FocusRequester() }
     fun paneRequester(key: String) = paneRequesters.getOrPut(key) { FocusRequester() }
     var focusedKey by remember { mutableStateOf<String?>(null) }
-    val paneFocused = focusedKey?.let { it != AddServerKey && !it.startsWith(RailKeyPrefix) } == true
-
     /** Where Right from the rail lands: the open account, else the first card. */
     fun paneEntryKey(group: AccountServerGroup): String =
         group.accounts.firstOrNull { it.isCurrent }?.key()
             ?: group.accounts.firstOrNull()?.key()
             ?: addAccountKey(group.server.id)
 
-    // Focus starts on the open account, or on "Add an account" when asked,
-    // once the groups reflect the registry (the initial empty state would
-    // anchor on Add server and keep it there).
-    var anchored by remember { mutableStateOf(false) }
-    LaunchedEffect(state.loaded) {
-        if (!state.loaded || anchored) return@LaunchedEffect
+    val paneKeys = shown?.let { group -> group.accounts.map { it.key() } + addAccountKey(group.server.id) }.orEmpty()
+    val railKeys = invitationKeys + groups.map { railKey(it.server.id) } + AddServerKey + SyncPairingKey
+    var previousInvitations by remember { mutableStateOf(emptyList<String>()) }
+    // Only choose a new target on entry or if a refresh removed the focused
+    // row. Never move from a surviving account to an incoming invitation.
+    LaunchedEffect(state.loaded, railKeys, paneKeys) {
+        if (!state.loaded) return@LaunchedEffect
+        val adjacent = removedInvitationTarget(focusedKey, previousInvitations, invitationKeys)
+        railRequesters.keys.retainAll(railKeys.toSet())
+        previousInvitations = invitationKeys
         val group = shown
         val target = when {
-            group == null -> AddServerKey
+            focusedKey in railKeys || focusedKey in paneKeys -> return@LaunchedEffect
+            adjacent != null -> adjacent
+            group == null -> invitationKeys.firstOrNull() ?: SyncPairingKey
             addAccountOn != null && group.server.id == addAccountOn -> addAccountKey(group.server.id)
             else -> paneEntryKey(group)
         }
         requestFocusUntilObserved(
             maxAttempts = TvFrameRelocationMaxAttempts,
             awaitAttempt = { withFrameNanos { } },
-            requestFocus = {
-                val requester = if (target == AddServerKey) railRequesters[AddServerKey] else paneRequesters[target]
-                requester?.requestFocus() ?: false
-            },
+            requestFocus = { (railRequesters[target] ?: paneRequesters[target])?.requestFocus() ?: false },
             isFocused = { focusedKey == target },
         )
-        anchored = true
     }
 
-    // On the root screen there is nothing behind it: Back steps from the
-    // accounts to the rail first (Roku), and leaves Silo from the rail.
-    BackHandler(enabled = isRoot && paneFocused && shown != null) {
+    // Back from the pane returns to its server. Back from any rail action
+    // leaves the screen, including when the rail contains invitations.
+    BackHandler(enabled = focusedKey in paneKeys) {
         shown?.let { railRequester(railKey(it.server.id)).requestFocus() }
     }
+
+    TvInboxDialogs(sync, inbox, review)
 
     Box(Modifier.fillMaxSize()) {
         MarqueeScrim(MarqueeScrimStyle.Ambient)
@@ -236,25 +252,34 @@ fun TvChangeAccountScreen(
             Spacer(Modifier.height(20.dp))
             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 // The rail.
-                ScrollingColumn(
-                    width = RailWidth,
-                    spacing = RailRowGap,
-                    footer = {
-                        Spacer(Modifier.height(AddServerGap))
-                        RailRow(
-                            name = stringResource(CommonR.string.accounts_addServer),
-                            server = null,
-                            selected = false,
-                            modifier = Modifier
-                                .focusRequester(railRequester(AddServerKey))
-                                .focusProperties {
-                                    shown?.let { right = paneRequester(paneEntryKey(it)) }
-                                }
-                                .onFocusChanged { if (it.isFocused) focusedKey = AddServerKey },
-                            onClick = viewModel::onAddServer,
+                fun railAction(key: String) = Modifier
+                    .focusRequester(railRequester(key))
+                    .focusProperties { shown?.let { right = paneRequester(paneEntryKey(it)) } }
+                    .onFocusChanged { if (it.isFocused) focusedKey = key }
+                ScrollingColumn(width = RailWidth, spacing = RailRowGap) {
+                    if (invitations.isNotEmpty()) {
+                        Text(
+                            text = stringResource(CommonR.string.sync_tvInvitations),
+                            color = MarqueeColors.InkSecondary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = RailInset).semantics { heading() },
                         )
-                    },
-                ) {
+                        invitations.forEach { entry ->
+                            key(entry.key) {
+                                RailRow(
+                                    name = if (review.pendingKey == entry.key) stringResource(CommonR.string.common_loading)
+                                        else entry.rowLabel(),
+                                    server = null,
+                                    icon = Icons.Outlined.Lock,
+                                    selected = false,
+                                    modifier = railAction(entry.key).semantics { if (review.pendingKey != null) disabled() },
+                                    onClick = { review.open(entry) },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                    }
                     groups.forEach { group ->
                         val key = railKey(group.server.id)
                         RailRow(
@@ -273,6 +298,22 @@ fun TvChangeAccountScreen(
                             onClick = { paneRequester(paneEntryKey(group)).requestFocus() },
                         )
                     }
+                    Spacer(Modifier.height(AddServerGap - RailRowGap))
+                    RailRow(
+                        name = stringResource(CommonR.string.accounts_addServer),
+                        server = null,
+                        selected = false,
+                        modifier = railAction(AddServerKey),
+                        onClick = viewModel::onAddServer,
+                    )
+                    RailRow(
+                        name = stringResource(CommonR.string.siloSync_showQR),
+                        server = null,
+                        icon = Icons.Outlined.PhoneAndroid,
+                        selected = false,
+                        modifier = railAction(SyncPairingKey),
+                        onClick = onSyncPairing,
+                    )
                 }
                 Spacer(Modifier.width(PaneGap))
                 // The shown server's accounts, then "Add an account" on it.
@@ -327,8 +368,7 @@ fun TvChangeAccountScreen(
 
 /**
  * A column of rows that scrolls when they don't fit, one focus group, with
- * an arrow under it while rows wait above or below. [footer] stays under the
- * scrolling rows.
+ * an arrow under it while rows wait above or below.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -336,7 +376,6 @@ private fun ScrollingColumn(
     width: Dp,
     spacing: Dp,
     scrollKey: Any? = null,
-    footer: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val scroll = remember(scrollKey) { ScrollState(0) }
@@ -350,7 +389,6 @@ private fun ScrollingColumn(
             verticalArrangement = Arrangement.spacedBy(spacing),
             content = content,
         )
-        footer?.invoke(this)
         // Always takes its height, so the columns don't move when it shows.
         Row(
             modifier = Modifier.fillMaxWidth().height(26.dp).padding(top = 4.dp),
@@ -384,6 +422,7 @@ private fun RailRow(
     name: String,
     server: ServerEntry?,
     selected: Boolean,
+    icon: ImageVector = Icons.Filled.Add,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -394,6 +433,7 @@ private fun RailRow(
         modifier = modifier
             .fillMaxWidth()
             .height(RailRowHeight)
+            .semantics { if (server != null) this.selected = selected }
             .clip(RailShape)
             .background(
                 when {
@@ -415,7 +455,7 @@ private fun RailRow(
             )
         } else {
             Box(Modifier.size(RailMark), contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Add, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
+                Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
             }
         }
         Spacer(Modifier.width(RailTextGap))

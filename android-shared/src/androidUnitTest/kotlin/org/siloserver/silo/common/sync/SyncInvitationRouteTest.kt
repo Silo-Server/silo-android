@@ -8,6 +8,7 @@ import java.time.Instant
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
@@ -126,6 +127,62 @@ class SyncInvitationRouteTest {
             assertEquals("/prefix/api/v2/auth/device/preapprove", approval.path)
             assertEquals("Bearer active", approval.getHeader("Authorization"))
         }
+    }
+
+    @Test
+    fun protectedInvitationsReserveOnlyAfterVerificationAndDoNotRepeatForTheSameMembership() = runBlocking {
+        val proxyKey = random().b64()
+        var verifications = 0
+        var approvals = 0
+        val phone = phone("https://proxy.test", random().b64(), SyncTransport { request ->
+            val response = when (request.url.pathSegments.last()) {
+                "status" -> return@SyncTransport SyncResponse(emptyBody.set("last_entry", 0), 200, null)
+                "entries" -> return@SyncTransport SyncResponse(emptyBody.set("position", 1), 201, null)
+                "identity" -> """{"server_id":"home"}"""
+                "capability" -> """{"state":"available","preapprove":true}"""
+                "profiles" -> """{"items":[{"id":"main","is_primary":true,"has_pin":true}]}"""
+                "session" -> """{"manage":true,"approve":false}"""
+                "verify-pin" -> if (++verifications == 1) """{"valid":false}"""
+                    else """{"valid":true,"profile_token":"verified"}"""
+                "preapprove" -> {
+                    approvals++
+                    assertEquals("main", request.header("X-Profile-Id"))
+                    assertEquals("verified", request.header("X-Profile-Token"))
+                    """{"id":"${UUID.randomUUID()}","device_code":"code","expires_at":"${Instant.now().plusSeconds(300)}"}"""
+                }
+                "preapprovals" -> """{"items":[]}"""
+                else -> error("Unexpected request")
+            }
+            SyncResponse(response.encodeToByteArray().json(), 200, null, proxyKey)
+        })
+        val original = phone.vault.read()
+        val challenge = assertFailsWith<EnrollmentPinRequired> { phone.inviteTv(original, tv, target) }
+        assertEquals("main", challenge.profile)
+        assertFailsWith<EnrollmentPinRequired> { phone.inviteTv(original, tv, target, "other", "1234") }
+        assertEquals(0, verifications)
+        assertTrue(assertFailsWith<EnrollmentPinRequired> {
+            phone.inviteTv(original, tv, target, challenge.profile, "0000")
+        }.wrong)
+        assertEquals(original, phone.vault.read())
+        val sent = phone.inviteTv(original, tv, target, challenge.profile, "1234")
+        val offer = sent.invitations().single()
+        assertTrue(offer.sent)
+        assertTrue(offer.matches(target.copy(name = "Renamed")))
+        assertFalse(offer.matches(target.copy(accountId = "other")))
+        assertFalse(offer.matches(target.copy(serverId = "other")))
+        assertEquals(sent, phone.inviteTv(sent, tv, target))
+        assertEquals(1, approvals)
+
+        val job = sent.rows("invitations").single()
+        fun offerFor(row: JsonObject) = sent.replaceRow("invitations", row).invitations().single()
+        val queued = offerFor(JsonObject(job - "sent"))
+        assertTrue(queued.matches(target))
+        assertFalse(queued.sent)
+        assertFalse(offerFor(job.set("withdraw", stamp())).matches(target))
+        assertFalse(offerFor(job.set("join_id", EARLIEST)).matches(target))
+        assertFalse(offerFor(job.set("inbox", random().b64())).matches(target))
+        assertFalse(offerFor(job.set("tv", random(16).b64())).matches(target))
+        assertFalse(offerFor(job.with("message" to job.value("message").set("expiresAt", EARLIEST))).matches(target))
     }
 
     @Test

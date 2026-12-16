@@ -62,12 +62,21 @@ internal suspend fun withdrawTvApprovals(route: SyncRoute, headers: Map<String, 
     if (matches.isNotEmpty()) check(waitingApprovals(route, headers, bindings).isEmpty())
 }
 
-internal suspend fun PhoneSync.inviteTv(state: JsonObject, tvId: String, account: SyncAccount): JsonObject {
+suspend fun PhoneSync.inviteWithPin(device: SyncDevice, account: SyncAccount, profile: String, pin: String) = run {
+    inviteTv(store.refresh(it), device.id, account, profile, pin)
+    Unit
+}
+
+internal suspend fun PhoneSync.inviteTv(
+    state: JsonObject, tvId: String, account: SyncAccount, pinProfile: String? = null, pin: String? = null,
+): JsonObject {
     val doc = state.book()
     val tv = doc.publicDevice(tvId)
     require(tv.str("kind") == "tv")
     val inbox = tv.value("inbox")
     val id = inbox.str("id")
+    // A retry can arrive after another screen queued this same account for delivery.
+    if (state.invitations().any { it.tv == tvId && it.matches(account) }) return state
     val status = http.request("${httpsAddress(state.str("store"))}/v1/inboxes/$id/status", headers = state.deviceHeaders()).body
     val note = status.tvNote(inbox)
     val inventory = if (note == null || note.number("number") == inbox.number("last_note")) inbox else {
@@ -105,11 +114,16 @@ internal suspend fun PhoneSync.inviteTv(state: JsonObject, tvId: String, account
     require(capability.str("state") == "available" && capability["preapprove"] == JsonPrimitive(true))
     val profiles = route.request(route.base + "/api/v2/profiles", headers = sessionHeaders).body.objects("items")
     val main = profiles.single { it["is_primary"] == JsonPrimitive(true) }
-    val headers = if (sessionHeaders["X-Profile-Id"] == null && main["has_pin"] != JsonPrimitive(true)) {
-        sessionHeaders + ("X-Profile-Id" to main.str("id"))
-    } else sessionHeaders
-    require(headers["X-Profile-Id"] == main.str("id"))
-    if (main["has_pin"] == JsonPrimitive(true)) require(!headers["X-Profile-Token"].isNullOrBlank())
+    val profile = main.str("id")
+    require(sessionHeaders["X-Profile-Id"] == profile ||
+        (sessionHeaders["X-Profile-Id"] == null && sessionHeaders["X-Profile-Token"] == null))
+    val headers = if (main["has_pin"] == JsonPrimitive(true) && sessionHeaders["X-Profile-Token"].isNullOrBlank()) {
+        if (pinProfile != profile || pin.isNullOrEmpty()) throw EnrollmentPinRequired(profile)
+        val bearer = mapOf("Authorization" to sessionHeaders.getValue("Authorization"))
+        route.enrollmentHeaders(bearer, profile, pin).also { require(it["X-Profile-Id"] == profile) }
+    } else {
+        sessionHeaders + ("X-Profile-Id" to profile)
+    }
     val reserved = inventory.with("used_fingerprints" to (used + fingerprint).asStrings())
     val ref = emptyBody.set("server_id", account.serverId).set("account_id", account.accountId)
         .set("join_id", join).set("binding", fingerprint)
@@ -132,11 +146,35 @@ internal suspend fun PhoneSync.inviteTv(state: JsonObject, tvId: String, account
     return reconcileInvitations(staged)
 }
 
-data class TvInvitation(val id: String, val tv: String, val name: String)
+data class TvInvitation(
+    val id: String,
+    val tv: String,
+    val name: String,
+    private val serverId: String,
+    private val accountId: String,
+    val sent: Boolean,
+    private val active: Boolean,
+) {
+    fun matches(account: SyncAccount): Boolean =
+        active && account.serverId == serverId && account.accountId == accountId
+}
 
-internal fun JsonObject.invitations(): List<TvInvitation> = rows("invitations").map { row ->
-    val account = book().server(row.str("server_id"))?.account(row.str("account_id"))
-    TvInvitation(row.str("id"), row.str("tv"), account?.optional("name") ?: row.str("account_id"))
+internal fun JsonObject.invitations(): List<TvInvitation> {
+    val jobs = rows("invitations")
+    if (jobs.isEmpty()) return emptyList()
+    val doc = book()
+    val now = Instant.now()
+    return jobs.map { row ->
+        val serverId = row.str("server_id")
+        val accountId = row.str("account_id")
+        val account = doc.server(serverId)?.account(accountId)
+        val tv = row.str("tv")
+        val inbox = doc.member("devices", tv)?.value("inbox")?.optional("id")
+        val active = "withdraw" !in row && inbox != null && inbox == row.optional("inbox") &&
+            account != null && account.joinAt() == row.optional("join_id") &&
+            ("message" !in row || row.value("message").validOffer(now))
+        TvInvitation(row.str("id"), tv, account?.optional("name") ?: accountId, serverId, accountId, "sent" in row, active)
+    }
 }
 
 suspend fun PhoneSync.withdraw(invitation: TvInvitation) = run {

@@ -393,6 +393,14 @@ fun AppNavigation(
     // A renewal uses the regular password/provider route. Only this visit to Login
     // can return to Sync, and the saved account must match before asking for consent.
     val phoneSync: PhoneSync = koinInject()
+    LaunchedEffect(phoneSync, navController) {
+        phoneSync.connectServerRequests.collect {
+            if (navController.currentDestination?.route != Route.ServerSetup.route) {
+                navController.navigate(Route.ServerSetup.route) { launchSingleTop = true }
+            }
+            navController.currentBackStackEntry?.savedStateHandle?.set("syncConnectServer", true)
+        }
+    }
     LaunchedEffect(phoneSync) {
         phoneSync.enrollmentRenewals.collect { visit ->
             try {
@@ -832,13 +840,15 @@ fun AppNavigation(
     val syncOffer = rememberSyncWatchOffer()
     val currentRoute = currentEntry?.destination?.route
     val loginOffer: SyncLoginOffer = androidx.lifecycle.viewmodel.compose.viewModel()
-    loginOffer.candidate?.let { candidate ->
-        SyncLoginOfferHost(
-            candidate, serverRegistry, profileRepository, phoneSync, syncOffer,
-            home = currentRoute == Route.Home.route && !profileSwitching,
-            onConsumed = { if (loginOffer.candidate == candidate) loginOffer.candidate = null },
-        )
-    }
+    val loginCandidate = loginOffer.candidate
+    val companionPairing = koinViewModel<org.siloserver.silo.android.ui.screens.pairing.CompanionPairingViewModel>()
+    val pairingStatus by companionPairing.status.collectAsState()
+    val pairingIdle = pairingStatus is org.siloserver.silo.common.pairing.CompanionPairingStatus.Idle
+    SyncLoginOfferHost(
+        loginCandidate, serverRegistry, profileRepository, phoneSync, syncOffer,
+        home = currentRoute == Route.Home.route && !profileSwitching && pendingExternalRoute == null && pairingIdle,
+        onConsumed = { if (loginOffer.candidate == loginCandidate) loginOffer.candidate = null },
+    )
     LaunchedEffect(currentEntry?.destination?.route) {
         DiagnosticsLifecycleLogger.route(currentEntry?.destination?.route)
     }
@@ -2617,7 +2627,8 @@ fun AppNavigation(
         )
         org.siloserver.silo.android.ui.screens.pairing.CompanionPairingHost(
             enabled = currentRoute != null && currentRoute !in companionHiddenRoutes &&
-                !(currentRoute == Route.Home.route && loginOffer.candidate != null),
+                !(currentRoute == Route.Home.route && loginOffer.candidate != null && pairingIdle),
+            viewModel = companionPairing,
         )
         org.siloserver.silo.android.ui.screens.profiles.HouseholdReverifyHost()
 

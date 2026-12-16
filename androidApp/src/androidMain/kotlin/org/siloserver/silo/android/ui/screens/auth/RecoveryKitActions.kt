@@ -20,7 +20,7 @@ import org.siloserver.silo.android.sync.RecoveryKitExport
 import org.siloserver.silo.common.R as CommonR
 
 @Composable
-internal fun RecoveryKitActions(code: String) = key(code) {
+internal fun RecoveryKitActions(code: String, onExternal: (Boolean) -> Unit = {}) = key(code) {
     val context = LocalContext.current
     val export = remember { RecoveryKitExport(code) }
     val scope = rememberCoroutineScope()
@@ -41,23 +41,28 @@ internal fun RecoveryKitActions(code: String) = key(code) {
             } catch (_: Exception) {
                 status = CommonR.string.sync_recoveryExportFailed
             } finally {
+                onExternal(false)
                 busy = false
             }
         }
     }
 
     val document = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        onExternal(false)
         if (uri != null) save { export.savePdf(context, uri) }
     }
     TextButton(enabled = !busy, onClick = {
         status = null
         try {
+            onExternal(true)
             document.launch(export.filename)
         } catch (_: android.content.ActivityNotFoundException) {
+            onExternal(false)
             status = CommonR.string.sync_recoveryExportFailed
         }
     }) { Text(stringResource(CommonR.string.sync_saveRecoveryPdf)) }
     TextButton(enabled = !busy, onClick = {
+        onExternal(true)
         save { export.saveCredential(context) }
     }) { Text(stringResource(CommonR.string.sync_saveRecoveryManager)) }
     status?.let { Text(stringResource(it)) }

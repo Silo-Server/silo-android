@@ -48,6 +48,13 @@ internal fun SyncQr(value: String) {
 }
 
 @Composable
+internal fun cameraReady(): Boolean {
+    val context = LocalContext.current
+    return context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA) &&
+        context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+}
+
+@Composable
 @Suppress("DEPRECATION")
 @SuppressLint("MissingPermission")
 internal fun SyncScanner(onRead: (String) -> Unit) {

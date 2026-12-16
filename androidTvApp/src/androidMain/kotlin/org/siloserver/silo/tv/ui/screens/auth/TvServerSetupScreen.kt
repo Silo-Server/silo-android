@@ -45,6 +45,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -65,6 +67,7 @@ import org.siloserver.silo.common.pairing.PairingReceiver
 import org.siloserver.silo.common.pairing.PairingReceiverStatus
 import org.siloserver.silo.common.pairing.TvPairingAdvertiser
 import org.siloserver.silo.common.pairing.TvDeviceName
+import org.siloserver.silo.common.sync.TvSync
 import org.siloserver.silo.common.ui.marquee.MarqueeColors
 import org.siloserver.silo.common.ui.marquee.MarqueeScene
 import org.siloserver.silo.common.ui.marquee.ServerBranding
@@ -101,8 +104,6 @@ fun TvServerSetupScreen(
     /** A saved server this TV is still signed in to: straight to its profiles. */
     onSignedIn: () -> Unit,
     viewModel: TvServerSetupViewModel = koinViewModel(),
-    pairingReceiver: PairingReceiver = koinInject(),
-    pairingAdvertiser: TvPairingAdvertiser = koinInject(),
     discovery: LanServerDiscovery = koinInject(),
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -112,35 +113,7 @@ fun TvServerSetupScreen(
         onStopOrDispose { discovery.stop() }
     }
     val found by discovery.servers.collectAsState()
-    val liveStatus by pairingReceiver.status.collectAsState()
-    val isActivePairing = liveStatus.isActivePairing
-    var enteringAddress by rememberSaveable { mutableStateOf(false) }
-
     LaunchedEffect(Unit) { MarqueeScene.showGeneric() }
-
-    var pairingFinished by remember { mutableStateOf(false) }
-    // Manual discovery and address entry own the screen until Back. A nearby
-    // phone must not displace a remote user halfway through connecting.
-    if (!enteringAddress && !pairingFinished) {
-        LifecycleStartEffect(pairingAdvertiser) {
-            val token = pairingAdvertiser.start(PairingAdvertisement.Setup)
-            onStopOrDispose { pairingAdvertiser.stop(token) }
-        }
-    }
-    val finishPairing: (List<PairingCommittedAccount>) -> Unit = { accounts ->
-        if (!pairingFinished) {
-            pairingFinished = true
-            SignInHandoff.skipsSingleProfilePicker = true
-            onPairedAccounts(accounts)
-        }
-    }
-    if (!enteringAddress && !pairingFinished) {
-        AdvertiseSyncCode(PairingAdvertisement.Setup, onPaired = finishPairing)
-    }
-    LaunchedEffect(liveStatus) {
-        (liveStatus as? PairingReceiverStatus.Completed)?.let { finishPairing(it.accounts) }
-    }
-    if (pairingFinished || liveStatus is PairingReceiverStatus.Completed) return
 
     LaunchedEffect(state.navigateTo) {
         when (val dest = state.navigateTo) {
@@ -182,11 +155,71 @@ fun TvServerSetupScreen(
                     onClick = viewModel::cancelCleartextConnection,
                     kind = TvMarqueeButtonKind.Plain,
                 )
-            },            containerColor = Color(0xFF1C1C1E),
+            },
+            containerColor = Color(0xFF1C1C1E),
             titleContentColor = MarqueeColors.Ink,
             textContentColor = MarqueeColors.InkSecondary,
         )
     }
+
+    TvSetupPairing(onPairedAccounts = onPairedAccounts) { leaveAddress ->
+        AddressEntry(
+            state = state,
+            found = found,
+            onPickFound = viewModel::connectTo,
+            onServerUrlChanged = viewModel::onServerUrlChanged,
+            onSchemeSelected = viewModel::onSchemeSelected,
+            onPortChanged = viewModel::onPortChanged,
+            onToggleAdvancedOptions = viewModel::onToggleAdvancedOptions,
+            onConnect = viewModel::onConnectClick,
+            // Leaving mid-probe would let a late connect pull the app on.
+            onBack = { if (!state.isLoading) leaveAddress() },
+        )
+    }
+}
+
+/** Setup and the Sync sheet share one QR listener and nearby advertiser. */
+@Composable
+internal fun TvSetupPairing(
+    onPairedAccounts: (List<PairingCommittedAccount>) -> Unit,
+    onCancel: (() -> Unit)? = null,
+    pairingReceiver: PairingReceiver = koinInject(),
+    pairingAdvertiser: TvPairingAdvertiser = koinInject(),
+    sync: TvSync = koinInject(),
+    addressEntry: (@Composable (onBack: () -> Unit) -> Unit)? = null,
+) {
+    val liveStatus by pairingReceiver.status.collectAsState()
+    val isActivePairing = liveStatus.isActivePairing
+    var enteringAddress by rememberSaveable { mutableStateOf(false) }
+
+    val connected by sync.qrConnected.collectAsState()
+    val code by sync.code.collectAsState()
+    val unavailable by sync.codeUnavailable.collectAsState()
+    var attempt by remember { mutableStateOf(0) }
+    val retry = { attempt += 1 }
+    var pairingFinished by remember { mutableStateOf(false) }
+    val finishPairing: (List<PairingCommittedAccount>) -> Unit = { accounts ->
+        if (!pairingFinished) {
+            pairingFinished = true
+            SignInHandoff.skipsSingleProfilePicker = true
+            onPairedAccounts(accounts)
+        }
+    }
+    // A nearby phone must not displace a viewer entering an address.
+    if (!enteringAddress && !pairingFinished) {
+        LifecycleStartEffect(pairingAdvertiser) {
+            val token = pairingAdvertiser.start(PairingAdvertisement.Setup)
+            onStopOrDispose { pairingAdvertiser.stop(token) }
+        }
+        AdvertiseSyncCode(PairingAdvertisement.Setup, onPaired = finishPairing, sync = sync, retry = attempt)
+        BackHandler(enabled = isActivePairing || connected) {
+            if (isActivePairing) pairingReceiver.cancelActiveSession() else (onCancel ?: retry)()
+        }
+    }
+    LaunchedEffect(liveStatus) {
+        (liveStatus as? PairingReceiverStatus.Completed)?.let { finishPairing(it.accounts) }
+    }
+    if (pairingFinished || liveStatus is PairingReceiverStatus.Completed) return
 
     Box(Modifier.fillMaxSize().imePadding()) {
         AnimatedContent(
@@ -207,21 +240,15 @@ fun TvServerSetupScreen(
                     onUseAlternate = pairingReceiver::useAlternateAddress,
                     onRetryAddress = pairingReceiver::retryPushedAddress,
                 )
-                SetupPage.Phone -> PhoneFirst(
-                    onEnterAddress = { if (!state.isLoading) enteringAddress = true },
+                SetupPage.Phone -> TvSyncSetupWelcome(
+                    code = code,
+                    connected = connected,
+                    unavailable = unavailable,
+                    mode = if (onCancel == null) TvSyncSetupMode.Setup else TvSyncSetupMode.Pairing,
+                    onAction = onCancel ?: { if (!connected && !pairingFinished) enteringAddress = true },
+                    retry = retry,
                 )
-                SetupPage.Address -> AddressEntry(
-                    state = state,
-                    found = found,
-                    onPickFound = viewModel::connectTo,
-                    onServerUrlChanged = viewModel::onServerUrlChanged,
-                    onSchemeSelected = viewModel::onSchemeSelected,
-                    onPortChanged = viewModel::onPortChanged,
-                    onToggleAdvancedOptions = viewModel::onToggleAdvancedOptions,
-                    onConnect = viewModel::onConnectClick,
-                    // Leaving mid-probe would let a late connect pull the app on.
-                    onBack = { if (!state.isLoading) enteringAddress = false },
-                )
+                SetupPage.Address -> addressEntry?.invoke { enteringAddress = false }
             }
         }
     }
@@ -258,39 +285,73 @@ internal fun ClaimInitialFocus(requester: FocusRequester, isFocused: () -> Boole
     }
 }
 
+internal enum class TvSyncSetupMode { Setup, Pairing, Renewal }
+
 @Composable
-private fun PhoneFirst(onEnterAddress: () -> Unit) {
-    val sync = koinInject<org.siloserver.silo.common.sync.TvSync>()
-    val code by sync.code.collectAsState()
-    val unavailable by sync.codeUnavailable.collectAsState()
-    val connected by sync.qrConnected.collectAsState()
-    val enterAddressFocus = remember { FocusRequester() }
-    var enterAddressFocused by remember { mutableStateOf(false) }
-    ClaimInitialFocus(enterAddressFocus, { enterAddressFocused }, "serverSetup.phone")
+internal fun TvSyncSetupWelcome(
+    code: String?,
+    connected: Boolean,
+    unavailable: Boolean,
+    mode: TvSyncSetupMode,
+    onAction: () -> Unit,
+    retry: () -> Unit,
+) {
+    val primary = remember { FocusRequester() }
+    var primaryFocused by remember { mutableStateOf(false) }
+    val setup = mode == TvSyncSetupMode.Setup
+    val renewal = mode == TvSyncSetupMode.Renewal
+    val actionLabel = when {
+        connected -> CommonR.string.common_cancel
+        setup -> CommonR.string.sync_useRemote
+        renewal -> CommonR.string.common_changeServer
+        else -> CommonR.string.common_cancel
+    }
+    val canRetry = unavailable && !connected
+    // Retry can disappear as the relay reconnects. Keep the remote on a live control.
+    key(canRetry) { ClaimInitialFocus(primary, { primaryFocused }, "serverSetup.phone") }
     TvMarqueeScreen(
         accessory = { TvMarqueeStatusChip(rememberTvName(), icon = Icons.Outlined.Tv) },
         copy = {
-            TvMarqueeHeadline(stringResource(CommonR.string.setup_phone_headline))
+            TvMarqueeHeadline(
+                stringResource(if (setup) CommonR.string.setup_phone_headline else CommonR.string.siloSync_showQR),
+            )
             TvMarqueeBody(
                 stringResource(when {
+                    connected && renewal -> CommonR.string.tvPairing_connectedDetailSignin
                     connected -> CommonR.string.tvPairing_connectedDetail
+                    renewal -> CommonR.string.sync_pageOpen
                     unavailable -> CommonR.string.sync_tvCodeUnavailable
                     code == null -> CommonR.string.tvSetup_phoneDetail
                     else -> CommonR.string.sync_tvSetupHelp
                 }),
                 size = 16.sp,
-                modifier = Modifier.padding(top = 14.dp),
+                modifier = Modifier.padding(top = 14.dp).semantics { liveRegion = LiveRegionMode.Polite },
             )
+            if (!setup && !connected && !unavailable) {
+                TvMarqueeStatusChip(
+                    text = stringResource(CommonR.string.tvPairing_chip_waiting),
+                    showsSpinner = true,
+                    modifier = Modifier.padding(top = 14.dp),
+                )
+            }
             TvMarqueeButton(
-                text = stringResource(CommonR.string.sync_useRemote),
-                onClick = onEnterAddress,
+                text = stringResource(actionLabel),
+                onClick = if (connected && mode != TvSyncSetupMode.Pairing) retry else onAction,
                 kind = TvMarqueeButtonKind.Glass,
-                icon = Icons.Outlined.Language,
-                focusRequester = enterAddressFocus,
-                modifier = Modifier.padding(top = 26.dp).onFocusChanged { enterAddressFocused = it.isFocused },
+                icon = if (setup && !connected) Icons.Outlined.Language else null,
+                focusRequester = primary,
+                modifier = Modifier.padding(top = 26.dp).onFocusChanged { primaryFocused = it.isFocused },
             )
+            if (canRetry) {
+                TvMarqueeButton(
+                    text = stringResource(CommonR.string.common_tryAgain),
+                    onClick = retry,
+                    kind = TvMarqueeButtonKind.Plain,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
         },
-        card = { TvSyncCode() },
+        card = { TvSyncCode(code, connected, unavailable, renewal) },
     )
 }
 

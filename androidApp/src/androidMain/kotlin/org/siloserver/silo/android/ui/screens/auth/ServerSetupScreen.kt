@@ -26,12 +26,15 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.navigation.NavBackStackEntry
 import org.siloserver.silo.common.sync.SyncEntry
 import org.siloserver.silo.common.sync.hasTransferredKey
 import androidx.compose.runtime.Composable
@@ -119,12 +122,24 @@ fun ServerSetupScreen(
     val entries by serverRegistry.entries.collectAsState()
     val syncState by sync.state.collectAsState()
     var manual by rememberSaveable(prefillUrl) { mutableStateOf(!prefillUrl.isNullOrBlank()) }
-    val showWelcome = entries.isEmpty() && !syncState.enabled && syncState.accounts.isEmpty()
+    val accounts by serverRegistry.accounts.collectAsState()
+    val resuming = syncState.enabled || syncState.accounts.isNotEmpty()
+    val showWelcome = entries.isEmpty() || (resuming && accounts.isEmpty())
+    val handle = (LocalViewModelStoreOwner.current as? NavBackStackEntry)?.savedStateHandle
+    LaunchedEffect(handle) {
+        if (handle == null) return@LaunchedEffect
+        handle.getStateFlow("syncConnectServer", false).collect { connect ->
+            if (connect) {
+                manual = true
+                handle["syncConnectServer"] = false
+            }
+        }
+    }
     val landing = !manual && showWelcome
-    var transferred by remember { mutableStateOf(false) }
+    var transferred by remember(resuming) { mutableStateOf(false) }
     val panel by sync.panelRequest.collectAsState()
-    LaunchedEffect(landing, panel) {
-        if (landing && panel == null) transferred = sync.hasTransferredKey()
+    LaunchedEffect(landing, panel, resuming) {
+        if (landing && !resuming && panel == null) transferred = sync.hasTransferredKey()
     }
     val canReturnToWelcome = manual && prefillUrl.isNullOrBlank() && showWelcome
     BackHandler(enabled = canReturnToWelcome && !state.isLoading) {
@@ -199,29 +214,40 @@ fun ServerSetupScreen(
                     modifier = Modifier.padding(top = 22.dp),
                 )
             }
-            MarqueeButton(
-                text = stringResource(CommonR.string.sync_useAnotherDevice),
-                kind = if (transferred) MarqueeButtonKind.Glass else MarqueeButtonKind.Primary,
-                onClick = { sync.showPanel(SyncEntry.Receive) },
-                modifier = Modifier.padding(top = 16.dp),
-            )
+            if (resuming) {
+                MarqueeButton(
+                    text = stringResource(CommonR.string.siloSync_restoreAccounts),
+                    onClick = { sync.showPanel(SyncEntry.Restore) },
+                    modifier = Modifier.padding(top = 22.dp),
+                )
+            }
             MarqueeButton(
                 text = stringResource(CommonR.string.sync_connectServer),
-                kind = MarqueeButtonKind.Glass,
+                kind = if (resuming || transferred) MarqueeButtonKind.Glass else MarqueeButtonKind.Primary,
                 onClick = { manual = true },
-                modifier = Modifier.padding(top = 12.dp),
+                modifier = Modifier.padding(top = if (resuming || transferred) 12.dp else 22.dp),
             )
-            androidx.compose.material3.TextButton(
-                onClick = { sync.showPanel(SyncEntry.More) },
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            ) { Text(stringResource(CommonR.string.sync_moreSignInOptions), color = MarqueeColors.Ink) }
+            if (resuming) {
+                androidx.compose.material3.TextButton(
+                    onClick = { sync.showPanel(if (syncState.enabled) SyncEntry.Settings else SyncEntry.More) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                ) { Text(stringResource(CommonR.string.sync_moreSignInOptions), color = MarqueeColors.Ink) }
+            } else {
+                MarqueeButton(
+                    text = stringResource(CommonR.string.siloSync_signIn),
+                    icon = Icons.Outlined.Key,
+                    kind = MarqueeButtonKind.Glass,
+                    onClick = { sync.showPanel(SyncEntry.Restore) },
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            }
             return@MarqueeStage
         }
         MarqueeHeadline(title = stringResource(CommonR.string.setup_connectHeadline), lead = stringResource(CommonR.string.setup_body))
-        if (syncState.accounts.isNotEmpty() && entries.isEmpty()) {
+        if (resuming && showWelcome) {
             MarqueeButton(
-                text = stringResource(CommonR.string.accounts_title),
-                onClick = { sync.showPanel(SyncEntry.Accounts) },
+                text = stringResource(CommonR.string.siloSync_restoreAccounts),
+                onClick = { sync.showPanel(SyncEntry.Restore) },
                 modifier = Modifier.padding(top = 16.dp),
             )
         }

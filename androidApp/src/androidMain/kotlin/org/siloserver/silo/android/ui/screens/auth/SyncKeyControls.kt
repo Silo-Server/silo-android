@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.auth
 import android.app.Activity
 import android.os.Build
 import androidx.activity.compose.LocalActivity
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,6 +28,7 @@ import kotlinx.coroutines.withContext
 import org.siloserver.silo.common.R
 import org.siloserver.silo.common.sync.PhoneSync
 import org.siloserver.silo.common.sync.PhoneSyncState
+import org.siloserver.silo.common.sync.SyncAccount
 import org.siloserver.silo.common.sync.SyncPasskeys
 import org.siloserver.silo.common.sync.SyncPrfUnavailable
 import org.siloserver.silo.common.sync.addPasskey
@@ -34,15 +36,27 @@ import org.siloserver.silo.common.sync.hasTransferredKey
 import org.siloserver.silo.common.sync.openPasskey
 import org.siloserver.silo.common.sync.openTransferredKey
 
-private class CredentialPasskeys(private val activity: Activity) : SyncPasskeys {
+private class CredentialPasskeys(
+    private val activity: Activity,
+    private val onPrompt: (Boolean) -> Unit,
+) : SyncPasskeys {
     private val manager = CredentialManager.create(activity)
 
-    override suspend fun create(request: String): String = withContext(Dispatchers.Main.immediate) {
+    private suspend fun prompt(block: suspend () -> String) = withContext(Dispatchers.Main.immediate) {
+        onPrompt(true)
+        try {
+            block()
+        } finally {
+            onPrompt(false)
+        }
+    }
+
+    override suspend fun create(request: String): String = prompt {
         val result = manager.createCredential(activity, CreatePublicKeyCredentialRequest(request))
         (result as CreatePublicKeyCredentialResponse).registrationResponseJson
     }
 
-    override suspend fun get(request: String): String = withContext(Dispatchers.Main.immediate) {
+    override suspend fun get(request: String): String = prompt {
         val options = GetCredentialRequest(listOf(GetPublicKeyCredentialOption(request)))
         val result = manager.getCredential(activity, options)
         (result.credential as PublicKeyCredential).authenticationResponseJson
@@ -55,17 +69,15 @@ internal fun SyncKeyControls(
     state: PhoneSyncState,
     confirm: (suspend () -> Unit) -> Unit,
     work: (suspend () -> Unit) -> Unit,
-    imports: Set<org.siloserver.silo.common.sync.SyncAccount>? = null,
+    imports: Set<SyncAccount>? = null,
     onDone: () -> Unit,
 ) {
-    val activity = LocalActivity.current ?: return
     if (!state.enabled && state.accounts.isNotEmpty() && imports == null) return
     if (state.openerLost) {
         Text(stringResource(R.string.sync_openerLost))
         TextButton(onClick = { work { sync.acknowledgeLostOpener() } }) { Text(stringResource(R.string.common_done)) }
     }
     var transferred by remember(state.enabled) { mutableStateOf(false) }
-    var unavailable by remember(state.enabled) { mutableStateOf(false) }
     LaunchedEffect(sync, state.enabled) {
         if (!state.enabled) transferred = sync.hasTransferredKey()
     }
@@ -74,26 +86,47 @@ internal fun SyncKeyControls(
             Text(stringResource(R.string.sync_openTransferred))
         }
     }
-    if (Build.VERSION.SDK_INT >= 28) {
-        val name = stringResource(R.string.sync_passkeyName)
-        TextButton(onClick = {
-            unavailable = false
-            confirm {
-                try {
-                    val provider = CredentialPasskeys(activity)
-                    if (state.enabled) sync.addPasskey(provider, name) else sync.openPasskey(provider, imports)
-                    onDone()
-                } catch (_: SyncPrfUnavailable) {
-                    unavailable = true
-                } catch (e: CreateCredentialException) {
-                    unavailable = e !is CreateCredentialCancellationException
-                } catch (e: GetCredentialException) {
-                    unavailable = e !is GetCredentialCancellationException
-                }
+    SyncPasskeyAction(sync, state.enabled, imports, confirm, onDone)
+}
+
+@Composable
+internal fun SyncPasskeyAction(
+    sync: PhoneSync,
+    adding: Boolean,
+    imports: Set<SyncAccount>?,
+    confirm: (suspend () -> Unit) -> Unit,
+    onDone: () -> Unit,
+    enabled: Boolean = true,
+    primary: Boolean = false,
+    onUnavailable: () -> Unit = {},
+    onPrompt: (Boolean) -> Unit = {},
+) {
+    val activity = LocalActivity.current ?: return
+    if (Build.VERSION.SDK_INT < 28) return
+    val name = stringResource(R.string.sync_title)
+    val label = stringResource(if (adding) R.string.sync_addPasskey else R.string.sync_openPasskey)
+    var unavailable by remember(adding, sync.services.page) { mutableStateOf(false) }
+    fun prompt() {
+        unavailable = false
+        confirm {
+            val provider = CredentialPasskeys(activity, onPrompt)
+            try {
+                if (adding) sync.addPasskey(provider, name) else sync.openPasskey(provider, imports)
+            } catch (_: CreateCredentialCancellationException) {
+                return@confirm
+            } catch (_: GetCredentialCancellationException) {
+                return@confirm
+            } catch (_: SyncPrfUnavailable) {
+                unavailable = true
+            } catch (_: CreateCredentialException) {
+                unavailable = true
+            } catch (_: GetCredentialException) {
+                unavailable = true
             }
-        }) {
-            Text(stringResource(if (state.enabled) R.string.sync_addPasskey else R.string.sync_openPasskey))
+            if (unavailable) onUnavailable() else onDone()
         }
-        if (unavailable) Text(stringResource(R.string.sync_passkeyUnavailable))
     }
+    if (primary) Button(enabled = enabled, onClick = ::prompt) { Text(label) }
+    else TextButton(enabled = enabled, onClick = ::prompt) { Text(label) }
+    if (unavailable) Text(stringResource(R.string.siloSync_passkeyAlternative))
 }

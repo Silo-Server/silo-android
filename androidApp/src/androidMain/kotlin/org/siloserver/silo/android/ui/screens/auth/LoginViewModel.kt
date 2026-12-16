@@ -420,7 +420,13 @@ class LoginViewModel(
             }
         }
         syncCandidate = if (expired == null && active?.serverId == serverId && active?.serverUserId == userId) {
-            SyncLoginCandidate.from(active, previousAccounts)
+            try {
+                SyncLoginCandidate.from(active, previousAccounts, tokenManager.savedLoginId(active.serverId, active.localAccountId))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
         } else null
         val stillSaved = expired != null && serverRegistry.accounts.value.any { it.localAccountId == expired.localAccountId }
         if (expired == null || serverId == null || !stillSaved ||

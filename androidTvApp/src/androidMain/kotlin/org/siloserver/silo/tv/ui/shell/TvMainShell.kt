@@ -201,6 +201,7 @@ fun TvMainShell(
     returnToManageServers: Boolean = false,
     onManageServersReturnFocusConsumed: () -> Unit = {},
     onManageServers: () -> Unit,
+    onSyncPairing: () -> Unit,
     onOpenDiagnosticsReport: (reportId: String) -> Unit,
     onOpenItemDetail: (contentId: String) -> Unit,
     onOpenLibraryItemDetail: (String, Int?) -> Unit,
@@ -1616,6 +1617,7 @@ fun TvMainShell(
                 shellComposable(TvMainRoute.Settings.route) {
                     TvSettingsScreen(
                         onManageServers = onManageServers,
+                        onSyncPairing = onSyncPairing,
                         onOpenDiagnosticsReport = onOpenDiagnosticsReport,
                         initialManageServersFocus = returnToManageServers,
                         onManageServersReturnFocusConsumed = onManageServersReturnFocusConsumed,

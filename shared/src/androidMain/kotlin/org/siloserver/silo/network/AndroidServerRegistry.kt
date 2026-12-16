@@ -42,7 +42,7 @@ import kotlinx.serialization.json.Json
 class AndroidServerRegistry(
     private val prefs: SharedPreferences,
     private val identityTransitions: IdentityTransitionBarrier = DefaultIdentityTransitionBarrier(),
-    private val commitEditor: (SharedPreferences.Editor) -> Boolean = SharedPreferences.Editor::commit,
+    private val commitEditor: (SharedPreferences.Editor) -> Boolean = { it.commit() },
     private val afterServerRemovalCommit: () -> Unit = {},
 ) : ServerRegistry {
 
@@ -431,6 +431,7 @@ class AndroidServerRegistry(
         keepRememberedProfile: Boolean = false,
         verifiedRoute: Pair<String, String>? = null,
         loginId: String = java.util.UUID.randomUUID().toString(),
+        preserveActiveAccountId: String? = null,
     ): AccountReplacement = mutex.withLock {
         check(state.entries.any { it.id == serverId }) { "account replacement target is not registered" }
         val onServer = state.accounts.filter { it.serverId == serverId }
@@ -468,13 +469,17 @@ class AndroidServerRegistry(
             needsSignIn = false,
         )
         val accountId = account.localAccountId
+        if (preserveActiveAccountId != null) {
+            if (state.activeAccountId != preserveActiveAccountId || accountId == preserveActiveAccountId ||
+                (existing != null && !existing.needsSignIn)) throw AccountSessionChangedException()
+        }
         val next = state.copy(
             entries = state.entries.map {
                 if (it.id == serverId) it.copy(url = route, lastUsedAtEpochMs = now, legacyDataUnclaimed = false) else it
             },
             accounts = state.accounts.filter { it.localAccountId != accountId } + account,
-            activeServerId = serverId,
-            activeAccountId = accountId,
+            activeServerId = if (preserveActiveAccountId == null) serverId else state.activeServerId,
+            activeAccountId = preserveActiveAccountId ?: accountId,
         )
         val editor = prefs.edit()
             .putString(KEY_REGISTRY_STATE, json.encodeToString(next))

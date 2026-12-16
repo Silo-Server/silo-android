@@ -1,6 +1,11 @@
 package org.siloserver.silo.android.ui.screens.servers
 
 import android.widget.Toast
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,6 +13,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -24,6 +35,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -48,6 +61,11 @@ import org.siloserver.silo.android.ui.components.SiloDialogActionStyle
 import org.siloserver.silo.android.ui.components.boldFormat
 import org.siloserver.silo.android.ui.components.downloadsSentence
 import org.siloserver.silo.android.ui.screens.auth.TabletInboxReview
+import org.siloserver.silo.android.ui.screens.settings.SettingsRow
+import org.siloserver.silo.android.ui.screens.settings.SettingsRowChevron
+import org.siloserver.silo.android.ui.screens.settings.settingsState
+import org.siloserver.silo.android.ui.theme.SettingsDimens
+import org.siloserver.silo.android.ui.theme.SiloWarning
 import org.siloserver.silo.android.ui.screens.settings.SettingsButtonRow
 import org.siloserver.silo.android.ui.screens.settings.SettingsNavigationRow
 import org.siloserver.silo.android.ui.screens.settings.SettingsPageScaffold
@@ -60,7 +78,9 @@ import org.siloserver.silo.android.ui.util.formatBytes
 import org.siloserver.silo.common.downloads.DownloadSummary
 import org.siloserver.silo.common.ui.marquee.ServerBranding
 import org.siloserver.silo.common.sync.PhoneSync
+import org.siloserver.silo.common.sync.PhoneSyncState
 import org.siloserver.silo.common.sync.SyncEntry
+import org.siloserver.silo.common.sync.SyncMembershipStatus
 import org.siloserver.silo.common.sync.TvSync
 import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.model.server.ServerEntry
@@ -82,6 +102,8 @@ fun AccountsScreen(
     viewModel: ServerListViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val sync = koinInject<PhoneSync>()
+    val syncState = sync.settingsState(state.accounts)
     val receiver = koinInject<TvSync>()
     val inbox by receiver.accountInbox.collectAsState()
     LaunchedEffect(receiver) { receiver.requestInboxRefresh() }
@@ -115,10 +137,10 @@ fun AccountsScreen(
                     )
                     SettingsSectionCard {
                         state.accountsOn(server.id).forEach { account ->
-                            SettingsNavigationRow(
-                                label = account.displayName(),
-                                description = stringResource(CommonR.string.account_signInAgain).takeIf { account.needsSignIn },
-                                value = accountSummary(account, state.downloads[account.localAccountId]),
+                            SavedAccountRow(
+                                account = account,
+                                downloads = state.downloads[account.localAccountId],
+                                syncInfo = syncState?.accountSync(sync, account, server),
                                 onClick = { onOpenAccount(account.localAccountId) },
                                 enabled = !state.isWorking,
                             )
@@ -228,6 +250,100 @@ fun AccountsScreen(
     }
 }
 
+private data class AccountSync(
+    val status: SyncMembershipStatus?,
+    val enrollmentLabel: Int? = null,
+    val open: () -> Unit,
+)
+
+private fun PhoneSyncState.accountSync(sync: PhoneSync, account: AccountEntry, server: ServerEntry?): AccountSync? {
+    val status = membership[account.localAccountId] ?: return null
+    if (account.needsSignIn || status == SyncMembershipStatus.Paired || status == SyncMembershipStatus.NeedsSignIn) return null
+    val saved = savedLogins.singleOrNull { it.localId == account.localAccountId }
+    if (status == SyncMembershipStatus.NotSynced && saved != null && canEnroll &&
+        !pending && !deletePending && !recoveryPending && !unavailable) {
+        if (enabled) {
+            return AccountSync(status, CommonR.string.siloSync_addLoginAction) {
+                sync.showPanel(SyncEntry.Accounts, login = saved)
+            }
+        }
+        if (accounts.isEmpty()) {
+            return AccountSync(null, CommonR.string.sync_turnOn) {
+                sync.showPanel(SyncEntry.Enroll, login = saved)
+            }
+        }
+    }
+    val member = accounts.singleOrNull {
+        it.serverId == server?.verifiedServerId && it.accountId == account.serverUserId
+    }
+    return AccountSync(status.takeIf { enabled }) {
+        sync.showPanel(SyncEntry.Accounts, account = member)
+    }
+}
+
+@Composable
+private fun SavedAccountRow(
+    account: AccountEntry,
+    downloads: DownloadSummary?,
+    syncInfo: AccountSync?,
+    onClick: () -> Unit,
+    enabled: Boolean,
+) {
+    val action = syncInfo?.takeIf { enabled }
+    val actionLabel = action?.enrollmentLabel?.let { stringResource(it) }
+    var menu by remember(account.localAccountId, actionLabel) { mutableStateOf(false) }
+    val modifier = if (action != null && actionLabel != null) {
+        Modifier.combinedClickable(onClick = onClick, onLongClick = { menu = true })
+            .semantics {
+                customActions = listOf(CustomAccessibilityAction(actionLabel) {
+                    action.open()
+                    true
+                })
+            }
+    } else {
+        Modifier
+    }
+    Box {
+        SettingsRow(
+            label = account.displayName(),
+            description = stringResource(CommonR.string.account_signInAgain).takeIf { account.needsSignIn },
+            value = accountSummary(account, downloads),
+            enabled = enabled,
+            modifier = modifier,
+            onClick = if (actionLabel == null) onClick else null,
+        ) {
+            SyncBadge(syncInfo?.status)
+            Spacer(Modifier.width(SettingsDimens.rowTrailingGap))
+            SettingsRowChevron(enabled)
+        }
+        if (action != null && actionLabel != null) {
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(
+                    text = { Text(actionLabel) },
+                    onClick = {
+                        menu = false
+                        action.open()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncBadge(status: SyncMembershipStatus?) {
+    val (icon, label, tint) = when (status) {
+        SyncMembershipStatus.Synced -> Triple(Icons.Filled.CloudDone, CommonR.string.sync_title, SiloSecondaryText)
+        SyncMembershipStatus.NeedsAttention -> Triple(Icons.Filled.Warning, CommonR.string.siloSync_attention, SiloWarning)
+        SyncMembershipStatus.NotSynced -> Triple(
+            Icons.Outlined.Cloud, CommonR.string.siloSync_addLoginAction, SiloSecondaryText.copy(alpha = 0.45f),
+        )
+        else -> return
+    }
+    Spacer(Modifier.width(SettingsDimens.rowTrailingGap))
+    Icon(icon, contentDescription = stringResource(label), tint = tint, modifier = Modifier.size(18.dp))
+}
+
 /**
  * One account's page (spec §4.5): its username, server, profiles and
  * downloads, with Sign in again while its sign-in has expired, and Sign out.
@@ -266,11 +382,7 @@ fun AccountDetailScreen(
     val server = state.servers.firstOrNull { it.id == account.serverId }
     val summary = state.downloads[account.localAccountId]
     val sync = koinInject<PhoneSync>()
-    val list by sync.state.collectAsState()
-    val membership = list.accounts.singleOrNull {
-        it.serverId == server?.verifiedServerId && it.accountId == account.serverUserId
-    }
-    val saved = list.savedLogins.singleOrNull { it.localId == account.localAccountId }
+    val syncInfo = sync.settingsState(state.accounts)?.accountSync(sync, account, server)
 
     SettingsPageScaffold(title = account.displayName(), onBackClick = onBack) {
         item(key = "account") {
@@ -279,14 +391,18 @@ fun AccountDetailScreen(
                 SettingsNavigationRow(label = stringResource(CommonR.string.account_server), value = server?.displayName)
             }
         }
-        if (membership != null || saved != null) {
+        if (syncInfo != null) {
             item(key = "sync") {
                 SettingsSectionCard {
                     SettingsNavigationRow(
-                        label = stringResource(CommonR.string.sync_title),
-                        description = if (membership != null) stringResource(CommonR.string.account_profiles) else null,
-                        enabled = !state.isWorking && !account.needsSignIn,
-                        onClick = { sync.showPanel(SyncEntry.Accounts, login = saved, account = membership) },
+                        label = stringResource(syncInfo.enrollmentLabel ?: CommonR.string.sync_title),
+                        value = when (syncInfo.status) {
+                            SyncMembershipStatus.Synced -> stringResource(CommonR.string.settings_on)
+                            SyncMembershipStatus.NeedsAttention -> stringResource(CommonR.string.siloSync_attention)
+                            else -> null
+                        },
+                        enabled = !state.isWorking,
+                        onClick = syncInfo.open,
                     )
                 }
             }

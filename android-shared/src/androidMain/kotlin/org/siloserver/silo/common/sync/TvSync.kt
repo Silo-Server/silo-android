@@ -57,6 +57,8 @@ class TvSyncApproval internal constructor(
     fun answer(allow: Boolean) { response.complete(allow) }
 }
 
+enum class TvInvitationResult { Success, Ended, Failed }
+
 /** A stable, opaque key keeps a review bound to the same inbox entry across refreshes. */
 class TvInboxItem internal constructor(
     internal val slot: String,
@@ -64,6 +66,7 @@ class TvInboxItem internal constructor(
     val invitation: Boolean,
     val label: String,
 ) {
+    val serverName = if (invitation) entry.optional("serverName") else null
     val key = "$slot:$invitation:${entry.fingerprint()}".encodeToByteArray().kid()
 }
 
@@ -97,6 +100,10 @@ class TvSync internal constructor(
     val removal = removed.asStateFlow()
     private val items = MutableStateFlow<List<TvInboxItem>>(emptyList())
     val accountInbox = items.asStateFlow()
+    private val livePairing = MutableStateFlow(false)
+    val hasLivePairing = livePairing.asStateFlow()
+    private val refreshFailed = MutableStateFlow(false)
+    val inboxFailed = refreshFailed.asStateFlow()
 
     // A withdrawal or accepted invitation can change the active login while
     // another screen is open. Keep its generation across Activity recreation.
@@ -321,6 +328,7 @@ class TvSync internal constructor(
                     require(vault.read().rows("slots").none { it.value("inbox").optional("inboxId") == id })
                     slot = slot.with("inbox" to message.set("storeURL", requireNotNull(approvedStore))).addSecrets()
                     save(slot.set("publish", 1))
+                    requestInboxRefresh()
                     relay.send("tvFingerprints", emptyBody.with("fingerprints" to slot.fingerprints()))
                 }
                 "done" -> {
@@ -390,11 +398,16 @@ class TvSync internal constructor(
         pushedUrl: String = url,
         replacing: JsonObject? = null,
         renewing: JsonObject? = null,
+        viewerGeneration: Long? = null,
         started: (JsonObject) -> Unit = {},
     ): Pair<JsonObject, PairingCommittedAccount> {
         val serverId = scope.str("serverId")
         val accountId = scope.str("accountId")
         val identity = auth.captureExpectedIdentity()
+        val viewer = if (viewerGeneration == null) null else {
+            check(identity?.generation == viewerGeneration)
+            registry.activeAccount.value?.takeUnless { it.needsSignIn }
+        }
         val fence = if (renewing == null) identity else {
             require(replacing == null && isCurrentRenewal(renewing))
             requireNotNull(identity)
@@ -402,6 +415,9 @@ class TvSync internal constructor(
         }
         if (offer != null) require(SyncSignIn(http, name).identity(url) == serverId)
         val existing = registry.entries.value.filter { it.verifiedServerId == serverId || it.url.removeSuffix("/") == url }
+        if (offer != null) {
+            require(existing.none { it.verifiedServerId != null && it.verifiedServerId != serverId })
+        }
         val live = registry.accounts.value.filter { account ->
             account.serverUserId == accountId && !account.needsSignIn && existing.any { account.serverId == it.id }
         }
@@ -481,7 +497,8 @@ class TvSync internal constructor(
                 return withContext(NonCancellable) {
                     var installation = staged
                     val saved = requireNotNull(auth.commitSyncSession(url, serverName, login.accessToken, login.refreshToken,
-                        login.expiresIn, fence, serverId, login.user, (renewing ?: replacing)?.str("localServer")) { localServer, loginId ->
+                        login.expiresIn, fence, serverId, login.user, (renewing ?: replacing)?.str("localServer"),
+                        preserveActiveAccountId = viewer?.localAccountId) { localServer, loginId ->
                         installation = staged.with("installing" to staged.value("installing")
                             .set("localServer", localServer).set("login", loginId))
                         save(installation)
@@ -491,8 +508,7 @@ class TvSync internal constructor(
                         check(updated.ownedLogin(scope) != null)
                         updated to saved
                     } finally {
-                        // The credential commit changed viewers even if the receipt needs recovery.
-                        if (offer != null && fence != null) pendingSession.value = fence.generation + 1
+                        if (offer != null && fence != null && viewer == null) pendingSession.value = fence.generation + 1
                     }
                 }
             }
@@ -682,6 +698,11 @@ class TvSync internal constructor(
         // The inbox lock can span a viewer approval prompt. The launch picker must be
         // able to read the last complete snapshot while that prompt is waiting.
         val slots = synchronized(vault) { vault.read().rows("slots") }
+        val owners = liveOwners(slots)
+        owners.groupBy { it.accountId }.filterValues { it.size == 1 }.mapValues { it.value.single() }
+    }
+
+    private suspend fun liveOwners(slots: List<JsonObject>): List<TvProfileOwner> {
         val owners = mutableListOf<TvProfileOwner>()
         for (slot in slots) for (row in slot.rows("accounts")) {
             if (slot.rows("withdrawn").any { it.sameJoin(row) }) continue
@@ -693,7 +714,7 @@ class TvSync internal constructor(
             val login = tokens.savedLoginId(server, id) ?: continue
             if (login == row.str("login")) owners.add(TvProfileOwner(slot.str("id"), server, id, login))
         }
-        owners.groupBy { it.accountId }.filterValues { it.size == 1 }.mapValues { it.value.single() }
+        return owners
     }
 
     private suspend fun refreshSlot(original: JsonObject): JsonObject {
@@ -703,26 +724,51 @@ class TvSync internal constructor(
 
     private data class Choice(val slot: String, val offer: JsonObject)
 
-    private suspend fun decide(choice: Choice, accept: Boolean): Boolean = lock.withLock {
-        val original = vault.read().member("slots", choice.slot) ?: return@withLock false
-        val current = refreshSlot(original)
-        val offer = current.rows("offers").singleOrNull { it == choice.offer } ?: return@withLock false
-        if (!offer.validOffer(clock())) return@withLock false
+    private suspend fun decide(
+        choice: Choice,
+        accept: Boolean,
+        viewerGeneration: Long? = null,
+    ): TvInvitationResult = lock.withLock {
+        val original = vault.read().member("slots", choice.slot) ?: return@withLock TvInvitationResult.Ended
+        if (!choice.offer.validOffer(clock())) return@withLock TvInvitationResult.Ended
+        val current = try {
+            refreshSlot(original)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (failure: Exception) {
+            // A withdrawal may already be durable when its acknowledgement fails.
+            val latest = vault.read().member("slots", choice.slot)
+            if (latest == null || choice.offer !in latest.rows("offers")) return@withLock TvInvitationResult.Ended
+            throw failure
+        }
+        val offer = current.rows("offers").singleOrNull { it == choice.offer } ?: return@withLock TvInvitationResult.Ended
+        if ("inbox" !in current || !offer.validOffer(clock()) ||
+            current.rows("withdrawn").any { it.sameJoin(offer) }) return@withLock TvInvitationResult.Ended
         val endpoint = offer.savedInvitationEndpoint()
+        var result = TvInvitationResult.Success
         val updated = if (!accept || endpoint == null) {
             current.retireOffer(offer, declined = true).also(::save)
         } else {
             try {
                 withTimeoutOrNull(45_000) {
-                    signIn(current, offer.checkedScope(), endpoint,
-                        offer.optional("serverName"), null, offer).first
-                } ?: return@withLock false
+                    signIn(current, offer.checkedScope(), endpoint, offer.optional("serverName"),
+                        null, offer, viewerGeneration = viewerGeneration).first
+                } ?: return@withLock TvInvitationResult.Failed
             } catch (_: EndedOffer) {
+                result = TvInvitationResult.Ended
                 current.retireOffer(offer).also(::save)
             }
         }
-        inbox.ack(updated, ::save)
-        true
+        try {
+            inbox.ack(updated, ::save)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (failure: Exception) {
+            // A failed note can be retried by the reader. An ended device
+            // code cannot be retried, even if its note has not arrived.
+            if (result != TvInvitationResult.Ended) throw failure
+        }
+        result
     }
 
     fun dismissRemoval() { removed.value = null }
@@ -754,21 +800,31 @@ class TvSync internal constructor(
             readForeground(onReady, quiet = true)
         } finally {
             items.value = emptyList()
+            livePairing.value = false
+            refreshFailed.value = false
+        }
+    }
+
+    suspend fun respondToInvitation(item: TvInboxItem, accept: Boolean): TvInvitationResult = withContext(Dispatchers.IO) {
+        try {
+            if (!item.invitation) return@withContext TvInvitationResult.Failed
+            if (items.value.none { it.key == item.key }) return@withContext TvInvitationResult.Ended
+            val generation = if (accept) requireNotNull(auth.captureExpectedIdentity()).generation else null
+            decide(Choice(item.slot, item.entry), accept, viewerGeneration = generation)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            TvInvitationResult.Failed
+        } finally {
+            requestInboxRefresh()
         }
     }
 
     suspend fun respond(item: TvInboxItem, accept: Boolean): Boolean = withContext(Dispatchers.IO) {
+        if (items.value.none { it.key == item.key }) return@withContext false
+        if (item.invitation) return@withContext respondToInvitation(item, accept) != TvInvitationResult.Failed
         try {
-            if (items.value.none { it.key == item.key }) return@withContext false
-            if (item.invitation) {
-                decide(Choice(item.slot, item.entry), accept)
-            } else {
-                saveDismissal(item.slot, item.entry)
-            }
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (_: Exception) {
-            false
+            saveDismissal(item.slot, item.entry)
         } finally {
             requestInboxRefresh()
         }
@@ -787,6 +843,7 @@ class TvSync internal constructor(
             val choices = mutableListOf<Choice>()
             var notice: Pair<String, JsonObject>? = null
             var retry = false
+            var failed = false
             var nextExpiry: Instant? = null
             try {
                 lock.withLock {
@@ -810,13 +867,15 @@ class TvSync internal constructor(
                         } catch (cancel: CancellationException) {
                             throw cancel
                         } catch (_: Exception) {
-                            retry = true
+                            failed = true
                         }
                     }
                     if (quiet) {
                         // Include previously fetched offers while offline. decide() refreshes
                         // the slot and checks the exact offer again before changing access.
-                        items.value = vault.read().rows("slots").flatMap { slot ->
+                        val refreshed = vault.read().rows("slots")
+                        livePairing.value = liveOwners(refreshed.filter { "inbox" in it }).isNotEmpty()
+                        items.value = refreshed.flatMap { slot ->
                             val id = slot.str("id")
                             val offers = slot.rows("offers").mapNotNull { offer ->
                                 val endpoint = offer.savedInvitationEndpoint() ?: return@mapNotNull null
@@ -834,8 +893,10 @@ class TvSync internal constructor(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
-                retry = true
+                failed = true
+                if (quiet) livePairing.value = false
             }
+            if (quiet) refreshFailed.value = failed
             expiryWake = null
             if (!ready) {
                 ready = true
@@ -861,7 +922,7 @@ class TvSync internal constructor(
             if (choice == null) {
                 // Empty inboxes sleep until pairing, a settings visit or the next foreground.
                 val expiry = nextExpiry?.let { Duration.between(clock(), it).toMillis().coerceAtLeast(1) }
-                if (retry || choices.isNotEmpty()) {
+                if (retry || failed || choices.isNotEmpty()) {
                     withTimeoutOrNull(minOf(60_000, expiry ?: Long.MAX_VALUE)) { inboxGeneration.first { it != generation } }
                 } else if (expiry != null) {
                     val event = withTimeoutOrNull(expiry) { inboxGeneration.first { it != generation } }

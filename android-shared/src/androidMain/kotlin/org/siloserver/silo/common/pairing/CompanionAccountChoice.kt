@@ -17,7 +17,7 @@ enum class CompanionSelectionMode {
  * and the rules for picking them. Pure, so the phone's card and the
  * coordinator apply the same rules.
  *
- * - Only the account the phone is using on its active server starts selected.
+ * - The review screen starts with every eligible account the TV accepts.
  * - Accounts that need signing in again are listed but can't be picked.
  * - [limit] (TXT `lim`): once that many are picked, the rest can't be.
  * - Sending order: the phone's own account first, then list order.
@@ -44,10 +44,12 @@ data class CompanionAccountChoice(
 
     fun destination(key: String): CompanionPairingDestination? = destinations.firstOrNull { it.key == key }
 
+    /** Fallback for callers without an interactive account review. */
     fun initialSelection(): Set<String> = setOfNotNull(phoneDestination?.key)
 
-    /** Only a sole eligible sign-in can be suggested in the approval UI. */
-    fun approvalSelection(): Set<String> = setOfNotNull(destinations.singleOrNull { it.account.canApprove }?.key)
+    /** Use the same order and receiver limits for the editable defaults and the final send. */
+    fun approvalSelection(): Set<String> =
+        resolve(destinations.mapTo(mutableSetOf()) { it.key }).mapTo(linkedSetOf()) { it.key }
 
     /** The TV's limit is reached: unpicked rows are disabled, with [limit] as the reason. */
     fun limitReached(selected: Set<String>): Boolean {

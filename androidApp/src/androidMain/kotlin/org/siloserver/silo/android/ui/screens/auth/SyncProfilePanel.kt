@@ -36,10 +36,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.siloserver.silo.android.ui.screens.profiles.ProfileAvatar
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.sync.EnrollmentProfileOutcome
 import org.siloserver.silo.common.sync.PhoneSync
 import org.siloserver.silo.common.sync.keepProfilesSeparate
 import org.siloserver.silo.common.sync.ProfileFace
@@ -53,6 +56,7 @@ import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.android.ui.screens.servers.ChangeAccountViewModel
 import org.siloserver.silo.common.sync.ProfileChoice
 import org.siloserver.silo.common.sync.ProfileDeletion
+import org.siloserver.silo.common.sync.ProfileRestrictionEdit
 import org.siloserver.silo.common.sync.ProfileReview
 import org.siloserver.silo.common.sync.SyncProfile
 import org.siloserver.silo.common.sync.SyncAccount
@@ -184,6 +188,85 @@ internal fun SyncProfilePanel(sync: PhoneSync, account: SyncAccount, deleteId: S
 }
 
 @Composable
+internal fun EnrollmentProfilePanel(
+    account: SyncAccount,
+    load: suspend () -> ProfileReview,
+    applyChoice: suspend (ProfileReview, ProfileChoice) -> EnrollmentProfileOutcome,
+    keepSeparate: suspend () -> EnrollmentProfileOutcome,
+    onResult: (EnrollmentProfileOutcome) -> Unit,
+    onClose: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var review by remember(account) { mutableStateOf<ProfileReview?>(null) }
+    var pin by remember(account) { mutableStateOf("") }
+    var busy by remember(account) { mutableStateOf(false) }
+    var wrongPin by remember(account) { mutableStateOf(false) }
+    var failed by remember(account) { mutableStateOf(false) }
+    fun submit(action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        failed = false
+        wrongPin = false
+        scope.launch {
+            try {
+                action()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                review = null
+                failed = true
+            } finally {
+                pin = ""
+                busy = false
+            }
+        }
+    }
+    fun reload() = submit { review = load() }
+    LaunchedEffect(account) { reload() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        pin = ""
+        review = null
+        onClose()
+    }
+    Dialog(onDismissRequest = { if (!busy) onClose() }, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
+        Surface(shape = MaterialTheme.shapes.extraLarge) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(CommonR.string.sync_profileReview), style = MaterialTheme.typography.titleLarge)
+                Text("${account.server} · ${account.name}", style = MaterialTheme.typography.labelLarge)
+                val current = review
+                when {
+                    busy -> CircularProgressIndicator()
+                    failed -> {
+                        Text(stringResource(CommonR.string.sync_profileRetry), color = MaterialTheme.colorScheme.error)
+                        TextButton(onClick = ::reload) { Text(stringResource(CommonR.string.common_retry)) }
+                    }
+                    current != null -> Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (wrongPin) Text(stringResource(CommonR.string.pin_wrong), color = MaterialTheme.colorScheme.error)
+                        if (current.mainPin) ProfilePin(stringResource(CommonR.string.sync_profileMainPin), pin) { pin = it }
+                        ReviewProfiles(current, pin, enrollment = true, save = { choice -> submit {
+                            val outcome = applyChoice(current, choice)
+                            when (outcome) {
+                                EnrollmentProfileOutcome.RequiresPin -> wrongPin = true
+                                EnrollmentProfileOutcome.ReviewRequired -> {
+                                    review = null
+                                    failed = true
+                                }
+                                else -> onResult(outcome)
+                            }
+                        } })
+                        TextButton(onClick = { submit { onResult(keepSeparate()) } }) {
+                            Text(stringResource(CommonR.string.sync_profileSeparate))
+                        }
+                    }
+                }
+                TextButton(onClick = onClose, enabled = !busy) { Text(stringResource(CommonR.string.common_cancel)) }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ProfilePin(label: String, value: String, update: (String) -> Unit) {
     OutlinedTextField(value, { text -> if (text.length <= 4 && text.all { it in '0'..'9' }) update(text) },
         modifier = Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true,
@@ -252,17 +335,18 @@ internal fun conflictingProfileMatches(active: Map<String, String>): Set<String>
 
 @Composable
 private fun ReviewProfiles(
-    review: ProfileReview, pin: String, save: (ProfileChoice) -> Unit, detach: () -> Unit, remove: (String) -> Unit,
-    chooseLibraries: (SyncProfile) -> Unit,
+    review: ProfileReview, pin: String, save: (ProfileChoice) -> Unit, detach: (() -> Unit)? = null,
+    remove: ((String) -> Unit)? = null, chooseLibraries: ((SyncProfile) -> Unit)? = null, enrollment: Boolean = false,
 ) {
     var selected by remember { mutableStateOf(review.shared.filter { it.selected }.map { it.id }.toSet()) }
     var matches by remember { mutableStateOf(review.shared.mapNotNull { p -> p.match?.let { p.id to it } }.toMap()) }
-    var bring by remember { mutableStateOf(emptySet<String>()) }
+    var bring by remember { mutableStateOf(review.suggestedImports) }
     var pins by remember { mutableStateOf(emptyMap<String, String>()) }
     var clear by remember { mutableStateOf(emptySet<String>()) }
     var order by remember { mutableStateOf(review.shared) }
     var adopt by remember { mutableStateOf(emptyMap<String, Set<String>>()) }
     var names by remember { mutableStateOf(emptyMap<String, String>()) }
+    var restrictions by remember { mutableStateOf(emptyMap<String, ProfileRestrictionEdit>()) }
     var accept by remember { mutableStateOf<Boolean?>(null) }
     fun match(id: String, localId: String?) {
         if (matches[id] == localId) return
@@ -294,11 +378,28 @@ private fun ReviewProfiles(
         else ProfileOption(p.name, p.id in selected) { selected = selected.toggle(p.id) }
         if (p.owner) Text(stringResource(CommonR.string.sync_profileOwner))
         if (p.deleted) Text(stringResource(CommonR.string.sync_profileDeleted))
-        if (p.child) Text(stringResource(CommonR.string.profiles_kidsProfile))
+        if (p.child && !enrollment) Text(stringResource(CommonR.string.profiles_kidsProfile))
         if (p.id in selected) {
             OutlinedTextField(names[p.id] ?: p.name, { value ->
                 if (value.codePointCount(0, value.length) <= 64) names = names + (p.id to value)
             }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(CommonR.string.profiles_form_name)) })
+            if (enrollment && !p.main) {
+                val edit = restrictions[p.id] ?: ProfileRestrictionEdit()
+                val child = edit.child ?: p.child
+                val blocked = edit.requestsBlocked ?: p.requestsBlocked
+                ProfileOption(stringResource(CommonR.string.newProfile_child), child) {
+                    restrictions = restrictions + (p.id to edit.copy(child = !child))
+                }
+                if (child) {
+                    OutlinedTextField(edit.maximumRating ?: p.maximumRating, { value ->
+                        restrictions = restrictions + (p.id to edit.copy(maximumRating = value))
+                    }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text(stringResource(CommonR.string.profiles_access_maxRating)) })
+                }
+                ProfileOption(stringResource(CommonR.string.newProfile_requestsAllowed), !blocked) {
+                    restrictions = restrictions + (p.id to edit.copy(requestsBlocked = !blocked))
+                }
+            }
             if (p.id in conflicts) {
                 val localName = review.local.firstOrNull { it.id == active[p.id] }?.name
                 val match = localName?.let { stringResource(CommonR.string.sync_profileMatch, it) } ?: p.name
@@ -313,7 +414,7 @@ private fun ReviewProfiles(
                     }
                 }
             }
-            if (p.awaitingLibraries && p.member) {
+            if (p.awaitingLibraries && p.member && chooseLibraries != null) {
                 Text(stringResource(CommonR.string.sync_profileLibraryChoice))
                 TextButton(onClick = { chooseLibraries(p) }) { Text(stringResource(CommonR.string.profiles_access_chooseLibraries)) }
             }
@@ -333,8 +434,11 @@ private fun ReviewProfiles(
                 clear = clear.toggle(p.id)
                 pins = pins - p.id
             }
-            if (p.id !in clear) ProfilePin(stringResource(CommonR.string.sync_profileNewPin, p.name), pins[p.id].orEmpty()) {
-                pins = if (it.isEmpty()) pins - p.id else pins + (p.id to it)
+            if (p.id !in clear && !(enrollment && p.main && p.needsRecovery && review.mainPin)) {
+                val label = if (enrollment && p.needsRecovery) CommonR.string.pin_audio else CommonR.string.sync_profileNewPin
+                ProfilePin(stringResource(label, p.name), pins[p.id].orEmpty()) {
+                    pins = if (it.isEmpty()) pins - p.id else pins + (p.id to it)
+                }
             }
         }
         if (!p.main) {
@@ -343,7 +447,7 @@ private fun ReviewProfiles(
                 if (index > 1) TextButton(onClick = { move(-1) }) { Text(stringResource(CommonR.string.sync_profileOrderUp)) }
                 if (index < order.lastIndex) TextButton(onClick = { move(1) }) { Text(stringResource(CommonR.string.sync_profileOrderDown)) }
             }
-            if (p.member) TextButton(onClick = { remove(p.id) }) {
+            if (p.member && remove != null) TextButton(onClick = { remove(p.id) }) {
                 Text(stringResource(CommonR.string.profiles_delete_named, p.name), color = MaterialTheme.colorScheme.error)
             }
         }
@@ -353,8 +457,11 @@ private fun ReviewProfiles(
         Text(p.name)
         ProfileOption(stringResource(CommonR.string.sync_profileBring), p.id in bring) { bring = bring.toggle(p.id) }
         if (p.id !in bring) Text(stringResource(CommonR.string.sync_profileLocal))
-        else ProfilePin(stringResource(CommonR.string.sync_profileNewPin, p.name), pins[p.id].orEmpty()) {
-            pins = if (it.isEmpty()) pins - p.id else pins + (p.id to it)
+        else {
+            val label = if (enrollment && p.hasPin) CommonR.string.pin_audio else CommonR.string.sync_profileNewPin
+            ProfilePin(stringResource(label, p.name), pins[p.id].orEmpty()) {
+                pins = if (it.isEmpty()) pins - p.id else pins + (p.id to it)
+            }
         }
     }
     val values = pins.filterKeys { it in selected || it in bring }
@@ -364,9 +471,10 @@ private fun ReviewProfiles(
     val valid = conflicts.isEmpty() && fits && clearsConfirmed && (!review.mainPin || pin.length == 4) && values.values.all { it.length == 4 } &&
         (accept != null || (review.sensitive.isEmpty() && review.shared.none { it.deleted })) && bring.none { it in active.values }
     Button(enabled = valid, onClick = {
-        if (valid) save(ProfileChoice(selected, active, bring, pin.ifBlank { null }, values, clear.intersect(selected), accept, order.map { it.id }, names, adopt))
+        if (valid) save(ProfileChoice(selected, active, bring, pin.ifBlank { null }, values, clear.intersect(selected),
+            accept, order.map { it.id }, names, adopt, restrictions.filterKeys { it in selected }))
     }) { Text(stringResource(CommonR.string.common_save)) }
-    if (review.enabled) TextButton(onClick = detach) { Text(stringResource(CommonR.string.sync_profileSeparate)) }
+    if (review.enabled && detach != null) TextButton(onClick = detach) { Text(stringResource(CommonR.string.sync_profileSeparate)) }
 }
 
 @Composable

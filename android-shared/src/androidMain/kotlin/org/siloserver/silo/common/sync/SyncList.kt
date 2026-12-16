@@ -90,7 +90,8 @@ internal fun JsonObject.applyAccount(edit: JsonObject, deviceId: String): JsonOb
     }
     val pin = edit.optional("tls_pin")
     pin?.raw(32)
-    require(pin != null || "reported" in edit)
+    val password = "password" in edit
+    require(pin != null || "reported" in edit || password)
     previous?.optional("tls_pin")?.let { if (it != pin) throw SyncPinMismatch() }
     // A working key proves this entry even after a restore that changed the reported time.
     if ("fresh" in edit && prior != null) {
@@ -112,6 +113,9 @@ internal fun JsonObject.applyAccount(edit: JsonObject, deviceId: String): JsonOb
         if ("account_created_at" !in row) edit.optional("account_created_at")?.let {
             val created = DateTimeFormatterBuilder().appendInstant(6).toFormatter().format(Instant.parse(it))
             row = row.set("account_created_at", created)
+        }
+        edit.optional("retired")?.let { retired ->
+            row = row.with("retired_person_key_ids" to (row.stringList("retired_person_key_ids") + retired).asStrings())
         }
         edit.optional("person_key")?.let { key ->
             val person = SyncKey.fromScalar(key.raw(32))
@@ -145,6 +149,12 @@ internal fun JsonObject.applyAccount(edit: JsonObject, deviceId: String): JsonOb
     }).let { if (pin != null && it.optional("tls_pin") == null) it.stamped("tls_pin", JsonPrimitive(pin), time) else it }
         .replaceRow("accounts", account) { it.str("account_id") }
         .replaceRow("addresses", reached) { it.str("url") }
+    val mode = if (password) "password" else "key"
+    val listing = if (server.text("sign_in") == mode) server else {
+        server.stamped("sign_in", JsonPrimitive(mode), after(time, server.change("sign_in").ifEmpty { null }))
+    }
+    val result = replaceRow("servers", listing) { it.str("server_id") }
+    if (password) return result
     val device = publicDevice(deviceId)
     val key = buildJsonObject {
         put("server_id", serverId)
@@ -158,7 +168,7 @@ internal fun JsonObject.applyAccount(edit: JsonObject, deviceId: String): JsonOb
         if (old != null) updated = updated.replaceRow("past_keys", old) { it.accountKey() + "/" + it.str("kid") }
         updated = updated.replaceRow("keys", key) { it.accountKey() }
     }
-    return replaceRow("servers", server) { it.str("server_id") }.replaceRow("devices", updated)
+    return result.replaceRow("devices", updated)
 }
 
 internal fun JsonObject.fenceJoin(edit: JsonObject): JsonObject {

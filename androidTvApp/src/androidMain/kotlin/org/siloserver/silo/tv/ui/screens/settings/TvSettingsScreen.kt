@@ -155,7 +155,9 @@ import org.siloserver.silo.tv.ui.screens.settings.diagnostics.TvDiagnosticsViewM
 import org.siloserver.silo.tv.ui.theme.FocusedContainer
 import org.siloserver.silo.tv.ui.theme.FocusedContent
 import org.siloserver.silo.tv.ui.theme.Spacing
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import org.koin.compose.koinInject
+import org.siloserver.silo.common.sync.TvSync
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.common.watchparty.WatchPartyExperiment
 import kotlinx.coroutines.delay
@@ -174,6 +176,7 @@ import org.siloserver.silo.common.i18n.text
 @Composable
 fun TvSettingsScreen(
     onManageServers: () -> Unit = {},
+    onSyncPairing: () -> Unit = {},
     onSignOut: (removeServer: Boolean) -> Unit = {},
     onSwitchProfile: () -> Unit = {},
     onNavigateHome: () -> Unit = {},
@@ -237,7 +240,7 @@ fun TvSettingsScreen(
                     categoryFocusRequesters.getValue(selectedCategory).requestFocus()
                 }
             },
-            isFocused = { categoryColumnHasFocus },
+            isFocused = { if (initialManageServersFocus) detailHasFocus else categoryColumnHasFocus },
         ) == TvObservedFocusResult.Focused
         if (initialManageServersFocus && focusRestored) onManageServersReturnFocusConsumed()
         if (focusRestored) onInitialContentFocus()
@@ -307,6 +310,7 @@ fun TvSettingsScreen(
         },
         onSwitchProfile = viewModel::onSwitchProfile,
         onManageServers = onManageServers,
+        onSyncPairing = onSyncPairing,
         onOpenDiagnosticsReport = onOpenDiagnosticsReport,
         onRequestSignOut = { showSignOutConfirm = true },
         onResolutionSelected = viewModel::onResolutionSelected,
@@ -462,6 +466,7 @@ private fun SettingsSplitLayout(
     onProfileLaunchBehaviorChanged: (ProfileLaunchBehavior) -> Unit,
     onSwitchProfile: () -> Unit,
     onManageServers: () -> Unit,
+    onSyncPairing: () -> Unit,
     onOpenDiagnosticsReport: (reportId: String) -> Unit,
     onRequestSignOut: () -> Unit,
     /** Receives a [QualityChoices.RESOLUTIONS] value. */
@@ -554,6 +559,7 @@ private fun SettingsSplitLayout(
             onShowAudiobooksTabChanged = onShowAudiobooksTabChanged,
             onProfileLaunchBehaviorChanged = onProfileLaunchBehaviorChanged,
             onManageServers = onManageServers,
+            onSyncPairing = onSyncPairing,
             onOpenDiagnosticsReport = onOpenDiagnosticsReport,
             onResolutionSelected = onResolutionSelected,
             onMaxBitrateSelected = onMaxBitrateSelected,
@@ -844,6 +850,7 @@ private fun SettingsDetailPane(
     onShowAudiobooksTabChanged: (Boolean) -> Unit,
     onProfileLaunchBehaviorChanged: (ProfileLaunchBehavior) -> Unit,
     onManageServers: () -> Unit,
+    onSyncPairing: () -> Unit,
     onOpenDiagnosticsReport: (reportId: String) -> Unit,
     /** Receives a [QualityChoices.RESOLUTIONS] value. */
     onResolutionSelected: (String) -> Unit,
@@ -977,6 +984,7 @@ private fun SettingsDetailPane(
                 state = state,
                 firstFocusRequester = detailFocusRequester,
                 onManageServers = onManageServers,
+                onSyncPairing = onSyncPairing,
             )
         }
       }
@@ -2385,12 +2393,37 @@ private fun TvSettingsSubtitlePreview(
     }
 }
 
+internal enum class TvSyncStatus(@StringRes val label: Int) {
+    Invitations(CommonR.string.sync_tvInvitations),
+    Paired(CommonR.string.settings_on),
+    Unpaired(CommonR.string.settings_general_notPaired),
+}
+
+internal fun tvSyncStatus(hasInvitations: Boolean, hasLivePairing: Boolean): TvSyncStatus = when {
+    hasInvitations -> TvSyncStatus.Invitations
+    hasLivePairing -> TvSyncStatus.Paired
+    else -> TvSyncStatus.Unpaired
+}
+
 @Composable
 private fun TvServerSettingsPane(
     state: TvSettingsViewModel.UiState,
     firstFocusRequester: FocusRequester,
     onManageServers: () -> Unit,
+    onSyncPairing: () -> Unit,
 ) {
+    val sync = koinInject<TvSync>()
+    val inbox by sync.accountInbox.collectAsState()
+    val paired by sync.hasLivePairing.collectAsState()
+    val status = tvSyncStatus(inbox.any { it.invitation }, paired)
+    LifecycleResumeEffect(sync) {
+        sync.requestInboxRefresh()
+        onPauseOrDispose {}
+    }
+    // Both rows can open Accounts. Restore the one that launched it when
+    // the navigation host recreates this pane after Back.
+    var fromSync by rememberSaveable { mutableStateOf(false) }
+    val restoreSync = remember { fromSync }
     var showPrivacyPolicy by remember { mutableStateOf(false) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -2410,8 +2443,24 @@ private fun TvServerSettingsPane(
                 // (multi-account spec §4.5), where the server list was.
                 SettingsActionRow(
                     label = stringResource(CommonR.string.accounts_title),
-                    onClick = onManageServers,
-                    focusRequester = firstFocusRequester,
+                    onClick = {
+                        fromSync = false
+                        onManageServers()
+                    },
+                    focusRequester = firstFocusRequester.takeUnless { restoreSync },
+                )
+                SettingsValueRow(
+                    label = stringResource(CommonR.string.sync_title),
+                    value = stringResource(status.label),
+                    onClick = {
+                        if (status == TvSyncStatus.Unpaired) {
+                            onSyncPairing()
+                        } else {
+                            fromSync = true
+                            onManageServers()
+                        }
+                    },
+                    focusRequester = firstFocusRequester.takeIf { restoreSync },
                 )
             }
         }

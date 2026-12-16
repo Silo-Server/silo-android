@@ -8,26 +8,29 @@ class EnrollmentLogin internal constructor(
     internal val account: String,
     internal val user: String,
     internal val verifiedServer: String?,
-    private val login: String,
+    internal val login: String,
     val name: String,
     val serverName: String,
     val restored: SyncAccount? = null,
     internal val restoredJoin: String? = null,
+    internal val origin: String? = null,
     internal val enableSync: Boolean = false,
+    internal val resume: SyncEnrollmentCoordinator? = null,
 ) {
-    internal fun forSyncSetup() =
-        EnrollmentLogin(server, account, user, verifiedServer, login, name, serverName, enableSync = true)
+    internal fun forRenewal(enableSync: Boolean, coordinator: SyncEnrollmentCoordinator?) =
+        EnrollmentLogin(server, account, user, verifiedServer, login, name, serverName,
+            origin = origin, enableSync = enableSync, resume = coordinator)
 
     internal fun forRestoredAccount(member: SyncAccount, join: String) =
-        EnrollmentLogin(server, account, user, verifiedServer, login, name, serverName, member, join)
+        EnrollmentLogin(server, account, user, verifiedServer, login, name, serverName, member, join, origin)
 
     internal fun matches(current: EnrollmentLogin, renewed: Boolean = false): Boolean =
-        server == current.server && account == current.account && user == current.user &&
+        server == current.server && account == current.account && user == current.user && origin == current.origin &&
             (verifiedServer == null || verifiedServer == current.verifiedServer) &&
             (login != current.login) == renewed
 }
 
-class EnrollmentRefused internal constructor(val signInAgain: Boolean, val disabled: Boolean = false) : Exception()
+class EnrollmentRefused internal constructor(val signInAgain: Boolean, val disabled: Boolean = false, internal val passwordOnly: Boolean = false) : Exception()
 class EnrollmentPinRequired internal constructor(val profile: String, val wrong: Boolean = false) : Exception()
 
 /** Check the login before asking for a PIN, creating a key or spending a challenge. */

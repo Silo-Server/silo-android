@@ -11,7 +11,7 @@ import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 
 /** Local navigation only. Incoming links always use their validated request. */
-enum class SyncEntry { Settings, Accounts, Devices, Join, Receive, Transferred, More, Enroll }
+enum class SyncEntry { Settings, Accounts, Devices, Join, Receive, Transferred, More, Enroll, Restore }
 
 /** Each successful introduction activates its login. Restore the previous choice
  * or the first successful login unless another action changed the active account. */

@@ -5,7 +5,7 @@ import org.siloserver.silo.model.server.ServerEntry
 class SyncLoginReview internal constructor(val address: String, val target: EnrollmentLogin)
 
 /** Refresh savedLogins and check the list even when this address has no verified ID yet. */
-suspend fun PhoneSync.reviewNewLogin(server: ServerEntry, userId: String, localId: String): SyncLoginReview? = run { local ->
+suspend fun PhoneSync.reviewNewLogin(server: ServerEntry, userId: String, localId: String, sessionId: String? = null): SyncLoginReview? = run { local ->
     if (tokens.hasTemporaryScope()) return@run null
     val address = server.url.savedSyncAddress()
     val listed = local.book().objects("servers").any { member ->
@@ -15,6 +15,6 @@ suspend fun PhoneSync.reviewNewLogin(server: ServerEntry, userId: String, localI
     if (listed) return@run null
     val target = enrollmentLogin()
     if (target.server != server.id || target.user != userId || target.account != localId ||
-        target.verifiedServer != server.verifiedServerId) return@run null
+        target.verifiedServer != server.verifiedServerId || sessionId != null && target.login != sessionId) return@run null
     SyncLoginReview(address, target)
 }

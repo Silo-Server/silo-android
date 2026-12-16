@@ -46,12 +46,14 @@ class SyncHandoffTest {
     @Test
     fun firstWatchSurvivesLeavingThePlayerAndDismissalSurvivesLaterPlayback() {
         val offer = SyncWatchOffer(context)
+        assertFalse(offer.launchShown)
         assertFalse(offer.pending)
         offer.watched()
         val reopened = SyncWatchOffer(context)
         assertTrue(reopened.pending)
         reopened.finish()
         val again = SyncWatchOffer(context)
+        assertTrue(again.launchShown)
         again.watched()
         assertFalse(again.pending)
     }

@@ -21,6 +21,7 @@ import org.siloserver.silo.model.profile.ActiveProfileStore
 
 internal class SyncWatchOffer(context: Context) {
     private val preferences = context.getSharedPreferences("sync_offer", Context.MODE_PRIVATE)
+    val launchShown get() = preferences.getBoolean("launch_v2", false)
     var pending by mutableStateOf(preferences.getBoolean("watched", false) && !preferences.getBoolean("shown", false))
         private set
 
@@ -31,7 +32,7 @@ internal class SyncWatchOffer(context: Context) {
     }
 
     fun finish() {
-        preferences.edit().putBoolean("shown", true).remove("watched").apply()
+        preferences.edit().putBoolean("launch_v2", true).putBoolean("shown", true).remove("watched").apply()
         pending = false
     }
 }
@@ -60,21 +61,16 @@ internal fun SyncAccountActions(offer: SyncWatchOffer, sync: PhoneSync, profiles
     if (!ready || profile?.isChild != false) return
     LaunchedEffect(state.enabled) { if (state.enabled && offer.pending) offer.finish() }
     SettingsSectionCard {
-        if (offer.pending && state.canOfferSync(profile?.isChild)) {
-            val only = state.savedLogins.singleOrNull()
+        if (state.canOfferSync(profile?.isChild)) {
             SettingsNavigationRow(
                 label = stringResource(CommonR.string.sync_turnOn),
-                description = listOfNotNull(only?.let { "${it.name} · ${it.server}" },
-                    stringResource(CommonR.string.sync_description)).joinToString("\n"),
+                description = stringResource(CommonR.string.siloSync_setupOffer),
                 enabled = enabled,
-                onClick = {
-                    offer.finish()
-                    sync.showPanel(SyncEntry.Enroll, login = only)
-                },
+                onClick = { sync.showPanel(SyncEntry.Enroll) },
             )
             SettingsNavigationRow(
-                label = stringResource(CommonR.string.companion_offerNotNow),
-                enabled = enabled, showChevron = false, onClick = offer::finish,
+                label = stringResource(CommonR.string.siloSync_signIn),
+                enabled = enabled, onClick = { sync.showPanel(SyncEntry.Restore) },
             )
         }
         SettingsNavigationRow(
@@ -86,5 +82,5 @@ internal fun SyncAccountActions(offer: SyncWatchOffer, sync: PhoneSync, profiles
 }
 
 internal fun PhoneSyncState.canOfferSync(child: Boolean?) =
-    child == false && !enabled && !pending && !deletePending && !recoveryPending &&
+    child == false && !enabled && !pending && !deletePending && !recoveryPending && !unavailable &&
         accounts.isEmpty() && savedLogins.isNotEmpty() && canEnroll

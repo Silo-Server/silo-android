@@ -4,6 +4,7 @@ import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
@@ -119,6 +120,150 @@ class SyncProfilesTest {
             }
             return SyncResponse(body, 200, null)
         }
+    }
+
+    private suspend fun Fake.enroll(state: JsonObject, retry: Boolean = false, pin: String? = null) =
+        sync.enroll(state, target, syncProfiles = true, retry = retry, pin = pin) {}
+
+    @Test
+    fun enrollmentSeedsPrimaryAndImportsEachLocalOnceAtCapacity() = runBlocking {
+        val restricted = alex.with("is_child" to JsonPrimitive(true), "requests_blocked" to JsonPrimitive(true),
+            "settings" to json("""{"theme":3,"library":4}"""))
+        val service = Fake(inactive.with("local_only" to JsonArray(listOf(sam, restricted))))
+        val start = state(emptyBody, emptyList(), 0)
+        assertEquals(EnrollmentProfileOutcome.Synced, service.enroll(start))
+        val selected = service.writes.single().value("set").objects("selected")
+        assertEquals(listOf("Sam", "Alex"), selected.map { it.str("name") })
+        assertEquals(JsonPrimitive(true), selected.last()["is_child"])
+        assertEquals(JsonPrimitive(true), selected.last()["requests_blocked"])
+        assertEquals(json("""{"theme":3}"""), selected.last().value("settings"))
+        assertTrue(start.book().value("profiles").objects("items").isEmpty())
+        assertFalse(SyncProfiles.pending(service.saved.book()))
+    }
+
+    @Test
+    fun enrollmentMatchesExactNamesAndAsksAboutCollisionsOrCapacity() = runBlocking {
+        val start = state(emptyBody, listOf(shared, child.with("is_child" to JsonPrimitive(false))))
+        val exact = Fake(inactive)
+        assertEquals(EnrollmentProfileOutcome.Synced, exact.enroll(start))
+        assertEquals("4", exact.writes.single().objects("pairs").single().str("local_id"))
+        for (held in listOf(
+            inactive.with("local_only" to JsonArray(listOf(sam, alex.set("name", "ALEX")))),
+            inactive.set("max_profiles", 1).with("local_only" to JsonArray(listOf(sam))),
+        )) {
+            val service = Fake(held)
+            assertEquals(EnrollmentProfileOutcome.ReviewRequired, service.enroll(start))
+            assertTrue(service.saved.isEmpty() && service.writes.isEmpty())
+        }
+    }
+
+    @Test
+    fun enrollmentRejectsIncompleteSummariesDeletionAndSensitiveEdits() = runBlocking {
+        val start = state(emptyBody, emptyList(), 0)
+        val old = Fake(inactive.with("local_only" to JsonArray(listOf(sam, JsonObject(alex - "max_advisory_age")))))
+        assertEquals(EnrollmentProfileOutcome.Unsupported, old.enroll(start))
+        val incapable = Fake(inactive).apply { capable = false }
+        assertEquals(EnrollmentProfileOutcome.Unsupported, incapable.enroll(start))
+        val deletion = inactive.with("deleted_here" to JsonArray(listOf(json("""{"by":"account","sync_id":"$kid"}"""))))
+        val changed = sam.set("sync_id", main).with("changed_here" to JsonArray(listOf(json("""{"by":"account","field":"is_child"}"""))))
+        for (held in listOf(deletion, both.with("items" to JsonArray(listOf(changed))))) {
+            val service = Fake(held)
+            assertEquals(EnrollmentProfileOutcome.ReviewRequired, service.enroll(start))
+            assertTrue(service.saved.isEmpty() && service.writes.isEmpty())
+        }
+    }
+
+    @Test
+    fun enrollmentChecksEveryRestrictionAgainstDestinationAndPriorSharedValue() = runBlocking {
+        for ((field, value) in json("""{"is_child":true,"requests_blocked":true,"require_advisory_age":true,
+            "max_advisory_age":10,"max_content_rating":"PG"}""")) {
+            val local = Fake(inactive.with("local_only" to JsonArray(listOf(sam.with(field to value)))))
+            assertEquals(EnrollmentProfileOutcome.ReviewRequired, local.enroll(state(emptyBody, listOf(shared))), field)
+            val recovered = Fake(both.set("version", 3).with("items" to JsonArray(listOf(sam.set("sync_id", main)))))
+            assertEquals(EnrollmentProfileOutcome.ReviewRequired,
+                recovered.enroll(state(emptyBody, listOf(shared.with(field to value)))), field)
+            assertTrue(local.saved.isEmpty() && recovered.saved.isEmpty())
+        }
+    }
+
+    @Test
+    fun enrollmentRequiresReviewAndVerificationForProtectedPrimary() = runBlocking {
+        val protectedMain = sam.with("has_pin" to JsonPrimitive(true))
+        val service = Fake(inactive.with("local_only" to JsonArray(listOf(protectedMain))))
+        val start = state(emptyBody, emptyList(), 0)
+        assertEquals(EnrollmentProfileOutcome.ReviewRequired, service.enroll(start, pin = "9876"))
+        assertEquals(EnrollmentProfileOutcome.ReviewRequired, service.enroll(state(emptyBody, listOf(shared))))
+        val draft = service.sync.enrollmentReview(start, target) {}
+        fun choice(pin: String) = ProfileChoice(setOf("3"), emptyMap(), emptySet(), pin)
+        assertEquals(EnrollmentProfileOutcome.RequiresPin, service.sync.applyEnrollment(start, draft, choice("0000")) {})
+        assertTrue(service.saved.isEmpty())
+        assertEquals(EnrollmentProfileOutcome.Synced, service.sync.applyEnrollment(start, draft, choice("9876")) {})
+        assertEquals("9876", service.writes.single().value("set").objects("selected").single().value("pin").str("set"))
+    }
+
+    @Test
+    fun enrollmentReviewAppliesChosenLimitsOnlyToTheSelectedSecondaryProfile() = runBlocking {
+        val service = Fake(inactive)
+        val start = state(emptyBody)
+        val draft = service.sync.enrollmentReview(start, target) {}
+        val edit = ProfileRestrictionEdit(child = true, requestsBlocked = true, maximumRating = "PG")
+        val choice = ProfileChoice(setOf(main, kid), mapOf(kid to "4"), emptySet(), restrictions = mapOf(kid to edit))
+        assertEquals(EnrollmentProfileOutcome.Synced, service.sync.applyEnrollment(start, draft, choice) {})
+        val selected = service.writes.single().value("set").objects("selected")
+        assertEquals(JsonPrimitive(false), selected.first()["requests_blocked"])
+        assertEquals(JsonPrimitive(true), selected.last()["requests_blocked"])
+        assertEquals(JsonPrimitive(true), selected.last()["is_child"])
+        assertEquals("PG", selected.last().str("max_content_rating"))
+    }
+
+    @Test
+    fun enrollmentPreservesConsentAndRejectsChangedReviewOrLogin() = runBlocking {
+        val service = Fake(inactive)
+        val start = state(emptyBody, emptyList(), 0)
+        assertEquals(EnrollmentProfileOutcome.Separate, service.sync.enroll(start, target, false, false, null) {})
+        assertEquals(EnrollmentProfileOutcome.Separate, service.enroll(service.saved, retry = true))
+        assertEquals(EnrollmentProfileOutcome.Synced, service.enroll(state()))
+        assertEquals(0, service.reads)
+        val draft = service.sync.enrollmentReview(start, target) {}
+        val replaced = state(emptyBody.set("added_at", stamp()), emptyList(), 0)
+        val choice = ProfileChoice(setOf("3"), emptyMap(), emptySet())
+        assertEquals(EnrollmentProfileOutcome.ReviewRequired, service.sync.applyEnrollment(replaced, draft, choice) {})
+        val previous = service.saved
+        assertFailsWith<SyncReviewChanged> {
+            service.sync.enroll(start, target, true, false, null) {
+                if (service.profileConditions.size > 1) throw SyncReviewChanged()
+            }
+        }
+        assertEquals(previous, service.saved)
+        assertTrue(service.writes.isEmpty())
+    }
+
+    @Test
+    fun enrollmentRetriesOnlyCommittedDestinationAndReportsOutstandingLibraries() = runBlocking {
+        val service = Fake(both).apply { second = Fake(both); failPut = true }
+        val start = twoAccounts(state())
+        assertEquals(EnrollmentProfileOutcome.Unavailable, service.enroll(start, retry = true))
+        service.failPut = false
+        assertEquals(EnrollmentProfileOutcome.Synced, service.enroll(start, retry = true))
+        assertEquals(service.writes.first(), service.writes.last())
+        assertEquals(0, requireNotNull(service.second).reads)
+        val profiles = service.held.objects("items")
+        service.held = service.held.with("items" to JsonArray(listOf(profiles.first(),
+            profiles.last().with("awaiting_libraries" to JsonPrimitive(true)))))
+        assertEquals(EnrollmentProfileOutcome.AwaitingLibraries, service.enroll(service.saved, retry = true))
+        assertEquals(2, service.writes.size)
+    }
+
+    @Test
+    fun enrollmentRetriesFailedFirstDeliveryWithoutRepeatingConsent() = runBlocking {
+        val service = Fake(inactive).apply { failPut = true }
+        assertEquals(EnrollmentProfileOutcome.Unavailable, service.enroll(state(emptyBody, emptyList(), 0)))
+        val pending = service.saved
+        assertTrue(SyncProfiles.pending(pending.book()))
+        service.failPut = false
+        assertEquals(EnrollmentProfileOutcome.Synced, service.enroll(pending, retry = true))
+        assertEquals(service.writes.first(), service.writes.last())
+        assertFalse(SyncProfiles.pending(service.saved.book()))
     }
 
     @Test

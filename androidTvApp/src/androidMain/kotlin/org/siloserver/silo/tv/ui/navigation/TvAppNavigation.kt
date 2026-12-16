@@ -18,17 +18,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.dialog
 import androidx.navigation.compose.currentBackStackEntryAsState
+import org.siloserver.silo.common.pairing.PairingCommittedAccount
 import org.siloserver.silo.common.ui.marquee.MarqueeBackdrop
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
@@ -47,6 +52,7 @@ import org.siloserver.silo.tv.ui.screens.audiobook.TvAudiobookPlayerScreen
 import org.siloserver.silo.tv.ui.screens.auth.TvLoginScreen
 import org.siloserver.silo.tv.ui.screens.auth.TvPairDeviceScreen
 import org.siloserver.silo.tv.ui.screens.auth.TvServerSetupScreen
+import org.siloserver.silo.tv.ui.screens.auth.TvSetupPairing
 import org.siloserver.silo.tv.ui.screens.auth.TvPairedSessionDestination
 import org.siloserver.silo.tv.ui.screens.auth.pairedSessionDestination
 import org.siloserver.silo.tv.ui.screens.auth.TvSetupScreen
@@ -67,6 +73,7 @@ import org.siloserver.silo.viewmodel.MenuAddProfileSession
 import org.siloserver.silo.tv.ui.screens.servers.TvAccountsScreen
 import org.siloserver.silo.tv.ui.screens.servers.TvChangeAccountScreen
 import org.siloserver.silo.tv.ui.screens.servers.TvServerSwitchDestination
+import org.siloserver.silo.tv.ui.screens.settings.SettingsBackground
 import org.siloserver.silo.tv.ui.screens.settings.diagnostics.TvDiagnosticsPromptScreen
 import org.siloserver.silo.tv.ui.screens.settings.diagnostics.TvDiagnosticsReportScreen
 import org.siloserver.silo.tv.ui.screens.settings.diagnostics.TvDiagnosticsSurfacePresence
@@ -472,6 +479,7 @@ private val preMainAuthRoutes: Set<String> = setOf(
     TvRoute.Signup.route,
     TvRoute.Login.ROUTE,
     TvRoute.ServerList.route,
+    TvRoute.SyncPairing.route,
     TvRoute.ProfileSelection.route,
     TvRoute.CreateProfile.route,
     TvRoute.EditProfile.ROUTE,
@@ -508,6 +516,7 @@ private val TvProfilePromptDeferredRoutes: Set<String> = setOf(
     TvRoute.Signup.route,
     TvRoute.Login.ROUTE,
     TvRoute.ServerList.route,
+    TvRoute.SyncPairing.route,
     TvRoute.PairDevice.ROUTE,
 )
 
@@ -1088,6 +1097,44 @@ fun TvAppNavigation(
         }
     }
 
+    fun openSyncPairing() {
+        navController.navigate(TvRoute.SyncPairing.route) { launchSingleTop = true }
+    }
+
+    // The same completion applies to first run and to a TV with an open viewer.
+    // Keep every signed-in account. Several open Change Account on the first,
+    // with its picker underneath so Back never exposes the old viewer's Home.
+    fun finishPairing(accounts: List<PairingCommittedAccount>) {
+        scope.launch {
+            activeProfileReset.clearProfileCaches()
+            val destination = pairedSessionDestination(accounts)
+            if (destination is TvPairedSessionDestination.ChangeAccount) {
+                val first = destination.first
+                // Opening the first is only the ordering: every
+                // account is signed in either way, and Change
+                // Account lets the person choose. So a failed
+                // switch still goes on, on whichever is open.
+                try {
+                    if (serverRegistry.activeServerId.value != first.serverId ||
+                        serverRegistry.activeAccountId.value != first.accountId
+                    ) {
+                        authRepository.switchToAccount(first.serverId, first.accountId)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("TvPairing", "Couldn't open the first paired account", e)
+                }
+            }
+            navController.navigate(TvRoute.ProfileSelection.route) {
+                popUpTo(0) { inclusive = true }
+            }
+            if (destination is TvPairedSessionDestination.ChangeAccount) {
+                navController.navigate(TvRoute.ChangeAccount().route) { launchSingleTop = true }
+            }
+        }
+    }
+
     ProvideTitleArt(store = titleArtStore, sessionKey = overlaySessionKey) {
     Box(modifier = Modifier.fillMaxSize()) {
     // The first-run screens draw over one shared brand-light backdrop that
@@ -1130,41 +1177,26 @@ fun TvAppNavigation(
                             popUpTo(0) { inclusive = true }
                         }
                     },
-                    // Companion pairing pushed a server AND completed device-login,
-                    // so the TV is already authenticated — skip the login screen and
-                    // go straight to profile selection (same as a successful sign-in).
-                    // Every account the phone signed in is saved. One opens its
-                    // picker; several open Change Account on the first, made
-                    // the open account first so Back opens its picker.
-                    onPairedAccounts = { accounts ->
-                        scope.launch {
-                            val destination = pairedSessionDestination(accounts)
-                            if (destination is TvPairedSessionDestination.ChangeAccount) {
-                                val first = destination.first
-                                // Opening the first is only the ordering: every
-                                // account is signed in either way, and Change
-                                // Account lets the person choose. So a failed
-                                // switch still goes on, on whichever is open.
-                                try {
-                                    if (serverRegistry.activeServerId.value != first.serverId ||
-                                        serverRegistry.activeAccountId.value != first.accountId
-                                    ) {
-                                        activeProfileReset.clearProfileCaches()
-                                        authRepository.switchToAccount(first.serverId, first.accountId)
-                                    }
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Log.w("TvPairing", "Couldn't open the first paired account", e)
-                                }
-                            }
-                            navController.navigate(TvRoute.ProfileSelection.route) {
-                                popUpTo(0) { inclusive = true }
-                            }
-                            if (destination is TvPairedSessionDestination.ChangeAccount) {
-                                navController.navigate(TvRoute.ChangeAccount().route) { launchSingleTop = true }
-                            }
-                        }
+                    onPairedAccounts = ::finishPairing,
+                )
+            }
+        }
+
+        // A full-screen dialog keeps the originating remote focus and
+        // prevents the short-lived pairing link from being captured.
+        dialog(
+            route = TvRoute.SyncPairing.route,
+            dialogProperties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                dismissOnClickOutside = false,
+                securePolicy = SecureFlagPolicy.SecureOn,
+            ),
+        ) { entry ->
+            Box(Modifier.fillMaxSize().background(SettingsBackground)) {
+                TvSetupPairing(
+                    onPairedAccounts = ::finishPairing,
+                    onCancel = {
+                        if (navController.currentBackStackEntry == entry) navController.popBackStack()
                     },
                 )
             }
@@ -1198,6 +1230,7 @@ fun TvAppNavigation(
         // Settings › Accounts (multi-account spec §4.5), where the server list was.
         composable(TvRoute.ServerList.route) {
             TvAccountsScreen(
+                onSyncPairing = ::openSyncPairing,
                 onAddServer = {
                     navController.navigate(TvRoute.ServerSetup.route)
                 },
@@ -1339,6 +1372,7 @@ fun TvAppNavigation(
         ) { backStack ->
             val isRoot = remember(backStack) { navController.previousBackStackEntry == null }
             TvChangeAccountScreen(
+                onSyncPairing = ::openSyncPairing,
                 addAccountOn = backStack.arguments?.getString(TvRoute.ChangeAccount.ARG_ADD),
                 isRoot = isRoot,
                 onOpenPicker = { switched ->
@@ -1424,6 +1458,7 @@ fun TvAppNavigation(
             val returnToManageServers =
                 mainEntry.savedStateHandle.get<Boolean>(RETURN_TO_MANAGE_SERVERS_KEY) == true
             TvMainShell(
+                onSyncPairing = ::openSyncPairing,
                 returnToManageServers = returnToManageServers,
                 onManageServersReturnFocusConsumed = {
                     mainEntry.savedStateHandle.remove<Boolean>(RETURN_TO_MANAGE_SERVERS_KEY)
