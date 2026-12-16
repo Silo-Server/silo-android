@@ -41,11 +41,9 @@ concurrency:
 
 jobs:
   ci:
-    # Hosted PR validation must exercise the proposed workflow revision. The
-    # runner group's main-only restriction still applies to self-hosted calls.
+    # Validate the proposed workflow revision on pull requests.
     uses: ./.github/workflows/trusted-linux-ci.yml
     with:
-      self_hosted: false
       build_ffmpeg_aar: ${{ inputs.build_ffmpeg_aar || false }}
       build_cache: ${{ github.event_name != 'workflow_dispatch' || inputs.build_cache }}
       parallel: ${{ inputs.parallel || false }}

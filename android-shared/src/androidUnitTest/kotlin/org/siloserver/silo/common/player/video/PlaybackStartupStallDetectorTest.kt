@@ -1,6 +1,7 @@
 package org.siloserver.silo.common.player.video
 
 import org.siloserver.silo.common.player.Playability
+import org.siloserver.silo.model.playback.CLIENT_DV7_TO_DV81
 import org.siloserver.silo.model.playback.CLIENT_DV7_TO_HDR10
 import org.siloserver.silo.model.playback.PlayMethod
 import kotlin.test.Test
@@ -858,5 +859,93 @@ class PlaybackStartupStallDetectorTest {
                 bufferedPositionMs = 5_000,
             ),
         )
+    }
+
+    @Test
+    fun startupStuckEvidenceCapturesDv7FreezeAfterFirstFrameBeforeProgress() {
+        val detector = PlaybackStartupStallDetector()
+        detector.onMounted(
+            sessionKey = "dv7-session",
+            playMethod = PlayMethod.DIRECT,
+            startPositionMs = 30_000,
+            nowMs = 0,
+            clientTransformations = listOf(CLIENT_DV7_TO_DV81),
+        )
+        detector.onFirstFrameRendered()
+
+        // First frame rendered, READY/isPlaying, but position and video output stay frozen.
+        assertNull(
+            detector.sample(
+                sessionKey = "dv7-session",
+                nowMs = 1_000,
+                playWhenReady = true,
+                isPlaying = true,
+                isBuffering = false,
+                currentPositionMs = 30_000,
+                bufferedPositionMs = 38_000,
+                decoderInputBufferCount = 4,
+                decoderRenderedOutputBufferCount = 1,
+            ),
+        )
+        assertEquals(false, detector.hasClientTransformStartupStuckEvidence("dv7-session", nowMs = 4_000))
+        assertEquals(true, detector.hasClientTransformStartupStuckEvidence("dv7-session", nowMs = 9_500))
+        assertEquals(false, detector.hasClientTransformStartupStuckEvidence("other-session", nowMs = 9_500))
+    }
+
+    @Test
+    fun startupStuckEvidenceClearsOncePlaybackAdvancesPastStartup() {
+        val detector = PlaybackStartupStallDetector()
+        detector.onMounted(
+            sessionKey = "dv7-session",
+            playMethod = PlayMethod.DIRECT,
+            startPositionMs = 0,
+            nowMs = 0,
+            clientTransformations = listOf(CLIENT_DV7_TO_DV81),
+        )
+        detector.onFirstFrameRendered()
+
+        assertNull(
+            detector.sample(
+                sessionKey = "dv7-session",
+                nowMs = 1_000,
+                playWhenReady = true,
+                isPlaying = true,
+                isBuffering = false,
+                currentPositionMs = 5_000,
+                bufferedPositionMs = 20_000,
+                decoderInputBufferCount = 120,
+                decoderRenderedOutputBufferCount = 120,
+            ),
+        )
+        // A later audio/HDMI stall after healthy progress must not look like a startup wedge.
+        assertEquals(false, detector.hasClientTransformStartupStuckEvidence("dv7-session", nowMs = 10_000))
+    }
+
+    @Test
+    fun startupStuckEvidenceIsFalseDuringStarvedNetworkBuffering() {
+        val detector = PlaybackStartupStallDetector()
+        detector.onMounted(
+            sessionKey = "dv7-session",
+            playMethod = PlayMethod.DIRECT,
+            startPositionMs = 0,
+            nowMs = 0,
+            clientTransformations = listOf(CLIENT_DV7_TO_DV81),
+        )
+        detector.onFirstFrameRendered()
+
+        assertNull(
+            detector.sample(
+                sessionKey = "dv7-session",
+                nowMs = 1_000,
+                playWhenReady = true,
+                isPlaying = false,
+                isBuffering = true,
+                currentPositionMs = 0,
+                bufferedPositionMs = 500,
+                decoderInputBufferCount = 4,
+                decoderRenderedOutputBufferCount = 1,
+            ),
+        )
+        assertEquals(false, detector.hasClientTransformStartupStuckEvidence("dv7-session", nowMs = 9_500))
     }
 }

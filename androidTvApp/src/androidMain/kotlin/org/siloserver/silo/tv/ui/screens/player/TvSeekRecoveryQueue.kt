@@ -23,6 +23,8 @@ internal sealed interface TvSeekRecoveryOperation {
         val classification: String,
         val notice: String,
         val diagnostics: Map<String, String> = emptyMap(),
+        val failedTrackType: Int? = null,
+        val allowStuckPlaybackQuarantine: Boolean = false,
     ) : TvSeekRecoveryOperation
 }
 

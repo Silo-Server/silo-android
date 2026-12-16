@@ -78,10 +78,12 @@ internal fun WatchPartyPanelSheet(
 
         override fun returnToPlayback() = onDismiss()
 
-        override fun setPolicy(policy: GuestControlPolicy) {
-            if (room.guestControlPolicy == policy) return
+        override fun setPolicy(policy: GuestControlPolicy) = submit { repository.setPlaybackControls(room, policy) }
+        override fun setAutoAdvance(enabled: Boolean) = submit { repository.setAutoAdvance(room, enabled) }
+
+        private fun submit(change: suspend () -> ApiResult<Unit>) {
             scope.launch {
-                val result = repository.updatePolicy(policy)
+                val result = change()
                 if (result !is ApiResult.Success) {
                     Toast.makeText(
                         context,

@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.screens.detail
 
 import org.siloserver.silo.common.i18n.localizedResources
+import org.siloserver.silo.common.ui.withSeasonDisplayTitle
 import org.siloserver.silo.common.i18n.text
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
@@ -113,6 +114,9 @@ import androidx.compose.ui.semantics.stateDescription
 import org.siloserver.silo.android.cast.engagedStatus
 import org.siloserver.silo.android.ui.components.SiloMenuHeader
 import org.siloserver.silo.common.audiobook.AudiobookText
+import org.siloserver.silo.model.catalog.EpisodeLabel
+import org.siloserver.silo.model.catalog.EpisodeRange
+import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 
 internal data class SeriesDetailRedirect(
     val seriesContentId: String,
@@ -422,6 +426,8 @@ fun ItemDetailScreen(
         }
     }
 
+    val resources = localizedResources()
+    val displayDetail = state.detail?.withSeasonDisplayTitle(resources)
     val detailScroll = remember { DetailScrollState() }
     Box(
         modifier = modifier
@@ -472,8 +478,7 @@ fun ItemDetailScreen(
             }
 
             else -> {
-                val detail = state.detail ?: return@Crossfade
-                val resources = localizedResources()
+                val detail = displayDetail ?: return@Crossfade
                 val metadataAiStore: MetadataAiFeatureStore = koinInject()
                 val metadataAiStatus by metadataAiStore.status.collectAsState()
                 val translationPhase by viewModel.translationPhase.collectAsState()
@@ -693,7 +698,7 @@ fun ItemDetailScreen(
                             ep.userData?.played != true
                         } ?: state.episodes.firstOrNull()
                         val nextEpisodeLabel = nextEpisode?.let { ep ->
-                            episodeCode(resources, ep.seasonNumber, ep.episodeNumber)
+                            episodeNumberText(resources, ep, detail.episodeLabels)
                         }
                         val episodeDownloadRecords by viewModel.downloads.collectAsState()
                         // Series-level roll-up across ALL seasons (state.allEpisodeFileIds
@@ -736,9 +741,7 @@ fun ItemDetailScreen(
                         } else {
                             playbackResumePosition(detail.userData)
                         }
-                        val selectedEpisode = state.episodes.firstOrNull {
-                            it.contentId == state.selectedEpisodeContentId
-                        }
+                        val selectedEpisode = EpisodeRange.rowFor(state.episodes, state.selectedEpisodeContentId)
                         val selectedEpisodeDetail = state.selectedEpisodeDetail
                         // Auto resolves like the movie page and playback, so
                         // the version shown is the one Play and Download use.
@@ -775,6 +778,7 @@ fun ItemDetailScreen(
                             seriesResume
                         }
                         SeriesDetailContent(
+                            libraryId = libraryId,
                             translatingSeasonContentId = translatingSeasonContentId,
                             translation = translationSlot,
                             detail = detail,
@@ -951,7 +955,10 @@ fun ItemDetailScreen(
                                         // every member, so its fallback text stays English data.
                                         title = episode.title?.takeIf { it.isNotBlank() }
                                             ?: "Episode ${episode.episodeNumber}",
-                                        subtitle = "${detail.title} · S${episode.seasonNumber}·E${episode.episodeNumber}",
+                                        subtitle = "${detail.title} · " + EpisodeLabel.englishText(
+                                            episode.seasonNumber, episode.episodeNumber, detail.episodeLabels, episode.airDate,
+                                            EpisodeCodeStyle.Dotted,
+                                        ),
                                         posterUrl = detail.posterUrl,
                                         fileId = selectedEpisodeVersion?.fileId
                                             ?.takeIf { episode.contentId == selectedEpisode?.contentId },
@@ -1152,7 +1159,9 @@ fun ItemDetailScreen(
                                                 detail.seriesTitle?.takeIf { value -> value.isNotBlank() },
                                                 detail.seasonNumber?.let { season ->
                                                     // Sent to the server for the party: English data.
-                                                    detail.episodeNumber?.let { episode -> "S$season·E$episode" }
+                                                    detail.episodeNumber?.let { episode ->
+                                                        EpisodeLabel.englishText(season, episode, detail.episodeLabels, detail.airDate, EpisodeCodeStyle.Dotted)
+                                                    }
                                                 },
                                             ).joinToString(" · ").ifBlank { null }
                                         } else {
@@ -1228,7 +1237,7 @@ fun ItemDetailScreen(
 
         DetailTopChrome(
             // An audiobook's title without the series locator, as its hero shows it.
-            title = state.detail
+            title = displayDetail
                 ?.let { if (isAudiobookItemType(it.type)) AudiobookText.title(it) else it.title }
                 .orEmpty(),
             scroll = detailScroll,

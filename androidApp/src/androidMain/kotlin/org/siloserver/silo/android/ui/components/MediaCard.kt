@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.components
 
+import org.siloserver.silo.android.ui.metadata.MetadataTarget
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.ui.components.SpoilerImage
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
@@ -110,6 +111,8 @@ fun MediaCard(
     year: Int? = null,
     /** Replaces the year caption when set (e.g. the active sort's date). */
     subtitle: String? = null,
+    /** Line cap for [subtitle]; a fixed-height card ([reserveTextLines]) always takes one. */
+    subtitleMaxLines: Int = Int.MAX_VALUE,
     type: String? = null,
     userState: MediaItemUserState? = null,
     progress: Float? = null,
@@ -148,6 +151,9 @@ fun MediaCard(
      */
     reserveTextLines: Boolean = false,
 ) {
+    val menuActions = if (actions.metadata == null && sharedContentId != null) {
+        actions.copy(metadata = MetadataTarget(sharedContentId, type.orEmpty(), title, card = true))
+    } else actions
     val overlayState = LocalCardOverlayUiState.current
     var menuExpanded by remember { mutableStateOf(false) }
     // Unique per-placement hero key. Two placements of the same content id (e.g.
@@ -176,7 +182,7 @@ fun MediaCard(
                     }
                     onClick()
                 },
-                onLongClick = if (actions.isEmpty) null else { { menuExpanded = true } },
+                onLongClick = if (!menuActions.hasMenu()) null else { { menuExpanded = true } },
             ),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -280,13 +286,13 @@ fun MediaCard(
                 MediaCardTitleAndCaption(title, caption, captionMaxLines = 1)
             }
         } else {
-            MediaCardTitleAndCaption(title, caption)
+            MediaCardTitleAndCaption(title, caption, captionMaxLines = if (subtitle != null) subtitleMaxLines else Int.MAX_VALUE)
         }
 
         MediaCardContextMenu(
             expanded = menuExpanded,
             onDismiss = { menuExpanded = false },
-            actions = actions,
+            actions = menuActions,
             isPlayed = userState?.played == true,
             isFavorite = userState?.isFavorite == true,
             isInWatchlist = userState?.inWatchlist == true,

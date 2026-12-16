@@ -157,10 +157,11 @@ class TvSiloCastReceiver(
     private val _standbyState = MutableStateFlow<StandbyState?>(null)
     val standbyState: StateFlow<StandbyState?> = _standbyState.asStateFlow()
 
-    /** Bumped whenever every controller is force-closed (server switch, stop).
-     *  Handshakes started before the bump must not register — they belong to
-     *  the previous epoch. */
-    private var receiverEpoch: Long = 0
+    // Server changes invalidate every handshake. Back only affects active
+    // controllers, which we cannot identify until the peer sends its hello.
+    private var receiverEpoch = 0L
+    private val handBack = TvControlHandBack(nowMs)
+
     @Volatile
     private var activePlayer: ActivePlayer? = null
     private val volumeTracker = SiloCastVolumeTracker()
@@ -319,6 +320,7 @@ class TvSiloCastReceiver(
         // it writes). A direct close() sends the FIN; the socket teardown below
         // guarantees the peers disconnect regardless.
         receiverEpoch += 1
+        handBack.reset()
         pendingHandoff = null
         issuedIdentity = null
         controllers.values.toList().forEach { it.close() }
@@ -413,15 +415,32 @@ class TvSiloCastReceiver(
     }
 
     /**
-     * The TV's own Disconnect (standby screen). Closes every controller that
-     * put the standby screen up; passive ones (integrations, silent
-     * auto-resume) never did and stay connected.
+     * The TV's own Disconnect: the standby screen's button, or Back there.
+     * The same hand-back as [returnControlToTv], so a phone still connecting
+     * or a title on its way can't bring the standby back either.
      */
-    fun disconnectRemoteControl() {
+    fun disconnectRemoteControl() = returnControlToTv()
+
+    /**
+     * The TV takes control back: the viewer left the player with the TV's own
+     * remote, or disconnected on the standby screen. Call before the player
+     * exits: once its player unregisters, a still-connected phone would put
+     * the standby takeover over the screen the viewer returned to. Each phone
+     * that put the standby up gets the `close` goodbye and lets go without
+     * reconnecting; passive controllers (integrations, silent auto-resume)
+     * never did and stay connected. A borrowed profile is handed back once the
+     * player's session stop has landed (see [scheduleIdentityEnd]).
+     */
+    fun returnControlToTv() {
         val closing = synchronized(this) {
-            controllers.values.filter { !it.passive }.onEach { removeControllerLocked(it) }
+            // A title a phone sent just before Back must not open after it; if
+            // navigation already took it, confirmLaunch now refuses its player.
+            pendingLaunch?.let { clearPendingLaunch(it.id, dropQueued = true) }
+            val active = controllers.values.filter { it.didReceiveHello && !it.passive }
+            handBack.takeControl(active.mapNotNull { it.controllerDeviceId })
+            active.onEach { removeControllerLocked(it) }
         }
-        if (closing.isNotEmpty()) DiagnosticsCastLogger.event("TV cast controllers disconnected on the TV")
+        if (closing.isNotEmpty()) DiagnosticsCastLogger.event("TV cast control returned to the TV")
         closing.forEach { goodbye(it, SiloCastCloseReason.TvDisconnected) }
         refreshStandbyState()
     }
@@ -443,6 +462,7 @@ class TvSiloCastReceiver(
     private fun closeAllControllers(reason: String) {
         val closing = synchronized(this) {
             receiverEpoch += 1
+            handBack.reset()
             controllers.values.toList().onEach { removeControllerLocked(it) }
         }
         if (closing.isNotEmpty()) DiagnosticsCastLogger.event("TV cast controllers disconnected")
@@ -490,14 +510,16 @@ class TvSiloCastReceiver(
                 runCatching { client.close() }
                 return
             }
+            // Read at accept, not when the session coroutine starts, so a
+            // hand-back or server switch between the two still turns it away.
+            val (epochAtAccept, handBackAtAccept) = synchronized(this) { receiverEpoch to handBack.generation }
             // A new connection never evicts a working controller here:
             // admission decides once its TLS handshake is done.
-            ownerScope.launch { runControllerSession(client) }
+            ownerScope.launch { runControllerSession(client, epochAtAccept, handBackAtAccept) }
         }
     }
 
-    private suspend fun runControllerSession(client: Socket) {
-        val epochAtAccept = synchronized(this) { receiverEpoch }
+    private suspend fun runControllerSession(client: Socket, epochAtAccept: Long, handBackAtAccept: Long) {
         val tls = try {
             withContext(Dispatchers.IO) { SiloCastTls.accept(client) }
         } catch (t: Throwable) {
@@ -506,11 +528,15 @@ class TvSiloCastReceiver(
             runCatching { client.close() }
             return
         }
-        val session = ControllerSession(id = UUID.randomUUID().toString(), socket = client, tls = tls, json = json)
+        val session = ControllerSession(
+            id = UUID.randomUUID().toString(),
+            socket = client,
+            tls = tls,
+            json = json,
+            handBackAtAccept = handBackAtAccept,
+        )
         when (val admitted = admit(session, epochAtAccept)) {
             Admitted.Stale -> {
-                // A server switch or stop() happened while this handshake was
-                // in flight — this session belongs to the previous epoch.
                 session.close()
                 return
             }
@@ -601,7 +627,12 @@ class TvSiloCastReceiver(
         } catch (t: Throwable) {
             Log.w(TAG, "SiloCast controller session ended", t)
         } finally {
-            synchronized(this) { removeControllerLocked(session) }
+            synchronized(this) {
+                if (controllers[session.id] === session && !session.passive && !session.peerClosed) {
+                    session.controllerDeviceId?.let(handBack::lost)
+                }
+                removeControllerLocked(session)
+            }
             refreshStandbyState()
             session.close()
             // The phone that lent the profile left (disconnected, dropped, was
@@ -709,7 +740,10 @@ class TvSiloCastReceiver(
             }
             is SiloCastMessage.Ping -> session.send(SiloCastMessage.Pong())
             is SiloCastMessage.Pong -> session.missedHeartbeats = 0
-            is SiloCastMessage.Close -> return false
+            is SiloCastMessage.Close -> {
+                session.peerClosed = true
+                return false
+            }
             is SiloCastMessage.State,
             is SiloCastMessage.Error,
             is SiloCastMessage.HandoffChallenge,
@@ -737,24 +771,32 @@ class TvSiloCastReceiver(
             session.goodbyeAndClose(SiloCastCloseReason.Unauthorized)
             return false
         }
-        session.didReceiveHello = true
-        session.negotiatedVersion = negotiated
-        session.controllerDeviceId = hello.deviceId
-        session.controllerDeviceName = hello.deviceName
-        session.controllerServerId = hello.serverId
-        session.controllerServerIdentity = hello.serverIdentity?.trim()?.takeIf { it.isNotEmpty() }
-        session.passive = hello.passive == true
-        session.clientKind = hello.clientKind
-
         // The device's older sockets are ones it has abandoned (a Wi-Fi change,
         // a return from background). A v2 cross-server controller is kept to
         // complete its handoff, so this hello always stays.
         val replaced = synchronized(this) {
+            if (controllers[session.id] !== session) return false
+            if (handBack.reject(hello.deviceId, hello.passive == true, session.handBackAtAccept)) {
+                removeControllerLocked(session)
+                return@synchronized null
+            }
+            session.negotiatedVersion = negotiated
+            session.controllerDeviceId = hello.deviceId
+            session.controllerDeviceName = hello.deviceName
+            session.controllerServerId = hello.serverId
+            session.controllerServerIdentity = hello.serverIdentity?.trim()?.takeIf { it.isNotEmpty() }
+            session.passive = hello.passive == true
+            session.clientKind = hello.clientKind
+            session.didReceiveHello = true
             TvSiloCastReceiverPolicy.connectionsReplaced(
                 deviceId = hello.deviceId,
                 connection = session.id,
                 existing = controllers.values.map { it.id to it.controllerDeviceId },
             ).mapNotNull { id -> controllers[id]?.also { removeControllerLocked(it) } }
+        }
+        if (replaced == null) {
+            session.goodbyeAndClose(SiloCastCloseReason.TvDisconnected)
+            return false
         }
         replaced.forEach { goodbye(it, SiloCastCloseReason.Replaced) }
 
@@ -1358,7 +1400,8 @@ class TvSiloCastReceiver(
     /**
      * Ends [generationId] after [delayMs]. With [keepIfLenderReturns] (the
      * lending phone left), a phone back by then keeps it under the idle limit
-     * instead: a dropped link reconnects within seconds.
+     * instead: a dropped link reconnects within seconds. The end also waits
+     * (bounded) for a queued player teardown to finish.
      */
     private fun scheduleIdentityEnd(
         generationId: String,
@@ -1369,6 +1412,11 @@ class TvSiloCastReceiver(
         val owner = scope ?: return@synchronized
         identityEndJob = owner.launch {
             delay(delayMs)
+            // The exited player's final progress report and stopSession ride
+            // on this identity; ending it first revokes the session under
+            // them (401). Bounded, so the identity is always ended. Before the
+            // lender check, so a phone back during the wait keeps it.
+            withTimeoutOrNull(PLAYBACK_TEARDOWN_TIMEOUT_MS) { awaitPlaybackTeardown() }
             if (keepIfLenderReturns && isLenderConnected(generationId) && isIdentityIdle()) {
                 scheduleIdentityEnd(generationId, IDENTITY_IDLE_MS)
                 return@launch
@@ -1713,6 +1761,7 @@ class TvSiloCastReceiver(
         val id: String,
         val socket: Socket,
         val tls: SiloCastTlsSession,
+        val handBackAtAccept: Long,
         private val json: Json,
     ) {
         val writeMutex = Mutex()
@@ -1726,6 +1775,8 @@ class TvSiloCastReceiver(
 
         @Volatile
         var didReceiveHello: Boolean = false
+
+        var peerClosed = false
 
         @Volatile
         var negotiatedVersion: Int? = null

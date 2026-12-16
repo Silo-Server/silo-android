@@ -49,11 +49,15 @@ import org.siloserver.silo.repository.ProfileRepository
 import org.siloserver.silo.repository.port.UserItemStatePort
 import org.siloserver.silo.tv.BuildConfig
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
+import org.siloserver.silo.model.profile.ActiveProfileStore
+import org.siloserver.silo.common.player.launchMediaPrewarm
 
 @UnstableApi
 class TvVideoPlaybackStarter(
@@ -67,7 +71,20 @@ class TvVideoPlaybackStarter(
     private val userItemStatePort: UserItemStatePort,
     /** Lays a series subtitle choice that has not landed yet over the server's answer. */
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
+    /** Optional in-memory active profile, used when the live `/profiles` read fails. */
+    private val activeProfileStore: ActiveProfileStore? = null,
+    /** Optional media OkHttp client to pre-warm idle TCP/TLS sockets in parallel with start. */
+    private val mediaTransportClient: okhttp3.OkHttpClient? = null,
 ) : VideoPlaybackStarter {
+
+    private suspend fun cachedOriginalLanguage(contentId: String, seriesId: String?): String? = try {
+        catalogRepository.getCachedItemDetail(contentId)?.originalLanguage.orNullIfBlank()
+            ?: seriesId?.let { catalogRepository.getCachedItemDetail(it)?.originalLanguage.orNullIfBlank() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
 
     override suspend fun start(request: VideoPlaybackStartRequest): VideoPlaybackStartResult {
         // Pre-play gate: don't launch a doomed server session when the origin is
@@ -87,9 +104,38 @@ class TvVideoPlaybackStarter(
         var unpublishedSessionId: String? = null
         var lifecycleAdopted = false
         return try {
+            // Beside /watch and admission: the player pool keeps its own
+            // sockets, which age out while the user browses.
+            mediaTransportClient?.let { client ->
+                launchMediaPrewarm(client = client, originUrl = expectedMetadataOwner.serverUrl)
+            }
             var audioResetToAuto = false
             val landedBefore = seriesTrackChoiceWriter?.landedWrites ?: 0L
-            val watchDetail = when (val r = catalogRepository.getWatchDetail(request.contentId, expectedMetadataOwner, request.libraryId)) {
+            val activeProfileIdHint = profileRepository.getActiveProfileId()
+            val cachedProfile = activeProfileIdHint?.let { id ->
+                activeProfileStore?.activeProfile?.value?.takeIf { it.id == id }
+            }
+            val (watchResult, activeProfile, dolbyVision, precomputedCapabilities) = coroutineScope {
+                val watchDeferred = async {
+                    catalogRepository.getWatchDetail(request.contentId, expectedMetadataOwner, request.libraryId)
+                }
+                // Fresh every start: the profile's language and subtitle
+                // preferences may have been edited on another client. It runs
+                // beside /watch, so the cached copy is only a fallback.
+                val profileDeferred = async {
+                    profileRepository.getActiveProfile() ?: cachedProfile
+                }
+                val capsDeferred = async {
+                    val dv = playerSettingsStore.dolbyVisionPolicySnapshot()
+                    val forceHdr = playerSettingsStore.forceHdrPassthroughFlow.first()
+                    val caps = request.recoveryStartParams?.capabilities
+                        ?: capabilityDetector.detect(dolbyVision = dv, forceHdrPassthrough = forceHdr)
+                    dv to caps
+                }
+                val (dv, caps) = capsDeferred.await()
+                TvStartQuad(watchDeferred.await(), profileDeferred.await(), dv, caps)
+            }
+            val watchDetail = when (val r = watchResult) {
                 is ApiResult.Success -> {
                     // An Auto set here and not landed: checked before and after
                     // the flush, which can land it after its overlay is taken.
@@ -149,6 +195,7 @@ class TvVideoPlaybackStarter(
                 targetLastFileId = watchDetail.userData?.lastFileId,
                 preferredQuality = preferredQuality,
                 fromBeginning = isExplicitStartOver(request.resumePositionOverride),
+                targetVariants = watchDetail.playbackVariants,
             )
             val version = watchDetail.versions.first { it.fileId == resolvedEpisodeSelection.fileId }
             // The server rejects -1, while the Ready result retains it for the
@@ -158,8 +205,7 @@ class TvVideoPlaybackStarter(
                 resolvedEpisodeSelection = resolvedEpisodeSelection,
                 requestedSubtitleTrackIndex = request.subtitleTrackIndex,
             )
-            val activeProfile = profileRepository.getActiveProfile()
-            val profileId = activeProfile?.id ?: profileRepository.getActiveProfileId()
+            val profileId = activeProfile?.id ?: activeProfileIdHint ?: profileRepository.getActiveProfileId()
                 ?: return failure(
                     request.contentId,
                     TvPlayerErrors.NO_PROFILE,
@@ -190,10 +236,7 @@ class TvVideoPlaybackStarter(
                     diagnosticsCode = PlaybackDiagnosticsCode.NOT_AUTHENTICATED,
                 )
 
-            val dolbyVision = playerSettingsStore.dolbyVisionPolicySnapshot()
-            val forceHdrPassthrough = playerSettingsStore.forceHdrPassthroughFlow.first()
-            val capabilities = request.recoveryStartParams?.capabilities
-                ?: capabilityDetector.detect(dolbyVision = dolbyVision, forceHdrPassthrough = forceHdrPassthrough)
+            val capabilities = precomputedCapabilities
             val playbackContext = request.recoveryStartParams?.clientPlaybackContext
                 ?: capabilityDetector.detectPlaybackContext(
                     formFactor = "tv",
@@ -201,9 +244,14 @@ class TvVideoPlaybackStarter(
                     dolbyVision = dolbyVision,
                     capabilities = capabilities,
                 )
+            // With no language set, or Original language, look for the item's
+            // original language (a series' for an episode) before the default
+            // track. Read from the detail cache only; unknown leaves the
+            // file's default-flagged track to decide.
             val effectivePreferredAudioLanguage = TrackSelectionPresets.effectivePreferredAudioLanguage(
                 settingsLanguage = preferredAudioLanguage,
                 profileLanguage = activeProfile?.language,
+                originalLanguage = cachedOriginalLanguage(watchDetail.contentId, watchDetail.seriesId),
             )
             // Explicit and carried choices win, then the server's effective
             // track (the profile's series choice). Otherwise resolve the
@@ -273,6 +321,8 @@ class TvVideoPlaybackStarter(
                     allowAlternateVersions = allowAlternateVersions,
                     // Watch Party playback stays on the saved address, admission included.
                     allowsLocalRoute = request.roomId.isNullOrBlank() && room == null,
+                    pausedTimeout = true,
+                    watchPartyPreparation = room?.preparation,
                 )
             ) {
                 is ApiResult.Success -> r.data
@@ -327,6 +377,13 @@ class TvVideoPlaybackStarter(
             val resolvedStreamUrl = resolved.playbackPlan?.stream?.url
                 ?.takeIf { it.isNotBlank() }
                 ?: resolved.streamUrl
+            mediaTransportClient?.let { client ->
+                if ((resolvedStreamUrl.startsWith("http://") || resolvedStreamUrl.startsWith("https://")) &&
+                    !org.siloserver.silo.network.isSameHttpOrigin(serverUrl, resolvedStreamUrl)
+                ) {
+                    launchMediaPrewarm(client = client, originUrl = resolvedStreamUrl, path = "/", useHead = true)
+                }
+            }
 
             // The server may reanchor an HLS stream at a non-zero movie time
             // while exposing a player timeline that begins at zero. Preserve
@@ -366,6 +423,7 @@ class TvVideoPlaybackStarter(
                         },
                         qualityPreference = carriedQuality,
                         startPosition = sourceStartPos,
+                        preparingParty = room?.preparation != null,
                         clientPlaybackContext = readyV3.clientPlaybackContext,
                         allowAlternateVersions = allowAlternateVersions,
                     ),
@@ -425,7 +483,7 @@ class TvVideoPlaybackStarter(
                     catalogTracks = effectiveVersion?.subtitleTracks.orEmpty(),
                     plannedTracks = resolved.subtitleUrls.orEmpty(),
                 ),
-                preferredAudioLanguage = effectivePreferredAudioLanguage ?: "en",
+                preferredAudioLanguage = effectivePreferredAudioLanguage,
                 // Blank normalizes to null on every rung: a canonical row
                 // holding JSON null ("no preference") arrives here as a
                 // present-but-empty string, and TV auto-selection reads a
@@ -450,6 +508,8 @@ class TvVideoPlaybackStarter(
                 contentType = watchDetail.type,
                 seasonNumber = watchDetail.seasonNumber,
                 episodeNumber = watchDetail.episodeNumber,
+                episodeLabels = watchDetail.episodeLabels,
+                airDate = watchDetail.airDate,
                 resolvedEpisodeSelection = resolvedEpisodeSelection,
             )
             unpublishedSessionId = null
@@ -561,6 +621,7 @@ fun resolveTvPlaybackStartSelection(
     preferredQuality: String?,
     /** A start from the beginning opens a multi-part item at its first part. */
     fromBeginning: Boolean = false,
+    targetVariants: List<org.siloserver.silo.model.catalog.PlaybackVariant> = emptyList(),
 ): ResolvedEpisodeSelection {
     require(targetVersions.isNotEmpty()) { "targetVersions must not be empty" }
 
@@ -572,7 +633,7 @@ fun resolveTvPlaybackStartSelection(
         ?.let { preferredId -> targetVersions.firstOrNull { it.fileId == preferredId } }
         ?: semanticFileId
             ?.let { handoffFileId -> targetVersions.firstOrNull { it.fileId == handoffFileId } }
-        ?: selectPlaybackVersion(targetVersions, targetLastFileId, preferredQuality).let { selected ->
+        ?: selectPlaybackVersion(targetVersions, targetLastFileId, preferredQuality, targetVariants).let { selected ->
             if (fromBeginning) firstPlaybackPart(targetVersions, selected) else selected
         }
     val resolvedSubtitle = resolveEpisodeSubtitleIntent(
@@ -618,3 +679,5 @@ fun resolveTvServerSubtitleTrackIndex(
 } else {
     requestedSubtitleTrackIndex?.takeIf { it >= 0 }
 }
+
+private data class TvStartQuad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)

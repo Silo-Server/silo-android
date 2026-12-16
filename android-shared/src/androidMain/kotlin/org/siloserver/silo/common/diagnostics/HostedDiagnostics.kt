@@ -325,23 +325,18 @@ class HostedDiagnosticsIdentityResolver(
                 return null
             }
 
-            val sourceProfileId = tokenManager.getProfileId()
-            val profileEligible = if (sourceProfileId == null) {
-                true
-            } else {
-                val child = profileProvider.isChild(sourceProfileId)
-                if (child == null) {
-                    if (identityTransitions.generation.value != generation) continue
-                    return null
-                }
-                !child
+            val sourceProfileId = tokenManager.getProfileId()?.takeIf(String::isNotBlank)
+            val isChild = sourceProfileId?.let { profileProvider.isChild(it) }
+            if (isChild == null) {
+                if (identityTransitions.generation.value != generation) continue
+                return null
             }
             val localBindingOwner = currentLocalBindingOwner(source.id, requireLiveAccount) ?: return null
             if (identityTransitions.generation.value != generation) continue
             return resolvedCapabilities.toCaptureContext(
                 sourceServerId = source.id,
                 sourceProfileId = sourceProfileId,
-                profileEligible = profileEligible,
+                profileEligible = !isChild,
                 generation = generation,
                 credentialFingerprint = localBindingOwner,
                 localBindingOwner = localBindingOwner,
@@ -359,7 +354,7 @@ class HostedDiagnosticsIdentityResolver(
             tokenManager.getCurrentServerId() == sourceServerId &&
             tokenManager.getServerUrl().trimEnd('/') == source.url.trimEnd('/') &&
             !tokenManager.getAccessToken().isNullOrBlank() &&
-            tokenManager.getProfileId() == cached.sourceProfileId &&
+            !cached.sourceProfileId.isNullOrBlank() && tokenManager.getProfileId() == cached.sourceProfileId &&
             currentLocalBindingOwner(
                 sourceServerId,
                 requireLiveAccount = false,

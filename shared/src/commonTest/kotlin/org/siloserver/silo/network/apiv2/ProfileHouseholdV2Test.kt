@@ -44,6 +44,59 @@ class ProfileHouseholdV2Test {
         } finally { c.close() }
     }
 
+    @Test fun catalogUsesTheAccountAndOnlyShowsCanonicalDistinctPresets() = runTest {
+        scope = scope.copy(profileId = "1", profileToken = "proof")
+        val c = client {
+            assertEquals(scope.copy(profileId = null, profileToken = null), it.attributes[AuthScopeAttributeKey])
+            assertTrue(it.attributes[RequireSiloAuthAttributeKey])
+            assertEquals("/api/v2/profiles/avatar-catalog", it.url.encodedPath)
+            assertEquals("fr-CA", it.url.parameters["locale"])
+            respond(
+                """{"categories":[
+                    {"id":"empty","label":"Empty","presets":[]},
+                    {"id":"new","label":"Ferme","presets":[
+                        {"id":"farm-red-tractor","label":"Tracteur","url":"/profile-avatars/farm-red-tractor.png"},
+                        {"id":"farm-red-tractor","label":"Duplicate","url":"/profile-avatars/farm-red-tractor.png"},
+                        {"id":"farm-cow","label":"Remote","url":"https://example.invalid/cow.png"},
+                        {"id":"farm-../other","label":"Invalid","url":"/profile-avatars/farm-../other.png"},
+                        {"id":"farm-hen","label":"Poule","url":"/profile-avatars/farm-hen.png"}
+                    ]}
+                ]}""",
+                HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType, "application/json"),
+            )
+        }
+        try {
+            val result = ProfileApi(c, ApiV2Gate.Unrestricted, tokens).avatarCatalog("fr-CA")
+            val category = assertIs<ApiResult.Success<List<AvatarCategory>>>(result).data.single()
+            assertEquals("Ferme", category.label)
+            assertEquals(listOf("Tracteur", "Poule"), category.presets.map { it.label })
+        } finally { c.close() }
+    }
+
+    @Test fun diagnosticsRequiresAnExplicitChildFlag() = runTest {
+        val c = client {
+            val items = listOf(
+                profile, // The general profile list still defaults a missing flag to false.
+                """{"id":"unknown","is_child":null}""",
+                """{"id":"quoted","is_child":"false"}""",
+                """{"id":"adult","is_child":false}""",
+                """{"id":"kid","is_child":true}""",
+            )
+            respond("""{"items":[${items.joinToString()}]}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+        try {
+            val api = ProfileApi(c, ApiV2Gate.Unrestricted, tokens)
+            suspend fun status(id: String) = assertIs<ApiResult.Success<Boolean?>>(api.profileChildStatus(id)).data
+            assertNull(status("42"))
+            assertNull(status("unknown"))
+            assertNull(status("quoted"))
+            assertNull(status("missing"))
+            assertEquals(false, status("adult"))
+            assertEquals(true, status("kid"))
+        } finally { c.close() }
+    }
+
     @Test fun listCarriesTheProfileLimitWhenTheServerSendsOne() = runTest {
         for ((body, expected) in listOf(
             """{"items":[$profile],"max_profiles":1}""" to 1,
@@ -171,6 +224,47 @@ class ProfileHouseholdV2Test {
             assertEquals("fresh", assertIs<ApiResult.Success<VerifyPinResponse>>(api.verifyPin("1", "1234")).data.profileToken)
             assertEquals(7, assertIs<ApiResult.Success<List<org.siloserver.silo.model.personal.UserLibrary>>>(api.listAssignableLibraries()).data.single().id)
             assertEquals("1", tokens.snapshotCurrentScope()?.profileId)
+        } finally { c.close() }
+    }
+
+    @Test fun requestsSwitchDecodesWithDefaultsAndSupportFlag() = runTest {
+        var listBody = """{"items":[$profile]}"""
+        val blocked = profile.replace("\"name\":\"Reader\"", "\"name\":\"Kid\",\"requests_allowed\":false")
+        val c = client { respond(listBody, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json")) }
+        try {
+            val api = ProfileApi(c, ApiV2Gate.Unrestricted, tokens)
+            // An older server: no flag, and every profile may request.
+            val old = assertIs<ApiResult.Success<ProfilesResponse>>(api.listProfiles()).data
+            assertFalse(old.requestsAllowedSupported)
+            assertTrue(old.profiles.single().requestsAllowed)
+            listBody = """{"items":[$profile,$blocked],"requests_allowed_supported":true}"""
+            val current = assertIs<ApiResult.Success<ProfilesResponse>>(api.listProfiles()).data
+            assertTrue(current.requestsAllowedSupported)
+            assertFalse(current.farmAvatarsSupported)
+            listBody = """{"items":[$profile],"farm_avatars_supported":true}"""
+            val avatarsOnly = assertIs<ApiResult.Success<ProfilesResponse>>(api.listProfiles()).data
+            assertTrue(avatarsOnly.farmAvatarsSupported)
+            assertFalse(avatarsOnly.requestsAllowedSupported)
+            assertEquals(listOf(true, false), current.profiles.map { it.requestsAllowed })
+        } finally { c.close() }
+    }
+
+    @Test fun requestsAllowedIsSentOnlyWhenSet() = runTest {
+        val bodies = mutableListOf<JsonObject>()
+        val c = client {
+            bodies += SiloJson.parseToJsonElement(it.body.toByteArray().decodeToString()).jsonObject
+            val status = if (it.method == HttpMethod.Post) HttpStatusCode.Created else HttpStatusCode.OK
+            respond(profile, status, headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+        try {
+            val api = ProfileApi(c, ApiV2Gate.Unrestricted, tokens)
+            api.createProfile(CreateProfileRequest("Reader"))
+            api.createProfile(CreateProfileRequest("Kid", isChild = true, requestsAllowed = false))
+            api.updateProfile("42", UpdateProfileRequest(name = "Reader"))
+            api.updateProfile("42", UpdateProfileRequest(requestsAllowed = true))
+            assertEquals(listOf(false, true, false, true), bodies.map { it.containsKey("requests_allowed") })
+            assertEquals(JsonPrimitive(false), bodies[1]["requests_allowed"])
+            assertEquals(JsonPrimitive(true), bodies[3]["requests_allowed"])
         } finally { c.close() }
     }
 }

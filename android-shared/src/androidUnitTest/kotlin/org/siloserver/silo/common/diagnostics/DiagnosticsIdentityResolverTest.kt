@@ -9,7 +9,6 @@ import org.siloserver.silo.network.TemporaryAuthScope
 import org.siloserver.silo.network.TokenManagerImpl
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -30,20 +29,21 @@ class DiagnosticsIdentityResolverTest {
     }
 
     @Test
-    fun childIsExplicitlyIneligibleAndUnresolvedProfileFailsClosed() = runTest {
+    fun childCanReportToOwnServerAndUnresolvedProfileFailsClosed() = runTest {
         val child = fixture(profileId = "child", child = true).resolver.resolve(true)
         val unresolved = fixture(profileId = "missing", child = null).resolver.resolve(true)
 
-        assertFalse(child?.profileEligible ?: true)
+        assertTrue(child?.profileEligible == true)
+        assertTrue(child?.isChild == true)
+        assertEquals("child", child?.profileId)
         assertNull(unresolved)
     }
 
     @Test
-    fun accountScopedCaptureWithoutAnActiveProfileRemainsValidAndUnattributed() = runTest {
+    fun captureWaitsForProfileSelection() = runTest {
         val context = fixture(profileId = null, child = null).resolver.resolve(true)
 
-        assertEquals(null, context?.profileId)
-        assertTrue(context?.profileEligible == true)
+        assertNull(context)
     }
 
     @Test

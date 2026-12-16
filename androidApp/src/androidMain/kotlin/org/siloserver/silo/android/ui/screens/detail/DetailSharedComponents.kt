@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.android.ui.metadata.*
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.localizedResources
@@ -123,7 +124,7 @@ import org.siloserver.silo.model.catalog.ExternalRatings
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.titleRatings
 import org.siloserver.silo.model.catalog.Season
-import org.siloserver.silo.model.catalog.isSpecialsForDisplay
+import org.siloserver.silo.common.ui.seasonLabel
 import org.siloserver.silo.model.settings.EpisodeSpoilers
 import java.util.Locale
 import kotlinx.coroutines.flow.first
@@ -134,6 +135,9 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import org.siloserver.silo.model.catalog.EpisodeLabel
+import org.siloserver.silo.model.catalog.EpisodeCodeStyle
+import org.siloserver.silo.common.i18n.text
 
 // ── Tokens ────────────────────────────────────────────────────
 
@@ -202,6 +206,10 @@ fun AdaptiveDetailHero(
      * cropped backdrop and 2:3 poster.
      */
     coverAspectRatio: Float? = null,
+    /** A line under the title, such as a folded episode's "Part of …" link. */
+    belowTitle: (@Composable () -> Unit)? = null,
+    /** Compact phones only: drawn just above the overview, such as episode tabs. */
+    aboveOverview: (@Composable () -> Unit)? = null,
     actions: @Composable () -> Unit,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
@@ -229,6 +237,7 @@ fun AdaptiveDetailHero(
                 belowOverview = expandedBelowOverview,
                 displayTitle = displayTitle,
                 coverAspectRatio = coverAspectRatio,
+                belowTitle = belowTitle,
                 actions = actions,
             )
         } else {
@@ -249,6 +258,8 @@ fun AdaptiveDetailHero(
                 artworkHeightFactor = compactArtworkHeightFactor,
                 displayTitle = displayTitle,
                 coverAspectRatio = coverAspectRatio,
+                belowTitle = belowTitle,
+                aboveOverview = aboveOverview,
                 actions = actions,
             )
         }
@@ -333,6 +344,7 @@ private fun ExpandedDetailHero(
     belowOverview: (@Composable () -> Unit)?,
     displayTitle: String,
     coverAspectRatio: Float?,
+    belowTitle: (@Composable () -> Unit)?,
     actions: @Composable () -> Unit,
 ) {
     val hasPortrait = portraitArtwork.reserveSpace || !portraitArtwork.url.isNullOrBlank()
@@ -419,6 +431,7 @@ private fun ExpandedDetailHero(
                         ) {
                             ExpandedHeroTitle(detail = detail, displayTitle = displayTitle)
                         }
+                        belowTitle?.invoke()
                         val metadataTokens = (factsLine + sourceTokens).distinct()
                         if (metadataTokens.isNotEmpty() || detail.contentRating != null) {
                             SourceRow(
@@ -674,6 +687,10 @@ fun DetailHero(
     displayTitle: String = detail.title,
     /** Draws the poster whole over a wash of itself; see [AdaptiveDetailHero]. */
     coverAspectRatio: Float? = null,
+    /** See [AdaptiveDetailHero]. */
+    belowTitle: (@Composable () -> Unit)? = null,
+    /** See [AdaptiveDetailHero]. */
+    aboveOverview: (@Composable () -> Unit)? = null,
     actions: @Composable () -> Unit,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
@@ -708,6 +725,7 @@ fun DetailHero(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            belowTitle?.invoke()
             if (showEyebrow && !eyebrow.isNullOrBlank()) {
                 EyebrowChip(text = eyebrow)
             }
@@ -725,6 +743,7 @@ fun DetailHero(
                 }
             }
             actions()
+            aboveOverview?.invoke()
             if (reserveOverviewSpace || !overviewText.isNullOrBlank()) {
                 OverviewBlock(
                     text = overviewText.orEmpty(),
@@ -1864,7 +1883,7 @@ fun SeasonChips(
                         .height(36.dp)
                         .combinedClickable(
                             onClick = { onSeasonSelected(season.seasonNumber) },
-                            onLongClick = if (onSeasonWatchedChange != null && season.episodeCount > 0) {
+                            onLongClick = if (LocalManagement.current != null || (onSeasonWatchedChange != null && season.episodeCount > 0)) {
                                 { menuExpanded = true }
                             } else {
                                 null
@@ -1885,7 +1904,8 @@ fun SeasonChips(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
                 ) {
-                    SiloDropdownMenuItem(
+                    ManageRow(MetadataTarget(season.contentId, "season", label, series = LocalSeries.current)) { menuExpanded = false }
+                    if (onSeasonWatchedChange != null && season.episodeCount > 0) SiloDropdownMenuItem(
                         text = {
                             Text(
                                 stringResource(
@@ -1915,6 +1935,8 @@ object HeroMetadata {
     fun episodeEyebrow(resources: Resources, detail: ItemDetail): String? {
         val s = detail.seasonNumber
         val e = detail.episodeNumber
+        // A date-labeled series (sports): the game's date stands for "Season 2026 · Episode 296".
+        if (s != null && e != null) EpisodeLabel.airDate(detail.episodeLabels, detail.airDate)?.let { return it.text(resources) }
         return when {
             s != null && e != null ->
                 resources.getString(CommonR.string.detail_episodeEyebrow, phoneSeasonNumberLabel(resources, s), LocaleFormat.integer(e))
@@ -1960,22 +1982,14 @@ object HeroMetadata {
 }
 
 internal fun phoneSeasonLabel(resources: Resources, season: Season): String =
-    if (season.isSpecialsForDisplay()) {
-        resources.getString(CommonR.string.detail_specials)
-    } else {
-        phoneSeasonNumberLabel(resources, season.seasonNumber)
-    }
+    resources.seasonLabel(season)
 
 internal fun phoneSeasonNumberLabel(resources: Resources, seasonNumber: Int): String =
-    if (seasonNumber == 0) {
-        resources.getString(CommonR.string.detail_specials)
-    } else {
-        resources.getString(CommonR.string.detail_season, LocaleFormat.integer(seasonNumber))
-    }
+    resources.seasonLabel(seasonNumber)
 
 /** "S1·E2", the short episode code on play buttons and party subtitles. */
 internal fun episodeCode(resources: Resources, seasonNumber: Int, episodeNumber: Int): String =
-    resources.getString(CommonR.string.detail_episodeCode, LocaleFormat.codeNumber(seasonNumber), LocaleFormat.codeNumber(episodeNumber))
+    EpisodeLabel.code(seasonNumber, episodeNumber, EpisodeCodeStyle.Dotted).text(resources)
 
 // ── Play label helper ─────────────────────────────────────────
 
@@ -1996,7 +2010,7 @@ fun computePlayLabel(
         val s = detail.seasonNumber
         val e = detail.episodeNumber
         if (s != null && e != null) {
-            val code = if (s == 0) {
+            val code = EpisodeLabel.airDate(detail.episodeLabels, detail.airDate)?.text(resources) ?: if (s == 0) {
                 // A `%d` code read without arguments: resources would print the app's digits (D75), codes stay ASCII (D78).
                 String.format(Locale.ROOT, resources.getString(CommonR.string.detail_episodeCodeNoSeason), e)
             } else {

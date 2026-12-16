@@ -52,6 +52,30 @@ class TvPlaybackOutputPolicyTest {
     }
 
     @Test
+    fun `a speed other than 1x turns tunneling off`() {
+        assertFalse(
+            TvPlaybackOutputPolicy.shouldEnableTunneling(
+                manufacturer = "NVIDIA",
+                model = "SHIELD Android TV",
+                device = "mdarcy",
+                decodedAudioForSpeed = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `app-packed passthrough turns tunneling off`() {
+        assertFalse(
+            TvPlaybackOutputPolicy.shouldEnableTunneling(
+                manufacturer = "Amazon",
+                model = "AFTGA",
+                device = "gauguin",
+                appPackedPassthrough = true,
+            ),
+        )
+    }
+
+    @Test
     fun `Google TV Streamer keeps tunneling disabled by model`() {
         assertFalse(
             TvPlaybackOutputPolicy.shouldEnableTunneling(

@@ -91,20 +91,20 @@ object WholeTokenRowScope {
      * starting from the end. Tokens with a higher [rank] drop before those
      * with a lower one.
      */
-    fun Modifier.dropFirst(rank: Int = 1): Modifier = then(TokenFlags(dropRank = rank.coerceAtLeast(1)))
+    fun Modifier.dropFirst(rank: Int = 1): Modifier = this.then(TokenFlags(dropRank = rank.coerceAtLeast(1)))
 
     /**
      * When this token does not fit whole, give it the width left instead of
      * dropping it. The token must end its own overflow, usually with an
      * ellipsis.
      */
-    fun Modifier.shrinkable(): Modifier = then(TokenFlags(shrinkable = true))
+    fun Modifier.shrinkable(): Modifier = this.then(TokenFlags(shrinkable = true))
 
     /**
      * This child separates the tokens either side of it, and shows only when
      * both of them do.
      */
-    fun Modifier.separator(): Modifier = then(TokenFlags(separator = true))
+    fun Modifier.separator(): Modifier = this.then(TokenFlags(separator = true))
 }
 
 private data class TokenFlags(

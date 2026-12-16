@@ -18,6 +18,28 @@ import kotlin.test.assertTrue
 
 class TvTrackSelectionPersistenceTest {
     @Test
+    fun episodePreviewUsesSeriesLanguageOnlyWhenTheEpisodeAndServerHaveNoAnswer() {
+        val version = FileVersion(
+            fileId = 7,
+            audioTracks = listOf(
+                AudioTrack(language = "eng", codec = "aac", isDefault = true),
+                AudioTrack(language = "kor", codec = "aac"),
+            ),
+        )
+        val episode = org.siloserver.silo.model.catalog.ItemDetail(
+            contentId = "e1", type = "episode", title = "E1", seriesId = "show",
+        )
+        val state = TvItemDetailUiState(
+            detail = episode,
+            seriesOriginalLanguage = "ko",
+            audioSelectionCapabilities = org.siloserver.silo.model.playback.ClientCodecCapabilities(codecsAudio = listOf("aac")),
+        )
+        assertEquals(1, state.automaticAudioOrdinal(episode, version))
+        assertEquals(0, state.automaticAudioOrdinal(episode.copy(originalLanguage = "en"), version))
+        assertEquals(0, state.automaticAudioOrdinal(episode, version.copy(effectiveAudioTrackIndex = 0)))
+    }
+
+    @Test
     fun autoClearedOnThePageOutlivesItsWriteInTheAudioPreview() {
         // The details still answer German (1); Auto was chosen here and its
         // DELETE has landed, so nothing is pending any more.

@@ -61,6 +61,15 @@ object PlaybackSettingsKeys {
     // installed build already wrote is still on disk under the old spelling,
     // so [RenamedLocalKeys] copies it forward once.
     const val SubtitleAppearance = "playback.subtitle_appearance"
+
+    /**
+     * Per-dynamic-range subtitle brightness, contract revision 32 — see
+     * [org.siloserver.silo.model.settings.SubtitleBrightness]. Its own key so
+     * a device can override it without also pinning the subtitle appearance,
+     * and the reverse; [DeviceSettingRevisions] keeps it away from older
+     * servers.
+     */
+    const val SubtitleBrightness = "playback.subtitle_brightness"
     const val HdrEnabled = "player.hdr_enabled"
     const val PlaybackSpeed = "player.playback_speed"
     const val AudioSyncMs = "player.audio_sync_ms"
@@ -206,6 +215,23 @@ object PlaybackSettingsKeys {
      */
     const val TrueBlackBars = "player.true_black_bars"
 
+    /**
+     * Local-only per-profile TV setting, off by default ("Direct HD Audio
+     * Passthrough"). Silo packs Dolby TrueHD, DTS and DTS-HD into IEC 61937
+     * itself and writes the bursts to an `ENCODING_IEC61937` AudioTrack, and
+     * advertises passthrough for those codecs on an HDMI route
+     * (silo-android#823).
+     *
+     * Some platforms convert those formats in the audio HAL whatever the app
+     * asks: Fire OS 7 with Surround Sound set to Dolby Digital Plus turns
+     * TrueHD into DD+ and DTS-HD into its DTS core, and its forced surround
+     * policy hides what the receiver decodes. No platform signal says the
+     * receiver decodes TrueHD or DTS-HD there, so the user vouches for it.
+     * Each profile opts in separately on this TV. The choice depends on the
+     * attached receiver, so it never syncs through [DeviceSettings].
+     */
+    const val AppPackedAudioPassthrough = "player.app_packed_audio_passthrough"
+
     val DeviceSettings = listOf(
         PreferredQuality,
         MaxBitrateKbps,
@@ -218,6 +244,7 @@ object PlaybackSettingsKeys {
         AutoSkipCredits,
         AutoPlayNext,
         SubtitleAppearance,
+        SubtitleBrightness,
         HdrEnabled,
         PlaybackSpeed,
         AudioSyncMs,
@@ -263,6 +290,7 @@ object PlaybackSettingsKeys {
         AutoPlayNext,
         NextUpPromptSeconds,
         SubtitleAppearance,
+        SubtitleBrightness,
         ThemeMusicEnabled,
         ThemeMusicLoop,
         // Profile scope from manifest revision 19.

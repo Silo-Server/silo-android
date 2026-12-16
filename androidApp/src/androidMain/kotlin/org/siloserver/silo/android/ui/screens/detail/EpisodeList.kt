@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.common.i18n.localizedResources
+import org.siloserver.silo.android.ui.metadata.*
 import android.content.res.Resources
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
@@ -72,6 +74,13 @@ import kotlin.math.abs
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.components.WatchProgressBar
+import androidx.compose.runtime.staticCompositionLocalOf
+import org.siloserver.silo.model.catalog.EpisodeLabel
+import org.siloserver.silo.model.catalog.EpisodeCodeStyle
+import org.siloserver.silo.model.catalog.EpisodeRange
+import org.siloserver.silo.common.ui.components.EpisodeRangeCountTag
+import org.siloserver.silo.common.episodegaps.EpisodeGapRail
+import org.siloserver.silo.model.catalog.EpisodeRailEntry
 
 /**
  * PR #212's phone episode carousel: a 240dp card settles in the centre and,
@@ -88,20 +97,24 @@ fun EpisodeList(
     selectsCenteredEpisode: Boolean = false,
     /** Expanded rails select on tap and never force the card into centre. */
     tapToFocusEpisode: Boolean = false,
+    /** The season's upcoming and missing episodes placed among [episodes]; null shows the episodes alone. */
+    gapRail: EpisodeGapRail? = null,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier = modifier.fillMaxWidth()) {
         val cardWidth = 240.dp
         val listState = rememberLazyListState()
         val flingBehavior = rememberSnapFlingBehavior(lazyListState = listState)
-        val currentEpisodes by rememberUpdatedState(episodes)
+        val entries = gapRail?.entries ?: remember(episodes) { episodes.map { EpisodeRailEntry.Episode(it) } }
+        val currentEntries by rememberUpdatedState(entries)
         val currentHighlightId by rememberUpdatedState(highlightContentId)
         val currentOnSelect by rememberUpdatedState(onEpisodeDetailClick)
         var wasScrolling by remember { mutableStateOf(false) }
         val railHasCurrentEpisode = episodes.any { it.contentId == highlightContentId }
 
-        LaunchedEffect(episodes.map(EpisodeListItem::contentId), highlightContentId) {
-            val selectedIndex = episodes.indexOfFirst { it.contentId == highlightContentId }
+        // Gaps arriving after the episodes move the current card, so centre it once more then.
+        LaunchedEffect(episodes.map(EpisodeListItem::contentId), highlightContentId, gapRail != null) {
+            val selectedIndex = entries.indexOfFirst { it.key == highlightContentId }
             if (selectedIndex >= 0) {
                 val isVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == selectedIndex }
                 val needsScroll = if (tapToFocusEpisode) {
@@ -123,8 +136,10 @@ fun EpisodeList(
                         wasScrolling = true
                     } else if (wasScrolling) {
                         wasScrolling = false
+                        // A gap card in the centre selects nothing; the hero keeps its episode.
                         val episode = centeredItemIndex(listState)
-                            ?.let(currentEpisodes::getOrNull)
+                            ?.let(currentEntries::getOrNull)
+                            ?.let { (it as? EpisodeRailEntry.Episode)?.episode }
                         if (
                             selectsCenteredEpisode &&
                             episode != null &&
@@ -143,7 +158,14 @@ fun EpisodeList(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             flingBehavior = flingBehavior,
         ) {
-            items(episodes, key = EpisodeListItem::contentId) { episode ->
+            items(entries, key = EpisodeRailEntry::key) { entry ->
+                if (entry !is EpisodeRailEntry.Episode) {
+                    if (gapRail != null) {
+                        EpisodeGapRailCard(entry, gapRail, cardWidth, reservesNowViewing = railHasCurrentEpisode)
+                    }
+                    return@items
+                }
+                val episode = entry.episode
                 EpisodeRailCard(
                     episode = episode,
                     onPlayClick = onEpisodePlayClick?.let { play -> {
@@ -172,6 +194,9 @@ private fun centeredItemIndex(state: LazyListState): Int? {
         abs((item.offset + item.size / 2) - viewportCenter)
     }?.index
 }
+
+/** The shown series' `episode_labels`, provided by [SeasonEpisodePager]; "air_date" labels its episodes by date. */
+internal val LocalEpisodeLabels = staticCompositionLocalOf<String?> { null }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -202,7 +227,7 @@ private fun EpisodeRailCard(
             .width(cardWidth)
             .combinedClickable(
                 onClick = onSelect,
-                onLongClick = onWatchedChange?.let { { menuExpanded = true } },
+                onLongClick = if (LocalManagement.current != null || onWatchedChange != null) ({ menuExpanded = true }) else null,
             ),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -265,11 +290,15 @@ private fun EpisodeRailCard(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = stringResource(
-                            CommonR.string.detail_playSeasonEpisode,
-                            LocaleFormat.integer(episode.seasonNumber),
-                            LocaleFormat.integer(episode.episodeNumber),
-                        ),
+                        contentDescription = EpisodeLabel.airDate(LocalEpisodeLabels.current, episode.airDate)
+                            ?.let { stringResource(CommonR.string.detail_playEpisodeCode, it.text()) }
+                            ?: EpisodeRange.spoken(episode)
+                                ?.let { stringResource(CommonR.string.detail_playEpisodeCode, it.text()) }
+                            ?: stringResource(
+                                CommonR.string.detail_playSeasonEpisode,
+                                LocaleFormat.integer(episode.seasonNumber),
+                                LocaleFormat.integer(episode.episodeNumber),
+                            ),
                         tint = Color.Black,
                         modifier = Modifier.size(24.dp),
                     )
@@ -302,7 +331,7 @@ private fun EpisodeRailCard(
                 )
             }
             Text(
-                text = EpisodeCardCaption.title(episode).text(),
+                text = EpisodeCardCaption.title(episode, LocalEpisodeLabels.current).text(),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = DetailPrimaryText,
@@ -315,7 +344,8 @@ private fun EpisodeRailCard(
             )?.text()
             val showsTranslationLabel = visibleOverview != null &&
                 hasMachineTranslatedOverview(episode.machineTranslatedFields)
-            if (metadata != null || showsTranslationLabel || reservesLines) {
+            val rangeCount = EpisodeRange.countOrNull(episode)
+            if (metadata != null || showsTranslationLabel || rangeCount != null || reservesLines) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -328,6 +358,14 @@ private fun EpisodeRailCard(
                             maxLines = if (accessibilityText) Int.MAX_VALUE else 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    if (rangeCount != null) {
+                        EpisodeRangeCountTag(
+                            count = rangeCount,
+                            color = DetailSecondaryText,
+                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                            iconSize = 11.dp,
                         )
                     }
                     if (showsTranslationLabel) {
@@ -352,7 +390,11 @@ private fun EpisodeRailCard(
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false },
         ) {
-            SiloDropdownMenuItem(
+            val part = LocalPart.current?.takeIf { isCurrent }
+            val code = episodeCode(localizedResources(), episode.seasonNumber, part?.episodeNumber ?: episode.episodeNumber)
+            val title = listOfNotNull(code, part?.title ?: episode.title).joinToString(" · ")
+            ManageRow(MetadataTarget(part?.contentId ?: episode.contentId, "episode", title, series = LocalSeries.current)) { menuExpanded = false }
+            if (onWatchedChange != null) SiloDropdownMenuItem(
                 text = {
                     Text(
                         stringResource(
@@ -423,5 +465,5 @@ private fun EpisodeSkeletonLine(width: Dp, height: Dp) {
     )
 }
 
-internal fun episodeNumberText(resources: Resources, episode: EpisodeListItem): String =
-    episodeCode(resources, episode.seasonNumber, episode.episodeNumber)
+internal fun episodeNumberText(resources: Resources, episode: EpisodeListItem, episodeLabels: String? = null): String =
+    EpisodeLabel.text(episode, episodeLabels, EpisodeCodeStyle.Dotted).text(resources)

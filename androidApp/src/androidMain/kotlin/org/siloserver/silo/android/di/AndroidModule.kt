@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.android.di
 
+import org.siloserver.silo.android.ui.metadata.ManagementViewModel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.launchIn
@@ -395,6 +396,8 @@ val androidModule = module {
             userItemStatePort = get(),
             networkEvidenceProvider = get(),
             seriesTrackChoiceWriter = get(),
+            activeProfileStore = get(),
+            mediaTransportClient = get(org.siloserver.silo.common.di.PLAYER_TRANSPORT_OKHTTP_QUALIFIER),
         )
     }
     factory {
@@ -487,6 +490,8 @@ val androidModule = module {
             serverReachabilityMonitor = get(),
             playerSettingsStore = get(),
             introAutoSkipController = get(),
+            // A factory binding: this is a second, independent instance.
+            segmentSkipController = get(),
             sessionLifecycle = get(),
             sleepTimer = get(),
             subtitlesRepository = get(),
@@ -503,8 +508,9 @@ val androidModule = module {
             trickplayManifests = get(),
         )
     }
-    viewModel { HomeViewModel(get(), get(), get(), get(), getOrNull(), get(), get(), catalogLanguage = get(), startShown = false) }
+    viewModel { HomeViewModel(get(), get(), get(), get(), getOrNull(), get(), get(), catalogLanguage = get(), startShown = false, homeLayoutChanges = get(), homeLayouts = get()) }
     viewModel { MainHeaderViewModel(get()) }
+    viewModel { ManagementViewModel(get(), get(), get(), get(), get(), get()) }
     viewModel {
         LibrariesViewModel(
             get(), get(), get(),
@@ -522,12 +528,10 @@ val androidModule = module {
             serverRegistry = get(),
         )
     }
-    single {
-        org.siloserver.silo.android.ui.screens.home.HomeSectionPreferencesStore(
-            context = get(),
-            serverRegistry = get(),
-        )
+    single<org.siloserver.silo.repository.LegacyHomeLayoutStore> {
+        org.siloserver.silo.android.ui.screens.home.LegacyPhoneHomeLayout(androidContext())
     }
+    viewModel { org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel(get(), get()) }
     viewModel { params ->
         BrowseViewModel(
             get(),
@@ -802,6 +806,7 @@ val androidModule = module {
     viewModel {
         val catalog = get<org.siloserver.silo.repository.CatalogRepository>()
         org.siloserver.silo.viewmodel.WatchPartyPickerViewModel(
+            catalog = catalog,
             repository = get(),
             availability = get(),
             search = { query ->

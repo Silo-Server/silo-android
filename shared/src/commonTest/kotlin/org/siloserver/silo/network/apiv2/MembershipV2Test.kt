@@ -64,6 +64,40 @@ class MembershipV2Test {
         } finally { client.close() }
     }
 
+    @Test fun expiredTokenIsRefreshedBeforeTheOnlyMembershipWrite() = runTest {
+        val owner = AuthScopeSnapshot("server", "p1", "https://example.invalid", null)
+        val saved = TokenManagerImpl().apply {
+            setServerUrl(owner.serverUrl)
+            saveTokens("expired", "refresh", 0)
+        }
+        val tokens = object : TokenManager by saved {
+            override suspend fun snapshotCurrentScope() = owner
+            override suspend fun accessTokenExpiresWithin(scope: AuthScopeSnapshot, marginMs: Long) =
+                scope == owner && saved.accessTokenExpiresWithin(marginMs)
+        }
+        val paths = mutableListOf<String>()
+        val client = HttpClient(MockEngine { request ->
+            paths += request.url.encodedPath
+            when {
+                request.url.encodedPath == "/api/v2/auth/refresh" -> respond(
+                    """{"access_token":"fresh","refresh_token":"rotated","expires_in":3600}""",
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+                request.headers[HttpHeaders.Authorization] == "Bearer fresh" -> respond("", HttpStatusCode.NoContent)
+                else -> respond("", HttpStatusCode.Unauthorized)
+            }
+        }) {
+            install(ContentNegotiation) { json(SiloJson) }
+            install(SiloAuthPlugin) { tokenManager = tokens }
+        }
+        try {
+            val api = MembershipV2Api(client, ApiV2Gate.Unrestricted, tokens)
+            val result = api.addToWatchlist("item", owner)
+            assertEquals(listOf("/api/v2/auth/refresh", "/api/v2/watchlist/item"), paths)
+            assertIs<ApiResult.Success<Unit>>(result)
+        } finally { client.close() }
+    }
+
     @Test fun realAuthPluginRetriesDefaultReadButNeverMembershipMutation() = runTest {
         for (mutating in listOf(false, true)) {
             val tokens = TokenManagerImpl().apply {

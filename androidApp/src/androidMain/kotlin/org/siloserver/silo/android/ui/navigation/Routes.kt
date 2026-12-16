@@ -469,16 +469,17 @@ internal fun sectionBrowseDetailRoute(item: BrowseItem, libraryId: Int?): String
     }
 }
 
-internal fun continueWatchingDetailRoute(item: SectionItem): String {
+internal fun continueWatchingDetailRoute(item: SectionItem, libraryId: Int? = null): String {
     val seriesId = item.seriesId?.takeIf { it.isNotBlank() }
     return if (item.type.equals("episode", ignoreCase = true) && seriesId != null) {
         Route.ItemDetail(
             contentId = seriesId,
             seasonNumber = item.seasonNumber,
             episodeContentId = item.contentId,
+            libraryId = libraryId,
         ).route
     } else {
-        Route.ItemDetail(item.contentId).route
+        Route.ItemDetail(item.contentId, libraryId = libraryId).route
     }
 }
 

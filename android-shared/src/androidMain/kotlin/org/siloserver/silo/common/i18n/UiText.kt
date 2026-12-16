@@ -129,8 +129,19 @@ private val Resources.isRtl: Boolean
 private val Resources.showsConfiguredLanguage: Boolean
     get() {
         val tag = configuration.locales[0].toLanguageTag()
-        return AppLanguage.isPseudo(tag) || AppLanguage.match(tag, AppLocales.shipped(this)) != null
+        val shipped = AppLocales.shipped(this)
+        // Every catalog string asks, so a scrolling grid asks for each badge
+        // of each card; matching re-parses every shipped tag.
+        configuredLanguageCheck?.let { if (it.tag == tag && it.shipped === shipped) return it.shows }
+        val shows = AppLanguage.isPseudo(tag) || AppLanguage.match(tag, shipped) != null
+        configuredLanguageCheck = ConfiguredLanguageCheck(tag, shipped, shows)
+        return shows
     }
+
+private class ConfiguredLanguageCheck(val tag: String, val shipped: List<String>, val shows: Boolean)
+
+/** The last [showsConfiguredLanguage] answer, for the language and shipped list it came from. */
+@Volatile private var configuredLanguageCheck: ConfiguredLanguageCheck? = null
 
 /** A message whose String and [UiText] arguments are isolated in a right-to-left interface. */
 private fun Resources.format(@StringRes id: Int, args: List<Any>, rtl: Boolean): String =

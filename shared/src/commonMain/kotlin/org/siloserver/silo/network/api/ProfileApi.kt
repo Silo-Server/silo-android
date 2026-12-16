@@ -80,9 +80,24 @@ class ProfileApi(
         }) { project(it) }
     }
 
+    private suspend inline fun <reified T> profileList(): ApiResult<T> =
+        exchange<T>("/api/v2/profiles", HttpMethod.Get, HttpStatusCode.OK)
+
     suspend fun listProfiles(): ApiResult<ProfilesResponse> =
-        exchange<ProfileCollectionV2>("/api/v2/profiles", HttpMethod.Get, HttpStatusCode.OK)
-            .map { it.toResponse() }
+        profileList<ProfileCollectionV2>().map { it.toResponse() }
+
+    suspend fun avatarCatalog(locale: String): ApiResult<List<AvatarCategory>> =
+        exchange<AvatarCatalog>(
+            "/api/v2/profiles/avatar-catalog", HttpMethod.Get, HttpStatusCode.OK,
+            withoutProfile = true,
+        ) { parameter("locale", locale) }.map { it.pickerCategories() }
+
+    /** Diagnostics requires an explicit answer. The general profile model defaults a missing flag to false. */
+    suspend fun profileChildStatus(profileId: String): ApiResult<Boolean?> =
+        profileList<ProfileChildStatuses>().map { response ->
+            response.items.singleOrNull { it.id == profileId }?.isChild
+                ?.takeUnless { it.isString }?.booleanOrNull
+        }
 
     /**
      * The profiles of the saved account [scope] names, which need not be the
@@ -224,6 +239,7 @@ internal fun UpdateProfileRequest.toProfileUpdate(): ProfileUpdate = ProfileUpda
         "" -> Patch.Clear
         else -> Patch.Set(MaxPlaybackQuality(maxPlaybackQuality))
     },
+    requestsAllowed = Patch.ofOptional(requestsAllowed),
 )
 
 private fun clearable(value: String?): Patch<String> = when (value) {
@@ -254,8 +270,19 @@ internal fun ProfileV2.toProfile(): Profile = Profile(
     libraryRestrictionsEnabled = libraryRestrictionsEnabled,
     allowedLibraryIds = allowedLibraryIds.mapNotNull { it.toIntOrNull() },
     maxPlaybackQuality = maxPlaybackQuality.wire,
+    requestsAllowed = requestsAllowed,
     createdAt = createdAt,
     updatedAt = updatedAt,
+    syncId = syncId,
+)
+
+@Serializable
+private data class ProfileChildStatuses(val items: List<ProfileChildStatus>)
+
+@Serializable
+private data class ProfileChildStatus(
+    val id: String,
+    @SerialName("is_child") val isChild: JsonPrimitive? = null,
 )
 
 @Serializable
@@ -263,6 +290,13 @@ private data class ProfileCollectionV2(
     val items: List<ProfileV2>,
     /** How many profiles the account may have; absent when the server did not say. */
     @SerialName("max_profiles") val maxProfiles: Int? = null,
+    @SerialName("farm_avatars_supported") val farmAvatarsSupported: Boolean = false,
+    @SerialName("requests_allowed_supported") val requestsAllowedSupported: Boolean = false,
 ) {
-    fun toResponse() = ProfilesResponse(items.map { it.toProfile() }, maxProfiles)
+    fun toResponse() = ProfilesResponse(
+        profiles = items.map { it.toProfile() },
+        maxProfiles = maxProfiles,
+        farmAvatarsSupported = farmAvatarsSupported,
+        requestsAllowedSupported = requestsAllowedSupported,
+    )
 }

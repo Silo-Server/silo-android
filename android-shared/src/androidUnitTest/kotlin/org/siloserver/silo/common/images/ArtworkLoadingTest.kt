@@ -1,6 +1,8 @@
 package org.siloserver.silo.common.images
 
+import android.app.ActivityManager
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
@@ -13,6 +15,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okio.Buffer
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.siloserver.silo.common.player.SiloMediaSessionBitmapLoader
 import org.siloserver.silo.network.resolveArtworkUrl
@@ -34,6 +37,29 @@ class ArtworkLoadingTest {
     @Test
     @Config(sdk = [28], qualifiers = "television")
     fun tvLoadsSignedAndDirectArtworkWithoutLoginHeaders() = verifyArtworkLoading()
+
+    @Test
+    fun imageMemoryCacheStaysPinnedToStandardMemoryClassUnderLargeHeap() {
+        val mib = 1024L * 1024L
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        Shadows.shadowOf(activityManager).setMemoryClass(192)
+        assertTrue(
+            activityManager.largeMemoryClass != activityManager.memoryClass,
+            "Robolectric test must distinguish largeMemoryClass (${activityManager.largeMemoryClass}) from memoryClass",
+        )
+        val previousFlags = context.applicationInfo.flags
+        val cache = java.nio.file.Files.createTempDirectory("artwork-cache-size-test").toFile()
+        context.applicationInfo.flags = previousFlags or ApplicationInfo.FLAG_LARGE_HEAP
+        val loader = buildSiloImageLoader(context, cache)
+        try {
+            assertEquals((192L * mib * 0.20).toLong(), loader.memoryCache?.maxSize)
+        } finally {
+            context.applicationInfo.flags = previousFlags
+            loader.shutdown()
+            cache.deleteRecursively()
+        }
+    }
 
     private fun verifyArtworkLoading() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()

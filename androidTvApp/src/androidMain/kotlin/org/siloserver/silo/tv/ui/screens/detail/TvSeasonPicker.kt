@@ -1,6 +1,5 @@
 package org.siloserver.silo.tv.ui.screens.detail
 
-import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.localizedResources
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -57,10 +56,9 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import org.siloserver.silo.model.catalog.Season
-import org.siloserver.silo.model.catalog.isSpecialsForDisplay
+import org.siloserver.silo.common.ui.seasonLabel
 import org.siloserver.silo.tv.ui.theme.TvControlCorner
 import android.content.res.Resources
-import org.siloserver.silo.common.R as CommonR
 
 /**
  * Horizontal scroll of season chips. Mirrors `TVSeasonChipRow` on tvOS:
@@ -230,6 +228,36 @@ private fun TvSeriesModeTab(
     onActivated: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    TvModeTab(
+        isSelected = isSelected,
+        onActivated = onActivated,
+        modifier = modifier,
+    ) { labelColor ->
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontSize = 14.sp,
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = labelColor,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * The Series mode tab's pill: white when focused, a soft fill when selected.
+ * With [selectsOnFocus] moving focus onto it activates it, as tvOS does for
+ * seasons; otherwise only Select does.
+ */
+@Composable
+internal fun TvModeTab(
+    isSelected: Boolean,
+    onActivated: () -> Unit,
+    modifier: Modifier = Modifier,
+    selectsOnFocus: Boolean = true,
+    content: @Composable (labelColor: Color) -> Unit,
+) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -284,7 +312,7 @@ private fun TvSeriesModeTab(
             // guards quick successive loads while the existing selectedIndex
             // effect keeps the newly focused tab centered.
             .onFocusChanged { focusState ->
-                if (focusState.isFocused && !isSelected) onActivated()
+                if (selectsOnFocus && focusState.isFocused && !isSelected) onActivated()
             }
             .clickable(
                 interactionSource = interactionSource,
@@ -294,15 +322,7 @@ private fun TvSeriesModeTab(
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium.copy(
-                fontSize = 14.sp,
-                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-            ),
-            color = labelColor,
-            maxLines = 1,
-        )
+        content(labelColor)
     }
 }
 
@@ -389,8 +409,5 @@ private fun TvSeasonChip(
     }
 }
 
-internal fun tvSeasonPickerLabel(resources: Resources, season: Season): String {
-    if (season.isSpecialsForDisplay()) return resources.getString(CommonR.string.detail_specials)
-    return season.title?.takeIf { it.isNotBlank() }
-        ?: resources.getString(CommonR.string.detail_season, LocaleFormat.integer(season.seasonNumber))
-}
+internal fun tvSeasonPickerLabel(resources: Resources, season: Season): String =
+    resources.seasonLabel(season)
