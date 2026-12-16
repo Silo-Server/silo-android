@@ -18,6 +18,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 @OptIn(UnstableApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -58,12 +59,13 @@ class FullMediaItemSourceTest {
     }
 
     @Test
-    fun `plannedBitrateBpsForPeriod resolves tag across a merged timeline and ignores missing periods`() {
+    fun `mediaTransformTagForPeriod resolves tag across a merged timeline and ignores missing periods`() {
         val taggedItem = full.buildUpon()
             .setTag(
                 SiloMediaTransformTag(
                     dolbyVisionMode = DolbyVisionTransformMode.DISABLED,
                     plannedBitrateBps = 65_000_000L,
+                    parallelRanges = true,
                 ),
             )
             .build()
@@ -71,9 +73,11 @@ class FullMediaItemSourceTest {
         val timeline = MediaSourceTestRunner(FullMediaItemSource(merged, taggedItem)).prepareSource()
         val periodUid = timeline.getUidOfPeriod(0)
 
-        assertEquals(65_000_000L, plannedBitrateBpsForPeriod(timeline, periodUid))
-        assertNull(plannedBitrateBpsForPeriod(timeline, "missing-period"))
-        assertNull(plannedBitrateBpsForPeriod(Timeline.EMPTY, periodUid))
-        assertNull(plannedBitrateBpsForPeriod(timeline, null))
+        val tag = checkNotNull(mediaTransformTagForPeriod(timeline, periodUid))
+        assertEquals(65_000_000L, tag.plannedBitrateBps)
+        assertTrue(tag.parallelRanges)
+        assertNull(mediaTransformTagForPeriod(timeline, "missing-period"))
+        assertNull(mediaTransformTagForPeriod(Timeline.EMPTY, periodUid))
+        assertNull(mediaTransformTagForPeriod(timeline, null))
     }
 }
