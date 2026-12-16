@@ -216,6 +216,31 @@ class PairingReceiverTest {
     }
 
     @Test
+    fun aLateHelloCannotReplaceTheNextConnectionsConsentOrSessionScope() = runTest {
+        val receiver = receiver(FakeAuthPort(), FakeDeviceLogin())
+        val hello = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val late = object : PairingTransport by FakeTransport() {
+            override suspend fun send(message: PairingMessage) { hello.await() }
+        }
+        val previous = launch { receiver.run(late) }
+        yield()
+        val current = FakeTransport()
+        val active = launch { receiver.run(current) }
+        yield()
+        current.deliver(PairingMessage.PushServer("https://srv.test", "Srv"))
+        settle()
+        val consent = assertIs<PairingReceiverStatus.ConsentRequested>(receiver.status.value)
+        hello.complete(Unit)
+        previous.join()
+        assertEquals(consent, receiver.status.value)
+        receiver.allowPendingServer()
+        settle()
+        assertIs<PairingReceiverStatus.AwaitingApproval>(receiver.status.value)
+        current.deliver(PairingMessage.Done)
+        active.join()
+    }
+
+    @Test
     fun pushServerStartsLoginAndEmitsDeviceStarted() = runTest {
         val transport = FakeTransport()
         val auth = FakeAuthPort()
@@ -447,6 +472,32 @@ class PairingReceiverTest {
     }
 
     private suspend fun kotlinx.coroutines.test.TestScope.settle() = repeat(20) { yield() }
+
+    @Test
+    fun terminalFailureSurvivesEarlierSuccessOnDoneCancelAndDisconnect() = runTest {
+        for (end in listOf(PairingMessage.Done, PairingMessage.Cancel("cancelled"), null)) {
+            val transport = FakeTransport(closeFails = end == null)
+            val auth = FakeAuthPort()
+            val login = FakeDeviceLogin()
+            val recv = receiver(auth, login)
+            val job = launch { recv.run(transport) }
+            settle()
+            transport.deliver(PairingMessage.PushServer("https://one.test", "One"))
+            settle()
+            recv.allowPendingServer()
+            settle()
+            login.approve()
+            settle()
+            transport.deliver(PairingMessage.PushServer("https://two.test", "Two"))
+            settle()
+            login.fail("denied-by-user")
+            settle()
+            if (end == null) transport.close() else transport.deliver(end)
+            job.join()
+            assertEquals(listOf("https://one.test"), auth.committedSessions.map { it.serverUrl })
+            assertEquals(PairingReceiverStatus.Failed("Two", PairingFailureCode.Denied), recv.status.value)
+        }
+    }
 
     @Test
     fun newerPushSupersedesTheOneInFlight() = runTest {
@@ -757,6 +808,30 @@ class PairingReceiverTest {
     }
 
     @Test
+    fun cleanEofWaitsForTheFirstSaveBeforePublishingCompletion() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val auth = FakeAuthPort().apply { persistGate = gate }
+        val login = FakeDeviceLogin()
+        val recv = receiver(auth, login)
+        val transport = FakeTransport()
+        val job = launch { recv.run(transport) }
+        settle()
+        transport.deliver(PairingMessage.PushServer("https://srv.test", "Srv"))
+        settle()
+        recv.allowPendingServer()
+        settle()
+        login.approve()
+        settle()
+        transport.close()
+        settle()
+        assertTrue(job.isActive)
+        gate.complete(Unit)
+        job.join()
+        assertEquals("https://srv.test", auth.committedSessions.single().serverUrl)
+        assertEquals(PairingReceiverStatus.Completed(listOf("Srv")), recv.status.value)
+    }
+
+    @Test
     fun aSaveThatOutlivesItsConnectionLeavesTheNextRequestAlone() = runTest {
         val auth = FakeAuthPort().apply { persistGate = kotlinx.coroutines.CompletableDeferred() }
         val login = FakeDeviceLogin()
@@ -784,9 +859,11 @@ class PairingReceiverTest {
         auth.persistGate!!.complete(Unit)
         settle()
         assertEquals(emptyList(), login.withdrawn, "the newer request stays pending")
+        assertIs<PairingReceiverStatus.AwaitingApproval>(recv.status.value)
         assertIs<DeviceLoginRepository.DeviceLoginState.Awaiting>(login.state.value)
         second.deliver(PairingMessage.Done)
         secondRun.join()
         firstRun.join()
+        assertEquals(PairingReceiverStatus.Idle, recv.status.value)
     }
 }

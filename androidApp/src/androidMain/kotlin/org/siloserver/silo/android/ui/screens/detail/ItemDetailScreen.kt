@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.screens.detail
 
 import org.siloserver.silo.common.i18n.localizedResources
+import org.siloserver.silo.common.ui.withSeasonDisplayTitle
 import org.siloserver.silo.common.i18n.text
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
@@ -425,6 +426,8 @@ fun ItemDetailScreen(
         }
     }
 
+    val resources = localizedResources()
+    val displayDetail = state.detail?.withSeasonDisplayTitle(resources)
     val detailScroll = remember { DetailScrollState() }
     Box(
         modifier = modifier
@@ -475,8 +478,7 @@ fun ItemDetailScreen(
             }
 
             else -> {
-                val detail = state.detail ?: return@Crossfade
-                val resources = localizedResources()
+                val detail = displayDetail ?: return@Crossfade
                 val metadataAiStore: MetadataAiFeatureStore = koinInject()
                 val metadataAiStatus by metadataAiStore.status.collectAsState()
                 val translationPhase by viewModel.translationPhase.collectAsState()
@@ -1235,7 +1237,7 @@ fun ItemDetailScreen(
 
         DetailTopChrome(
             // An audiobook's title without the series locator, as its hero shows it.
-            title = state.detail
+            title = displayDetail
                 ?.let { if (isAudiobookItemType(it.type)) AudiobookText.title(it) else it.title }
                 .orEmpty(),
             scroll = detailScroll,

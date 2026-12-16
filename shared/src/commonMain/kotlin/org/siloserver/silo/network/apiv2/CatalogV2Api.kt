@@ -233,7 +233,7 @@ class CatalogV2Api(
     suspend fun unavailableEpisodesAvailable(): ApiResult<Boolean> =
         read<UnavailableEpisodesCapabilityV2, Boolean>({ scope ->
             client.get("/api/v2/capabilities/unavailable-episodes") { scope?.let { authScope(it) } }
-        }) { it.state == "available" }
+        }) { it.state == "available" && it.allowed != false }
 
     /**
      * Every listed, dated episode of season [id] the library has no file for,
@@ -358,7 +358,7 @@ class CatalogV2Api(
 }
 
 @kotlinx.serialization.Serializable
-internal data class UnavailableEpisodesCapabilityV2(val state: String = "")
+internal data class UnavailableEpisodesCapabilityV2(val state: String = "", val allowed: Boolean? = null)
 
 @kotlinx.serialization.Serializable
 internal data class CatalogItemRequestStateV2(

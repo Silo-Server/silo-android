@@ -39,8 +39,9 @@ one release.
 is, through `observe(onSeek = ...)`. Everything the viewer triggers is
 *returned* by `select()` for the caller to perform.
 
-**Watch Together pins the mode to `ask`.** In a room only the host's transport
-may move position, so a guest must never auto-seek — `TvPlayerViewModel`
+**Watch Party uses `ask`.** The host and guests with `self_can_seek` may
+choose Skip Intro or Skip Recap for everyone. Automatic skips are off.
+`TvPlayerViewModel`
 substitutes `flowOf(IntroSkipMode.ASK)` for the stored mode whenever `roomId`
 is non-null. The pill stays live; its Select routes through the screen's
 `tvRoomTransportGate` like every other seek. The gate is checked *before*

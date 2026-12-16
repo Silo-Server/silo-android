@@ -18,6 +18,9 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.AudioDeviceInfoBuilder
 import org.robolectric.shadows.ShadowBuild
+import org.siloserver.silo.common.player.audio.AppPackedFallback
+import org.siloserver.silo.common.player.audio.AppPackedPassthroughSwitch
+import org.siloserver.silo.common.player.audio.AppPackedStreams
 import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.LAYOUT_AWARE_PASSTHROUGH_FEATURE
 import org.siloserver.silo.model.playback.PlaybackOutputContext
@@ -260,6 +263,165 @@ class HdmiAudioSinkReportTest {
         val caps = capabilitiesForSink(8, AudioFormat.ENCODING_DTS_HD)
         assertFalse("dts" in caps.passthroughCodecs)
         assertTrue(caps.entries.isEmpty())
+    }
+
+    @Test
+    @Config(sdk = [30], qualifiers = "television")
+    fun hdmiBroadcastRefreshesPackingWhenThePlatformDoesNotReportADeviceChange() {
+        val audio = shadowOf(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+        val hdmi = AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_HDMI).build()
+        audio.setOutputDevices(listOf(hdmi))
+        val switch = AppPackedPassthroughSwitch(initial = true)
+        AudioCapabilityManager(context, appPackedPassthrough = switch)
+        val main = shadowOf(Looper.getMainLooper())
+        val settle = Duration.ofMillis(AudioCapabilityManager.DEFAULT_ROUTE_SETTLE_DELAY_MS)
+        main.idleFor(settle)
+        assertTrue(switch.allowsPacking(AppPackedStreams.Kind.TRUEHD))
+
+        context.sendBroadcast(pluggedIntent().putExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, 0))
+        main.idle()
+        assertFalse(switch.allowsPacking(AppPackedStreams.Kind.TRUEHD))
+        main.idleFor(settle)
+        assertFalse(switch.allowsPacking(AppPackedStreams.Kind.TRUEHD))
+        context.sendBroadcast(pluggedIntent())
+        main.idleFor(settle)
+        assertTrue(switch.allowsPacking(AppPackedStreams.Kind.TRUEHD))
+    }
+
+    @Test
+    @Config(sdk = [30], qualifiers = "television")
+    fun plugReportSuppliesDtsWhenThePortAndPlatformDoNot() {
+        forceSurround()
+        val audio = shadowOf(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+        audio.setOutputDevices(listOf(AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_HDMI).build()))
+        context.sendStickyBroadcast(pluggedIntent(8, AudioFormat.ENCODING_DTS_HD))
+        assertFalse(AudioCapabilities.getCapabilities(context).supportsEncoding(AudioFormat.ENCODING_DTS_HD))
+        val switch = AppPackedPassthroughSwitch(initial = true)
+        val manager = AudioCapabilityManager(context, appPackedPassthrough = switch)
+        val main = shadowOf(Looper.getMainLooper())
+        val settle = Duration.ofMillis(AudioCapabilityManager.DEFAULT_ROUTE_SETTLE_DELAY_MS)
+        main.idleFor(settle)
+        assertTrue(switch.allowsPacking(AppPackedStreams.Kind.DTS))
+        assertTrue("dts_hd" in manager.capabilities.value.passthroughCodecs)
+
+        context.sendStickyBroadcast(pluggedIntent(8, AudioFormat.ENCODING_AC3))
+        main.idle()
+        assertFalse(switch.allowsPacking(AppPackedStreams.Kind.DTS))
+        main.idleFor(settle)
+        assertFalse("dts_hd" in manager.capabilities.value.passthroughCodecs)
+    }
+
+    @Test
+    @Config(sdk = [30], qualifiers = "television")
+    fun aDolbyOnlyReportOverridesStalePlatformDtsSupport() {
+        val audio = shadowOf(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+        audio.setOutputDevices(listOf(AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_HDMI).build()))
+        context.sendStickyBroadcast(pluggedIntent(8, AudioFormat.ENCODING_DTS_HD))
+        val switch = AppPackedPassthroughSwitch(initial = true)
+        val manager = AudioCapabilityManager(context, appPackedPassthrough = switch)
+        val main = shadowOf(Looper.getMainLooper())
+        val settle = Duration.ofMillis(AudioCapabilityManager.DEFAULT_ROUTE_SETTLE_DELAY_MS)
+        main.idleFor(settle)
+        assertTrue(switch.allowsPacking(AppPackedStreams.Kind.DTS_HD))
+
+        // The broadcast changed before the platform probe caught up.
+        context.sendBroadcast(pluggedIntent(6, AudioFormat.ENCODING_AC3, AudioFormat.ENCODING_E_AC3))
+        main.idleFor(settle)
+        assertTrue(AudioCapabilities.getCapabilities(context).supportsEncoding(AudioFormat.ENCODING_DTS_HD))
+        assertFalse(switch.allowsPacking(AppPackedStreams.Kind.DTS))
+        assertFalse(manager.capabilities.value.passthroughCodecs.any { it == "dts" || it == "dts_hd" })
+    }
+
+    @Test
+    fun aCoreOnlyReceiverDoesNotEarnHdBursts() {
+        context.sendStickyBroadcast(pluggedIntent(6, AudioFormat.ENCODING_DTS))
+        val switch = AppPackedPassthroughSwitch(initial = true)
+        val manager = AudioCapabilityManager(context, appPackedPassthrough = switch)
+        val capabilities = manager.capabilities.value
+        assertTrue(switch.allowsPacking(AppPackedStreams.Kind.DTS))
+        assertFalse(switch.allowsPacking(AppPackedStreams.Kind.DTS_HD))
+        assertTrue("dts" in capabilities.passthroughCodecs)
+        assertFalse("dts_hd" in capabilities.passthroughCodecs)
+        assertFalse(capabilities.entries.any { it.codec == "dts_hd" })
+    }
+
+    @Test
+    fun fastHdmiReplacementRetriesTheCarrierWithoutChangingThePlanningSnapshot() {
+        val audio = shadowOf(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+        val hdmi = AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_HDMI).build()
+        audio.setOutputDevices(listOf(hdmi))
+        context.sendStickyBroadcast(pluggedIntent(8, AudioFormat.ENCODING_DTS))
+        val manager = AudioCapabilityManager(context, appPackedPassthrough = AppPackedPassthroughSwitch(initial = true))
+        val main = shadowOf(Looper.getMainLooper())
+        val settle = Duration.ofMillis(AudioCapabilityManager.DEFAULT_ROUTE_SETTLE_DELAY_MS)
+        main.idleFor(settle)
+        val before = manager.outputRouteGeneration.value
+        val kind = AppPackedStreams.Kind.DTS
+        try {
+            AppPackedFallback.decodeInstead(kind)
+            audio.removeOutputDevice(hdmi, true)
+            audio.addOutputDevice(hdmi, true)
+            main.idleFor(settle)
+            assertFalse(AppPackedFallback.isDecodedInstead(kind))
+            assertEquals(before, manager.outputRouteGeneration.value)
+        } finally {
+            AppPackedFallback.clear()
+        }
+    }
+
+    @Test
+    fun appPackingNeedsDtsEvidenceEvenOnForcedSurround() {
+        Settings.Global.putString(context.contentResolver, "encoded_surround_output", "2")
+        context.sendStickyBroadcast(pluggedIntent(8, AudioFormat.ENCODING_AC3, AudioFormat.ENCODING_DOLBY_TRUEHD))
+        val switch = AppPackedPassthroughSwitch(initial = true)
+        val manager = AudioCapabilityManager(context, appPackedPassthrough = switch)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertTrue(switch.allowsPacking(AppPackedStreams.Kind.TRUEHD))
+        assertFalse(switch.allowsPacking(AppPackedStreams.Kind.DTS))
+        assertFalse(manager.capabilities.value.passthroughCodecs.any { it == "dts" || it == "dts_hd" })
+    }
+
+    @Test
+    fun appPackedPassthroughClaimsOnlyTrueHdAndDtsWhileOnAndOnlyOnHdmi() {
+        // A Fire TV Cube on Surround Sound "Dolby Digital Plus" (#823).
+        Settings.Global.putString(context.contentResolver, "encoded_surround_output", "2")
+        context.sendStickyBroadcast(
+            pluggedIntent(8, AudioFormat.ENCODING_AC3, AudioFormat.ENCODING_E_AC3, AudioFormat.ENCODING_DOLBY_TRUEHD, AudioFormat.ENCODING_DTS_HD),
+        )
+        val packed = setOf("truehd", "dts", "dts_hd")
+        val switch = AppPackedPassthroughSwitch()
+        val manager = AudioCapabilityManager(context, appPackedPassthrough = switch)
+        shadowOf(Looper.getMainLooper()).idle()
+        val off = manager.capabilities.value
+        assertEntriesAndFeature(manager, expected = false)
+        val generationOff = manager.outputRouteGeneration.value
+
+        switch.set(true)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(AudioCapabilityManager.DEFAULT_ROUTE_SETTLE_DELAY_MS))
+        val on = manager.capabilities.value
+        assertEquals(packed, on.entries.map { it.codec }.toSet())
+        assertEquals(off.passthroughCodecs.filterNot { it in packed }, on.passthroughCodecs.filterNot { it in packed })
+        assertTrue(on.passthroughCodecs.containsAll(packed))
+        on.entries.forEach {
+            assertTrue(8 in it.channelCounts && "7.1" in it.layouts && "5.1(side)" in it.layouts)
+        }
+        assertTrue(manager.outputRouteGeneration.value > generationOff)
+
+        switch.set(false)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(AudioCapabilityManager.DEFAULT_ROUTE_SETTLE_DELAY_MS))
+        assertEquals(off, manager.capabilities.value)
+
+        // A competing output may own the media route, so nothing is claimed.
+        val shadowAudio = shadowOf(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+        shadowAudio.setOutputDevices(
+            listOf(
+                AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_HDMI).build(),
+                AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP).build(),
+            ),
+        )
+        val withBluetooth = AudioCapabilityManager(context, appPackedPassthrough = AppPackedPassthroughSwitch(initial = true))
+        assertTrue(withBluetooth.capabilities.value.entries.none { it.codec in packed })
     }
 
     private fun capabilitiesForSink(channels: Int, vararg encodings: Int) =

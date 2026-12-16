@@ -1,5 +1,6 @@
 package org.siloserver.silo.watchtogether
 
+import org.siloserver.silo.util.parseRfc3339ToEpochMillis
 import org.siloserver.silo.model.watchtogether.MemberRole
 import org.siloserver.silo.model.watchtogether.RoomPhase
 import org.siloserver.silo.model.watchtogether.RoomPlaybackState
@@ -32,6 +33,7 @@ interface RoomPlaybackRoom {
     val latestTransportCommand: StateFlow<ScheduledTransportCommand?>
     val clock: StateFlow<RoomClockEstimate>
     suspend fun attachSession(sessionId: String): Boolean
+    suspend fun partyStarted(sessionId: String): Boolean = false
     suspend fun stateReport(
         sessionId: String,
         positionSeconds: Double,
@@ -93,6 +95,8 @@ data class RoomPlayerObservation(
      * re-anchor, or seek recovery), never for a native seek within it.
      */
     val mountGeneration: Long? = null,
+    val bufferedAheadSeconds: Double? = null,
+    val preparingParty: Boolean = false,
 )
 
 /** The player side of the binding, implemented by each platform's player. */
@@ -110,6 +114,9 @@ interface RoomPlayerPort {
 
     /** Whether [sourceSeconds] is already buffered, so reaching it loads no new media. */
     fun isBuffered(sourceSeconds: Double): Boolean
+
+    /** False when the prepared session was replaced while confirming its first advancing frame. */
+    suspend fun confirmPartyPlayback(sessionId: String): Boolean = false
 }
 
 /** Client timing choices from the web reference client. */
@@ -151,7 +158,7 @@ data class RoomPlaybackTiming(
 
 /** Something the viewer should be told. */
 sealed interface RoomPlaybackNotice {
-    /** Only the host can seek; guests may play and pause only when the host allows it. */
+    /** The room denied this action under the current policy or transition. */
     data class Denied(val intent: RoomTransportIntent) : RoomPlaybackNotice
     /** The room socket is reconnecting; the action was not sent. */
     data object Reconnecting : RoomPlaybackNotice
@@ -309,6 +316,17 @@ class RoomPlaybackBinding(
     private var mountSessionId: String? = null
     private var mountGeneration: Long? = null
     private var readiness: Readiness? = null
+    private data class ConfirmedStart(
+        val roomId: String,
+        val membership: Long,
+        val revision: Long,
+        val sessionId: String,
+        val mount: Long?,
+        val sentEpoch: Long? = null,
+    )
+
+    private var confirmedStart: ConfirmedStart? = null
+    private var activationAttemptMs = NEVER_MS
     private var lastCatchUpAckMs = NEVER_MS
     private var stallStartedAtMs: Long? = null
     private var stallReported = false
@@ -394,11 +412,13 @@ class RoomPlaybackBinding(
         return request(RoomTransportIntent.PlayPause, if (pause) TransportAction.Pause else TransportAction.Play, null, pause)
     }
 
-    /** Ask the room to seek (host only). */
-    fun requestSeek(sourceSeconds: Double): RoomTransportResult {
-        if (!sourceSeconds.isFinite() || sourceSeconds < 0.0) return RoomTransportResult.Ignored
+    /** Marker buttons share the seek grant and route, but carry the reason for activity cards. */
+    fun requestSeek(sourceSeconds: Double, intent: RoomTransportIntent = RoomTransportIntent.Seek): RoomTransportResult {
+        if (!sourceSeconds.isFinite() || sourceSeconds < 0.0 || intent == RoomTransportIntent.PlayPause) {
+            return RoomTransportResult.Ignored
+        }
         val paused = room.roomSnapshot.value?.isPaused ?: true
-        val result = request(RoomTransportIntent.Seek, TransportAction.Seek, sourceSeconds, paused)
+        val result = request(intent, TransportAction.Seek, sourceSeconds, paused)
         if (result == RoomTransportResult.Sent) {
             pendingSeekRequestedAtMs = monotonicNowMs()
             _pendingSeekSeconds.value = sourceSeconds
@@ -498,6 +518,14 @@ class RoomPlaybackBinding(
         val snapshot = room.roomSnapshot.value
         val connection = room.connectionState.value
         val obs = player.observations.value
+        // A missing snapshot on transport loss does not undo local playback.
+        // A different membership, title or committed player does.
+        confirmedStart = confirmedStart?.takeIf { start ->
+            start.membership == connection.generation &&
+                (snapshot == null || (snapshot.roomId == start.roomId && snapshot.selectionRevision == start.revision &&
+                    (snapshot.phase == RoomPhase.Playing || snapshot.preparationPending))) &&
+                (obs.sessionId == null || obs.sessionId == start.sessionId)
+        }
         if (snapshot == null || snapshot.phase != RoomPhase.Playing) {
             resetEpoch()
             return
@@ -570,6 +598,40 @@ class RoomPlaybackBinding(
         }
         val paused = obs.state == RoomPlayerState.Ended || !obs.playWhenReady
 
+        // A seek recovery can replace the mounted media while the lifecycle
+        // mutex is held, even when the session and selection stay the same.
+        fun stillMounted(): Boolean {
+            val current = player.observations.value
+            val live = room.roomSnapshot.value ?: return false
+            return current.sessionId == sessionId && current.mountGeneration == obs.mountGeneration &&
+                current.selectionRevision == obs.selectionRevision && live.selectionRevision == obs.selectionRevision &&
+                live.roomId == snapshot.roomId && live.phase == RoomPhase.Playing && live.upNext == null &&
+                room.connectionState.value.generation == connection.generation
+        }
+        val prior = confirmedStart
+        val needsConfirmation = if (prior == null) obs.preparingParty
+        else prior.sentEpoch != connection.epoch && prior.mount != obs.mountGeneration
+        if (needsConfirmation && snapshot.upNext == null && executedLatest &&
+            snapshot.playbackState == RoomPlaybackState.Playing && reference?.playing == true &&
+            obs.state == RoomPlayerState.Ready && obs.playWhenReady && obs.isPlaying &&
+            obs.sampledAtMs != null && obs.sampledAtMs >= appliedAtMs &&
+            !obs.suspended && !obs.seekPending && obs.sourcePositionSeconds > 0
+        ) {
+            if (!stillMounted() || !player.confirmPartyPlayback(sessionId) || !stillMounted()) return
+            confirmedStart = ConfirmedStart(snapshot.roomId, connection.generation, snapshot.selectionRevision, sessionId, obs.mountGeneration)
+            activationAttemptMs = NEVER_MS
+        }
+        // Enqueue is not an acknowledgement. Reassert the idempotent start
+        // once per physical socket, only after it echoes the current attachment.
+        val start = confirmedStart
+        if (start != null && start.mount == obs.mountGeneration && start.sentEpoch != connection.epoch &&
+            now - activationAttemptMs >= timing.readyRetryMs
+        ) {
+            if (!stillMounted() || room.connectionState.value != connection || room.roomDeliveryEcho.value != echo) return
+            activationAttemptMs = now
+            if (room.partyStarted(sessionId)) confirmedStart = start.copy(sentEpoch = connection.epoch)
+        }
+
         // Readiness for the waiting command.
         val waiting = readiness
         if (waiting != null) {
@@ -578,6 +640,7 @@ class RoomPlaybackBinding(
             if (settled) {
                 readiness = null
             } else if (executedLatest && playable && !obs.suspended && positionOk(waiting) &&
+                preparationReady(snapshot, obs, serverNowMs()) &&
                 now - waiting.lastSentMs >= timing.readyRetryMs
             ) {
                 waiting.lastSentMs = now
@@ -586,6 +649,11 @@ class RoomPlaybackBinding(
                 lastReportMs = now
             }
         }
+
+        // Only the waiting command acknowledgement belongs to a countdown.
+        // Reporting the paused opening frame as a fresh transport decision can
+        // otherwise move the host's anchor or cancel the scheduled play.
+        if (snapshot.upNext != null) return
 
         // Catching up after the room stopped waiting for this viewer.
         val catchingUp = snapshot.selfCatchingUp
@@ -632,7 +700,8 @@ class RoomPlaybackBinding(
         // Ordinary reports: only positions that are decisions.
         val readinessPending = readiness != null || (catchingUp && snapshot.selfMember?.isReady != true)
         val quiet = pending?.let { abs(expectedLocalExecuteMs(it) - now) <= timing.commandQuietMs } ?: false
-        if (!obs.suspended && !stalled && !obs.seekPending && !(readinessPending && !playable) && !quiet &&
+        if (!needsConfirmation && !obs.suspended && !stalled && !obs.seekPending &&
+            !(readinessPending && !playable) && !quiet &&
             !holdingReportsFor(now, obs, paused) && now - lastReportMs >= timing.reportIntervalMs
         ) {
             lastReportMs = now
@@ -641,6 +710,7 @@ class RoomPlaybackBinding(
     }
 
     private fun resetEpoch() {
+        activationAttemptMs = NEVER_MS
         attachedKey = null
         pending = null
         executionJob?.cancel()
@@ -1123,4 +1193,19 @@ class RoomPlaybackBinding(
         val serverNow = serverNowMs() ?: return monotonicNowMs()
         return monotonicNowMs() + ((pending.executeAtServerMs ?: serverNow) - serverNow)
     }
+}
+
+/** A brief playable buffer is preferable to the first decodable frame.
+ * Near the release deadline accept a playable stream even when Media3's
+ * paused load or the route caps the amount that can be buffered. */
+internal fun preparationReady(snapshot: RoomSnapshot, obs: RoomPlayerObservation, serverNowMs: Long?): Boolean {
+    val next = snapshot.upNext ?: return true
+    if (obs.state != RoomPlayerState.Ready || obs.playWhenReady || obs.isPlaying ||
+        obs.seekPending || obs.suspended || obs.sampledAtMs == null
+    ) return false
+    val deadline = parseRfc3339ToEpochMillis(next.startsAt) ?: return false
+    val now = serverNowMs ?: return false
+    val remaining = obs.durationSeconds - obs.sourcePositionSeconds
+    val target = if (remaining > 0) minOf(remaining, 3.0) else 3.0
+    return (obs.bufferedAheadSeconds ?: 0.0) >= target || deadline - now <= 2_000L
 }

@@ -194,6 +194,8 @@ data class CreateMediaRequest(
     @SerialName("backdrop_path") val backdropPath: String? = null,
     /** Series only: the season numbers to request; null asks for every aired season not yet complete. */
     val seasons: List<Int>? = null,
+    /** A season card's catalog ID lets the server reject a changed series match or episode order. */
+    @SerialName("catalog_season_id") val catalogSeasonId: String? = null,
 )
 
 /**

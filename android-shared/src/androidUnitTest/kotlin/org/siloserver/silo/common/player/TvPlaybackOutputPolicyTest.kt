@@ -64,6 +64,18 @@ class TvPlaybackOutputPolicyTest {
     }
 
     @Test
+    fun `app-packed passthrough turns tunneling off`() {
+        assertFalse(
+            TvPlaybackOutputPolicy.shouldEnableTunneling(
+                manufacturer = "Amazon",
+                model = "AFTGA",
+                device = "gauguin",
+                appPackedPassthrough = true,
+            ),
+        )
+    }
+
+    @Test
     fun `Google TV Streamer keeps tunneling disabled by model`() {
         assertFalse(
             TvPlaybackOutputPolicy.shouldEnableTunneling(

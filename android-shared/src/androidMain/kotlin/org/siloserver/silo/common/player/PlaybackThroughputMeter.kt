@@ -83,6 +83,13 @@ class PlaybackThroughputMeter(
     /** When a request last received bytes, on [clock]; see [lastByteAtMs]. */
     @Volatile private var lastByteAt: Long? = null
 
+    /** A parallel read shows life but cannot establish a single connection's capacity. */
+    internal fun activityOnly(): TransferListener = object : TransferListener by this {
+        override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
+            if (isNetwork && bytesTransferred > 0) lastByteAt = clock()
+        }
+    }
+
     /** The network this count started on, and whether another was seen since. */
     private var countNetwork: Long? = networkId()
     private var networkChanged = false

@@ -138,18 +138,55 @@ class TrackSelectionPresetsFfmpegTest {
     }
 
     @Test
-    fun `automatic audio uses English when preferred language is unavailable`() {
+    fun `automatic audio falls to the default track, not English, when preferred language is unavailable`() {
         val tracks = listOf(
             AudioTrack(codec = "aac", channels = 2, language = "de", isDefault = true),
             AudioTrack(codec = "eac3", channels = 6, language = "eng"),
         )
 
         assertEquals(
-            1,
+            0,
             TrackSelectionPresets.selectBestCompatibleAudioTrackOrdinal(
                 tracks = tracks,
                 preferredAudioLanguage = "fr",
                 capabilities = ClientCodecCapabilities(codecsAudio = listOf("eac3", "aac")),
+            ),
+        )
+    }
+
+    @Test
+    fun `with no language and no known original language, automatic audio keeps the default track over English`() {
+        // Silo-Server/silo-android#1214: a German dub flagged default and an
+        // English track. Android TV used to rank English first.
+        val tracks = listOf(
+            AudioTrack(codec = "dts", channels = 6, language = "ger", isDefault = true),
+            AudioTrack(codec = "dts", channels = 6, language = "kor"),
+            AudioTrack(codec = "aac", channels = 2, language = "eng"),
+        )
+
+        assertEquals(
+            0,
+            TrackSelectionPresets.selectBestCompatibleAudioTrackOrdinal(
+                tracks = tracks,
+                preferredAudioLanguage = null,
+                capabilities = ClientCodecCapabilities(codecsAudio = listOf("dts", "aac")),
+            ),
+        )
+    }
+
+    @Test
+    fun `with no language, a default-flagged track that needs adapting beats a playable track in another language`() {
+        val tracks = listOf(
+            AudioTrack(codec = "truehd", channels = 8, language = "ger", isDefault = true),
+            AudioTrack(codec = "ac3", channels = 6, language = "eng"),
+        )
+
+        assertEquals(
+            0,
+            TrackSelectionPresets.selectBestCompatibleAudioTrackOrdinal(
+                tracks = tracks,
+                preferredAudioLanguage = null,
+                capabilities = ClientCodecCapabilities(codecsAudio = listOf("ac3", "aac")),
             ),
         )
     }
@@ -230,17 +267,13 @@ class TrackSelectionPresetsFfmpegTest {
     }
 
     @Test
-    fun `preferred audio languages always include English exactly once`() {
-        assertEquals(listOf("fr", "en"), TrackSelectionPresets.preferredAudioLanguages("fr"))
+    fun `preferred audio languages are the resolved language alone, never English or the original tag`() {
+        assertEquals(listOf("fr"), TrackSelectionPresets.preferredAudioLanguages("fr"))
         assertEquals(listOf("eng"), TrackSelectionPresets.preferredAudioLanguages("eng"))
-        assertEquals(listOf("en"), TrackSelectionPresets.preferredAudioLanguages(null))
-    }
-
-    @Test
-    fun `phone only applies English fallback after an explicit language preference`() {
-        assertEquals(emptyList(), TrackSelectionPresets.explicitPreferredAudioLanguages(null))
-        assertEquals(emptyList(), TrackSelectionPresets.explicitPreferredAudioLanguages("  "))
-        assertEquals(listOf("fr", "en"), TrackSelectionPresets.explicitPreferredAudioLanguages("fr"))
+        assertEquals(emptyList(), TrackSelectionPresets.preferredAudioLanguages(null))
+        assertEquals(emptyList(), TrackSelectionPresets.preferredAudioLanguages("  "))
+        assertEquals(emptyList(), TrackSelectionPresets.preferredAudioLanguages("x-silo-original"))
+        assertEquals(emptyList(), TrackSelectionPresets.preferredAudioLanguages("original"))
     }
 
     // -----------------------------------------------------------------------
