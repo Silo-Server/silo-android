@@ -66,9 +66,12 @@ class ShufflePlaybackTest {
     }
 
     @Test fun scopeLabelNamesASeasonUnderItsSeries() {
-        assertEquals("Movies", ShuffleScope("library", "1", "Movies").label())
-        assertEquals("Breaking Bad · Season 2", ShuffleScope("season", "s", "Season 2", "Breaking Bad").label())
-        assertEquals("Specials", ShuffleScope("season", "s", "Specials", " ").label())
+        val library = ShuffleScopeLabel(ShuffleScope("library", "1", "Movies"), 2)
+        val season = ShuffleScopeLabel(ShuffleScope("season", "s", "The Final Chapter", "Show"), 2)
+        val specials = ShuffleScopeLabel(ShuffleScope("season", "s", "Extras", " "), 0)
+        assertEquals("Movies", library.text { error("Not a season") })
+        assertEquals("Show · Sezona 2", season.text { "Sezona $it" })
+        assertEquals("Specials", specials.text { if (it == 0) "Specials" else error("Expected zero") })
     }
 
     @Test fun nextPickShowsAnEpisodeWithItsStillAndAMovieWithItsTitleAndBackdrop() = runTest {
@@ -86,6 +89,8 @@ class ShufflePlaybackTest {
             assertEquals("http://localhost/still.jpg", episode.stillUrl)
             assertEquals(42, episode.runtimeMinutes)
             assertTrue(episode.isUnwatched)
+            // A current pick without season metadata falls back to the next pick.
+            assertEquals(0, playback.scopeLabel?.seasonNumber)
 
             server.body = shuffleJson(current = episodeCard, next = movieCard)
             playback.refresh()
@@ -97,7 +102,7 @@ class ShufflePlaybackTest {
             assertEquals(0, movie.seasonNumber)
             assertEquals(0, movie.episodeNumber)
             assertEquals("http://localhost/backdrop.jpg", movie.stillUrl)
-            assertEquals("Show · Season 1", playback.scopeLabel)
+            assertEquals("Show · Specials", playback.scopeLabel?.text { if (it == 0) "Specials" else "Season $it" })
         } finally {
             client.close()
         }

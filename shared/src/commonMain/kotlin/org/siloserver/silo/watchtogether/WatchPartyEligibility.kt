@@ -58,7 +58,7 @@ fun watchPartyEligibility(
     if (room == null || features == null) return WatchPartyEligibility(busy = busy)
     val host = room.selfRole == MemberRole.Host && room.selfCanManageRoom
     val known = room.selfRole != MemberRole.Unknown
-    val lobby = room.phase == RoomPhase.Lobby
+    val lobby = room.confirmedLobby
     val playing = room.phase == RoomPhase.Playing
     val hostPick = room.selectionMode == RoomSelectionMode.HostPick
     val vote = room.selectionMode == RoomSelectionMode.Vote

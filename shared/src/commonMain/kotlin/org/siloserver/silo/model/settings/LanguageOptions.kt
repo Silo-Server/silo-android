@@ -21,6 +21,18 @@ object LanguageOptions {
     const val UNSET = ""
 
     /**
+     * Wire value meaning "play each item in its original language" (manifest
+     * revision 9). With no audio language set the server already plays the
+     * original language, so both read as the audio setting's unset label;
+     * this one exists so a device can choose it over a profile's language.
+     */
+    const val ORIGINAL = "x-silo-original"
+
+    /** `x-silo-original`, its legacy spelling `original`, and Jellyfin's `OriginalLanguage`. */
+    fun isOriginalLanguage(value: String?): Boolean =
+        value?.trim()?.lowercase() in originalLanguageAliases
+
+    /**
      * Contract revision whose language floor the pickers offer. Revision 8
      * added regional and script tags (`zh-Hans`, `en-US`, ...); this client
      * has not adopted them yet, so the picker keeps the revision-7 floor even
@@ -54,7 +66,12 @@ object LanguageOptions {
         runtimeValues.forEach { add(it, false) }
         currentValue?.let { add(it, true) }
 
-        return values.map { it to UiText.LanguageName(it) }
+        val named = values.map { it to UiText.LanguageName(it) }
+        return if (key == SettingKeys.PLAYBACK_AUDIO_LANGUAGE) {
+            listOf(ORIGINAL to unsetLabel(key)) + named
+        } else {
+            named
+        }
     }
 
     /** Full picker list led by the contract's context-specific unset copy. */
@@ -63,7 +80,8 @@ object LanguageOptions {
         currentValue: String? = null,
         runtimeValues: List<String> = emptyList(),
     ): List<Pair<String, UiText>> =
-        listOf(UNSET to unsetLabel(key)) + namedOptions(key, currentValue, runtimeValues)
+        listOf(UNSET to unsetLabel(key)) +
+            namedOptions(key, currentValue, runtimeValues).filterNot { it.first == ORIGINAL }
 
     fun label(wire: String?, key: String): UiText {
         if (wire.isNullOrBlank()) return unsetLabel(key)
@@ -77,6 +95,7 @@ object LanguageOptions {
      */
     fun migrateLegacyValue(stored: String?): String = when {
         stored.isNullOrBlank() -> UNSET
+        isOriginalLanguage(stored) -> ORIGINAL
         isPreservableTag(stored) -> stored
         else -> legacyEnglishLabels[stored] ?: UNSET
     }
@@ -98,6 +117,8 @@ object LanguageOptions {
             !value.equals("Default", ignoreCase = true) &&
             Regex("^[a-zA-Z]{2,3}([-_][a-zA-Z0-9]{1,8})*$").matches(value) &&
             canonicalSubtitleLanguage(value) != null
+
+    private val originalLanguageAliases = setOf(ORIGINAL, "original", "originallanguage")
 
     private val legacyEnglishLabels = mapOf(
         "English" to "en",

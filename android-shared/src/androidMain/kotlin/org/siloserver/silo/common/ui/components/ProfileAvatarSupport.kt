@@ -12,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import org.siloserver.silo.model.profile.Profile
+import org.siloserver.silo.model.profile.farmAvatarPath
 import org.siloserver.silo.network.ServerRegistry
 import org.koin.core.context.GlobalContext
 
@@ -110,20 +111,24 @@ fun isUploadAvatarRef(avatar: String?): Boolean =
  * fetchable (caller falls back to emoji/initials).
  *
  * Order matters:
- *  1. A server-supplied `avatar_url` wins whenever present. It is the only
+ *  1. Except for presets, a server-supplied `avatar_url` wins whenever present. It is the only
  *     form that works for uploads and the server knows which variant to serve.
  *  2. An `upload:` ref with no URL resolves to **null**. Appending the ref to
  *     the server origin used to yield `https://server/upload:profile-avatars/…`,
  *     a guaranteed 404 that rendered as an empty circle; initials are strictly
  *     better than a broken image request.
- *  3. Everything else (farm presets, absolute URLs, server-relative paths)
+ *  3. Everything else (absolute URLs, server-relative paths)
  *     keeps its existing behaviour.
  */
 fun resolveProfileAvatar(serverUrl: String, avatar: ProfileAvatarRef): ResolvedProfileAvatar? {
     val trimmedRef = avatar.avatar?.trim().orEmpty()
     val trimmedUrl = avatar.avatarUrl?.trim().orEmpty()
 
-    if (trimmedRef.startsWith("preset:") && trimmedRef !in FarmAvatars.byRef) return null
+    // Farm presets always use the active deployment's canonical path, including in previews.
+    if (trimmedRef.startsWith("preset:")) {
+        val url = resolveAvatarUrl(serverUrl, trimmedRef) ?: return null
+        return ResolvedProfileAvatar(url, cacheKey = trimmedRef)
+    }
     if (trimmedUrl.isNotEmpty()) {
         return ResolvedProfileAvatar(
             url = resolveAvatarUrl(serverUrl, trimmedUrl) ?: return null,
@@ -151,8 +156,8 @@ fun resolveAvatarUrl(serverUrl: String, avatar: String): String? {
     if (trimmedAvatar.isEmpty()) return null
 
     if (trimmedAvatar.startsWith("preset:")) {
-        val preset = FarmAvatars.byRef[trimmedAvatar] ?: return null
-        return resolveAvatarUrl(serverUrl, preset.path)
+        val path = farmAvatarPath(trimmedAvatar.removePrefix("preset:")) ?: return null
+        return resolveAvatarUrl(serverUrl, path)
     }
     val path = trimmedAvatar.substringBefore('?').lowercase()
     if (path.endsWith(".svg") || path.endsWith("/svg")) return null

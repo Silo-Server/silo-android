@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +57,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import org.siloserver.silo.common.episodegaps.GapSpinner
 import org.siloserver.silo.tv.ui.theme.SiloOnSurface
 import org.siloserver.silo.tv.ui.theme.TvControlCorner
 
@@ -123,10 +125,15 @@ internal enum class PillKind { Primary, Secondary }
 fun TvPrimaryPillButton(
     icon: ImageVector,
     title: String,
-    onClick: () -> Unit,
+    /** Null shows a state: focusable while [enabled], with no click to offer. */
+    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
     stableHero: Boolean = false,
+    /** False shows a state, not an action: the pill can't take focus or be clicked. */
+    enabled: Boolean = true,
+    /** Its action is in flight: a spinner takes the icon's place. */
+    busy: Boolean = false,
 ) {
     SquaredPill(
         kind = PillKind.Primary,
@@ -136,6 +143,8 @@ fun TvPrimaryPillButton(
         modifier = modifier,
         focusRequester = focusRequester,
         stableHero = stableHero,
+        enabled = enabled,
+        busy = busy,
     )
 }
 
@@ -170,10 +179,12 @@ private fun SquaredPill(
     kind: PillKind,
     icon: ImageVector,
     title: String,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
     modifier: Modifier,
     focusRequester: FocusRequester?,
     stableHero: Boolean = false,
+    enabled: Boolean = true,
+    busy: Boolean = false,
 ) {
     val primary = kind == PillKind.Primary
     SquaredPillSurface(
@@ -181,6 +192,7 @@ private fun SquaredPill(
         onClick = onClick,
         modifier = if (stableHero) modifier.height(38.dp) else modifier,
         focusRequester = focusRequester,
+        enabled = enabled,
         capsule = true,
         stableHero = stableHero,
         contentPadding = PaddingValues(
@@ -203,12 +215,17 @@ private fun SquaredPill(
                     .height(if (primary) 16.dp else 14.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = foreground,
-                    modifier = Modifier.requiredSize(if (stableHero) 18.dp else if (primary) 30.dp else 20.dp),
-                )
+                val glyph = if (stableHero) 18.dp else if (primary) 30.dp else 20.dp
+                if (busy) {
+                    GapSpinner(foreground, glyph, Modifier.requiredSize(glyph))
+                } else {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = foreground,
+                        modifier = Modifier.requiredSize(glyph),
+                    )
+                }
             }
             Spacer(Modifier.width(if (primary) 9.dp else 8.dp))
             Text(
@@ -234,7 +251,8 @@ private fun SquaredPill(
 @Composable
 internal fun SquaredPillSurface(
     kind: PillKind,
-    onClick: () -> Unit,
+    /** Null: no action, so a focusable pill offers no click to accessibility services. */
+    onClick: (() -> Unit)?,
     modifier: Modifier,
     focusRequester: FocusRequester?,
     enabled: Boolean = true,
@@ -362,11 +380,16 @@ internal fun SquaredPillSurface(
             .then(if (stableHero) Modifier else Modifier.border(innerBorderWidth, innerBorderColor, shape))
             .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
             .onFocusChanged { isFocused = it.isFocused }
-            .clickable(
-                enabled = enabled,
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
+            .then(
+                when {
+                    onClick == null -> if (enabled) Modifier.focusable(interactionSource = interactionSource) else Modifier
+                    else -> Modifier.clickable(
+                        enabled = enabled,
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick,
+                    )
+                },
             )
             .padding(contentPadding),
         contentAlignment = Alignment.Center,

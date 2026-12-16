@@ -61,6 +61,10 @@ private class ScriptedPhoneTransport : PairingTransport {
         }
     }
 
+    suspend fun cancelFromTv() {
+        inbound.send(PairingMessage.Cancel(reason = "user_cancelled"))
+    }
+
     suspend fun signIn(serverURL: String) {
         inbound.send(
             PairingMessage.ServerResult(
@@ -149,6 +153,38 @@ private class FakeCompanionServerStore(
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [28])
 class CompanionPairingCoordinatorTest {
+    @Test
+    fun tvTimeoutOrCancellationClosesTheAccountChooserWithoutPushingAServer() = runTest {
+        for (cancel in listOf(false, true)) {
+            val transport = ScriptedPhoneTransport()
+            val server = CompanionPairingServer("srv-1", "https://lib.example", "Home")
+            val coordinator = CompanionPairingCoordinator(
+                serverStore = FakeCompanionServerStore(CompanionPairingServerSnapshot(server.id, listOf(server))),
+                deviceLoginApprover = FakeCompanionApprover(),
+                transportFactory = { transport },
+            )
+            var dismissed = false
+            val result = coordinator.pair(
+                target = CompanionPairingTarget("tv-1", "Living Room", "127.0.0.1", 9999),
+                chooseAccounts = {
+                    try {
+                        delay(180_000)
+                        if (cancel) transport.cancelFromTv()
+                        transport.close()
+                        delay(1_000)
+                        error("Chooser still waiting after disconnect")
+                    } finally {
+                        dismissed = true
+                    }
+                },
+            )
+            val message = if (cancel) "Living Room cancelled." else "Living Room closed the connection. Try again."
+            assertEquals(EnglishResult.Failed(message), result.inEnglish())
+            assertTrue(dismissed)
+            assertTrue(transport.sent.isEmpty())
+        }
+    }
+
     @Test
     fun activeServerIsPushedAndApprovedWithoutChangingPhoneScope() = runTest {
         val transport = ScriptedPhoneTransport()
