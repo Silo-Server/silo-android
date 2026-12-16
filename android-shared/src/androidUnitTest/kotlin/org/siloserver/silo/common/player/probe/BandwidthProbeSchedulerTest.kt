@@ -22,6 +22,7 @@ import org.siloserver.silo.network.HttpOrigin
 import org.siloserver.silo.network.localroute.LocalRoute
 import org.siloserver.silo.network.apiv2.BandwidthProbeResponseV2
 import org.siloserver.silo.network.apiv2.PlaybackBandwidthProbeResultV2
+import org.siloserver.silo.network.apiv2.ParallelProbeDownload
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -155,6 +156,7 @@ class BandwidthProbeSchedulerTest {
     @Test
     fun aBackgroundProbeRunsAfterTheStartDelayAndIsReported() = runTest {
         val harness = Harness(this)
+        harness.server.serve(probeTarget(parallel = true))
         harness.foreground()
         assertEquals(1, harness.server.storedChecks, "the check reads the server at once")
         advanceTimeBy(PROBE_START_DELAY_MS - 1)
@@ -721,6 +723,87 @@ class BandwidthProbeSchedulerTest {
     }
 
     @Test
+    fun fourConnectionsShareOneClockAndOnlyTheBaselineReachesAuto() = runTest {
+        val harness = Harness(this)
+        harness.server.serve(probeTarget(parallel = true))
+        val groups = mutableListOf<String>()
+        var open = 0
+        val parallel = ParallelProbeDownload { group, consume ->
+            groups += group
+            open++
+            try {
+                consume(BandwidthProbeResponseV2.Body { delay(100); 1_000_000 })
+            } finally {
+                open--
+            }
+        }
+        harness.server.answer = { read ->
+            read(BandwidthProbeResponseV2.Body(parallel) { delay(100); 1_000_000 })
+        }
+        assertIs<ProbeOutcome.Measured>(harness.scheduler.runNow())
+        assertEquals(10_100L, currentTime)
+        assertEquals(4, groups.size)
+        assertEquals(1, groups.distinct().size)
+        assertEquals(0, open)
+        assertEquals(320_000, harness.scheduler.parallelMeasurement.value?.kbps)
+        assertEquals(80_000, harness.server.reports.single().kbps)
+        assertEquals(80_000, harness.scheduler.freshEstimateKbps())
+        harness.network.state.value = WIFI.copy(networkId = 2)
+        runCurrent()
+        assertNull(harness.scheduler.parallelMeasurement.value)
+    }
+
+    @Test
+    fun refusedComparisonKeepsTheBaselineAndDefersAutomaticTests() = runTest {
+        val harness = Harness(this)
+        harness.server.serve(probeTarget(parallel = true))
+        val parallel = ParallelProbeDownload { _, consume -> consume(BandwidthProbeResponseV2.RateLimited(60)) }
+        harness.server.answer = { read ->
+            read(BandwidthProbeResponseV2.Body(parallel) { delay(100); 1_000_000 })
+        }
+        val result = assertIs<ProbeOutcome.Measured>(harness.scheduler.runNow())
+        assertEquals(60, result.retryAfterSeconds)
+        assertEquals(80_000, harness.server.reports.single().kbps)
+        assertEquals(80_000, harness.scheduler.freshEstimateKbps())
+        assertNull(harness.scheduler.parallelMeasurement.value)
+        harness.server.stored = StoredReadingLookup.Found(null, null)
+        harness.foreground()
+        advanceThrough(PROBE_START_DELAY_MS + QUICK_TEST_MS)
+        assertEquals(1, harness.server.downloads)
+    }
+
+    @Test
+    fun playbackCancelsOnlyTheComparisonWhileTheBaselineIsReported() = runTest {
+        val harness = Harness(this)
+        harness.server.serve(probeTarget(parallel = true))
+        val report = CompletableDeferred<ProbeReport>()
+        harness.server.report = { report.await() }
+        var open = 0
+        val parallel = ParallelProbeDownload { _, consume ->
+            open++
+            try {
+                consume(BandwidthProbeResponseV2.Body { awaitCancellation() })
+            } finally {
+                open--
+            }
+        }
+        harness.server.answer = { read ->
+            read(BandwidthProbeResponseV2.Body(parallel) { delay(100); 1_000_000 })
+        }
+        val outcome = async { harness.scheduler.runNow() }
+        advanceThrough(3_200)
+        assertEquals(4, open)
+        harness.scheduler.playbackStarting()
+        runCurrent()
+        assertEquals(0, open)
+        report.complete(ProbeReport.STORED)
+        assertIs<ProbeOutcome.Measured>(outcome.await())
+        assertEquals(80_000, harness.server.reports.single().kbps)
+        assertEquals(80_000, harness.scheduler.freshEstimateKbps())
+        assertNull(harness.scheduler.parallelMeasurement.value)
+    }
+
+    @Test
     fun testSpeedMeasuresEvenWithAYoungReadingOnTheServer() = runTest {
         val harness = Harness(this)
         harness.server.stored = harness.storedReading(48_000, ageMs = 60_000)
@@ -1178,12 +1261,14 @@ class BandwidthProbeSchedulerTest {
             targetKbps: Int? = null,
             automatic: Boolean = true,
             lifetimeMs: Long = BANDWIDTH_READING_LIFETIME_MS,
+            parallel: Boolean = false,
         ) = BandwidthProbeTarget(
             url = "https://silo.example/probe",
             scope = AuthScopeSnapshot("server-1", "profile-1", "https://silo.example", null),
             targetKbps = targetKbps,
             automatic = automatic,
             readingLifetimeMs = lifetimeMs,
+            parallel = parallel,
         )
 
         val WIFI = PlaybackNetworkSnapshot(connected = true, validated = true, transport = "wifi", networkId = 1)
