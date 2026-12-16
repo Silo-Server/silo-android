@@ -856,7 +856,7 @@ data class NextEpisodeState(
  */
 data class TvShuffleUiState(
     /** Null until the shuffle has been read. */
-    val scopeLabel: String? = null,
+    val scopeLabel: org.siloserver.silo.playback.ShuffleScopeLabel? = null,
     val pickingAnother: Boolean = false,
     /** A transient failure to continue or pick another. */
     val message: String? = null,

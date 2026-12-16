@@ -55,6 +55,8 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.i18n.localizedResources
+import org.siloserver.silo.common.ui.seasonLabel
 import org.siloserver.silo.common.player.videoViewportBounds
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
@@ -116,7 +118,7 @@ fun PlayerNextUpScreen(
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = stringResourceWithNames(CommonR.string.upNext_shuffling, scope),
+                            text = stringResourceWithNames(CommonR.string.upNext_shuffling, scope.text(localizedResources()::seasonLabel)),
                             color = Color.White.copy(alpha = 0.75f),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
