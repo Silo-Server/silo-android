@@ -1299,21 +1299,12 @@ fun TvPlayerScreen(
                 }
                 return@handler true
             }
-            // A media pause while HDMI settles after a display mode switch is
-            // dropped here, ahead of the loading and overlay checks below:
-            // passed on, it would reveal the controls on its way to the session.
+            // Drop HDMI Pause before it can reveal controls on its way to the session.
             if (DisplayModeSwitchGuard.shouldIgnorePauseKey(
-                    keyCode = event.keyCode,
+                    event = event,
                     isPlaying = activePlayerHolder.player.value?.isPlaying == true,
                 )
             ) {
-                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                    Log.i(
-                        DisplayModeSwitchGuard.LOG_TAG,
-                        "Ignored media pause during display mode switch " +
-                            "(window, key=${KeyEvent.keyCodeToString(event.keyCode)})",
-                    )
-                }
                 return@handler true
             }
             // Until the item's first frame there are no controls to drive, so

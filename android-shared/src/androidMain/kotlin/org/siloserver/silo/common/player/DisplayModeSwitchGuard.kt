@@ -1,21 +1,18 @@
 package org.siloserver.silo.common.player
 
 import android.os.SystemClock
+import android.util.Log
+import android.view.InputDevice
 import android.view.KeyEvent
+import org.siloserver.silo.common.BuildConfig
 
 /**
- * Ignores a media-key pause that arrives while the HDMI link is settling after
- * Silo switches the display mode.
- *
- * Applying a mode makes most sinks re-handshake HDMI. On a Fire TV Cube into
- * an AV receiver, that re-handshake was seen to deliver a pause key to the
- * media session about half a second later, with nobody touching the remote
- * (most likely HDMI-CEC). Playback then sat paused behind a black or frozen
- * frame until the viewer pressed play. While solo playback is advancing, a
- * deliberate pause during this window also requires a second press later.
+ * On a Fire TV Cube with an AV receiver, a Pause arrived about half a second
+ * after switching display modes. Only suppress the dedicated HDMI Pause.
+ * A remote's Play/Pause toggle and events without a known source pass through.
  */
 object DisplayModeSwitchGuard {
-    const val LOG_TAG = "SiloModeSwitchGuard"
+    private const val LOG_TAG = "SiloModeSwitchGuard"
 
     /** How long after a mode switch a media-key pause is treated as noise. */
     const val SETTLE_WINDOW_MS = 3_000L
@@ -41,16 +38,35 @@ object DisplayModeSwitchGuard {
         return nowMs - at in 0 until SETTLE_WINDOW_MS
     }
 
-    /**
-     * Only filter while playback is advancing. A viewer can still cancel
-     * pending playback during startup or a rebuffer.
-     */
+    /** A controller package identifies the session route. Window events have none. */
     fun shouldIgnorePauseKey(
-        keyCode: Int,
+        event: KeyEvent,
         isPlaying: Boolean,
+        controllerPackage: String? = null,
         nowMs: Long = SystemClock.elapsedRealtime(),
-    ): Boolean =
-        isPlaying &&
-            (keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) &&
-            isSettling(nowMs)
+    ): Boolean {
+        if (!soloPlaybackActive) return false
+        val key = event.keyCode
+        if (key != KeyEvent.KEYCODE_MEDIA_PAUSE && key != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) return false
+
+        val settling = isSettling(nowMs)
+        val ignore = settling && isPlaying && key == KeyEvent.KEYCODE_MEDIA_PAUSE &&
+            event.isFromSource(InputDevice.SOURCE_HDMI)
+
+        // Debug builds also record presses outside the window for remote comparisons.
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            if (BuildConfig.DEBUG) {
+                val route = controllerPackage?.let { "session, from=$it" } ?: "window"
+                Log.i(
+                    LOG_TAG,
+                    "$route, key=${KeyEvent.keyCodeToString(key)}, source=0x${event.source.toString(16)}, " +
+                        "deviceId=${event.deviceId}, scanCode=${event.scanCode}, " +
+                        "settling=$settling, isPlaying=$isPlaying, ignored=$ignore",
+                )
+            } else if (ignore) {
+                Log.i(LOG_TAG, "Ignored HDMI pause during display mode switch")
+            }
+        }
+        return ignore
+    }
 }

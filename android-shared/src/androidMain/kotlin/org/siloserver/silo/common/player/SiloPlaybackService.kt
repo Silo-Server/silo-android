@@ -469,18 +469,10 @@ private object ModeSwitchMediaButtonCallback : MediaSession.Callback {
     ): Boolean {
         val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
             ?: return false
-        if (!DisplayModeSwitchGuard.shouldIgnorePauseKey(key.keyCode, session.player.isPlaying)) {
-            return false
-        }
-        // One line per press: the release that follows is swallowed quietly.
-        if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
-            android.util.Log.i(
-                DisplayModeSwitchGuard.LOG_TAG,
-                "Ignored media pause during display mode switch " +
-                    "(session, key=${KeyEvent.keyCodeToString(key.keyCode)}, " +
-                    "from=${controllerInfo.packageName})",
-            )
-        }
-        return true
+        return DisplayModeSwitchGuard.shouldIgnorePauseKey(
+            event = key,
+            isPlaying = session.player.isPlaying,
+            controllerPackage = controllerInfo.packageName,
+        )
     }
 }
