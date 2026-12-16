@@ -86,6 +86,20 @@ resumes from the detail's whole-book progress position. Progress and stop
 samples are part-local; whole-book resume is written through the personal
 data path, not the playback session.
 
+## Media URL authentication
+
+`SequencedPlayback.start` drops `header_authenticated_media_v1` from a start
+unless the playback capabilities advertise it, and
+`authorized_media_origins_v1` unless they advertise both, before the body is
+journaled. `SequencedPlayback.replan` then makes each replan list the two
+features exactly as the journaled start does, so the attempt keeps one answer
+and a resent replan compares equal to its journaled body. Every decision
+returned for an attempt whose start lists both carries a transient mark,
+`PlaybackStreamV3.authorizedMediaOrigins`, which is never serialized. The
+player needs it to send the account header to a proxy origin. Only phone and TV
+video starts ask. Request headers per origin are described in the
+[player architecture](01-media3-only-player-architecture.md#media-request-authorization).
+
 ## Other transports and validation limits
 
 Negotiated sessions use v2 control, replan and route-event operations. Unsupported
@@ -115,7 +129,11 @@ selectors, including their encoded bytes. The matching explicit response and
 plan `session_id` bind auxiliary references to the playback session. A signed
 primary stream supplies the issued origin; its opaque path is never parsed to
 recover identity. Captured auxiliary headers are not attached to that signed
-primary or to unissued sibling routes. PGS `windowed`, `position` and
+primary or to unissued sibling routes. A header-authenticated primary on the
+proxy origin of an attempt that negotiated `authorized_media_origins_v1` does
+not take them either: its playlist, segments and progressive bytes carry the
+live session's bearer, which a token refresh replaces and a replan does not
+retire. PGS `windowed`, `position` and
 `duration` options remain unchanged. Duplicate pins are preserved for the
 producer's authoritative rejection. Do not append an access token or substitute
 `source_file_id` for `file_id`.
@@ -137,8 +155,9 @@ disabled. Existing signed `/stream/subtitles/{token}/...` references and API
 executor references with opaque `st` remain separate URL families. Android has
 no runtime font-bundle loader in this path; DTO inventory does not establish
 `/fonts` consumption or justify creating one. The URL-only Cast receiver cannot
-supply the proxy header contract; Cast preparation refuses proxy v3 routes before
-its existing query-signing step rather than appending an access token.
+supply the proxy header contract; Cast starts do not ask for header-authenticated
+media, and Cast preparation refuses proxy v3 routes before its existing
+query-signing step rather than appending an access token.
 
 This requires the server proxy auxiliary producer, immutable artifact
 construction and configured admission to be joined and reviewed. Native source
