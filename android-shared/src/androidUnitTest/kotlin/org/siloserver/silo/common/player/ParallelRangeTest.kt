@@ -116,10 +116,20 @@ class ParallelRangeTest {
 
     @Test
     fun invalidRangeRestartsAtFirstUnconsumedByte() {
+        assertSingleStreamRecovery { it.setHeader("Content-Range", "bytes 0-10/11") }
+    }
+
+    @Test
+    fun errorResponseEtagDoesNotReplaceMediaValidator() {
+        assertSingleStreamRecovery {
+            MockResponse().setResponseCode(503).setHeader("ETag", "\"error\"").setBody("Try again")
+        }
+    }
+
+    private fun assertSingleStreamRecovery(fail: (MockResponse) -> MockResponse) {
         val bad = AtomicBoolean(true)
         assertContentEquals(bytes, download(0, media3 = true) { from, response ->
-            if (from == chunk && bad.getAndSet(false)) response.setHeader("Content-Range", "bytes 0-10/11")
-            response
+            if (from == chunk && bad.getAndSet(false)) fail(response) else response
         })
         assertFalse(bad.get())
         val requests = List(server.requestCount) { server.takeRequest() }

@@ -146,7 +146,9 @@ private class RangeSource(
                 response.use {
                     if (!it.matchesRange(original, offset, end, size, tag)) {
                         val received = it.header("ETag")
-                        if (received != null && received != tag) throw EntityChangedException()
+                        // An error page can have its own ETag. Let the authenticated source retry it.
+                        val mediaResponse = it.request.url == original.url && (it.code == 200 || it.code == 206)
+                        if (mediaResponse && received != null && received != tag) throw EntityChangedException()
                         throw IOException("Invalid range response")
                     }
                     it.body!!.source().readFully(data, end - offset + 1)
