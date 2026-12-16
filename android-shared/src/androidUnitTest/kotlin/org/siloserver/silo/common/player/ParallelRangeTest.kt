@@ -35,12 +35,15 @@ class ParallelRangeTest {
         override fun lookup(hostname: String) = listOf(InetAddress.getLoopbackAddress())
     }).build()
     private val client = parallelRangeClient(base)
+    private val clients = mutableListOf(client)
 
     @AfterTest
     fun close() {
-        client.dispatcher.cancelAll()
-        client.connectionPool.evictAll()
-        client.dispatcher.executorService.shutdown()
+        clients.forEach {
+            it.dispatcher.cancelAll()
+            it.connectionPool.evictAll()
+            it.dispatcher.executorService.shutdown()
+        }
         base.dispatcher.executorService.shutdown()
         server.shutdown()
     }
@@ -137,6 +140,70 @@ class ParallelRangeTest {
         assertEquals("\"one\"", resumed.getHeader("If-Range"))
     }
 
+    /**
+     * Reads the whole file from a stream opened with [sent], while [session]
+     * answers the session's `Authorization` for a URL. Returns what each range
+     * request carried, by its first byte.
+     */
+    private fun authorizationByRange(
+        sent: String?,
+        session: (String) -> String?,
+        afterOpen: () -> Unit = {},
+    ): Map<Int, String> {
+        val seen = java.util.concurrent.ConcurrentHashMap<Int, String>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val range = request.getHeader("Range") ?: return MockResponse().setResponseCode(400)
+                val from = range.substringAfter('=').substringBefore('-').toInt()
+                val to = range.substringAfter('-').toInt()
+                seen[from] = request.getHeader("Authorization") ?: NO_AUTHORIZATION
+                return MockResponse().setResponseCode(206)
+                    .setHeader("ETag", "\"one\"")
+                    .setHeader("Content-Range", "bytes $from-$to/${bytes.size}")
+                    .setBody(Buffer().write(bytes, from, to - from + 1))
+            }
+        }
+        val ranged = parallelRangeClient(base, session).also { clients += it }
+        val url = server.url("/movie").newBuilder().host("media.example").build()
+        val request = Request.Builder().url(url).apply { if (sent != null) header("Authorization", sent) }.build()
+        // The first range answers the open. Later ones are issued as the body is read.
+        val response = ranged.newCall(request).execute()
+        afterOpen()
+        assertContentEquals(bytes, response.use { it.body!!.bytes() })
+        assertEquals(setOf(0, chunk, 2 * chunk, 3 * chunk, 4 * chunk), seen.keys)
+        return seen
+    }
+
+    @Test
+    fun slicesIssuedAfterATokenRefreshCarryTheNewBearer() {
+        var current: String? = "Bearer first"
+        val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val seen = authorizationByRange(sent = "Bearer first", session = { asked += it; current }) {
+            current = "Bearer second"
+        }
+        assertEquals("Bearer first", seen[0])
+        assertEquals(setOf("Bearer second"), (seen - 0).values.toSet())
+        // Only ever about the stream's own URL.
+        assertEquals(setOf(server.url("/movie").newBuilder().host("media.example").build().toString()), asked.toSet())
+    }
+
+    @Test
+    fun aCredentialTheSessionDidNotIssueIsCopiedUnchanged() {
+        // The plan's own credential is not the session's to replace.
+        val planned = authorizationByRange(sent = "Signed route-7", session = { "Bearer session" })
+        assertEquals(setOf("Signed route-7"), planned.values.toSet())
+        // A stream opened without one, such as a signed URL, gains none.
+        val signed = authorizationByRange(sent = null, session = { "Bearer session" })
+        assertEquals(setOf(NO_AUTHORIZATION), signed.values.toSet())
+        // Once the session's bearer no longer belongs on the URL, slices keep what opened the stream.
+        var current: String? = "Bearer first"
+        val ended = authorizationByRange(sent = "Bearer first", session = { current }) { current = null }
+        assertEquals(setOf("Bearer first"), ended.values.toSet())
+        // Without a session answer the transport behaves as before.
+        val unmanaged = authorizationByRange(sent = "Bearer first", session = { null })
+        assertEquals(setOf("Bearer first"), unmanaged.values.toSet())
+    }
+
     @Test
     fun onlyRemoteOpenEndedReadsCanSplit() {
         val spec = DataSpec(Uri.parse("https://media.example/movie"))
@@ -153,5 +220,9 @@ class ParallelRangeTest {
     fun weakValidatorFallsBackToUnsplitRequest() {
         assertContentEquals(bytes, download(0) { _, response -> response.setHeader("ETag", "W/\"one\"") })
         assertEquals(2, server.requestCount)
+    }
+
+    private companion object {
+        const val NO_AUTHORIZATION = "<none>"
     }
 }

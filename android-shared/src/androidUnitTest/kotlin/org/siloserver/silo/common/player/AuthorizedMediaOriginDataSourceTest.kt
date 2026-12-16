@@ -1,0 +1,304 @@
+package org.siloserver.silo.common.player
+
+import android.content.Context
+import android.net.Uri
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import androidx.test.core.app.ApplicationProvider
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.siloserver.silo.common.player.audio.DelayAudioProcessor
+import org.siloserver.silo.common.player.subtitle.SubtitleOffsetHolder
+import org.siloserver.silo.libass.LibassBridge
+import org.siloserver.silo.model.playback.PlayMethod
+import org.siloserver.silo.network.TokenManagerImpl
+import org.siloserver.silo.network.apiv2.AuthorizedMediaOrigin
+import org.siloserver.silo.network.apiv2.ProxyAuxiliaryRequestHeaders
+
+/**
+ * What a media request carries when a plan put the stream on a proxy origin
+ * under `authorized_media_origins_v1`: the session's bearer, alone, and only
+ * within the attempt's own session path.
+ */
+@UnstableApi
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [30])
+class AuthorizedMediaOriginDataSourceTest {
+    private val api = MockWebServer().apply { start() }
+    private val proxy = MockWebServer().apply { start() }
+    private val client: OkHttpClient = buildPlayerOkHttpClient()
+    private val tokens = TokenManagerImpl()
+    private val auth = MediaAuthSession(tokens, client)
+    private val serverUrl = api.url("/").toString().trimEnd('/')
+    private val stream = proxy.url("/stream/v3/session-1").toString()
+    private val session = mapOf(
+        "Authorization" to "Bearer session",
+        "X-Profile-Id" to "profile-1",
+        "X-Profile-Token" to "profile-token",
+    )
+
+    init {
+        runBlocking {
+            tokens.setServerUrl(serverUrl)
+            tokens.saveTokens("first-access", "refresh-token", 3_600)
+            tokens.setProfileIdentity("profile-1", "profile-token")
+        }
+    }
+
+    @AfterTest
+    fun tearDown() {
+        client.dispatcher.executorService.shutdown()
+        client.connectionPool.evictAll()
+        api.shutdown()
+        proxy.shutdown()
+    }
+
+    private fun scope(streamUrl: String = stream, sessionId: String = "session-1") =
+        assertNotNull(AuthorizedMediaOrigin.of(streamUrl, sessionId, serverUrl))
+
+    private fun dataSource(
+        scope: AuthorizedMediaOrigin?,
+        requestHeaders: (Uri) -> Map<String, String> = { emptyMap() },
+    ): DataSource = AuthenticatedDataSourceFactory(
+        context = ApplicationProvider.getApplicationContext(),
+        httpDataSourceFactory = OkHttpDataSource.Factory(auxiliaryAwareCallFactory(client)),
+        authSession = auth,
+        serverUrlProvider = { serverUrl },
+        requestHeadersProvider = requestHeaders,
+        authorizedMediaOrigin = { scope },
+    ).createDataSource()
+
+    /** Opens [url] once and returns the request [from] received for it. */
+    private fun DataSource.request(url: String, from: MockWebServer = proxy, response: MockResponse = ok()): RecordedRequest {
+        from.enqueue(response)
+        try {
+            open(DataSpec(Uri.parse(url)))
+        } finally {
+            close()
+        }
+        return assertNotNull(from.takeRequest(1, TimeUnit.SECONDS))
+    }
+
+    private fun ok() = MockResponse().setBody("media")
+
+    private fun RecordedRequest.sessionHeaders() =
+        listOf("Authorization", "X-Profile-Id", "X-Profile-Token").associateWith(::getHeader)
+
+    @Test
+    fun `a covered proxy request carries the bearer and no profile header`() {
+        val scope = AuthorizedMediaOrigin.of("https://proxy.example/stream/v3/session-1", "session-1", "https://silo.example")
+        fun headers(requestUrl: String, explicit: Map<String, String> = emptyMap(), server: String = "https://silo.example") =
+            authenticatedHeadersFor(server, requestUrl, session, explicit, scope)
+
+        for (covered in listOf(
+            "https://proxy.example/stream/v3/session-1",
+            "https://proxy.example/stream/v3/session-1?seek=30",
+            "https://proxy.example/stream/v3/session-1/master.m3u8",
+            "https://proxy.example/stream/v3/session-1/segment/seg-7.m4s",
+        )) assertEquals(mapOf("Authorization" to "Bearer session"), headers(covered), covered)
+
+        // The server's own origin is unchanged: every session header.
+        assertEquals(session, headers("https://silo.example/api/v2/stream/session-1"))
+        assertEquals(session, headers("/api/v2/playback/transcode/session-1/master.m3u8"))
+
+        for (uncovered in listOf(
+            "https://proxy.example/stream/v3/session-2",
+            "https://proxy.example/stream/v3/session-1/extra",
+            "https://proxy.example/stream/direct/signed-token",
+            "https://other.example/stream/v3/session-1",
+            "http://proxy.example/stream/v3/session-1",
+        )) assertEquals(emptyMap(), headers(uncovered), uncovered)
+
+        // A credential the plan supplied still wins, as it does on the server's origin.
+        assertEquals(
+            mapOf("authorization" to "Signed route-7"),
+            headers("https://proxy.example/stream/v3/session-1", explicit = mapOf("authorization" to "Signed route-7")),
+        )
+        // The scope belongs to the server whose plan named it.
+        assertEquals(emptyMap(), headers("https://proxy.example/stream/v3/session-1", server = "https://other-silo.example"))
+        // Without a negotiated scope nothing crosses origins.
+        assertEquals(
+            emptyMap(),
+            authenticatedHeadersFor("https://silo.example", "https://proxy.example/stream/v3/session-1", session, emptyMap()),
+        )
+    }
+
+    @Test
+    fun `only a 401 from a covered proxy request or the server is refreshed`() {
+        val scope = AuthorizedMediaOrigin.of("https://proxy.example/stream/v3/session-1", "session-1", "https://silo.example")
+        fun refresh(requestUrl: String, code: Int = 401, server: String = "https://silo.example") =
+            shouldRefreshMediaRequest(server, requestUrl, code, scope)
+
+        assertTrue(refresh("https://proxy.example/stream/v3/session-1"))
+        assertTrue(refresh("https://proxy.example/stream/v3/session-1/segment/seg-7.m4s"))
+        assertTrue(refresh("https://silo.example/api/v2/stream/session-1"))
+        // The proxy's session and availability answers are not an expired token.
+        for (code in listOf(403, 404, 410, 503)) assertFalse(refresh("https://proxy.example/stream/v3/session-1", code))
+        assertFalse(refresh("https://proxy.example/stream/v3/session-2"))
+        assertFalse(refresh("https://proxy.example/stream/direct/signed-token"))
+        assertFalse(refresh("https://proxy.example/stream/v3/session-1", server = "https://other-silo.example"))
+        assertFalse(shouldRefreshMediaRequest("https://silo.example", "https://proxy.example/stream/v3/session-1", 401))
+    }
+
+    @Test
+    fun `a covered proxy 401 refreshes the token and retries with the new one`() {
+        val source = dataSource(scope())
+        api.enqueue(MockResponse().setBody("""{"access_token":"second-access","refresh_token":"second-refresh","expires_in":3600}"""))
+        proxy.enqueue(MockResponse().setResponseCode(401))
+        proxy.enqueue(ok())
+
+        source.open(DataSpec(Uri.parse(stream)))
+        source.close()
+
+        val expired = assertNotNull(proxy.takeRequest(1, TimeUnit.SECONDS))
+        val retried = assertNotNull(proxy.takeRequest(1, TimeUnit.SECONDS))
+        assertEquals(
+            mapOf("Authorization" to "Bearer first-access", "X-Profile-Id" to null, "X-Profile-Token" to null),
+            expired.sessionHeaders(),
+        )
+        assertEquals(
+            mapOf("Authorization" to "Bearer second-access", "X-Profile-Id" to null, "X-Profile-Token" to null),
+            retried.sessionHeaders(),
+        )
+        assertEquals("/stream/v3/session-1", retried.path)
+        // One refresh, sent to the server and never to the proxy.
+        assertEquals("/api/v2/auth/refresh", assertNotNull(api.takeRequest(1, TimeUnit.SECONDS)).path)
+        assertEquals(1, api.requestCount)
+        assertEquals(2, proxy.requestCount)
+
+        // HLS children of the stream keep carrying the current bearer.
+        val segment = source.request("$stream/segment/seg-1.m4s?silo_transport=t1")
+        assertEquals("Bearer second-access", segment.getHeader("Authorization"))
+        assertNull(segment.getHeader("X-Profile-Id"))
+    }
+
+    @Test
+    fun `an uncovered proxy request carries nothing and its 401 is final`() {
+        val source = dataSource(scope())
+        for (path in listOf("/stream/v3/session-2", "/stream/v3/session-1/extra", "/stream/direct/signed-token", "/")) {
+            proxy.enqueue(MockResponse().setResponseCode(401))
+            assertFailsWith<HttpDataSource.InvalidResponseCodeException>(path) {
+                source.open(DataSpec(Uri.parse(proxy.url(path).toString())))
+            }
+            source.close()
+            val request = assertNotNull(proxy.takeRequest(1, TimeUnit.SECONDS), path)
+            assertEquals(mapOf("Authorization" to null, "X-Profile-Id" to null, "X-Profile-Token" to null), request.sessionHeaders(), path)
+        }
+        assertEquals(4, proxy.requestCount)
+        assertEquals(0, api.requestCount)
+
+        // An attempt that negotiated no proxy origin sends the stream URL nothing either.
+        assertNull(dataSource(scope = null).request(stream).getHeader("Authorization"))
+        // The server's own origin still gets the whole session.
+        val own = dataSource(scope()).request(api.url("/api/v2/stream/session-1").toString(), from = api)
+        assertEquals(
+            mapOf("Authorization" to "Bearer first-access", "X-Profile-Id" to "profile-1", "X-Profile-Token" to "profile-token"),
+            own.sessionHeaders(),
+        )
+    }
+
+    @Test
+    fun `captured subtitle headers reach issued references but not an authorized stream`() {
+        val playlist = "$stream/master.m3u8"
+        val subtitle = "$stream/subtitles/0.ass?file_id=42&embedded_stream_index=0"
+        var current = true
+        val captured = ProxyAuxiliaryRequestHeaders(
+            playlist, "session-1", setOf(subtitle),
+            mapOf("Authorization" to "Bearer captured-at-start", "X-Profile-Id" to "captured-profile"),
+        ) { current }
+        val scope = scope(playlist)
+
+        assertSame(captured, scopedProxyRequestHeaders(subtitle, captured, scope))
+        assertTrue(scopedProxyRequestHeaders(stream, captured, scope).isEmpty())
+        for (primary in listOf(playlist, "$stream/segment/seg-1.m4s")) {
+            assertTrue(scopedProxyRequestHeaders(primary, captured, scope).isEmpty(), primary)
+            // Without a negotiated scope the captured headers keep their old reach.
+            assertSame(captured, scopedProxyRequestHeaders(primary, captured))
+        }
+
+        val source = dataSource(scope) { scopedProxyRequestHeaders(it.toString(), captured, scope) }
+        assertEquals(
+            mapOf("Authorization" to "Bearer first-access", "X-Profile-Id" to null, "X-Profile-Token" to null),
+            source.request(playlist).sessionHeaders(),
+        )
+        assertEquals(
+            mapOf("Authorization" to "Bearer captured-at-start", "X-Profile-Id" to "captured-profile", "X-Profile-Token" to null),
+            source.request(subtitle).sessionHeaders(),
+        )
+
+        // A replan retires the captured headers. The stream reads on with the session's
+        // bearer; the retired subtitle reference is refused before any request.
+        current = false
+        assertEquals("Bearer first-access", source.request("$stream/segment/seg-2.m4s").getHeader("Authorization"))
+        assertFailsWith<IOException> { source.open(DataSpec(Uri.parse(subtitle))) }
+        source.close()
+        assertFailsWith<IOException> { scopedProxyRequestHeaders(playlist, captured) }
+        assertEquals(3, proxy.requestCount)
+    }
+
+    @Test
+    fun `the player factory scopes the bearer to the stream it mounted`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val factory = SiloPlayerFactory(
+            context = context,
+            tokenManager = tokens,
+            subtitleManager = SubtitleManager(),
+            httpDataSourceFactory = OkHttpDataSource.Factory(auxiliaryAwareCallFactory(client)),
+            mediaAuthSession = auth,
+            bandwidthMeter = DefaultBandwidthMeter.Builder(context).build(),
+            delayProcessor = DelayAudioProcessor(),
+            subtitleOffsetHolder = SubtitleOffsetHolder(),
+            libassBridge = LibassBridge(false),
+            playbackAnalytics = PlaybackAnalyticsListener(),
+            throughputMeter = PlaybackThroughputMeter(),
+        )
+        fun mount(streamUrl: String, sessionId: String?) {
+            factory.buildMediaItem(
+                streamUrl = streamUrl,
+                playMethod = PlayMethod.DIRECT,
+                serverUrl = serverUrl,
+                authorizedMediaOriginSessionId = sessionId,
+            )
+        }
+        fun authorization(url: String) = factory.contentDataSourceFactory.createDataSource().request(url).getHeader("Authorization")
+
+        mount(stream, "session-1")
+        assertEquals("Bearer first-access", authorization(stream))
+        assertEquals("Bearer first-access", authorization("$stream/segment/seg-1.m4s"))
+        assertNull(authorization(proxy.url("/stream/v3/session-2").toString()))
+
+        // A plan naming another session's grant gets no bearer.
+        mount(stream, "session-2")
+        assertNull(authorization(stream))
+
+        // The next stream replaces the scope, and one without it clears it.
+        mount(proxy.url("/stream/v3/session-9/master.m3u8").toString(), "session-9")
+        assertNull(authorization(stream))
+        assertEquals("Bearer first-access", authorization(proxy.url("/stream/v3/session-9/segment/a.m4s").toString()))
+        mount(stream, null)
+        assertNull(authorization(stream))
+        mount("/api/v2/stream/session-1", "session-1")
+        assertNull(authorization(stream))
+    }
+}

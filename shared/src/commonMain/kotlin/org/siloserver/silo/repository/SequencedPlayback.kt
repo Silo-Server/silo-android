@@ -10,13 +10,17 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
+import org.siloserver.silo.model.playback.AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE
 import org.siloserver.silo.model.playback.BUFFERING_QUALITY_V1_FEATURE
+import org.siloserver.silo.model.playback.HEADER_AUTHENTICATED_MEDIA_V1_FEATURE
 import org.siloserver.silo.model.playback.PlaybackDecisionResponseV3
 import org.siloserver.silo.model.playback.PlaybackPlanV3
 import org.siloserver.silo.model.playback.PlaybackStartRequestV3
 import org.siloserver.silo.model.playback.PlaybackReplanRequestV3
 import org.siloserver.silo.model.playback.PlaybackRouteEventV3
+import org.siloserver.silo.model.playback.echoingStartMediaAuthentication
 import org.siloserver.silo.model.playback.gatedForBufferingQuality
+import org.siloserver.silo.model.playback.gatedForHeaderAuthenticatedMedia
 import org.siloserver.silo.model.playback.gatedForHlsSubtitleRenditions
 import org.siloserver.silo.network.*
 import org.siloserver.silo.network.apiv2.*
@@ -465,6 +469,7 @@ class SequencedPlayback(
             // The server rejects fields it does not know, so the journaled body is the gated one.
             val features = capability.features.toSet()
             val gated = request.gatedForBufferingQuality(features).gatedForHlsSubtitleRenditions(features)
+                .gatedForHeaderAuthenticatedMedia(features)
             val entry = PlaybackJournalEntry(current.serverId, current.serverUrl, loginId, accountId,
                 request.profileId, capability.installationId, request.playbackAttemptId, gated.v2Body(capability.installationId))
             save(entry)
@@ -477,7 +482,9 @@ class SequencedPlayback(
                 "bandwidth_cap_kbps=${gated.bandwidthCapKbps} " +
                 "bandwidth_estimate_kbps=${gated.bandwidthEstimateKbps} " +
                 "bandwidth_estimate_source=${gated.bandwidthEstimateSource} " +
-                "client_features_has_bq=${BUFFERING_QUALITY_V1_FEATURE in gated.clientFeatures}")
+                "client_features_has_bq=${BUFFERING_QUALITY_V1_FEATURE in gated.clientFeatures} " +
+                "header_authenticated_media=${HEADER_AUTHENTICATED_MEDIA_V1_FEATURE in gated.clientFeatures} " +
+                "authorized_media_origins=${AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE in gated.clientFeatures}")
             // A saved attempt is uncertainty, even if its owner changes before send.
             guard()
             sendStart(entry, current, expectedMetadataOwner, allowsLocalRoute)
@@ -531,10 +538,36 @@ class SequencedPlayback(
             }
         }
 
+    /** The `client_features` this attempt's start sent, which the server holds for its whole life. */
+    private val PlaybackJournalEntry.startClientFeatures: List<String>
+        get() = (start["client_features"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+
+    /**
+     * This decision as [entry]'s player must read it: its stream is marked
+     * when the start negotiated [AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE] on top
+     * of [HEADER_AUTHENTICATED_MEDIA_V1_FEATURE], which it requires. Only then
+     * may the player send the account's `Authorization` header to a proxy
+     * origin the plan names.
+     */
+    private fun PlaybackDecisionResponseV3.withNegotiatedMediaOrigins(entry: PlaybackJournalEntry): PlaybackDecisionResponseV3 {
+        val plan = playbackPlan ?: return this
+        val negotiated = entry.startClientFeatures.let {
+            HEADER_AUTHENTICATED_MEDIA_V1_FEATURE in it && AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE in it
+        }
+        if (plan.stream.authorizedMediaOrigins == negotiated) return this
+        return copy(playbackPlan = plan.copy(stream = plan.stream.copy(authorizedMediaOrigins = negotiated)))
+    }
+
+    /**
+     * [decoded] with the per-attempt authority no wire plan carries: the
+     * [withNegotiatedMediaOrigins] mark, and the request headers captured for
+     * the plan's proxy subtitle references, if it has any.
+     */
     private fun withAuxiliaryAuthority(
-        decision: PlaybackDecisionResponseV3, entry: PlaybackJournalEntry,
+        decoded: PlaybackDecisionResponseV3, entry: PlaybackJournalEntry,
         captured: AuthScopeSnapshot, sentHeaders: Map<String, String>,
     ): PlaybackDecisionResponseV3 {
+        val decision = decoded.withNegotiatedMediaOrigins(entry)
         val generation = (auxiliaryGenerations[entry.attemptId] ?: 0) + 1
         auxiliaryGenerations = auxiliaryGenerations + (entry.attemptId to generation)
         auxiliaryHeaders.remove(entry.attemptId)
@@ -575,13 +608,15 @@ class SequencedPlayback(
         // Every replan passes here, so this is where the server-feature wire gates hold.
         val features = serverFeatures(entry.attemptId)
         val body = request.gatedForBufferingQuality(features).gatedForHlsSubtitleRenditions(features)
+            // Not gated on the server's features: the attempt keeps what its start negotiated.
+            .echoingStartMediaAuthentication(entry.startClientFeatures)
             .v2Body(entry.installationId)
         val previous = entry.replans.find { it.body["replan_request_id"] == body["replan_request_id"] }
         if (previous != null) {
             if (previous.body != body) return@withLock failure("replan_conflict", "A replan identity cannot be reused with a different request.")
             previous.response?.let {
                 if (previous !== entry.replans.last()) return@withLock failure("stale_replan", "A newer replan superseded this decision.")
-                val decision = decodePlaybackDecisionV2(it)
+                val decision = decodePlaybackDecisionV2(it).withNegotiatedMediaOrigins(entry)
                 val plan = decision.playbackPlan
                 val hasProxyAuxiliary = plan?.subtitle?.let { subtitle ->
                     (subtitle.inventory.mapNotNull { row -> row.url } + listOfNotNull(subtitle.artifact?.url)).any(::isProxyAuxiliaryUrl)

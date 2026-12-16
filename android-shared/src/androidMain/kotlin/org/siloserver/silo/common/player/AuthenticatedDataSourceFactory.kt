@@ -17,6 +17,7 @@ import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import org.siloserver.silo.network.isSameHttpOrigin
 import org.siloserver.silo.network.CleartextOriginNotApprovedException
+import org.siloserver.silo.network.apiv2.AuthorizedMediaOrigin
 
 /**
  * DataSource.Factory that resolves relative stream URLs against the server
@@ -41,6 +42,11 @@ class AuthenticatedDataSourceFactory(
     private val transferListener: TransferListener? = null,
     /** Supplied only for original video, never for sidecars or auxiliary downloads. */
     private val rangeFactory: HttpDataSource.Factory? = null,
+    /**
+     * The proxy origin the stream on screen may send the session's bearer to,
+     * if its attempt negotiated one. Supplied only for the video itself.
+     */
+    private val authorizedMediaOrigin: () -> AuthorizedMediaOrigin? = { null },
 ) : DataSource.Factory {
 
     override fun createDataSource(): DataSource {
@@ -49,6 +55,7 @@ class AuthenticatedDataSourceFactory(
             authSession = authSession,
             isResumableDirectPlayUri = isResumableDirectPlayUri,
             rangeFactory = rangeFactory,
+            authorizedMediaOrigin = authorizedMediaOrigin,
         )
         val file = FileDataSource()
         val content = ContentDataSource(context)
@@ -74,6 +81,7 @@ internal class RefreshingHttpDataSource(
     private val authSession: MediaAuthSession,
     private val isResumableDirectPlayUri: (Uri) -> Boolean = { false },
     private val rangeFactory: HttpDataSource.Factory? = null,
+    private val authorizedMediaOrigin: () -> AuthorizedMediaOrigin? = { null },
 ) : HttpDataSource {
     private val transferListeners = mutableListOf<TransferListener>()
     private val requestProperties = linkedMapOf<String, String>()
@@ -119,6 +127,7 @@ internal class RefreshingHttpDataSource(
                     serverUrl = failedSnapshot.serverUrl,
                     requestUrl = dataSpec.uri.toString(),
                     responseCode = error.responseCode,
+                    authorizedOrigin = authorizedMediaOrigin(),
                 ) ||
                 !runBlocking { authSession.refreshIfStale(failedSnapshot) }
             ) {
@@ -259,6 +268,7 @@ internal class RefreshingHttpDataSource(
                 requestUrl = uri.toString(),
                 sessionHeaders = snapshot.asRequestHeaders(),
                 explicitHeaders = httpRequestHeaders,
+                authorizedOrigin = authorizedMediaOrigin(),
             ),
         )
         .build()
@@ -300,25 +310,59 @@ internal fun authenticatedHeadersFor(
     requestUrl: String,
     sessionHeaders: Map<String, String>,
     explicitHeaders: Map<String, String>,
+    authorizedOrigin: AuthorizedMediaOrigin? = null,
 ): Map<String, String> {
     val resolvedRequestUrl = resolveRoutedDataSourceUrl(serverUrl, requestUrl)
     if (org.siloserver.silo.network.apiv2.isProxyAuxiliaryUrl(resolvedRequestUrl))
         return org.siloserver.silo.network.apiv2.capturedProxyAuxiliaryHeaders(explicitHeaders)
-    val scopedSessionHeaders = if (isSameHttpOrigin(serverUrl, resolvedRequestUrl)) {
-        sessionHeaders
-    } else {
-        emptyMap()
-    }
-    return mergeSessionAuthHeaders(scopedSessionHeaders, explicitHeaders)
+    return mergeSessionAuthHeaders(
+        sessionHeadersFor(serverUrl, resolvedRequestUrl, sessionHeaders, authorizedOrigin),
+        explicitHeaders,
+    )
 }
 
+/**
+ * Which of the session's headers a request to [resolvedRequestUrl] carries: all
+ * of them on the server's own origin, the bearer alone on the proxy origin
+ * [authorizedOrigin] covers (a proxy reads no profile header), none anywhere else.
+ */
+private fun sessionHeadersFor(
+    serverUrl: String,
+    resolvedRequestUrl: String,
+    sessionHeaders: Map<String, String>,
+    authorizedOrigin: AuthorizedMediaOrigin?,
+): Map<String, String> = when {
+    isSameHttpOrigin(serverUrl, resolvedRequestUrl) -> sessionHeaders
+    authorizedOrigin?.authorizes(serverUrl, resolvedRequestUrl) == true ->
+        sessionHeaders.filterKeys { it.equals(AUTHORIZATION_HEADER, ignoreCase = true) }
+    else -> emptyMap()
+}
+
+/**
+ * The `Authorization` header a new open of [requestUrl] would take from this
+ * session, or null when the session's bearer does not belong on that URL.
+ */
+internal fun MediaAuthSnapshot.authorizationFor(requestUrl: String, authorizedOrigin: AuthorizedMediaOrigin?): String? =
+    sessionHeadersFor(serverUrl, resolveRoutedDataSourceUrl(serverUrl, requestUrl), asRequestHeaders(), authorizedOrigin)[AUTHORIZATION_HEADER]
+
+internal const val AUTHORIZATION_HEADER = "Authorization"
+
+/**
+ * A 401 is worth one token refresh and retry where the request carried the
+ * session's bearer: the server's own origin, and the proxy origin
+ * [authorizedOrigin] covers.
+ */
 internal fun shouldRefreshMediaRequest(
     serverUrl: String,
     requestUrl: String,
     responseCode: Int,
-): Boolean =
-    responseCode == 401 &&
-        isSameHttpOrigin(serverUrl, resolveRoutedDataSourceUrl(serverUrl, requestUrl))
+    authorizedOrigin: AuthorizedMediaOrigin? = null,
+): Boolean {
+    if (responseCode != 401) return false
+    val resolvedRequestUrl = resolveRoutedDataSourceUrl(serverUrl, requestUrl)
+    return isSameHttpOrigin(serverUrl, resolvedRequestUrl) ||
+        authorizedOrigin?.authorizes(serverUrl, resolvedRequestUrl) == true
+}
 
 /**
  * Picks between a [FileDataSource] (offline media playback) and the shared
@@ -514,11 +558,19 @@ internal fun normalizeSubripDataIfNeeded(raw: ByteArray): ByteArray =
 internal const val MAX_SUBTITLE_BYTES = 32L * 1024 * 1024
 private const val DEFAULT_SUBRIP_READ_BUFFER_SIZE = 16 * 1024
 
-/** Exact issued proxy references retain their captured credentials and lifetime through Media3. */
+/**
+ * Exact issued proxy references retain their captured credentials and lifetime through Media3.
+ *
+ * The stream itself gets none of them when [authorizedOrigin] covers it: it
+ * takes the live session's bearer instead, which a token refresh replaces and
+ * a replan does not retire.
+ */
 internal fun scopedProxyRequestHeaders(
     requestUrl: String,
     captured: org.siloserver.silo.network.apiv2.ProxyAuxiliaryRequestHeaders,
+    authorizedOrigin: AuthorizedMediaOrigin? = null,
 ): Map<String, String> {
+    if (authorizedOrigin?.covers(requestUrl) == true) return emptyMap()
     if (!isSameHttpOrigin(requestUrl, captured.streamUrl)) return emptyMap()
     val issued = Uri.parse(captured.streamUrl)
     val target = Uri.parse(requestUrl)

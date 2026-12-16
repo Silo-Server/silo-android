@@ -42,6 +42,7 @@ import androidx.media3.extractor.text.SubtitleExtractor
 import androidx.media3.extractor.text.SubtitleParser
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.extractor.ts.TsExtractor
+import org.siloserver.silo.network.apiv2.AuthorizedMediaOrigin
 import org.siloserver.silo.network.httpOrigin
 import org.siloserver.silo.network.localroute.LocalRouteHeaders
 import org.siloserver.silo.network.localroute.LocalRoutes
@@ -60,6 +61,7 @@ import org.siloserver.silo.common.player.subtitle.StreamingWebvttExtractor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.runBlocking
 import org.siloserver.silo.common.player.video.SiloMediaCodecVideoRenderer
 import org.siloserver.silo.libass.LibassBridge
 import org.siloserver.silo.model.playback.AudioPassthroughCapabilities
@@ -104,7 +106,7 @@ class SiloPlayerFactory(
     private val tokenManager: TokenManager,
     private val subtitleManager: SubtitleManager,
     httpDataSourceFactory: HttpDataSource.Factory,
-    mediaAuthSession: MediaAuthSession,
+    private val mediaAuthSession: MediaAuthSession,
     private val bandwidthMeter: DefaultBandwidthMeter,
     private val delayProcessor: DelayAudioProcessor,
     private val subtitleOffsetHolder: SubtitleOffsetHolder,
@@ -120,7 +122,12 @@ class SiloPlayerFactory(
     sidecarSubtitleHttpDataSourceFactory: HttpDataSource.Factory = httpDataSourceFactory,
     /** Opt-in app-packed IEC 61937 passthrough for TrueHD and DTS (#823). */
     private val appPackedPassthrough: AppPackedPassthroughSwitch = AppPackedPassthroughSwitch(),
-    rangeFactory: HttpDataSource.Factory? = null,
+    /**
+     * Builds the transport that reads remote original video over parallel
+     * ranges ([parallelRangeFactory]), given where its later slices find the
+     * session's current `Authorization` header.
+     */
+    rangeFactory: ((sessionAuthorization: (String) -> String?) -> HttpDataSource.Factory)? = null,
 ) {
     val isTv: Boolean = TvModeDetector.isTv(context)
 
@@ -131,6 +138,14 @@ class SiloPlayerFactory(
     )
 
     @Volatile private var requestHeaderScope: RequestHeaderScope? = null
+
+    /**
+     * The proxy origin the stream on screen may send the session's bearer to,
+     * when its attempt negotiated one and the plan put the stream there. Like
+     * [requestHeaderScope], it belongs to one stream and is replaced, or
+     * cleared, by the next.
+     */
+    @Volatile private var authorizedMediaOrigin: AuthorizedMediaOrigin? = null
 
     /**
      * Whether the stream on screen travels over the active server's local
@@ -198,9 +213,10 @@ class SiloPlayerFactory(
 
     private val bufferPolicy = PlaybackBufferPolicy.forConditions(playbackBufferDeviceProfile())
     private val videoRanges = rangeFactory?.takeIf { bufferPolicy.canBufferParallelRanges() }
+        ?.invoke(::sessionAuthorizationFor)
 
     /** The video itself (manifest, segments, progressive bytes): may take the local route. */
-    private val contentDataSourceFactory = AuthenticatedDataSourceFactory(
+    internal val contentDataSourceFactory = AuthenticatedDataSourceFactory(
         context = context,
         httpDataSourceFactory = httpDataSourceFactory,
         authSession = mediaAuthSession,
@@ -209,6 +225,7 @@ class SiloPlayerFactory(
         isResumableDirectPlayUri = ::isResumableDirectPlayUri,
         transferListener = throughputMeter,
         rangeFactory = videoRanges,
+        authorizedMediaOrigin = { authorizedMediaOrigin },
     )
 
     private val embeddedSubtitleParserFactory = OffsetSubtitleParserFactory(
@@ -691,6 +708,14 @@ class SiloPlayerFactory(
         activeClaims: List<String> = emptyList(),
         allowsLocalRoute: Boolean = false,
         plannedBitrateBps: Long? = null,
+        /**
+         * The plan's session when its attempt negotiated
+         * `authorized_media_origins_v1`
+         * ([org.siloserver.silo.model.playback.authorizedMediaOriginSessionId]),
+         * else null. A proxy-origin [streamUrl] of that session then gets the
+         * session's `Authorization` header.
+         */
+        authorizedMediaOriginSessionId: String? = null,
     ): MediaItem {
         this.serverUrl = serverUrl
         // Runtime corrections and plan-scoped claims travel immutably on this
@@ -705,6 +730,7 @@ class SiloPlayerFactory(
         requestHeaderScope = requestHeaders.takeIf { it.isNotEmpty() }?.let {
             RequestHeaderScope(streamUri, it)
         }
+        authorizedMediaOrigin = AuthorizedMediaOrigin.of(absoluteUrl, authorizedMediaOriginSessionId, serverUrl)
         val mimeType = mediaItemMimeType(playMethod, container, delivery)
         mediaRouteScope = mediaRouteScopeFor(
             streamUri = streamUri,
@@ -774,7 +800,7 @@ class SiloPlayerFactory(
     private fun requestHeadersFor(uri: android.net.Uri): Map<String, String> {
         val scope = requestHeaderScope ?: return emptyMap()
         val captured = scope.headers as? org.siloserver.silo.network.apiv2.ProxyAuxiliaryRequestHeaders
-        if (captured != null) return scopedProxyRequestHeaders(uri.toString(), captured)
+        if (captured != null) return scopedProxyRequestHeaders(uri.toString(), captured, authorizedMediaOrigin)
         return if (uri.isWithinIssued(scope.streamUri, includeDirectory = true)) scope.headers else emptyMap()
     }
 
@@ -816,6 +842,10 @@ class SiloPlayerFactory(
 
     private fun isResumableDirectPlayUri(uri: android.net.Uri): Boolean =
         uri == resumableDirectPlayUri
+
+    /** What a new open of [requestUrl] would send as the session's `Authorization` now, if anything. */
+    private fun sessionAuthorizationFor(requestUrl: String): String? =
+        runBlocking { mediaAuthSession.snapshot() }.authorizationFor(requestUrl, authorizedMediaOrigin)
 
     private fun buildAbsoluteUrl(serverUrl: String, streamUrl: String): String =
         resolvePlaybackStreamUrl(serverUrl, streamUrl)
