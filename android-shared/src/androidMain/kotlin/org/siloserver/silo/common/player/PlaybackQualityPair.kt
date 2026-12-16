@@ -128,7 +128,15 @@ suspend fun PlayerSettingsStore.inPlayerQualityPair(
  * picked on and the [pair] playback moved to. A later start of that file at
  * that rung keeps the pair's cap.
  */
-data class PickedQuality(val fileId: Int, val pair: PlaybackQualityPair)
+data class PickedQuality(
+    val fileId: Int,
+    val pair: PlaybackQualityPair,
+    val requestedFileId: Int = fileId,
+) {
+    // Retry repeats the request that produced the menu. Starting its lower
+    // version directly can remove that version's row from the new menu.
+    fun forRetry(): PickedQuality = copy(fileId = requestedFileId)
+}
 
 /**
  * The session's [active] pair on [fileId] as a [PickedQuality], when it is

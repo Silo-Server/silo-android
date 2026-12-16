@@ -1350,7 +1350,7 @@ open class PlaybackSessionManager(
             picked = quality,
             fileId = it.plan.effectiveMediaFileId ?: it.fileId,
             active = PlaybackQualityPair(it.qualityPreference, it.bandwidthCapKbps),
-        )
+        )?.copy(requestedFileId = it.plan.requestedMediaFileId ?: it.fileId)
     }
 
     /** The Quality menu entries of the active video attempt's plan; empty with none active. */

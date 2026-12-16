@@ -1249,6 +1249,12 @@ class PlaybackSessionManagerStagedReplanTest {
         val pick = harness.manager.activeVideoPickedQuality("720p-high")
         assertEquals(4_000, startBandwidthCapKbps("720p-high", fileId = 84, pick, saved = 2_000))
         assertEquals(2_000, startBandwidthCapKbps("720p-high", fileId = 42, pick, saved = 2_000))
+
+        // Retry repeats the original request, unlike an explicit switch back to file 42.
+        val retry = requireNotNull(pick).forRetry()
+        assertEquals(42, retry.fileId)
+        assertEquals(4_000, startBandwidthCapKbps("720p-high", fileId = 42, retry, saved = 2_000))
+        assertEquals(2_000, startBandwidthCapKbps("720p-high", fileId = 99, retry, saved = 2_000))
     }
 
     @Test

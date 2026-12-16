@@ -2906,6 +2906,7 @@ class TvPlayerViewModel(
         // True for retry: re-load at the current position without nudging back
         // (a normal first resume keeps the default false so it gets the rewind).
         suppressResumeRewind: Boolean = false,
+        retry: Boolean = false,
         // Try Anyway escape hatch (issue #33): bypass the pre-play reachability
         // gate and attempt the server even while it reports unreachable.
         force: Boolean = false,
@@ -2928,6 +2929,8 @@ class TvPlayerViewModel(
             preparedRevision = roomPreparedRevision,
         )
         if (roomId != null && requestRoom == null) return
+        val retryPick = qualityOverridePicked?.takeIf { retry && requestRoom == null }?.forRetry()
+        val loadFileId = preferredFileIdOverride ?: retryPick?.fileId ?: preferredFileId
         // Capture this pipeline's generation; a later loadContent bump makes
         // this one inert before it can touch _uiState.
         val generation = ++contentLoadGeneration
@@ -2949,7 +2952,7 @@ class TvPlayerViewModel(
         }
         val loadOwner = playbackMutationFence.beginLoad(
             contentId = contentId,
-            preferredFileId = preferredFileIdOverride ?: preferredFileId,
+            preferredFileId = loadFileId,
             preferredQuality = recoveryStartParams?.qualityPreference
                 ?: qualityOverride
                 ?: preferredQuality,
@@ -3011,7 +3014,7 @@ class TvPlayerViewModel(
                 val request = VideoPlaybackStartRequest(
                         libraryId = requestRoom?.libraryId ?: launchArgs.libraryId,
                         contentId = contentId,
-                        preferredFileId = requestRoom?.fileId ?: preferredFileIdOverride ?: preferredFileId,
+                        preferredFileId = requestRoom?.fileId ?: loadFileId,
                         roomId = requestRoom?.roomId ?: roomId,
                         resumePositionOverride = requestRoom?.positionSeconds ?: startPositionOverride,
                         audioTrackIndex = if (recoveryStartParams != null) {
@@ -3029,7 +3032,7 @@ class TvPlayerViewModel(
                         preferredQualityOverride = recoveryStartParams?.qualityPreference
                             ?: preferredQuality,
                         playbackQualityIntent = qualityOverride,
-                        pickedQuality = qualityOverridePicked.takeIf { qualityOverride != null },
+                        pickedQuality = retryPick ?: qualityOverridePicked.takeIf { qualityOverride != null },
                         suppressResumeRewind = suppressResumeRewind,
                         force = force,
                         episodeSelectionHandoff = episodeSelectionHandoff,
@@ -8580,13 +8583,13 @@ class TvPlayerViewModel(
     fun retryServerReachability() {
         viewModelScope.launch {
             runCatching { serverReachabilityMonitor.retryNow() }
-            loadContent()
+            loadContent(retry = true)
         }
     }
 
     /** "Try Anyway" escape hatch: reload bypassing the reachability gate. */
     fun playIgnoringServerReachability() {
-        loadContent(force = true)
+        loadContent(retry = true, force = true)
     }
 
     fun retry() {
@@ -8608,7 +8611,7 @@ class TvPlayerViewModel(
             // eats the cancellation, so check the flag before loading.
             coroutineContext.ensureActive()
             // Retry resumes exactly where it failed — no skip-back nudge.
-            loadContent(startPositionOverride = resumeAt, suppressResumeRewind = true)
+            loadContent(startPositionOverride = resumeAt, suppressResumeRewind = true, retry = true)
         }
     }
 
