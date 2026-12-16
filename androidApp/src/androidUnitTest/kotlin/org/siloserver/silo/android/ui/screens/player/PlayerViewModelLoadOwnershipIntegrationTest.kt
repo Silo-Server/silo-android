@@ -1215,7 +1215,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             startShuffledEpisode(starter, viewModel)
             viewModel.awaitState { it.nextEpisode != null }
             val state = viewModel.uiState.value
-            assertEquals("Show · Season 1", state.shuffle?.scopeLabel)
+            assertEquals("Show · Season 1", state.shuffle?.scopeLabel?.text { "Season $it" })
             val next = requireNotNull(state.nextEpisode)
             assertEquals("movie-b", next.contentId)
             // A movie heads the card with its own title, without an S:E line.

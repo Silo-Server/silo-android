@@ -6,6 +6,8 @@ import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.i18n.localizedResources
+import org.siloserver.silo.common.ui.seasonLabel
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.playback.SubtitleSyncNotice
 import android.app.Activity
@@ -3880,7 +3882,7 @@ private fun TvPlayerNextUpOverlay(
                                     modifier = Modifier.size(16.dp),
                                 )
                                 androidx.tv.material3.Text(
-                                    text = stringResourceWithNames(CommonR.string.upNext_shuffling, scope),
+                                    text = stringResourceWithNames(CommonR.string.upNext_shuffling, scope.text(localizedResources()::seasonLabel)),
                                     color = Color.White.copy(alpha = 0.75f),
                                     style = androidx.tv.material3.MaterialTheme.typography.labelLarge,
                                     maxLines = 1,
