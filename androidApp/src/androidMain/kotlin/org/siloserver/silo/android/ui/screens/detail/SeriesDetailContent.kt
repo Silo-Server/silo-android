@@ -50,6 +50,7 @@ import org.siloserver.silo.model.catalog.Season
 import org.siloserver.silo.model.catalog.trailerRailEntries
 import org.siloserver.silo.model.settings.EpisodeSpoilers
 import org.siloserver.silo.model.catalog.isEpisodeDescriptionTranslating
+import org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
@@ -117,6 +118,8 @@ fun SeriesDetailContent(
     translation: (@Composable () -> Unit)? = null,
     // The season whose translation job, which fills its episodes' descriptions, is running.
     translatingSeasonContentId: String? = null,
+    /** The library the page was opened from; picks the series' presentation for its gaps. */
+    libraryId: Int? = null,
     modifier: Modifier = Modifier,
 ) {
     val dominantColor by rememberDominantColor(
@@ -131,6 +134,13 @@ fun SeriesDetailContent(
     val factsLine = HeroMetadata.seriesFactsLine(detail)
 
     val selectedSeason = seasons.firstOrNull { it.seasonNumber == selectedSeasonNumber }
+    val gapRail = rememberEpisodeGapRail(
+        series = detail,
+        season = selectedSeason,
+        episodes = episodes,
+        episodesLoading = isLoadingEpisodes,
+        libraryId = libraryId,
+    )
     // An episode folded into another row's video (opened from search or an
     // old link) is no rail row; its page shows it from that row's video.
     val foldedAnchor = EpisodeRange.anchorOf(episodes, selectedEpisodeContentId)
@@ -337,6 +347,7 @@ fun SeriesDetailContent(
                     allowsSeasonPaging = false,
                     tapToFocusEpisode = showsEpisodeDetails,
                     episodeLabels = detail.episodeLabels,
+                    gapRail = gapRail,
                 )
             }
         }

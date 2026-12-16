@@ -31,6 +31,16 @@ import kotlin.test.assertTrue
 class EpisodeSpoilerStoreTest {
 
     @Test
+    fun `gap cards hide stills and overviews until the profile's answer is known`() {
+        assertEquals(EpisodeSpoilerPrefs(hideImages = true, hideOverviews = true), EpisodeSpoilerState().gapPrefs)
+        assertEquals(EpisodeSpoilerPrefs.NONE, EpisodeSpoilerState(support = EpisodeSpoilerSupport.Unsupported).gapPrefs)
+        assertEquals(
+            EpisodeSpoilerPrefs(hideImages = false, hideOverviews = true),
+            EpisodeSpoilerState(EpisodeSpoilerSupport.Supported, hideImages = false, hideOverviews = true).gapPrefs,
+        )
+    }
+
+    @Test
     fun `a revision 17 server resolves both switches`() = runTest {
         val api = FakeSpoilerSettingsApi(
             values = mapOf(SettingKeys.CATALOG_HIDE_UNWATCHED_EPISODE_IMAGES to JsonPrimitive(true)),
