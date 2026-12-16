@@ -10,6 +10,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Rule
@@ -18,13 +20,16 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.siloserver.silo.common.episodegaps.EpisodeGapRail
 import org.siloserver.silo.common.episodegaps.EpisodeGapStill
 import org.siloserver.silo.common.episodegaps.GAP_PILL_TAG
 import org.siloserver.silo.common.episodegaps.GapRequestChip
 import org.siloserver.silo.model.catalog.EpisodeGap
 import org.siloserver.silo.model.catalog.EpisodeGapKind
 import org.siloserver.silo.model.catalog.EpisodeListItem
+import org.siloserver.silo.model.catalog.EpisodeRailEntry
 import org.siloserver.silo.viewmodel.GapRequestState
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -35,6 +40,42 @@ import kotlin.test.assertTrue
 class EpisodeGapPillTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    @Test
+    fun aStaleRequestCanRefreshItsStatusWithoutPostingAgain() {
+        val entry = EpisodeRailEntry.Gap(
+            EpisodeGap(
+                EpisodeListItem(contentId = "e5", seasonNumber = 3, episodeNumber = 5, airDate = "2020-01-01"),
+                EpisodeGapKind.Missing,
+            ),
+        )
+        val sending = mutableStateOf<Int?>(3)
+        val state = mutableStateOf(GapRequestState.Pending)
+        val reads = mutableListOf<Int>()
+        composeRule.setContent {
+            val rail = EpisodeGapRail(
+                entries = listOf(entry),
+                seasonPosters = emptyMap(),
+                seriesPoster = null,
+                hideStills = true,
+                requestStates = { state.value },
+                requestingSeason = sending.value,
+                onRequest = { error("Refresh must never submit a request") },
+                toggleRun = {},
+                onRevisit = { reads += it },
+            )
+            EpisodeGapRailCard(entry, rail, cardWidth = 240.dp, reservesNowViewing = false)
+        }
+        composeRule.onNodeWithText("Refresh").assertDoesNotExist()
+        composeRule.runOnIdle { sending.value = null }
+        composeRule.onNodeWithText("Refresh").performClick()
+        composeRule.runOnIdle {
+            assertEquals(listOf(3), reads)
+            state.value = GapRequestState.Requested
+        }
+        composeRule.onNodeWithText("Requested").assertExists()
+        composeRule.onNodeWithText("Refresh").assertDoesNotExist()
+    }
 
     /**
      * A pill whose text is longer than the card (en-XA, long translations)

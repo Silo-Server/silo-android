@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Schedule
@@ -434,6 +435,7 @@ fun EpisodeGapTag(kind: EpisodeGapKind, scale: Float = 1f) {
  * when the season can't be requested. [label] replaces the Request, Notify
  * me or Notifying text (TV's "Hold to request Season N"). While a follow is
  * [followPending] the follow chips spin instead of showing their bell.
+ * [refreshStatus] lets a phone show Refresh after a failed status read.
  */
 @Composable
 fun GapRequestChip(
@@ -442,11 +444,16 @@ fun GapRequestChip(
     scale: Float = 1f,
     label: String? = null,
     followPending: Boolean = false,
+    refreshStatus: Boolean = false,
 ) {
     val (icon, text) = when (state) {
         GapRequestState.None -> return
         GapRequestState.Requestable -> Icons.Filled.Add to (label ?: stringResource(R.string.detail_missing_request))
-        GapRequestState.Pending -> Icons.Outlined.Schedule to stringResource(R.string.detail_missing_requesting)
+        GapRequestState.Pending -> if (refreshStatus) {
+            Icons.Filled.Refresh to stringResource(R.string.states_refresh)
+        } else {
+            Icons.Outlined.Schedule to stringResource(R.string.detail_missing_requesting)
+        }
         GapRequestState.Requested -> Icons.Outlined.Schedule to stringResource(R.string.detail_missing_requested)
         GapRequestState.NotifyMe -> GapIcons.NotifyMe to (label ?: stringResource(R.string.detail_missing_notifyMe))
         GapRequestState.Notifying -> GapIcons.Notifying to (label ?: stringResource(R.string.detail_missing_notifying))
@@ -464,7 +471,7 @@ fun GapRequestChip(
     ) {
         val color = when {
             spinning -> Color.White.copy(alpha = 0.7f)
-            state == GapRequestState.Requestable || following -> Color.White
+            state == GapRequestState.Requestable || following || refreshStatus -> Color.White
             else -> Color.White.copy(alpha = 0.7f)
         }
         if (spinning) GapSpinner(color, 13.dp * scale) else GapIcon(icon, color, 13.dp * scale)
