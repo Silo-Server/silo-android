@@ -111,7 +111,7 @@ fun BackdropCard(
             .width(width)
             .combinedClickable(
                 onClick = onClick,
-                onLongClick = if (actions.isEmpty) null else { { menuExpanded = true } },
+                onLongClick = if (!actions.hasMenu()) null else { { menuExpanded = true } },
             ),
     ) {
         Box(

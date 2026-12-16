@@ -70,6 +70,7 @@ data class Account(
     val impersonation: Impersonation? = null,
     /** The account holds a temporary password; absent from servers that predate it. */
     @SerialName("password_change_required") val passwordChangeRequired: Boolean? = null,
+    val permissions: List<String>? = null,
 )
 
 @Serializable

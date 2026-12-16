@@ -25,6 +25,16 @@ val networkModule = module {
         )
     }
     single { ApiV2Gate(getOrNull()) }
+    single {
+        MetadataCurationApi(
+            createSiloClient(
+                tokenManager = get(), deviceMetadataProvider = getOrNull(),
+                diagnosticsObserver = getOrNull(), cleartextOriginConsent = getOrNull(),
+                accessChangeSignals = get(), retryOnConnectionFailure = false,
+            ),
+            get(), get(), get(),
+        )
+    }
     single { MembershipV2Api(get(), get(), get()) }
     single { ApiV2Probe(get()) }
     single { ImageCapabilitiesApi(get(), get(), get()) }
