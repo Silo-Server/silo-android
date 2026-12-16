@@ -11908,10 +11908,10 @@
       </component>
       <component group="org.siloserver" name="direct-android" version="0.0.0-a108008">
          <artifact name="direct-android-0.0.0-a108008.aar">
-            <sha256 value="49e6eabe3b834a4fea208c4c87843f37e9aba0e200d746210db9e66e016f3102" origin="Provisional: local build of silo-direct a108008 by scripts/build-silo-direct-aar.sh, until a release replaces it"/>
+            <sha256 value="30f951d483cdf6fc6309ff9b69f7d8e5e7b9407676808300ec2e506aba3636ed" origin="Provisional: silo-direct a108008 built by scripts/build-silo-direct-aar.sh, until a release replaces it"/>
          </artifact>
          <artifact name="direct-android-0.0.0-a108008.module">
-            <sha256 value="e2018dd85e9a3fd5f040b841904da2d7d1c991ac5f98f1e10c57258fea7ab0ce" origin="Provisional: local build of silo-direct a108008 by scripts/build-silo-direct-aar.sh, until a release replaces it"/>
+            <sha256 value="79252760df2c437577489b5819884f3177b713a591d282332772e49d9339d248" origin="Provisional: silo-direct a108008 built by scripts/build-silo-direct-aar.sh, until a release replaces it"/>
          </artifact>
       </component>
       <component group="org.slf4j" name="slf4j-api" version="1.7.30">

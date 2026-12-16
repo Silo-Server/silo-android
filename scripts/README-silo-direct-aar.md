@@ -9,11 +9,11 @@ so there is nothing published to resolve. Until there is,
 `scripts/build-silo-direct-aar.sh` builds the bundle from a pinned commit into a
 local Maven folder, and Gradle resolves it from there.
 
-You only need to run this script when:
-
-- You build the apps on a machine that has no copy of the pinned build.
-- You change the pinned commit in
-  [gradle/libs.versions.toml](../gradle/libs.versions.toml).
+Run this script once on a machine that builds the apps, and again when the
+pinned commit in [gradle/libs.versions.toml](../gradle/libs.versions.toml)
+changes. Continuous integration does not run it, so a branch with this
+dependency cannot build there until silo-direct has a release (see "Swapping in
+a release").
 
 ---
 
@@ -28,10 +28,10 @@ You only need to run this script when:
 | Locks | Every `gradle.lockfile` that lists `org.siloserver:direct-android` |
 
 `siloDirectMavenRepo` takes a Maven repository URL or a folder, absolute or
-relative to the repository root. To use a folder somewhere else, pass
-`-PsiloDirectMavenRepo=/path/to/repo`, or export
-`ORG_GRADLE_PROJECT_siloDirectMavenRepo=/path/to/repo` so every checkout on the
-machine uses it.
+relative to the repository root. To keep one folder for every checkout on a
+machine, export `ORG_GRADLE_PROJECT_siloDirectMavenRepo=/path/to/repo` for
+Gradle and `SILO_DIRECT_MAVEN_DIR=/path/to/repo` for this script, which
+otherwise fills `build/silo-direct/repo`.
 
 ---
 
@@ -39,12 +39,12 @@ machine uses it.
 
 | Tool | Version | Install |
 |------|---------|---------|
-| Go | Any release that can download the toolchain silo-direct's `go.mod` names (**1.27.5** at the pinned commit) | Homebrew: `brew install go` |
+| Go | The version silo-direct's `go.mod` names (**1.27.5** at the pinned commit), or any release that can download it. The script sets `GOTOOLCHAIN` to that version. | Homebrew: `brew install go` |
 | Android NDK | The one silo-direct's `android/gradle.properties` names (**`30.0.16248370`** at the pinned commit) | `sdkmanager --install "ndk;30.0.16248370"` |
 | Java | **JDK 21** | Homebrew: `brew install openjdk@21` |
 | silo-direct source | The pinned commit | Cloned by the script |
 | `git`, `unzip`, `shasum` | any recent | System tools |
-| Build time | **Several minutes** the first time, **about 20 seconds** after | The first run compiles the Go module graph for three ABIs |
+| Build time | **Several minutes** the first time, **under a minute** after | The first run compiles the Go module graph for three ABIs |
 
 ---
 
@@ -67,19 +67,23 @@ bash scripts/build-silo-direct-aar.sh ~/src/silo-direct
 ```
 
 The script only reads that checkout. It builds a fresh clone of the pinned
-commit under `build/silo-direct/work`, so uncommitted changes are not built.
+commit under `/tmp/silo-direct-aar/<commit>`, so uncommitted changes are not
+built. It clears `SHUNPIKE_DIR` and sets `GOWORK=off`, so nothing in your shell
+replaces the bundle's sources.
 
 On completion the script prints:
 
 ```
-  Maven folder: /path/to/build/silo-direct/repo
-  .aar      16576539 bytes  sha256 <hex digest>
-          DIFFERS from gradle/verification-metadata.xml (<pinned digest>)
+  .aar      16568344 bytes  sha256 <hex digest>
+          matches gradle/verification-metadata.xml
   .module       2691 bytes  sha256 <hex digest>
-          DIFFERS from gradle/verification-metadata.xml (<pinned digest>)
+          matches gradle/verification-metadata.xml
+
+  Maven folder: /path/to/build/silo-direct/repo
 ```
 
-`DIFFERS` is the normal result. See "Checksums".
+When either line says `DIFFERS`, the script leaves the Maven folder as it was
+and exits 3. See "Checksums".
 
 The AAR holds one `libgojni.so` per ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`),
 about 14 to 16 MB each, linked for 16 KB pages.
@@ -89,33 +93,33 @@ about 14 to 16 MB each, linked for 16 KB pages.
 ## Checksums
 
 Gradle verifies the bundle's AAR and module file against
-`gradle/verification-metadata.xml`, like every other dependency. It reads the
-POM only to find the module file and does not verify it, so the POM has no
-entry.
+`gradle/verification-metadata.xml`, like every other dependency. It checks the
+POM only when the module file is absent, so the POM has no entry.
 
-**The checksums there are provisional.** They belong to one local build of the
-pinned commit, and their `origin` attribute says so. A silo-direct release
+**The checksums there are provisional.** They belong to this script's build of
+the pinned commit, and their `origin` attribute says so. A silo-direct release
 replaces them.
 
-**The bundle's build is not reproducible.** `libgojni.so` embeds the absolute
-paths of the source checkout, the Go module cache and gomobile's temporary
-directory, which has a random name. Every run of this script produces a
-different AAR, and Gradle rejects any build but the pinned one:
+**The script makes the build repeatable; the bundle's own build is not.** Left
+alone, `libgojni.so` records the absolute paths of the Go module cache, the
+source checkout and gomobile's temporary directory, which has a random name, so
+no two builds match. The script sets `GOFLAGS=-trimpath`, which leaves only the
+source directory, and always clones into `/tmp/silo-direct-aar/<commit>/src`,
+so that path is the same everywhere. Two runs on one macOS machine produce the
+same AAR. Whether a Linux machine, another JDK or another machine produces the
+same bytes has not been tested.
+
+A build that does not match is left under `/tmp/silo-direct-aar/<commit>/out`,
+and the Maven folder is not changed, because Gradle would reject it:
 
 ```
 Dependency verification failed for configuration ':android-shared:...'
   - direct-android-<version>.aar (org.siloserver:direct-android:<version>) from repository SiloDirect
 ```
 
-So after running the script, do one of these:
-
-- **Use the pinned build.** Point `siloDirectMavenRepo` at a folder that holds
-  it. Nothing publishes that build: it exists only where it was built and
-  where someone copied it.
-- **Trust your own build locally.** Run
-  `./gradlew resolveAndLockAll --write-verification-metadata sha256`. Gradle
-  adds your build's checksums as `also-trust` lines next to the pinned ones.
-  Do not commit that change.
+If your build differs, compare your Go, JDK and NDK with "Prerequisites", and
+leave `SILO_DIRECT_BUILD_ROOT` unset. Do not add your own build's checksum to
+`gradle/verification-metadata.xml`.
 
 ---
 
@@ -124,7 +128,8 @@ So after running the script, do one of these:
 1. Set `silo-direct-commit` in `gradle/libs.versions.toml` to the full commit,
    and `silo-direct` to `0.0.0-` followed by its first seven characters. The
    script refuses a version that does not name its commit.
-2. Run the script.
+2. Run the script with `--force`. The new commit's build matches no pinned
+   checksum yet, and without `--force` the script would not install it.
 3. Regenerate the locks and checksums:
 
    ```sh
@@ -164,7 +169,17 @@ The folder `siloDirectMavenRepo` names does not hold that version. Run the
 script, or point the property at a folder that does.
 
 **`Dependency verification failed ... from repository SiloDirect`**
-The folder holds a build other than the pinned one. See "Checksums".
+The folder holds a build other than the pinned one. Run the script again
+without `--force`. See "Checksums".
+
+**The script exits 3 with `DIFFERS`**
+Your build is not the pinned one, and the Maven folder was left alone. See
+"Checksums".
+
+**`packageRelease` fails with `OutOfMemoryError: Java heap space`**
+Each APK now stores a 14 to 16 MB native library, and packaging the release
+splits can exceed the 2 GB heap `gradle.properties` gives a local build. Pass
+`-Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8"`, as the CI workflows do.
 
 **`FAIL build-android: NDK <version> is not installed`**
 Install the NDK the message names with `sdkmanager`. The bundle pins its own
