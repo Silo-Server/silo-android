@@ -14,8 +14,24 @@ pluginManagement {
     }
 }
 
+// Where org.siloserver:direct-android comes from: a Maven repository URL, or a
+// folder (absolute, or relative to this directory). gradle.properties holds
+// the default; -PsiloDirectMavenRepo=... overrides it.
+val siloDirectMavenRepo = providers.gradleProperty("siloDirectMavenRepo").get()
+
 dependencyResolutionManagement {
     repositories {
+        // The Silo Direct bundle resolves only from this repository, and this
+        // repository serves nothing else.
+        exclusiveContent {
+            forRepository {
+                maven {
+                    name = "SiloDirect"
+                    url = uri(siloDirectMavenRepo)
+                }
+            }
+            filter { includeModule("org.siloserver", "direct-android") }
+        }
         google()
         mavenCentral()
     }
