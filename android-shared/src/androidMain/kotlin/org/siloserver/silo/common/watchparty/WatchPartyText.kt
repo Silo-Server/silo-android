@@ -86,3 +86,8 @@ fun WatchPartyPresence.text(): String = when (this) {
     is WatchPartyPresence.Ready -> pluralStringResource(R.plurals.watchParty_presence_ready, here, LocaleFormat.integer(ready), here)
     is WatchPartyPresence.Watching -> pluralStringResource(R.plurals.watchParty_presence_watching, here, LocaleFormat.integer(watching), here)
 }
+
+fun watchPartyTime(positionSeconds: Double): String {
+    val seconds = positionSeconds.toLong().coerceAtLeast(0)
+    return LocaleFormat.clock(seconds / 3600, seconds / 60 % 60, seconds % 60)
+}

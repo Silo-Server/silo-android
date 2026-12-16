@@ -103,10 +103,8 @@ val isBuildingBundle = gradle.startParameter.taskNames.any {
 
 kotlin {
     androidTarget {
-        compilations.all {
-            kotlinOptions {
-                jvmTarget = "21"
-            }
+        compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
         }
     }
 
@@ -180,7 +178,7 @@ kotlin {
             // ReflowBridgeTest uses org.json directly in plain JVM unit tests.
             // The Android-bundled org.json is mocked; this standalone jar provides
             // the real implementation so tests don't need the Robolectric runner.
-            implementation("org.json:json:20240303")
+            implementation("org.json:json:20261213")
             // ReaderViewModelReaderTargetSourceTest resolves offline media through
             // the Room-backed DownloadMetadataStore, so it builds an in-memory
             // SiloDatabase. :android-shared exposes Room as `implementation`, so the
@@ -325,6 +323,8 @@ android {
             // LAN-pairing engine) + jspecify each ship this OSGi multi-release
             // stub; drop the duplicates so the APK packages.
             excludes += "/META-INF/versions/*/OSGI-INF/MANIFEST.MF"
+            // Preserve the license files shipped by all three Bouncy Castle modules.
+            merges += "/META-INF/LICENSE.md"
         }
     }
 

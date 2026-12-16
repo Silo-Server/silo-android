@@ -6,6 +6,8 @@ import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.PlayMethod
 import org.siloserver.silo.model.playback.PlaybackSessionResponse
+import org.siloserver.silo.model.playback.WatchPartyPreparation
+import org.siloserver.silo.watchtogether.WatchPartyPlaybackContext
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.api.HealthApi
@@ -236,6 +238,89 @@ class PlaybackSessionLifecycleTest {
         assertEquals(1, sessionMgr.progressCallCount)
         assertEquals("sess-adopted", sessionMgr.lastProgressSessionId)
         assertEquals(33.0, sessionMgr.lastProgressPosition)
+    }
+
+    @Test
+    fun `unplayed party preparation cannot authorize discarding an older local resume point`() {
+        val manager = object : FakeSessionManager() { override fun isSequenced(sessionId: String) = sessionId == "party" }
+        val room = WatchPartyPlaybackContext("room", 3, "movie", 41, null, 0.0, true, WatchPartyPreparation("room", "t"))
+        assertNull(manager.serverTrackedExitTime("party", room))
+        assertNotNull(manager.serverTrackedExitTime("party", room.copy(preparation = null)))
+        assertNotNull(manager.serverTrackedExitTime("party", null))
+        assertNull(manager.serverTrackedExitTime("untracked", null))
+    }
+
+    @Test
+    fun `party confirmation survives rollback of a deferred subtitle replan`() = runTest {
+        val manager = object : FakeSessionManager() { override fun isSequenced(sessionId: String) = true }
+        val lifecycle = newLifecycle(manager)
+        val session = makeSession("party")
+        lifecycle.adoptActiveSession(defaultStartParams().copy(preparingParty = true), session)
+        lifecycle.adoptActiveSession(defaultStartParams().copy(subtitleTrackIndex = 7), session, deferPublication = true)
+        lifecycle.reportOwnedPosition(1.0, 100.0, false)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+        assertEquals(0, manager.progressCallCount)
+        assertTrue(lifecycle.confirmPartyPlayback("party"))
+        assertTrue(lifecycle.rollbackCurrentPendingPublication { true })
+        lifecycle.reportOwnedPosition(12.0, 100.0, false)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+        assertEquals(1, manager.progressCallCount)
+        lifecycle.stop("party")
+        assertEquals(12.0, manager.lastStopFinalPosition)
+    }
+
+    @Test
+    fun `a replacement replan stays prepared through cancellation but a fresh start does not inherit it`() = runTest {
+        val manager = object : FakeSessionManager() { override fun isSequenced(sessionId: String) = true }
+        val lifecycle = newLifecycle(manager)
+        val prepared = defaultStartParams().copy(preparingParty = true)
+        lifecycle.adoptActiveSession(prepared, makeSession("preload"))
+        assertTrue(lifecycle.adoptActiveSessionIfCurrent(
+            defaultStartParams(), makeSession("replacement"), replanOf = "preload", isCurrent = { true },
+        ))
+        lifecycle.reportOwnedPosition(1.0, 100.0, false)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+        assertEquals(0, manager.progressCallCount)
+        assertTrue(lifecycle.stop("replacement"))
+        assertNull(manager.lastStopFinalPosition)
+
+        lifecycle.adoptActiveSession(prepared, makeSession("next-preload"))
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("solo"))
+        lifecycle.reportOwnedPosition(12.0, 100.0, false)
+        assertTrue(lifecycle.stop("solo"))
+        assertEquals(12.0, manager.lastStopFinalPosition)
+    }
+
+    @Test
+    fun `a pending confirmation cannot release a replacement party session`() = runTest {
+        val manager = FakeSessionManager()
+        val lifecycle = newLifecycle(manager)
+        val params = defaultStartParams().copy(preparingParty = true)
+        lifecycle.adoptActiveSession(params, makeSession("old"))
+        val adopting = CompletableDeferred<Unit>()
+        val proceed = CompletableDeferred<Unit>()
+        val replacement = async {
+            lifecycle.adoptActiveSessionIfCurrent(
+                params = defaultStartParams(), session = makeSession("new"), replanOf = "old", isCurrent = { true },
+                expectedMetadataOwnerCurrent = {
+                    adopting.complete(Unit)
+                    proceed.await()
+                    true
+                },
+            )
+        }
+        adopting.await()
+        val confirmation = async { lifecycle.confirmPartyPlayback("old") }
+        yield()
+        proceed.complete(Unit)
+        assertTrue(replacement.await())
+        assertFalse(confirmation.await())
+        lifecycle.reportOwnedPosition(2.0, 100.0, false)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+        assertEquals(0, manager.progressCallCount)
+        assertTrue(lifecycle.confirmPartyPlayback("new"))
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+        assertEquals("new", manager.lastProgressSessionId)
     }
 
     @Test

@@ -21,6 +21,10 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.AudioCapabilities
 import androidx.media3.exoplayer.audio.AudioCapabilitiesReceiver
+import org.siloserver.silo.common.player.audio.APP_PACKED_PASSTHROUGH_LOG_TAG
+import org.siloserver.silo.common.player.audio.AppPackedPassthroughCapabilities
+import org.siloserver.silo.common.player.audio.AppPackedPassthroughSwitch
+import org.siloserver.silo.common.player.audio.DtsSupport
 import org.siloserver.silo.common.player.audio.HdmiSinkDtsSupport
 import org.siloserver.silo.model.playback.AudioPassthroughCapabilities
 import org.siloserver.silo.model.playback.AudioPassthroughEntry
@@ -98,6 +102,11 @@ class AudioCapabilityManager(
      * never churns when a flap returns to the same planning route.
      */
     private val routeSettleDelayMs: Long = DEFAULT_ROUTE_SETTLE_DELAY_MS,
+    /**
+     * The opt-in app-packed IEC 61937 path (#823). While it is off, the
+     * capabilities published here are exactly what the route probe reports.
+     */
+    private val appPackedPassthrough: AppPackedPassthroughSwitch = AppPackedPassthroughSwitch(),
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -125,7 +134,7 @@ class AudioCapabilityManager(
     private var latestReceivedCapabilities: AudioCapabilities? = null
     private var latestSpatializerEnabled: Boolean? = null
     private var pendingAudioRefresh = false
-    private var pendingPreQRefresh = false
+    private var pendingCapabilityProbe = false
     private var pendingDisplayRefresh = false
     private val settleRouteRunnable = Runnable { flushSettledRouteUpdate() }
 
@@ -177,14 +186,14 @@ class AudioCapabilityManager(
     private fun scheduleRouteRefresh(
         audio: Boolean = false,
         receivedCaps: AudioCapabilities? = null,
-        reReadPreQ: Boolean = false,
+        probeCapabilities: Boolean = false,
         display: Boolean = false,
     ) {
         synchronized(stateLock) {
             if (audio) {
                 pendingAudioRefresh = true
                 if (receivedCaps != null) latestReceivedCapabilities = receivedCaps
-                if (reReadPreQ) pendingPreQRefresh = true
+                if (probeCapabilities) pendingCapabilityProbe = true
             }
             if (display) {
                 pendingDisplayRefresh = true
@@ -201,11 +210,11 @@ class AudioCapabilityManager(
     private fun flushSettledRouteUpdate() {
         synchronized(stateLock) {
             val refreshAudio = pendingAudioRefresh
-            val refreshPreQ = pendingPreQRefresh
+            val probeCapabilities = pendingCapabilityProbe
             val refreshDisplay = pendingDisplayRefresh
             val receivedCaps = latestReceivedCapabilities
             pendingAudioRefresh = false
-            pendingPreQRefresh = false
+            pendingCapabilityProbe = false
             pendingDisplayRefresh = false
             if (!refreshAudio && !refreshDisplay) return
 
@@ -215,11 +224,12 @@ class AudioCapabilityManager(
             var capabilitiesChanged = false
             var audioRouteChanged = false
             if (refreshAudio) {
-                val rawCaps = if (refreshPreQ || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                val rawCaps = if (probeCapabilities || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                     AudioCapabilities.getCapabilities(appContext, mediaAttrs, null, emptyList())
                 } else {
                     receivedCaps ?: AudioCapabilities.getCapabilities(appContext, mediaAttrs, null, emptyList())
                 }
+                latestReceivedCapabilities = rawCaps
                 val mapped = mapCapabilitiesLocked(rawCaps)
                 val devices = runCatching(::currentOutputDevices).getOrDefault(emptyList())
                 val sink = sinkType(devices)
@@ -335,14 +345,16 @@ class AudioCapabilityManager(
         /* routedDevice = */ null,
     )
 
-    // Media3 only notifies when its merged capabilities change. On Amazon a
-    // forced surround setting can hide HDMI unplug/EDID changes, so pre-Q must
-    // also refresh the sink evidence independently of that merged result.
+    // Media3 can merge different HDMI reports into identical capabilities.
+    // Refresh the port evidence even when the device itself did not change.
+    private var hdmiPlug: Intent? = null
     private val hdmiEvidenceReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (!isInitialStickyBroadcast) {
-                scheduleRouteRefresh(audio = true, reReadPreQ = true)
-            }
+            if (isInitialStickyBroadcast) return
+            val disconnected = intent.getIntExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, -1) == 0
+            appPackedPassthrough.invalidateHdmi(disconnected)
+            synchronized(stateLock) { hdmiPlug = intent }
+            scheduleRouteRefresh(audio = true, probeCapabilities = true)
         }
     }
 
@@ -350,14 +362,36 @@ class AudioCapabilityManager(
     // Bluetooth, wired or line output can own playback while HDMI stays plugged.
     private val preQDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) =
-            scheduleRouteRefresh(audio = true, reReadPreQ = true)
-        override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) =
-            scheduleRouteRefresh(audio = true, reReadPreQ = true)
+            scheduleRouteRefresh(audio = true, probeCapabilities = true)
+        override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
+            handleRemovedOutputs(removedDevices)
+            scheduleRouteRefresh(audio = true, probeCapabilities = true)
+        }
+    }
+
+    // Media3 only notifies when merged capabilities change. A receiver
+    // replacement can look identical after the route settle delay.
+    private fun handleRemovedOutputs(devices: Array<AudioDeviceInfo>) {
+        if (devices.any { !it.isSource && sinkCategory(it) in HDMI_SINK_TYPES }) {
+            appPackedPassthrough.invalidateHdmi(disconnected = true)
+        }
+    }
+
+    private val appPackedDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) = refreshAppPackedRoute()
+        override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
+            handleRemovedOutputs(removedDevices)
+            refreshAppPackedRoute()
+        }
+    }
+
+    private fun refreshAppPackedRoute() {
+        if (appPackedPassthrough.enabled) scheduleRouteRefresh(audio = true)
     }
 
     private val preQSurroundSettingsObserver = object : ContentObserver(mainHandler) {
         override fun onChange(selfChange: Boolean) =
-            scheduleRouteRefresh(audio = true, reReadPreQ = true)
+            scheduleRouteRefresh(audio = true, probeCapabilities = true)
     }
 
     // Spatializer (Android 12+ / API 31+). The head-tracking + enabled state
@@ -393,13 +427,23 @@ class AudioCapabilityManager(
                     Settings.Global.getUriFor(setting), false, preQSurroundSettingsObserver,
                 )
             }
-            appContext.registerReceiver(
+        } else {
+            audioManager.registerAudioDeviceCallback(appPackedDeviceCallback, mainHandler)
+        }
+        synchronized(stateLock) {
+            hdmiPlug = appContext.registerReceiver(
                 hdmiEvidenceReceiver,
                 IntentFilter(AudioManager.ACTION_HDMI_AUDIO_PLUG),
                 /* broadcastPermission = */ null,
                 mainHandler,
             )
         }
+        // Republish through the settled route path: a changed claim set is a
+        // planning route change, so the open session replans against it.
+        // Registered before the first publish, which reads the switch: the
+        // TV app sets it from another thread at launch, and a change landing
+        // between that read and a later registration would never republish.
+        appPackedPassthrough.addListener { scheduleRouteRefresh(audio = true, probeCapabilities = true) }
         synchronized(stateLock) {
             latestReceivedCapabilities = initialCapabilities
             publishAudioCapabilitiesLocked(mapCapabilitiesLocked(initialCapabilities))
@@ -412,11 +456,13 @@ class AudioCapabilityManager(
     }
 
     private fun mapCapabilitiesLocked(caps: AudioCapabilities): AudioPassthroughCapabilities {
+        // A toggle or removal can invalidate even the first read of the port.
+        val switchGeneration = appPackedPassthrough.generationIfEnabled()
         // The platform can accept DTS for a sink that does not decode it (an
         // Amlogic box in front of an LG 2025 TV); never claim passthrough there.
-        val sinkDecodesDts by lazy { HdmiSinkDtsSupport.hdmiSinkDecodesDts(appContext) }
+        val sinkDtsReport by lazy { HdmiSinkDtsSupport.hdmiSinkDtsReport(appContext) }
         val preQ = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
-        val rawSinkReport = if (preQ) readHdmiAudioSinkReport() else null
+        val rawSinkReport = if (preQ) hdmiAudioSinkReport(hdmiPlug) else null
         // Codec claims and entries use only a trusted report. An untrusted one
         // may still lower the channel ceiling below Media3's, never raise it.
         val sinkReport = rawSinkReport?.takeIf { preQHdmiEvidenceIsTrusted() }
@@ -426,7 +472,7 @@ class AudioCapabilityManager(
                     (preQ && support.codec == "dts" &&
                         sinkReport?.encodings?.contains(AudioFormat.ENCODING_DTS_HD) == true &&
                         caps.supportsEncoding(AudioFormat.ENCODING_DTS_HD))) &&
-                (support.codec !in DTS_CODECS || sinkDecodesDts)
+                (support.codec !in DTS_CODECS || sinkDtsReport != DtsSupport.NONE)
         }
         val codecs = supportedEncodings.map(EncodingSupport::codec)
 
@@ -451,13 +497,66 @@ class AudioCapabilityManager(
                 ?: caps.maxChannelCount.coerceAtLeast(2)
         }
 
-        return AudioPassthroughCapabilities(
+        val probed = AudioPassthroughCapabilities(
             passthroughCodecs = codecs,
             spatializerEnabled = spatializerEnabled,
             maxChannels = maxChannels,
             entries = entries,
         )
+        if (switchGeneration == null) return probed
+        // Device lists can outlive an explicit unplug. A missing broadcast
+        // is different: Q+ can still establish HDMI from the media route.
+        val hdmi = hdmiPlug?.getIntExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, -1) != 0 &&
+            appPackedRouteIsHdmi(preQ, rawSinkReport)
+        // The port wins. A PCM-only port leaves the decision to the HDMI
+        // report, then the platform. Core alone never authorizes HD bursts.
+        val dts = if (!hdmi) DtsSupport.NONE else sinkDtsReport
+            ?: hdmiPlug?.getIntArrayExtra(AudioManager.EXTRA_ENCODINGS)?.let {
+                HdmiSinkDtsSupport.reportedDtsSupport(listOf(it))
+            }
+            ?: when {
+                "dts_hd" in codecs -> DtsSupport.HD
+                "dts" in codecs -> DtsSupport.CORE
+                else -> DtsSupport.NONE
+            }
+        if (!appPackedPassthrough.publishRoute(switchGeneration, hdmi, dts)) return probed
+        if (!hdmi) {
+            Log.i(APP_PACKED_PASSTHROUGH_LOG_TAG, "App-packed passthrough on, but HDMI does not own the media route")
+            return probed
+        }
+        return AppPackedPassthroughCapabilities.overlay(probed, dts).also {
+            Log.i(
+                APP_PACKED_PASSTHROUGH_LOG_TAG,
+                "App-packed passthrough claims codecs=${AppPackedPassthroughCapabilities.codecs(dts)} " +
+                    "probedCodecs=${probed.passthroughCodecs} probedEntries=${probed.entries.size}",
+            )
+        }
     }
+
+    /**
+     * App-packed bursts only mean something to an HDMI receiver. Pre-Q needs a
+     * plugged HDMI report and no competing output, as for trusted evidence,
+     * but deliberately not automatic surround policy: under a forced policy is
+     * exactly where the platform converts TrueHD and DTS-HD and app packing is
+     * needed.
+     */
+    private fun appPackedRouteIsHdmi(preQ: Boolean, rawSinkReport: HdmiAudioSinkReport?): Boolean =
+        if (preQ) {
+            // Legacy ARC cannot carry the eight-channel high-bit-rate carrier
+            // here either; sinkCategory counts it as "hdmi", so check it apart.
+            rawSinkReport != null && noOutputCompetesWithHdmi() && runCatching {
+                audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none { it.type == AudioDeviceInfo.TYPE_HDMI_ARC }
+            }.getOrDefault(false)
+        } else {
+            // Legacy ARC cannot carry the eight-channel high-bit-rate carrier.
+            val devices = runCatching(::currentOutputDevices).getOrDefault(emptyList())
+            sinkType(devices) in HDMI_SINK_TYPES &&
+                devices.none { it.type == AudioDeviceInfo.TYPE_HDMI_ARC } &&
+                // Below Android 13 the list is every connected output, not the
+                // media route, so HDMI owns the route only with nothing
+                // competing, as on pre-Q.
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU || noOutputCompetesWithHdmi())
+        }
 
     /**
      * Returns a privacy-safe category for the active media sink. Device names,
@@ -558,12 +657,6 @@ class AudioCapabilityManager(
         else -> 6
     }
 
-    private fun readHdmiAudioSinkReport(): HdmiAudioSinkReport? = runCatching {
-        hdmiAudioSinkReport(
-            appContext.registerReceiver(null, IntentFilter(AudioManager.ACTION_HDMI_AUDIO_PLUG)),
-        )
-    }.getOrNull()
-
     /**
      * Pre-Q cannot query the selected media route or per-codec HDMI profiles.
      * Trust a plugged HDMI report only with no competing USB, Bluetooth,
@@ -578,12 +671,7 @@ class AudioCapabilityManager(
      * the aggregate ceiling used for decoded audio.
      */
     private fun preQHdmiEvidenceIsTrusted(): Boolean = runCatching {
-        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        if (outputs.any {
-                sinkCategory(it) in setOf("usb", "bluetooth", "wired") ||
-                    it.type == AudioDeviceInfo.TYPE_DOCK || it.type == AudioDeviceInfo.TYPE_HEARING_AID
-            }
-        ) return@runCatching false
+        if (!noOutputCompetesWithHdmi()) return@runCatching false
         val resolver = appContext.contentResolver
         val surroundPolicy = Settings.Global.getString(resolver, "encoded_surround_output")
         if (surroundPolicy != null && surroundPolicy.toIntOrNull() != 0) return@runCatching false
@@ -593,6 +681,16 @@ class AudioCapabilityManager(
         // Media3 adds when it is 1 cannot earn entries, because entries only
         // cover encodings in the raw HDMI report.
         Settings.Global.getInt(resolver, "use_external_surround_sound_flag", 0) != 1
+    }.getOrDefault(false)
+
+    /** No USB, Bluetooth, wired, line, dock or hearing-aid output competes with HDMI. */
+    private fun noOutputCompetesWithHdmi(): Boolean = runCatching {
+        audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none {
+            sinkCategory(it) in setOf("usb", "bluetooth", "wired") ||
+                it.type == AudioDeviceInfo.TYPE_DOCK ||
+                // Hearing-aid outputs only exist from Android 9 (API 28).
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && it.type == AudioDeviceInfo.TYPE_HEARING_AID)
+        }
     }.getOrDefault(false)
 
     /**
@@ -618,34 +716,12 @@ class AudioCapabilityManager(
             encodings = encodings,
             hdmiSinkReport = { sinkReport },
             supportsLayout = { support, candidate ->
-                val format = runCatching {
-                    AudioFormat.Builder()
-                        .setEncoding(support.encoding)
-                        .setSampleRate(48_000)
-                        .setChannelMask(candidate.channelMask)
-                        .build()
-                }.getOrNull()
-                format != null && supportsBitstreamOutput(format, audioAttrs)
+                runCatching {
+                    supportsBitstreamOutput(support.encoding, candidate.channelMask, audioAttrs)
+                }.getOrDefault(false)
             },
         )
     }
-
-    @Suppress("DEPRECATION")
-    private fun supportsBitstreamOutput(
-        format: AudioFormat,
-        attributes: android.media.AudioAttributes,
-    ): Boolean = runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val support = AudioManager.getDirectPlaybackSupport(format, attributes)
-            support and AudioManager.DIRECT_PLAYBACK_BITSTREAM_SUPPORTED != 0
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            AudioTrack.isDirectPlaybackSupported(format, attributes)
-        } else {
-            // Pre-Q cannot query direct playback. Its entries are derived
-            // separately from the HDMI sink report, never from this probe.
-            false
-        }
-    }.getOrDefault(false)
 
     internal data class AudioLayoutProbe(
         val channelCount: Int,
@@ -671,6 +747,7 @@ class AudioCapabilityManager(
         private const val TAG = "AudioCapabilityMgr"
         private const val ROUTE_HASH_BYTES = 16
         private val DTS_CODECS = setOf("dts", "dts_hd")
+        private val HDMI_SINK_TYPES = setOf("hdmi", "hdmi_earc")
         private val PRE_Q_SURROUND_SETTINGS = listOf(
             "encoded_surround_output", "use_external_surround_sound_flag", "external_surround_sound_enabled",
         )
@@ -720,6 +797,28 @@ private class SpatializerBridge(
     }
 
     fun isEnabled(): Boolean = spatializer.isEnabled
+}
+
+// Planning omits failed probes. Playback keeps the platform decoder on failure.
+@Suppress("DEPRECATION")
+internal fun supportsBitstreamOutput(
+    encoding: Int,
+    channelMask: Int,
+    attributes: android.media.AudioAttributes,
+): Boolean {
+    val format = AudioFormat.Builder()
+        .setEncoding(encoding)
+        .setSampleRate(48_000)
+        .setChannelMask(channelMask)
+        .build()
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val support = AudioManager.getDirectPlaybackSupport(format, attributes)
+        support and AudioManager.DIRECT_PLAYBACK_BITSTREAM_SUPPORTED != 0
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        AudioTrack.isDirectPlaybackSupported(format, attributes)
+    } else {
+        false
+    }
 }
 
 /**
