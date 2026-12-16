@@ -132,12 +132,22 @@ fun TvLoginScreen(
     pairingAdvertiser: TvPairingAdvertiser = koinInject(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    // Track visibility even while the vault checks an expired account.
+    // A late ordinary login must wait for the screen to return before polling.
+    LifecycleStartEffect(viewModel) {
+        viewModel.onStart()
+        onStopOrDispose { viewModel.onStop() }
+    }
     if (state.pairingRequired != false) {
         if (state.pairingRequired == true) {
-            AdvertiseSyncCode(org.siloserver.silo.common.pairing.PairingAdvertisement.Setup, onPaired = {
-                SignInHandoff.skipsSingleProfilePicker = true
-                onLoginSuccess()
-            })
+            AdvertiseSyncCode(
+                advertisement = org.siloserver.silo.common.pairing.PairingAdvertisement.Setup,
+                renewal = requireNotNull(viewModel.expiredAccount),
+                onPaired = {
+                    SignInHandoff.skipsSingleProfilePicker = true
+                    onLoginSuccess()
+                },
+            )
             Column(
                 Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -190,13 +200,6 @@ fun TvLoginScreen(
         val username = prefillUsername?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         if (state.username.isBlank()) viewModel.onUsernameChanged(username)
         showPasswordForm = true
-    }
-
-    // Stop polling in the background (or under the screensaver); poll at once,
-    // renewing the code if it expired, when the screen is visible again.
-    LifecycleStartEffect(viewModel) {
-        viewModel.onStart()
-        onStopOrDispose { viewModel.onStop() }
     }
 
     // A signed-out TV advertises st=login with its server's identity so a

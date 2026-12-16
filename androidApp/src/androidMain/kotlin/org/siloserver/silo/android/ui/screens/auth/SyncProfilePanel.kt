@@ -41,6 +41,7 @@ import kotlinx.coroutines.launch
 import org.siloserver.silo.android.ui.screens.profiles.ProfileAvatar
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.sync.PhoneSync
+import org.siloserver.silo.common.sync.keepProfilesSeparate
 import org.siloserver.silo.common.sync.ProfileFace
 import org.siloserver.silo.common.sync.ProfileField
 import org.siloserver.silo.common.sync.ProfileAccess
@@ -92,7 +93,10 @@ internal fun SyncProfilePanel(sync: PhoneSync, account: SyncAccount, deleteId: S
         review = sync.review(account)
         if (deleteId != null) deletion = sync.deletion(deleteId)
     }
-    LaunchedEffect(account) { reload() }
+    val choice = remember(account) {
+        sync.state.value.takeIf { deleteId == null && account !in it.profileSharing }?.version
+    }
+    LaunchedEffect(account) { if (choice == null) reload() }
     Dialog(onDismissRequest = { if (!busy) onClose() }, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
         Surface(shape = MaterialTheme.shapes.extraLarge) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -106,6 +110,13 @@ internal fun SyncProfilePanel(sync: PhoneSync, account: SyncAccount, deleteId: S
                     failed -> {
                         Text(stringResource(CommonR.string.sync_profileRetry), color = MaterialTheme.colorScheme.error)
                         TextButton(onClick = ::reload) { Text(stringResource(CommonR.string.common_retry)) }
+                    }
+                    choice != null && current == null -> {
+                        Text(stringResource(CommonR.string.sync_useProfiles))
+                        Button(onClick = ::reload) { Text(stringResource(CommonR.string.sync_profileReview)) }
+                        TextButton(onClick = { submit { sync.keepProfilesSeparate(account, choice); onClose() } }) {
+                            Text(stringResource(CommonR.string.sync_profileSeparate))
+                        }
                     }
                     current != null -> key(current, separate, removal) {
                         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),

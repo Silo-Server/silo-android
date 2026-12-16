@@ -8,6 +8,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,9 +19,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -50,6 +49,11 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,14 +70,15 @@ import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.displayUppercase
+import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.profile.AssignableLibraries
 import org.siloserver.silo.model.profile.ProfileAccessLimits
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.components.FarmAvatar
-import org.siloserver.silo.common.ui.components.FarmAvatars
 import org.siloserver.silo.common.ui.components.ProfileAvatarRef
 import org.siloserver.silo.common.ui.components.isEmojiAvatar
 import org.siloserver.silo.common.ui.components.profileAvatarDisplayText
+import org.siloserver.silo.common.ui.components.rememberFarmAvatars
 import org.siloserver.silo.common.ui.components.rememberProfileAvatarImage
 import org.siloserver.silo.tv.ui.components.TvAuroraBackdrop
 import org.siloserver.silo.tv.ui.components.TvAuroraVariant
@@ -124,6 +129,8 @@ data class TvProfileFormState(
     val pin: String,
     val qualityPreference: String?,
     val subtitleMode: String?,
+    /** The Allow requests switch appears only when the server takes `requests_allowed`. */
+    val requestsAllowedSupported: Boolean = false,
     val pinHelper: String,
     val submitLabel: String,
     val isSubmitting: Boolean,
@@ -142,12 +149,13 @@ data class TvProfileFormCallbacks(
     val onPinChanged: (String) -> Unit,
     val onQualitySelected: (String) -> Unit,
     val onSubtitleModeSelected: (String) -> Unit,
+    val onRequestsAllowedToggled: (Boolean) -> Unit = {},
     val onSubmit: () -> Unit,
     val onCancel: (() -> Unit)? = null,
     val onRetryProfiles: (() -> Unit)? = null,
 )
 
-@OptIn(ExperimentalTvMaterial3Api::class)
+@OptIn(ExperimentalTvMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TvProfileForm(
     state: TvProfileFormState,
@@ -157,13 +165,15 @@ fun TvProfileForm(
     val nameFocusRequester = remember { FocusRequester() }
     val pinFocusRequester = remember { FocusRequester() }
     val childFocusRequester = remember { FocusRequester() }
+    val requestsFocusRequester = remember { FocusRequester() }
     val submitFocusRequester = remember { FocusRequester() }
     val access = state.access
     val accessFocus = rememberTvProfileAccessFocus(
         access = access,
         libraries = state.libraries,
         childFocusRequester = childFocusRequester,
-        submitFocusRequester = submitFocusRequester,
+        // The Allow requests switch, when shown, sits between the limits and submit.
+        submitFocusRequester = if (state.requestsAllowedSupported) requestsFocusRequester else submitFocusRequester,
     )
     val formScrollState = rememberScrollState()
     var editingTextField by remember { mutableStateOf<ProfileTextField?>(null) }
@@ -273,7 +283,8 @@ fun TvProfileForm(
                         }
                     }
                     if (state.farmAvatarsSupported) {
-                        var category by remember { mutableStateOf(FarmAvatars.categoryFor(state.selectedAvatar)) }
+                        val avatars = rememberFarmAvatars(state.selectedAvatar)
+                        val category = avatars.category
                         val presets = category.presets
                         val columns = 6
                         val rows = (presets.size + columns - 1) / columns
@@ -283,30 +294,32 @@ fun TvProfileForm(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(ProfileStyleChipGap),
                             ) {
-                                FarmAvatars.categories.forEach { option ->
+                                avatars.categories.forEach { option ->
                                     TvChoiceChip(
-                                        label = stringResource(option.label),
+                                        label = option.label.text(),
                                         isSelected = option == category,
-                                        onSelect = { category = option },
+                                        onSelect = { avatars.browse(option) },
                                     )
                                 }
                             }
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(columns),
-                                modifier = Modifier
-                                    .width(ProfileEditorColumnWidth)
-                                    .height(ProfileAvatarCellHeight * rows + ProfileEditorGridGap * (rows - 1)),
+                            // Let the form be the only vertical scroller. A nested grid can
+                            // scroll focus out of view while moving between the longer rows.
+                            FlowRow(
+                                maxItemsInEachRow = columns,
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(ProfileEditorGridGap),
                                 verticalArrangement = Arrangement.spacedBy(ProfileEditorGridGap),
-                                userScrollEnabled = false,
                             ) {
-                                itemsIndexed(presets, key = { _, preset -> preset.id }) { index, preset ->
+                                presets.forEachIndexed { index, preset ->
                                     val isBottomRow = index / columns == rows - 1
-                                    val cell = if (index == presets.lastIndex) Modifier.focusRequester(lastPresetFocus) else Modifier
+                                    val cell = Modifier.weight(1f).then(
+                                        if (index == presets.lastIndex) Modifier.focusRequester(lastPresetFocus) else Modifier,
+                                    )
                                     TvPresetAvatarCell(
                                         preset = preset,
                                         isSelected = preset.ref == state.selectedAvatar,
                                         onSelect = {
+                                            avatars.browse(category)
                                             callbacks.onAvatarSelected(if (state.selectedAvatar == preset.ref) "" else preset.ref)
                                         },
                                         modifier = if (isBottomRow) {
@@ -331,6 +344,8 @@ fun TvProfileForm(
                                         },
                                     )
                                 }
+                                // Leave empty cells at the end so the last row keeps its columns.
+                                repeat(rows * columns - presets.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
                     }
@@ -424,6 +439,21 @@ fun TvProfileForm(
                             callbacks = callbacks,
                         )
 
+                        if (state.requestsAllowedSupported) {
+                            TvSwitchRow(
+                                title = stringResource(CommonR.string.newProfile_requestsAllowed),
+                                subtitle = stringResource(CommonR.string.newProfile_requestsAllowedHelp),
+                                isOn = access.requestsAllowed,
+                                onToggle = { callbacks.onRequestsAllowedToggled(!access.requestsAllowed) },
+                                modifier = Modifier
+                                    .focusRequester(requestsFocusRequester)
+                                    .focusProperties {
+                                        up = accessFocus.beforeSubmit
+                                        down = submitFocusRequester
+                                    },
+                            )
+                        }
+
                         val errorText = state.error
                             ?: stringResource(CommonR.string.profiles_error_enterName).takeIf { blankNameError }
                         if (errorText != null) {
@@ -439,7 +469,7 @@ fun TvProfileForm(
                             icon = Icons.Filled.Check,
                             variant = TvPillVariant.Filled,
                             focusRequester = submitFocusRequester,
-                            upFocusRequester = accessFocus.beforeSubmit,
+                            upFocusRequester = if (state.requestsAllowedSupported) requestsFocusRequester else accessFocus.beforeSubmit,
                             onClick = {
                                 when {
                                     state.isSubmitting -> Unit
@@ -785,7 +815,7 @@ private fun TvPresetAvatarCell(
         ) {
             AsyncImage(
                 model = rememberProfileAvatarImage(ProfileAvatarRef(preset.ref))?.url,
-                contentDescription = stringResource(preset.label),
+                contentDescription = preset.label.text(),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(ProfileAvatarImageSize)
@@ -831,7 +861,11 @@ internal fun TvSwitchRow(
                 shape = shape,
             ),
         ),
-        modifier = modifier,
+        // Surface handles the click; this only tells TalkBack the row is a switch and whether it's on.
+        modifier = modifier.semantics {
+            role = Role.Switch
+            toggleableState = ToggleableState(isOn)
+        },
     ) {
         Row(
             modifier = Modifier

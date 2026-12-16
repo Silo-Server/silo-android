@@ -37,12 +37,13 @@ import org.siloserver.silo.common.sync.TvInboxItem
 import org.siloserver.silo.common.sync.TvSync
 import org.siloserver.silo.common.sync.TvSyncApproval
 import org.siloserver.silo.model.auth.DeviceCodeFormat
+import org.siloserver.silo.model.server.AccountEntry
 
 private val tabletDialog = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
 
 @Composable
-internal fun SharedTabletSetup(openInitially: Boolean = false, onSignedIn: () -> Unit) {
-    var open by remember { mutableStateOf(openInitially) }
+internal fun SharedTabletSetup(renewal: AccountEntry? = null, onSignedIn: () -> Unit) {
+    var open by remember(renewal) { mutableStateOf(renewal != null) }
     TextButton(onClick = { open = true }) { Text(stringResource(CommonR.string.sync_sharedTablet)) }
     if (!open) return
 
@@ -57,7 +58,7 @@ internal fun SharedTabletSetup(openInitially: Boolean = false, onSignedIn: () ->
     val comparison by receiver.comparisonCode.collectAsState()
 
     // Only the TV conversation accepts these scans. No personal device invitation is created.
-    LaunchedEffect(owner, receiver, attempt) {
+    LaunchedEffect(owner, receiver, attempt, renewal) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             unavailable = false
             notice = null
@@ -81,7 +82,7 @@ internal fun SharedTabletSetup(openInitially: Boolean = false, onSignedIn: () ->
                 }
             }
             try {
-                if (receiver.advertise().isNotEmpty()) {
+                if (receiver.advertise(renewal = renewal).isNotEmpty()) {
                     open = false
                     signedIn()
                 } else unavailable = true
@@ -134,7 +135,14 @@ internal fun SharedTabletSetup(openInitially: Boolean = false, onSignedIn: () ->
                     active == null -> CircularProgressIndicator()
                     else -> {
                         notice?.let { Text(stringResource(it)) }
-                        Text(stringResource(CommonR.string.sync_tabletScan))
+                        Text(
+                            stringResource(
+                                CommonR.string.sync_tabletScan,
+                                stringResource(CommonR.string.sync_devices),
+                                stringResource(CommonR.string.siloSync_addDevice),
+                                stringResource(CommonR.string.sync_pairTv),
+                            ),
+                        )
                         SyncQr(active)
                     }
                 }

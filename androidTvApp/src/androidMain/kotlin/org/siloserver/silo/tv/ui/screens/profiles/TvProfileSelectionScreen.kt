@@ -1,8 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.profiles
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
@@ -18,7 +16,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.filled.Add
@@ -468,7 +468,7 @@ fun TvProfileSelectionScreen(
     }
 }
 
-/** The open account's profiles, up to six columns, then Add. */
+/** Up to six profile tiles per row, then Add. */
 @Composable
 private fun ProfileTileGrid(
     modifier: Modifier,

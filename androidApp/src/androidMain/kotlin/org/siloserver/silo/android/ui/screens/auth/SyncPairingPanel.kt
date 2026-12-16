@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -153,6 +154,21 @@ internal fun SyncPairingPanel(
         SyncPagePanel(sync, null, current.request, onClose)
         return
     }
+    if (current is PairReview.Personal) {
+        // Keep the peer's name on one line below Silo's own explanation.
+        val name = remember(current) {
+            val line = current.name.replace(Regex("""[\p{C}\p{Z}]+"""), " ").trim()
+            line.substring(0, line.offsetByCodePoints(0, line.codePointCount(0, line.length).coerceAtMost(64)))
+        }
+        SyncPairingAlert(
+            title = stringResource(CommonR.string.siloSync_reviewDeviceTitle),
+            message = stringResource(CommonR.string.sync_confirmDevice),
+            detail = if (name.isEmpty()) "" else "“$name”",
+            onAllow = { current.accepted.complete(Unit) },
+            onDecline = onClose,
+        )
+        return
+    }
     fun close() {
         when {
             scanning -> scanning = false
@@ -175,14 +191,6 @@ internal fun SyncPairingPanel(
                     is PairReview.Compare -> MatchConfirmation(current.approval,
                         onApprove = { current.accepted.complete(true) },
                         onDecline = { current.accepted.complete(false) })
-                    is PairReview.Personal -> {
-                        Text(stringResource(CommonR.string.sync_addDevice), style = MaterialTheme.typography.headlineSmall)
-                        Text(current.name, style = MaterialTheme.typography.titleMedium)
-                        Text(stringResource(CommonR.string.sync_confirmDevice))
-                        Button(onClick = { current.accepted.complete(Unit) }) {
-                            Text(stringResource(CommonR.string.sync_addDevice))
-                        }
-                    }
                     PairReview.SendingDevice -> CircularProgressIndicator()
                     is PairReview.Waiting -> {
                         Text(stringResource(CommonR.string.companion_setupProgressAllow, current.name))
@@ -219,7 +227,6 @@ internal fun SyncPairingPanel(
                             }
                         }
                     }
-                    else -> Unit
                 }
                 if (current !is PairReview.Compare && current !is PairReview.SendingDevice) {
                     TextButton(onClick = ::close) {
@@ -233,4 +240,31 @@ internal fun SyncPairingPanel(
             }
         }
     }
+}
+
+@Composable
+internal fun SyncPairingAlert(
+    title: String,
+    message: String,
+    detail: String,
+    onAllow: () -> Unit,
+    onDecline: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDecline,
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        title = { Text(title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(message)
+                if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.titleMedium)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onAllow) { Text(stringResource(CommonR.string.tvPairing_allow)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDecline) { Text(stringResource(CommonR.string.tvPairing_dontAllow)) }
+        },
+    )
 }

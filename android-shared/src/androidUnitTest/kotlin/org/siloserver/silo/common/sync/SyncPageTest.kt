@@ -40,6 +40,7 @@ class SyncPageTest {
 
     @Test
     fun viewAndChangesAreLimitedToBrowserFields() {
+        assertEquals(40, syncPagePictures.size)
         val doc = doc()
         val view = doc.pageView("phone")
         assertEquals(listOf("1", "2", null), doc.pageTargets().map { it.accountId })

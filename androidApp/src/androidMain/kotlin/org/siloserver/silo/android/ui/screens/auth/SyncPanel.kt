@@ -49,6 +49,7 @@ import org.siloserver.silo.common.sync.EnrollmentPinRequired
 import org.siloserver.silo.common.sync.EnrollmentRefused
 import org.siloserver.silo.common.sync.AccountAccess
 import org.siloserver.silo.common.sync.PhoneSync
+import org.siloserver.silo.common.sync.SyncDeviceMatch
 import org.siloserver.silo.common.sync.SyncExitPending
 import org.siloserver.silo.common.sync.SyncListFull
 import org.siloserver.silo.common.sync.SyncReviewChanged
@@ -70,7 +71,11 @@ import org.siloserver.silo.common.sync.SyncJoin
 import org.siloserver.silo.common.sync.SyncEntry
 import org.siloserver.silo.common.sync.openTransferredKey
 
-private enum class Step { Home, Accounts, More, Advanced, Transferred, Join, Confirm, Joined, Restore, Recovery, Save, Delete, Tv, Send, Receive, Devices, Remove, Invite, Services, Revoke, NextProfile, TurnOff, Stop, Import, Pending }
+private enum class Step {
+    Home, Accounts, Account, Match, More, Advanced, Security, Transferred, Join, Confirm, Joined,
+    Restore, Recovery, Save, Delete, Tv, Send, Receive, Devices, AddDevice, Remove, Invite, Services,
+    Revoke, NextProfile, TurnOff, Stop, Import, Pending,
+}
 
 @Composable
 internal fun SyncPanel(sync: PhoneSync, onSignedIn: () -> Unit) {
@@ -99,7 +104,8 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
     val state by sync.state.collectAsState()
     val root = when (panel.entry) {
         SyncEntry.Settings -> Step.Home
-        SyncEntry.Accounts, SyncEntry.Enroll -> Step.Accounts
+        SyncEntry.Accounts -> if (panel.account == null) Step.Accounts else Step.Account
+        SyncEntry.Enroll -> Step.Accounts
         SyncEntry.Devices -> Step.Devices
         SyncEntry.Join -> Step.Join
         SyncEntry.Receive -> Step.Receive
@@ -107,6 +113,12 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
         SyncEntry.More -> Step.More
     }
     var step by remember { mutableStateOf(if (link != null || panel.enrollment != null) Step.Confirm else root) }
+    val teardown = org.koin.compose.koinInject<org.siloserver.silo.android.auth.SignOutTeardown>()
+    val registry = org.koin.compose.koinInject<org.siloserver.silo.network.ServerRegistry>()
+    val auth = org.koin.compose.koinInject<org.siloserver.silo.repository.AuthRepository>()
+    val profiles = org.koin.compose.koinInject<org.siloserver.silo.repository.ProfileRepository>()
+    var selected by remember { mutableStateOf(panel.account) }
+    var match by remember { mutableStateOf<SyncDeviceMatch?>(null) }
     var enabling by remember { mutableStateOf(panel.entry == SyncEntry.Enroll) }
     var kitOffered by remember { mutableStateOf(false) }
     var ready by remember { mutableStateOf(false) }
@@ -114,7 +126,7 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
     var refusal by remember { mutableStateOf<EnrollmentRefused?>(null) }
     var pinProfile by remember { mutableStateOf<String?>(null) }
     var pin by remember { mutableStateOf("") }
-    var pendingProfiles by remember { mutableStateOf(false) }
+    var pendingProfiles by remember { mutableStateOf<Boolean?>(null) }
     var joined by remember { mutableStateOf<SyncAccount?>(null) }
     var join by remember(link) { mutableStateOf(link) }
     var text by remember { mutableStateOf("") }
@@ -159,6 +171,8 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
             Step.More -> if (!sync.state.value.enabled) root else Step.Accounts
             else -> Step.Home
         }
+        match = null
+        selected = null
         imports = null
         if (root == Step.Home) enabling = false
         text = ""
@@ -212,6 +226,12 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
         }
     }
 
+    fun loadMatch() {
+        match = null
+        step = Step.Match
+        work { match = sync.readDeviceMatch() }
+    }
+
     fun signed(result: Boolean) {
         if (result) {
             sync.hidePanel()
@@ -225,11 +245,12 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
         work {
             sync.reload()
             panel.login?.let { login ->
-                if (login !in sync.state.value.savedLogins) {
+                if (login !in sync.state.value.savedLogins ||
+                    (panel.enrollment != null && sync.state.value.enabled != (panel.entry == SyncEntry.Accounts))) {
                     home(CommonR.string.sync_reviewAgain)
                     return@work
                 }
-                enrollment = sync.enrollmentLogin(login.localId)
+                enrollment = panel.enrollment ?: sync.enrollmentLogin(login.localId)
                 step = Step.Confirm
             }
             ready = true
@@ -273,7 +294,7 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                 }
                 val entered = pin
                 pin = ""
-                if (!sync.enroll(target, false, pinProfile, entered, ::confirmIdentity)) {
+                if (!sync.enroll(target, null, pinProfile, entered, ::confirmIdentity)) {
                     signed(false)
                     return@confirm
                 }
@@ -307,6 +328,23 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                 (step == Step.Confirm && root == Step.Join) ||
                 (step == Step.Accounts && root == Step.More && state.enabled) ||
                 (step == Step.Confirm && (link != null || panel.enrollment != null || panel.login != null)) -> sync.hidePanel()
+            step == Step.Account || step == Step.Match -> {
+                selected = null
+                match = null
+                step = Step.Accounts
+                failure = null
+            }
+            step == Step.AddDevice || step == Step.Invite -> step = Step.Devices
+            step == Step.Remove || step == Step.Pending -> {
+                step = if (selected != null) Step.Account else Step.Devices
+                removeAccount = null
+                removeDevice = null
+                failure = null
+            }
+            step == Step.Revoke || (step == Step.Recovery && state.enabled) -> {
+                password = ""
+                step = Step.Security
+            }
             else -> home()
         }
     }
@@ -324,7 +362,7 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
     if (reviewing != null) {
         SyncProfilePanel(sync, reviewing) {
             profileReview = null
-            if (resumeSignIn) signed(true) else home()
+            if (resumeSignIn) signed(true)
         }
         return
     }
@@ -348,10 +386,10 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
         }
     }
     if (step == Step.Tv || step == Step.Send) {
-        SyncPairingPanel(sync, expected = if (step == Step.Tv) PairPurpose.Tv else PairPurpose.Device) { home() }
+        SyncPairingPanel(sync, expected = if (step == Step.Tv) PairPurpose.Tv else PairPurpose.Device) { step = Step.AddDevice }
         return
     }
-    val secret = pinProfile != null || step in setOf(Step.Receive, Step.Send, Step.Stop) || scanning || step in setOf(Step.Save, Step.Recovery, Step.Restore, Step.Tv, Step.Join)
+    val secret = pinProfile != null || step in setOf(Step.Receive, Step.Send, Step.Stop, Step.Match) || scanning || step in setOf(Step.Save, Step.Recovery, Step.Restore, Step.Tv, Step.Join)
     Dialog(
         onDismissRequest = ::back,
         properties = DialogProperties(
@@ -368,9 +406,12 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                 Text(
                     stringResource(when (step) {
                         Step.Home -> CommonR.string.sync_title
-                        Step.Accounts -> CommonR.string.accounts_title
+                        Step.Accounts, Step.Account -> CommonR.string.accounts_title
+                        Step.Match -> CommonR.string.siloSync_matchDevice
+                        Step.AddDevice -> CommonR.string.siloSync_addDevice
+                        Step.Security -> CommonR.string.siloSync_security
                         Step.More -> CommonR.string.sync_moreSignInOptions
-                        Step.Advanced -> CommonR.string.setup_advanced_show
+                        Step.Advanced -> CommonR.string.sync_turnOff
                         Step.Transferred -> CommonR.string.sync_continueScreenLock
                         Step.Join, Step.Joined -> CommonR.string.sync_join
                         Step.Confirm -> if (enrollment == null) CommonR.string.sync_join else CommonR.string.sync_title
@@ -380,7 +421,7 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                         Step.Tv -> CommonR.string.sync_pairTv
                         Step.Send -> CommonR.string.sync_addDevice
                         Step.Receive -> CommonR.string.sync_fromDevice
-                        Step.Devices -> CommonR.string.sync_manageDevices
+                        Step.Devices -> CommonR.string.sync_devices
                         Step.Pending -> CommonR.string.sync_pendingApproval
                         Step.Invite -> CommonR.string.sync_sendOffer
                         Step.Services -> CommonR.string.sync_selectService
@@ -412,49 +453,33 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                     SyncScanner(onRead = ::readCode)
                 } else when (step) {
                     Step.Home -> {
-                        Text(stringResource(if (state.enabled) CommonR.string.settings_on else CommonR.string.settings_off),
-                            style = MaterialTheme.typography.titleMedium)
-                        Text(stringResource(CommonR.string.sync_description))
-                        if (state.logoutPending) {
-                            Text(stringResource(CommonR.string.sync_logoutPending))
-                            for (job in state.signOuts) {
-                                val tasks = listOfNotNull(
-                                    if (job.televisions) stringResource(CommonR.string.sync_pendingTvSessions) else null,
-                                    if (job.players) stringResource(CommonR.string.sync_connectedApps) else null,
-                                    if (job.keys) stringResource(CommonR.string.sync_pendingServerKeys) else null,
-                                    if (job.logout) stringResource(CommonR.string.common_signOut) else null,
-                                )
-                                Text((listOf(job.account, job.server) + tasks).joinToString(" · "))
-                                job.recovery?.let { recovery ->
-                                    SyncLink(CommonR.string.common_retry) {
-                                        work {
-                                            if (!sync.retryDeparture(recovery)) failure = CommonR.string.sync_logoutPending
-                                        }
+                        if (!state.needsAttention) {
+                            Text(syncStatusLabel(state), style = MaterialTheme.typography.titleMedium)
+                            if (state.enabled) SyncLink(CommonR.string.sync_refresh) {
+                                work {
+                                    sync.refresh()
+                                    val latest = sync.state.value
+                                    if (!latest.needsAttention && latest.accounts.isNotEmpty() &&
+                                        latest.access.values.all { it == AccountAccess.Connected }) {
+                                        notice = CommonR.string.siloSync_ready
                                     }
                                 }
                             }
                         }
-                        if (state.recoveryPending) Text(stringResource(CommonR.string.sync_recoveryUncertain))
-                        if (state.deletePending) Text(stringResource(CommonR.string.sync_deleteUncertain))
-                        if (state.unavailable) Text(stringResource(CommonR.string.sync_hostUnavailable))
+                        if (!state.enabled) Text(stringResource(CommonR.string.sync_description))
+                        SyncAttention(state) {
+                            val retry: suspend () -> Unit = {
+                                if (state.backupPending) sync.retryBackup()
+                                sync.refresh()
+                                for (recovery in sync.state.value.signOuts.mapNotNull { it.recovery }) {
+                                    if (!sync.retryDeparture(recovery)) failure = CommonR.string.sync_logoutPending
+                                }
+                            }
+                            if (state.backupPending) confirm(retry) else work(retry)
+                        }
                         if (state.reviewAgain || state.recoveryConfirmed) {
                             Text(stringResource(if (state.reviewAgain) CommonR.string.sync_reviewAgain else CommonR.string.sync_recoveryActive))
                             SyncLink(CommonR.string.common_done) { work { sync.clearNotice() } }
-                        }
-                        if (state.backupPending) {
-                            Text(stringResource(CommonR.string.sync_backupPending))
-                            SyncLink(CommonR.string.sync_retryBackup) { confirm { sync.retryBackup() } }
-                        }
-                        if (state.pending) {
-                            if (!state.logoutPending) Text(stringResource(CommonR.string.sync_pending))
-                            if (state.pendingApps.isNotEmpty()) {
-                                Text(stringResource(CommonR.string.sync_pendingAppAccess))
-                                state.pendingApps.forEach { Text(it) }
-                            }
-                            if (!state.enabled) SyncLink(CommonR.string.common_retry) { work { sync.refresh(); home(CommonR.string.sync_finished) } }
-                        }
-                        if (state.enabled && (state.pending || state.unavailable)) {
-                            SyncLink(CommonR.string.common_retry) { work { sync.refresh() } }
                         }
                         if (!state.enabled) {
                             state.accounts.forEach { Text("${it.name} · ${it.server}") }
@@ -473,16 +498,28 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                             }
                             SharedTabletSetup { signed(true) }
                         }
-                        SyncLink(CommonR.string.accounts_title) { enabling = false; step = Step.Accounts }
-                        SyncLink(CommonR.string.sync_devices) { step = Step.Devices }
+                        SyncRow(stringResource(CommonR.string.accounts_title), count = state.accounts.size) {
+                            enabling = false
+                            step = Step.Accounts
+                        }
+                        SyncRow(stringResource(CommonR.string.sync_devices), count = state.deviceCount) { step = Step.Devices }
+                        if (state.enabled) {
+                            SyncRow(stringResource(CommonR.string.siloSync_security)) { step = Step.Security }
+                            SyncLink(CommonR.string.sync_turnOff) { step = Step.Advanced }
+                        } else SyncLink(CommonR.string.sync_selectService) { step = Step.Services }
+                    }
+                    Step.Security -> {
                         if (state.enabled) {
                             SyncKeyControls(sync, state, ::confirm, ::work) { home(CommonR.string.sync_finished) }
                             SyncLink(if (state.hasRecovery) CommonR.string.sync_replaceRecovery else CommonR.string.sync_newRecoveryCode) {
                                 step = Step.Recovery
                             }
+                            if (state.hasRecovery) {
+                                SyncLink(CommonR.string.sync_changeRecoveryPassword) { step = Step.Recovery }
+                                SyncLink(CommonR.string.sync_revokeRecovery) { reviewedRecovery = state.recovery; step = Step.Revoke }
+                            }
                         }
                         SyncLink(CommonR.string.sync_selectService) { step = Step.Services }
-                        if (state.enabled) SyncLink(CommonR.string.setup_advanced_show) { step = Step.Advanced }
                     }
                     Step.Transferred -> SyncButton(CommonR.string.sync_continueScreenLock, !state.enabled && state.accounts.isEmpty()) {
                         confirm { sync.openTransferredKey(); restored() }
@@ -495,21 +532,67 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                     }
                     Step.Accounts -> {
                         if (enabling) Text(stringResource(CommonR.string.sync_description))
-                        if (!enabling && panel.account == null) SyncLink(CommonR.string.sync_join) { step = Step.Join }
-                        if (panel.account == null) {
-                            if (state.savedLogins.isNotEmpty()) Text(stringResource(CommonR.string.sync_savedLogins))
-                            for (saved in state.savedLogins) {
-                                TextButton(onClick = {
-                                    work {
-                                        join = null
-                                        enrollment = sync.enrollmentLogin(saved.localId)
-                                        step = Step.Confirm
-                                    }
-                                }) { Text("${saved.name} · ${saved.server}") }
+                        if (!enabling) {
+                            for (account in state.accounts) {
+                                SyncRow(account.name, account.server) {
+                                    selected = account
+                                    step = Step.Account
+                                }
+                            }
+                            if (state.enabled) SyncLink(CommonR.string.siloSync_matchDevice, ::loadMatch)
+                            SyncLink(CommonR.string.sync_join) { step = Step.Join }
+                        }
+                        if (state.savedLogins.isNotEmpty()) Text(stringResource(CommonR.string.sync_savedLogins))
+                        for (saved in state.savedLogins) {
+                            SyncRow(saved.name, saved.server) {
+                                work {
+                                    join = null
+                                    enrollment = sync.enrollmentLogin(saved.localId)
+                                    step = Step.Confirm
+                                }
                             }
                         }
-                        for (account in state.accounts) {
-                            if (panel.account != null && panel.account != account) continue
+                    }
+                    Step.Match -> {
+                        val review = match
+                        if (review == null) {
+                            SyncLink(CommonR.string.common_retry, ::loadMatch)
+                        } else SyncMatchSummary(
+                            summary = review.summary,
+                            access = state.access,
+                            restore = {
+                                work {
+                                    match = null
+                                    sync.restoreForMatch(review)
+                                    match = sync.readDeviceMatch()
+                                }
+                            },
+                            signIn = { account -> work { sync.signInOnServer(account) } },
+                            remove = {
+                                confirm {
+                                    match = null
+                                    sync.removeForMatch(
+                                        review,
+                                        switch = { server, slot ->
+                                            check(org.siloserver.silo.android.ui.screens.servers.switchActiveAccount(
+                                                registry, auth, server, slot, teardown::flushPendingSettings,
+                                                teardown::clearAccountCaches, profiles::clearProfile,
+                                            ))
+                                        },
+                                        signOut = teardown::signOutReviewedAccount,
+                                    )
+                                    if (sync.lastSignIn !== initialSignIn) signed(true)
+                                    else match = sync.readDeviceMatch()
+                                }
+                            },
+                            reload = ::loadMatch,
+                        )
+                    }
+                    Step.Account -> {
+                        val account = selected
+                        if (account == null || account !in state.accounts) {
+                            Text(stringResource(CommonR.string.sync_reviewAgain))
+                        } else {
                             Text("${account.name} · ${account.server}", style = MaterialTheme.typography.titleMedium)
                             if (account in state.pendingProfiles) Text(stringResource(CommonR.string.sync_profilePending))
                             val access = state.access[account]
@@ -524,11 +607,17 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                             }
                             if (account in state.unverified || access == AccountAccess.SignIn) {
                                 SyncLink(CommonR.string.common_signIn) { work { sync.signInOnServer(account) } }
-                            } else Row {
-                                if (access == AccountAccess.Waiting || access == AccountAccess.Offline || access == AccountAccess.Approval) {
-                                    SyncLink(CommonR.string.common_retry) { work { signed(sync.signIn(account)) } }
-                                }
-                                SyncLink(CommonR.string.account_profiles) { profileReview = account }
+                            } else if (access == AccountAccess.Waiting || access == AccountAccess.Offline || access == AccountAccess.Approval) {
+                                SyncLink(CommonR.string.common_retry) { work { signed(sync.signIn(account)) } }
+                            }
+                            SyncRow(stringResource(CommonR.string.account_profiles), stringResource(when (state.profileSharing[account]) {
+                                true -> CommonR.string.siloSync_profilesShared
+                                false -> CommonR.string.siloSync_profilesSeparate
+                                null -> CommonR.string.siloSync_profilesUndecided
+                            })) {
+                                if (account in state.unverified || access == AccountAccess.SignIn) {
+                                    work { sync.signInOnServer(account) }
+                                } else profileReview = account
                             }
                             if (account in state.admins) {
                                 SyncLink(CommonR.string.sync_pendingApproval) {
@@ -546,10 +635,6 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                     }
                     Step.Advanced -> {
                         if (state.enabled) {
-                            if (state.hasRecovery) {
-                                SyncLink(CommonR.string.sync_changeRecoveryPassword) { step = Step.Recovery }
-                                SyncLink(CommonR.string.sync_revokeRecovery) { reviewedRecovery = state.recovery; step = Step.Revoke }
-                            }
                             SyncLink(CommonR.string.sync_turnOff) { step = Step.TurnOff }
                             SyncLink(CommonR.string.sync_deleteTitle) { reviewedVersion = state.version; step = Step.Delete }
                             SyncLink(CommonR.string.sync_stopUsing) { reviewedVersion = state.version; step = Step.Stop }
@@ -618,13 +703,19 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                             }
                         }
                     }
-                    Step.Devices -> {
-                        SyncButton(CommonR.string.sync_pairTv) { step = Step.Tv }
+                    Step.AddDevice -> {
+                        SyncRow(stringResource(CommonR.string.sync_pairTv)) { step = Step.Tv }
                         if (state.enabled || state.accounts.isNotEmpty()) {
-                            SyncLink(CommonR.string.sync_addDevice) { step = Step.Send }
+                            SyncRow(stringResource(CommonR.string.sync_addDevice)) { step = Step.Send }
                         }
-                        if (state.enabled || state.canEnroll) SyncLink(CommonR.string.sync_pageOpen) { pageOpen = true }
-                        if (state.logoutPending) Text(stringResource(CommonR.string.sync_logoutPending))
+                        if (state.enabled || state.canEnroll) SyncRow(stringResource(CommonR.string.siloSync_scanOther)) { pageOpen = true }
+                    }
+                    Step.Devices -> {
+                        SyncButton(CommonR.string.siloSync_addDevice) { step = Step.AddDevice }
+                        state.currentDevice?.let {
+                            Text(listOf(it, stringResource(CommonR.string.changeAccount_current)).joinToString(" · "),
+                                style = MaterialTheme.typography.titleMedium)
+                        }
                         for (device in state.devices) {
                             if (device.app && device == state.devices.first { it.app }) {
                                 Text(stringResource(CommonR.string.sync_connectedApps), style = MaterialTheme.typography.titleLarge)
@@ -680,7 +771,14 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                         }
                     }
                     Step.Receive -> {
-                        Text(stringResource(CommonR.string.sync_scanDevice))
+                        Text(
+                            stringResource(
+                                CommonR.string.sync_scanDevice,
+                                stringResource(CommonR.string.sync_devices),
+                                stringResource(CommonR.string.siloSync_addDevice),
+                                stringResource(CommonR.string.sync_addDevice),
+                            ),
+                        )
                         val qr = invitationQr
                         if (qr == null) CircularProgressIndicator() else SyncQr(qr)
                     }
@@ -746,13 +844,13 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                                 singleLine = true, visualTransformation = PasswordVisualTransformation(),
                                 label = { Text(stringResource(CommonR.string.sync_profileMainPin)) })
                         }
-                        fun add(profiles: Boolean) {
+                        fun add(profiles: Boolean?) {
                             pendingProfiles = profiles
                             work {
                                 val input = pin
                                 pin = ""
                                 val result = sync.enroll(requireNotNull(target), profiles, pinProfile, input, ::confirmIdentity)
-                                if (profiles && result && sync.lastSignIn != null) {
+                                if (profiles == true && result && sync.lastSignIn != null) {
                                     if (sync.needsProfileSelection()) step = Step.NextProfile
                                     else {
                                         resumeSignIn = true
@@ -794,7 +892,7 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                                 SyncButton(CommonR.string.sync_turnOn, pinProfile == null || pin.length == 4, ::turnOn)
                             }
                             pinProfile != null -> SyncButton(CommonR.string.companion_continue, pin.length == 4) { add(pendingProfiles) }
-                            !state.hasProfiles -> SyncButton(CommonR.string.companion_continue) { add(false) }
+                            !state.hasProfiles -> SyncButton(CommonR.string.companion_continue) { add(null) }
                             else -> {
                                 Text(stringResource(CommonR.string.sync_useProfiles))
                                 Row {
@@ -840,11 +938,13 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                     }
                 }
                 if (ready && !working && exitWork.intValue == 0 && afterUnlock == null && !(step == Step.Recovery && kitOffered)) {
-                    val done = !scanning && (step == Step.Home || step == Step.Accounts || step == Step.Devices || step == Step.Joined)
+                    val done = !scanning && (step == Step.Home || step == root || step == Step.Joined)
                     val label = when {
                         scanning -> CommonR.string.tvPair_enterCode
                         step == Step.Joined && state.hasProfiles -> CommonR.string.sync_tvLater
                         done -> CommonR.string.common_done
+                        step in setOf(Step.Accounts, Step.Account, Step.Match, Step.Devices, Step.AddDevice, Step.Security, Step.Advanced) ->
+                            CommonR.string.common_back
                         else -> CommonR.string.common_cancel
                     }
                     SyncLink(label, ::back)

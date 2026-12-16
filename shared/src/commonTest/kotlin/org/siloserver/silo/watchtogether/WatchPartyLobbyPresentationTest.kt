@@ -9,6 +9,7 @@ import org.siloserver.silo.model.watchtogether.RoomSnapshot
 import org.siloserver.silo.model.watchtogether.Suggestion
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 
 class WatchPartyLobbyPresentationTest {
@@ -59,6 +60,18 @@ class WatchPartyLobbyPresentationTest {
         assertEquals(WatchPartyPrimaryAction.Ready(true), watchPartyPrimaryAction(room(MemberRole.Guest, guestReady = true), features, none))
         // Ready is advisory, so guests can mark it before the host picks, as on Apple.
         assertEquals(WatchPartyPrimaryAction.Ready(false), watchPartyPrimaryAction(room(MemberRole.Guest, staged = false), features, none))
+    }
+
+    @Test
+    fun `joining a countdown does not offer lobby controls during feature negotiation`() {
+        for (role in listOf(MemberRole.Host, MemberRole.Guest)) {
+            val pending = room(role).copy(preparationPending = true)
+            val primary = watchPartyPrimaryAction(pending, features, emptyList())
+            assertEquals(WatchPartyPrimaryAction.None, primary)
+            assertNull(watchPartySecondaryAction(pending, primary))
+            val actions = watchPartyEligibility(pending, features, busy = false, personalVotesKnown = true)
+            assertFalse(actions.canStart || actions.canStage || actions.canLobbyReady)
+        }
     }
 
     @Test

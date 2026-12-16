@@ -996,6 +996,20 @@ fun TvAppNavigation(
         ).route
     }
 
+    // Inbox changes bypass the interactive sign-out and sign-in callbacks.
+    // Never leave a departed viewer's Home or playback on the back stack.
+    val tvSync: org.siloserver.silo.common.sync.TvSync = koinInject()
+    LaunchedEffect(tvSync) {
+        tvSync.inboxSessionChange.filterNotNull().collect { generation ->
+            if (!tvSync.consumeInboxSessionChange(generation)) return@collect
+            activeProfileReset.clearProfileCaches()
+            navController.navigate(accountRootRoute() ?: activeSignInRoute()) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+    }
+
     // A sign-in for the active server started from Settings › Accounts. The
     // account root sits under it, so Back returns there; a finished sign-in
     // replaces both (see onLoginSuccess).

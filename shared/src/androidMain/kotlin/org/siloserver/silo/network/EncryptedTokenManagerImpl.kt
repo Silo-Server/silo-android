@@ -635,12 +635,9 @@ class EncryptedTokenManagerImpl(
     }
 
     override suspend fun signOutSavedLogin(serverId: String, accountId: String, loginId: String): Boolean =
-        signOutServer(serverId, loginId) || signOutInactiveAccount(serverId, accountId, loginId)
+        signOutServer(serverId, loginId) || signOutAccount(serverId, accountId, loginId)
 
-    override suspend fun signOutAccount(serverId: String, accountId: String): Boolean =
-        signOutInactiveAccount(serverId, accountId, null)
-
-    private suspend fun signOutInactiveAccount(serverId: String, accountId: String, expectedLogin: String?): Boolean =
+    override suspend fun signOutAccount(serverId: String, accountId: String, expectedLogin: String?): Boolean =
         tokenWriteMutex.withLock {
             mutex.withLock {
                 ensureCacheMatchesRegistryLocked()

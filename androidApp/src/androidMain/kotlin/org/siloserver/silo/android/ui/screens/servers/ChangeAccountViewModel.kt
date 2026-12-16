@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.servers
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.sync.PhoneSync
 import org.siloserver.silo.common.sync.ProfileAccess
@@ -261,26 +263,30 @@ internal suspend fun switchActiveAccount(
     clearProfileCaches: () -> Unit,
     switched: suspend () -> Unit = {},
 ): Boolean {
-    var applied = false
-    tryAccountSwitch {
+    accountSwitch.lock()
+    try {
         val previousServer = registry.activeServerId.value
         val previousAccount = registry.activeAccountId.value
         if (previousServer != serverId || previousAccount != accountId) {
             withTimeoutOrNull(ACCOUNT_SWITCH_FLUSH_TIMEOUT_MS) { flushPendingSettings() }
         }
         try {
-            authRepository.switchToAccount(serverId, accountId)
+            // AuthRepository continues activation in its own scope if the caller leaves.
+            // Keep the lock until that activation hands back control.
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable) { authRepository.switchToAccount(serverId, accountId) }
         } finally {
             if (registry.activeServerId.value != previousServer || registry.activeAccountId.value != previousAccount) {
                 clearProfileCaches()
             }
         }
         currentCoroutineContext().ensureActive()
-        if (registry.activeServerId.value != serverId || registry.activeAccountId.value != accountId) return@tryAccountSwitch
+        if (registry.activeServerId.value != serverId || registry.activeAccountId.value != accountId) return false
         switched()
-        applied = true
+        return true
+    } finally {
+        accountSwitch.unlock()
     }
-    return applied
 }
 
 private const val ACCOUNT_SWITCH_FLUSH_TIMEOUT_MS = 5_000L

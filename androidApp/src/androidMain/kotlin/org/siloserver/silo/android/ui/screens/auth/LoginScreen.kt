@@ -105,10 +105,10 @@ import org.siloserver.silo.network.ServerRegistry
  * @param onChangeServer Back, or "Use a different server" from the server chip.
  */
 @Composable
-fun LoginScreen(
+internal fun LoginScreen(
     signupEnabled: Boolean = false,
     onNavigateToSignup: () -> Unit,
-    onNavigateToProfiles: () -> Unit,
+    onNavigateToProfiles: (SyncLoginCandidate?) -> Unit,
     onChangeServer: () -> Unit = {},
     renewing: Boolean = false,
     viewModel: LoginViewModel = koinViewModel(),
@@ -148,7 +148,7 @@ fun LoginScreen(
         if (state.loginSuccess) {
             viewModel.onLoginSuccessConsumed()
             SignInHandoff.skipsSingleProfilePicker = true
-            onNavigateToProfiles()
+            onNavigateToProfiles(viewModel.syncCandidate.takeUnless { renewing })
         }
     }
     // Each rejected password shakes the fields; an error already showing
@@ -246,7 +246,7 @@ fun LoginScreen(
         if (state.pairingRequired != false) {
             if (state.pairingRequired == true) {
                 MarqueeHeadline(title = stringResource(CommonR.string.account_signInAgain))
-                SharedTabletSetup(openInitially = true, onSignedIn = onNavigateToProfiles)
+                SharedTabletSetup(renewal = requireNotNull(viewModel.expiredAccount), onSignedIn = { onNavigateToProfiles(null) })
             }
             return@MarqueeStage
         }

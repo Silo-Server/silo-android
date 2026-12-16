@@ -89,6 +89,9 @@ fun AccountsScreen(
     val context = LocalContext.current
     var reviewKey by remember { mutableStateOf<String?>(null) }
     var pendingKey by remember { mutableStateOf<String?>(null) }
+    if (state.failedSwitch != null) {
+        AccountSwitchFailureDialog(viewModel::retrySwitch, viewModel::dismissSwitchFailure)
+    }
     var renameTarget by remember { mutableStateOf<ServerEntry?>(null) }
     var removeTarget by remember { mutableStateOf<ServerEntry?>(null) }
 
@@ -237,6 +240,9 @@ fun AccountDetailScreen(
     viewModel: ServerListViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    if (state.failedSwitch != null) {
+        AccountSwitchFailureDialog(viewModel::retrySwitch, viewModel::dismissSwitchFailure)
+    }
     val account = state.accounts.firstOrNull { it.localAccountId == accountId }
     var confirmSignOut by remember { mutableStateOf(false) }
 

@@ -6,9 +6,9 @@ import java.math.BigInteger
 import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import okio.Buffer
 import org.bouncycastle.crypto.ec.CustomNamedCurves
 import org.junit.runner.RunWith
@@ -48,7 +48,7 @@ class SyncInvitationConsentTest {
     }
 
     @Test
-    fun redeemReturnsTheAuthenticatedAccountWithProfileSharingOff() = runBlocking {
+    fun redeemReturnsTheAuthenticatedAccountWithoutChoosingProfileSharing() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = context.getSharedPreferences("sync-join-review", Context.MODE_PRIVATE)
         check(prefs.edit().clear().commit())
@@ -94,6 +94,8 @@ class SyncInvitationConsentTest {
         assertEquals(target, joined)
         assertEquals(joined, phone.state.value.accounts.single())
         val member = checkNotNull(vault.read().book().server(target.serverId)?.account(target.accountId))
-        assertEquals(JsonPrimitive(false), member["uses_profiles"])
+        // Redeeming the invitation does not answer the profile choice.
+        assertFalse("uses_profiles" in member)
+        assertFalse(joined in phone.state.value.profileSharing)
     }
 }

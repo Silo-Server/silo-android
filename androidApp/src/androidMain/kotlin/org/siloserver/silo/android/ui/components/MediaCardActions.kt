@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.components
 
+import org.siloserver.silo.android.ui.metadata.*
 import org.siloserver.silo.common.R as CommonR
 import androidx.compose.ui.res.stringResource
 import androidx.compose.material.icons.Icons
@@ -29,6 +30,7 @@ data class MediaCardActions(
     val onRemoveFromHome: (() -> Unit)? = null,
     /** Null names Continue Watching. */
     val removeFromHomeLabel: String? = null,
+    val metadata: MetadataTarget? = null,
 ) {
     val isEmpty: Boolean
         get() = onSetWatched == null &&
@@ -36,6 +38,9 @@ data class MediaCardActions(
             onToggleWatchlist == null &&
             onRemoveFromHome == null
 }
+
+@Composable
+internal fun MediaCardActions.hasMenu() = !isEmpty || (metadata?.supported == true && LocalManagement.current != null)
 
 /**
  * Long-press context menu for [MediaCard] and [BackdropCard]. Renders as a
@@ -51,7 +56,7 @@ fun MediaCardContextMenu(
     isFavorite: Boolean,
     isInWatchlist: Boolean,
 ) {
-    if (actions.isEmpty) return
+    if (!actions.hasMenu()) return
 
     SiloDropdownMenu(
         expanded = expanded,
@@ -87,6 +92,7 @@ fun MediaCardContextMenu(
                 },
             )
         }
+        ManageRow(actions.metadata, dismiss = onDismiss)
         actions.onRemoveFromHome?.let { remove ->
             MenuRow(
                 text = actions.removeFromHomeLabel ?: stringResource(CommonR.string.cardMenu_removeContinueWatching),

@@ -1,16 +1,41 @@
 # Android Watch Party implementation plan
 
-Build Watch Party for Android phone and Android TV on one shared room owner and
-one shared player binding over the existing Media3 players, with native Compose
-screens. Follow the current server contract, including its September 23
-buffering and catch-up policy. Use the merged Apple client as the reference
-native implementation. Ship behind a device-local Experimental toggle, off by
-default in release builds.
+## Current Android behavior
 
-Status: planning only. No Android implementation or playback qualification is
-claimed here. This plan replaces the September 21 draft, which predates the
-server's buffering policy and Apple's merged client. The June and July Watch
-Together plans under `docs/superpowers/` remain history.
+Watch Party runs on phones, tablets and Android TV behind Settings →
+Experimental → Watch Party. Debug builds enable it by default. Release builds
+require the viewer to turn it on. The September design below records the
+original contract. The following changes take precedence on servers that
+advertise `party_upgrades`.
+
+- The picker offers an exact episode with **See all episodes** alongside the
+  primary action. A prior shared pick takes priority over the choosing
+  profile's usual season and episode. Continue Together uses shared history.
+  Continue Watching uses the viewer's Home data. Hide for me and Undo affect
+  the corresponding party row only.
+- Host picks defaults to automatic episode advancement. **Wait for host**
+  leaves the next episode staged. A shared position in the lobby enables
+  Resume and Start from beginning. Everyone votes keeps the ballot.
+- During a countdown the player loads one paused Media3 session for the
+  room's next selection. It targets three seconds of playable buffer and can
+  acknowledge a ready paused player within two seconds of the deadline on
+  routes that cap loading. The server schedules play. The host can play
+  early, cancel, or change titles. Change title opens the picker once the
+  server confirms the lobby. An unplayed preparation sends no progress.
+- Everyone grants play, pause, seek and manual intro and recap skips. A
+  previously saved play and pause grant stays limited until the host chooses
+  Everyone. Activity cards use committed room events and show other members'
+  actions. Older servers keep their existing picker and transport policy.
+
+For playback qualification, use separate profiles and a series with at least
+three episodes. Check that both devices show the next episode and readiness,
+start without a second media load, return to the staged lobby on Cancel and
+open the picker only on the host after Change title. Confirm that a guest can
+seek while paused under Everyone, and repeat with Host only. Check Stop,
+Resume, hide and undo independently on phone, tablet and TV.
+
+## Original implementation plan
+
 [Android playback architecture](playback/README.md) continues to own Media3,
 playback-v3, timeline mapping, and output-route behavior. Tracking issue:
 [Android #355](https://github.com/Silo-Server/silo-android/issues/355).

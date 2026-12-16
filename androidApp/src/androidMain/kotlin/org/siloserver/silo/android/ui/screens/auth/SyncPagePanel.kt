@@ -127,6 +127,18 @@ internal fun SyncPagePanel(
         }
     }
 
+    val change = review.change
+    if (change != null && (change.prompt as PagePrompt.Change).action == PageAction.Share) {
+        SyncPairingAlert(
+            title = stringResource(CommonR.string.siloSync_reviewPageTitle),
+            message = stringResource(CommonR.string.sync_pageShare),
+            detail = sync.services.page,
+            onAllow = { change.answer(true) },
+            onDecline = { change.answer(false) },
+        )
+        return
+    }
+
     val secure = if (connected != null || scanning || link != null || input.isNotEmpty()) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit
     Dialog(onDismissRequest = { if (!review.committing) onClose() }, properties = DialogProperties(
         securePolicy = secure,
@@ -134,14 +146,14 @@ internal fun SyncPagePanel(
         dismissOnClickOutside = !review.committing,
     )) {
         Surface(shape = RoundedCornerShape(24.dp), tonalElevation = 4.dp) {
-            val change = review.change
             val access = review.access
             key(link, change, access, failure) {
                 // PlayerPrompt scrolls its content inside the space left by the actions.
                 val panel = if (access == null) Modifier.verticalScroll(rememberScrollState()) else Modifier
                 Column(Modifier.fillMaxWidth().then(panel).padding(22.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(stringResource(CommonR.string.sync_pageOpen), style = MaterialTheme.typography.headlineSmall)
+                    val title = if (review.waiting) CommonR.string.sync_title else CommonR.string.sync_pageOpen
+                    Text(stringResource(title), style = MaterialTheme.typography.headlineSmall)
                     when {
                         review.committing -> CircularProgressIndicator()
                         failure != null -> {
@@ -161,7 +173,10 @@ internal fun SyncPagePanel(
                         }
                         change != null -> ChangePrompt(change.prompt as PagePrompt.Change, change::answer)
                         access != null -> PlayerPrompt(access.prompt as PagePrompt.Access, access::answer)
-                        review.waiting -> Text(stringResource(CommonR.string.sync_pageWaiting))
+                        review.waiting -> {
+                            Text(sync.services.page, style = MaterialTheme.typography.titleMedium)
+                            Text(stringResource(CommonR.string.siloSync_pageConnectedHelp))
+                        }
                         else -> CircularProgressIndicator()
                     }
                     if (change == null && access == null && !review.committing) {
@@ -192,7 +207,6 @@ private fun ChangePrompt(change: PagePrompt.Change, answer: (Boolean) -> Unit) {
     change.details.forEach { Text(it, style = MaterialTheme.typography.titleMedium) }
     Button(onClick = { answer(true) }) {
         Text(stringResource(when (change.action) {
-            PageAction.Share -> CommonR.string.companion_continue
             PageAction.Delete -> CommonR.string.sync_deleteConfirm
             else -> CommonR.string.sync_pageApply
         }))

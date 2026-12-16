@@ -1,7 +1,5 @@
 package org.siloserver.silo.common.sync
 
-import org.siloserver.silo.common.ui.components.FarmAvatars
-
 import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -21,6 +19,10 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.bouncycastle.crypto.ec.CustomNamedCurves
+import org.siloserver.silo.common.ui.components.FarmAvatars
+
+// The Sync page understands the bundled presets only, independent of any server's live catalog.
+internal val syncPagePictures = FarmAvatars(null).categories.flatMap { it.presets }.mapTo(mutableSetOf()) { it.ref }
 
 enum class PageAction { Share, RemoveAccount, RemoveServer, RemoveDevice, RemoveApp, Rename, Picture, Delete }
 
@@ -174,7 +176,7 @@ internal fun JsonObject.pageView(
                 put("syncId", p.str("sync_id"))
                 p.optional("name")?.let { put("name", it) }
                 put("main", p.str("sync_id") == profiles.optional("main"))
-                p.optional("picture")?.takeIf { it in FarmAvatars.byRef }?.let { put("picture", it) }
+                p.optional("picture")?.takeIf { it in syncPagePictures }?.let { put("picture", it) }
             }
         }))
     }
@@ -334,7 +336,7 @@ internal fun JsonObject.pageChange(change: JsonObject, current: String): PagePro
                 PagePrompt.Change(PageAction.Rename, listOf(old, name))
             } else {
                 val preset = change.str("picture")
-                require(preset in FarmAvatars.byRef)
+                require(preset in syncPagePictures)
                 PagePrompt.Change(PageAction.Picture, listOf(old, preset))
             }
         }

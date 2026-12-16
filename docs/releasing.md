@@ -92,7 +92,7 @@ give out the store codes yet. Someone moving from a beta build to a store code
 has to uninstall first, because tester builds have higher version codes than the
 store build.
 
-## Silo Sync on phones
+## Silo Sync on Android and Android TV
 
 For a store that requires Play Integrity at record creation, set the Actions
 repository variable `SILO_SYNC_INTEGRITY_PROJECT_NUMBER` to the numeric Google
@@ -101,8 +101,23 @@ environment variable or `-PsiloSyncIntegrityProjectNumber=...`. With no number
 configured the app omits the proof. The store decides whether to accept creation.
 Opening an existing list and updating it do not require Play Integrity.
 
+The hosted store must accept `org.siloserver.silo` and the Play signing
+certificate. Check the store's Play Integrity settings and verify creation
+from a Play test track. The store can report ready with only Apple configured.
+
 For passkeys, publish the package and signing certificate fingerprints in the
 Sync page host’s Digital Asset Links with `delegate_permission/common.get_login_creds`.
 Configure the matching Android origins on the store. Check each signing key in
 use, including Play App Signing and any separately signed APK. Verify PRF support
 with the provider on the phone. The debug build uses the development host.
+
+Before rollout, check a server with `SILO_SYNC_ENABLED=true` and a server
+with enrollment closed. The app key capability can report `available` in
+both cases. Check that a new login can join only where `enroll` is true
+and that an existing account can still sign in where enrollment is closed.
+
+Upgrade a phone and TV with saved accounts. Check the selected profile and
+its PIN, restore a missing account on the phone, and review which local
+accounts would sign out. Pair the TV from both Android and iPhone. Confirm
+that declining an invitation keeps the current viewer and that a removal
+reaches the TV after it reconnects. Check remote sign-in separately.

@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.CircularProgressIndicator
@@ -77,7 +78,10 @@ import org.siloserver.silo.android.ui.components.marquee.MarqueeHeadline
 import org.siloserver.silo.android.ui.components.marquee.MarqueeIconButton
 import org.siloserver.silo.android.ui.components.marquee.MarqueeTopBarSpacer
 import org.siloserver.silo.android.ui.components.marquee.MarqueeWordmark
+import org.siloserver.silo.android.ui.screens.auth.syncStatusLabel
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.sync.PhoneSync
+import org.siloserver.silo.common.sync.SyncEntry
 import org.siloserver.silo.common.ui.marquee.MarqueeColors
 import org.siloserver.silo.common.ui.marquee.MarqueeProfileAvatar
 import org.siloserver.silo.common.ui.marquee.MarqueeScrim
@@ -99,7 +103,7 @@ private val CardFill = Color.White.copy(alpha = 0.06f)
  * servers, the active one first and then by last use, each under a header
  * with its mark and name, its accounts in a card below ("alex · 3 profiles",
  * badged Current or Sign in again), and "Add an account" (or "Sign in on
- * {server}" when it has none) closing the card; "Add a server" last. One
+ * {server}" when it has none) closing the card; "Add a server" and Silo Sync last. One
  * grouped list on phones and tablets alike (the app has no two-pane idiom),
  * held to a readable width. A "More accounts below" pill shows while the
  * list continues past the screen.
@@ -134,14 +138,7 @@ fun ChangeAccountScreen(
     BackHandler(enabled = onBack != null && !state.isWorking) { onBack?.invoke() }
 
     if (state.failedSwitch != null) {
-        SiloDialog(
-            title = stringResource(CommonR.string.accounts_error_change),
-            onDismissRequest = viewModel::dismissSwitchFailure,
-            actions = listOf(
-                SiloDialogAction(stringResource(CommonR.string.common_retry), viewModel::retrySwitch),
-                SiloDialogAction(stringResource(CommonR.string.common_cancel), viewModel::dismissSwitchFailure),
-            ),
-        )
+        AccountSwitchFailureDialog(viewModel::retrySwitch, viewModel::dismissSwitchFailure)
     }
 
     val listState = rememberLazyListState()
@@ -220,6 +217,26 @@ fun ChangeAccountScreen(
                             enabled = !state.isWorking,
                             onClick = onAddServer,
                         )
+                    }
+                    item(key = "sync") {
+                        val sync = koinInject<PhoneSync>()
+                        val syncState by sync.state.collectAsState()
+                        CardSegment(
+                            shape = CardShape,
+                            showDivider = false,
+                            enabled = !state.isWorking,
+                            onClick = { sync.showPanel(SyncEntry.Settings) },
+                            modifier = Modifier.padding(top = 12.dp),
+                        ) {
+                            Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.Sync, contentDescription = null, tint = MarqueeColors.InkSecondary)
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(stringResource(CommonR.string.sync_title), color = MarqueeColors.Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                                Text(syncStatusLabel(syncState), color = MarqueeColors.InkSecondary, fontSize = 13.sp)
+                            }
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = MarqueeColors.InkTertiary)
+                        }
                     }
                 }
                 // There is more below: a fade and a pill that scrolls on.
@@ -445,4 +462,16 @@ private fun MoreBelowPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
         Text(stringResource(CommonR.string.changeAccount_moreBelow), color = MarqueeColors.Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = MarqueeColors.Ink, modifier = Modifier.size(18.dp))
     }
+}
+
+@Composable
+internal fun AccountSwitchFailureDialog(onRetry: () -> Unit, onDismiss: () -> Unit) {
+    SiloDialog(
+        title = stringResource(CommonR.string.accounts_error_change),
+        onDismissRequest = onDismiss,
+        actions = listOf(
+            SiloDialogAction(stringResource(CommonR.string.common_retry), onRetry),
+            SiloDialogAction(stringResource(CommonR.string.common_cancel), onDismiss),
+        ),
+    )
 }

@@ -558,6 +558,7 @@ class LoginViewModelSsoTest {
         f.registry.accounts.value = listOf(active)
         advanceUntilIdle()
         assertEquals(listOf(active to "access"), calls)
+        assertEquals(SyncLoginCandidate("saved", "a", "1"), vm.syncCandidate)
         assertTrue(vm.uiState.value.loginSuccess)
         vm.close()
         f.close()

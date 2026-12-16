@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.components
 
+import org.siloserver.silo.android.ui.metadata.MetadataTarget
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -55,8 +56,9 @@ fun rememberBrowseItemCardActions(
         mutableStateOf(item)
     }
 
-    val actions = remember(item.contentId, item.userState, item.positionSeconds, coordinator, scope) {
+    val actions = remember(item.contentId, item.type, item.title, item.userState, item.positionSeconds, coordinator, scope) {
         MediaCardActions(
+            metadata = MetadataTarget(item.contentId, item.type, item.title, card = true),
             onSetWatched = { watched ->
                 val writeIntent = coordinator.beginWatched(item.contentId, watched)
                 val previous = state

@@ -418,7 +418,7 @@ class PairingReceiver(
                     tvDeviceId = device,
                     state = advertisement.state,
                     supportedVersions = if (sync != null) listOf(1, 2) else listOf(PairingProtocol.VERSION),
-                    tvPlatform = if (sync != null) "androidtv" else null,
+                    tvPlatform = if (sync != null) identity.platform else null,
                 ),
             )
 

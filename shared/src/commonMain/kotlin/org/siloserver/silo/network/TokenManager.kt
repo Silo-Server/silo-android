@@ -296,9 +296,10 @@ interface TokenManager {
      * Accounts, or replacing an expired account): deletes it and its
      * credential slot; its local data then leaves with it. False when
      * [accountId] is the active account (use [signOutServer]), is not saved
-     * on [serverId], or the implementation keeps no accounts.
+     * on [serverId], or the implementation keeps no accounts. Check
+     * [expectedLogin], if supplied, in the same write as the removal.
      */
-    suspend fun signOutAccount(serverId: String, accountId: String): Boolean = false
+    suspend fun signOutAccount(serverId: String, accountId: String, expectedLogin: String? = null): Boolean = false
 
     /** Returns the saved login marker for exactly this account, including an inactive account. */
     suspend fun savedLoginId(serverId: String, accountId: String): String? = null

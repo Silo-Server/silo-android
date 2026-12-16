@@ -60,6 +60,9 @@ data class PhoneSyncState(
     val savedLogins: List<SavedSyncLogin> = emptyList(),
     val access: Map<SyncAccount, AccountAccess> = emptyMap(),
     val pending: Boolean = false,
+    val unpublished: Boolean = false,
+    val pendingTv: Boolean = false,
+    val profileSharing: Map<SyncAccount, Boolean> = emptyMap(),
     val hasRecovery: Boolean = false,
     val openerLost: Boolean = false,
     val canEnroll: Boolean = false,
@@ -69,8 +72,15 @@ data class PhoneSyncState(
     val invitations: List<TvInvitation> = emptyList(),
     val accounts: List<SyncAccount> = emptyList(),
     val devices: List<SyncDevice> = emptyList(),
+    val currentDevice: String? = null,
     val pendingApps: List<String> = emptyList(),
-)
+    val pendingDevices: List<String> = emptyList(),
+) {
+    val deviceCount get() = devices.count { !it.app } + if (currentDevice == null) 0 else 1
+    val needsAttention get() = pending || deletePending || recoveryPending || unavailable || unpublished ||
+        backupPending || logoutPending || pendingTv || pendingApps.isNotEmpty() || signOuts.isNotEmpty() ||
+        pendingProfiles.isNotEmpty() || pendingDevices.isNotEmpty()
+}
 
 /** A pairing link carries no intent. Only the authenticated hello identifies the requested action. */
 class SyncPanelRequest internal constructor(
@@ -198,6 +208,13 @@ class PhoneSync internal constructor(
         panel.value = SyncPanelRequest(entry = entry, login = login, account = account)
     }
 
+    /** Retain the login reviewed on the offer through the enrollment and PIN checks. */
+    fun showLoginOffer(review: SyncLoginReview, login: SavedSyncLogin, enabled: Boolean) {
+        if (login.localId != review.target.account || state.value.enabled != enabled) return
+        panel.compareAndSet(null, SyncPanelRequest(enrollment = review.target, login = login,
+            entry = if (enabled) SyncEntry.Accounts else SyncEntry.Enroll))
+    }
+
     fun hidePanel() { panel.value = null }
 
     private fun load(): JsonObject {
@@ -223,6 +240,14 @@ class PhoneSync internal constructor(
             SyncAccount(server.verifiedServerId ?: return@mapNotNull null, user, server.displayName,
                 row.username?.takeIf { it.isNotBlank() } ?: user)
         }
+        val unpublished = local.rows("edits").isNotEmpty() || "creating" in local || "retire_openers" in local
+        val removing = local.rows("departures").isNotEmpty() || local.rows("device_removals").isNotEmpty() || doc.pendingCleanup()
+        val delivery = local.rows("invitations").any { "sent" !in it || "withdraw" in it }
+        val outstanding = if (removing) doc.pagePending(local.rows("departures")).map { it as JsonObject } else emptyList()
+        fun labels(vararg kinds: String) = outstanding.filter { it.str("kind") in kinds }.mapNotNull {
+            listOfNotNull(it.optional("account"), it.optional("server"), it.optional("name"))
+                .joinToString(" · ").takeIf(String::isNotBlank)
+        }
         result.value = PhoneSyncState(
             version = if ("record" in local) local.number("version") else 0,
             recovery = local.recoveryId(),
@@ -232,7 +257,7 @@ class PhoneSync internal constructor(
             unavailable = "unavailable" in local,
             reviewAgain = "review_again" in local,
             signOuts = local.pendingSignOuts(),
-            logoutPending = local.rows("departures").isNotEmpty() || local.rows("device_removals").isNotEmpty() || doc.pendingCleanup(),
+            logoutPending = removing,
             backupPending = "backup_pending" in local,
             access = accounts.mapNotNull { account ->
                 val access = local.access(account) ?: return@mapNotNull null
@@ -243,12 +268,13 @@ class PhoneSync internal constructor(
                 account to access
             }.toMap(),
             hasProfiles = doc.value("profiles").objects("items").isNotEmpty(),
+            profileSharing = doc.profileSharing(accounts),
+            unpublished = unpublished,
+            pendingTv = delivery || outstanding.any { it.str("kind") == "notice" },
             savedLogins = saved,
             enabled = "record" in local,
             openerLost = "opener_lost" in local,
-            pending = local.rows("device_removals").isNotEmpty() || "retire_openers" in local || local.rows("edits").isNotEmpty() || "creating" in local || SyncProfiles.pending(doc) ||
-                doc.pendingCleanup() || local.rows("departures").isNotEmpty() ||
-                local.rows("invitations").any { "sent" !in it || "withdraw" in it },
+            pending = removing || unpublished || delivery || SyncProfiles.pending(doc),
             invitations = local.invitations(),
             hasRecovery = doc.objects("openers").any { it.str("type") == "recovery" },
             canEnroll = registry.activeAccount.value?.let { it.serverUserId != null && !it.needsSignIn && it.localAccountId !in shared } == true,
@@ -256,6 +282,7 @@ class PhoneSync internal constructor(
             pendingProfiles = (SyncProfiles.pendingProfiles(doc) + profiles.needsReview).distinct().filter { it in accounts },
             accounts = accounts,
             admins = accounts.filter { doc.server(it.serverId)?.account(it.accountId)?.optional("role") == "admin" },
+            currentDevice = if ("record" in local) doc.member("devices", local.str("id"))?.optional("name") ?: name else null,
             devices = doc.objects("devices").filter { it.str("id") != local.str("id") }.map {
                 val pending = local.tvRecoveryLabels(it)
                 val access = local.tvAccess(it, doc, accounts, tvLogins)
@@ -270,14 +297,10 @@ class PhoneSync internal constructor(
                 SyncDevice(app.str("id"), app.optional("name") ?: app.str("id"), false, app = true,
                     memberships = memberships.map { "${it.name} · ${it.server}" })
             },
-            pendingApps = doc.value("removed").rows("apps").flatMap { app ->
-                app.rows("revocations").filter { job ->
-                    "settled_at" !in job || (job.optional("reopened_at") ?: "") >= job.str("settled_at")
-                }.map { job ->
-                    val member = accounts.find { it.serverId == job.str("server_id") && it.accountId == job.str("account_id") }
-                    listOf(app.str("id"), member?.name ?: job.str("account_id"), member?.server ?: job.str("server_id")).joinToString(" · ")
-                }
-            },
+            pendingApps = labels("app"),
+            pendingDevices = (labels("device", "inbox") + local.rows("device_removals").mapNotNull {
+                doc.member("devices", it.str("id"))?.optional("name")
+            }).distinct(),
         )
     }
 
@@ -497,7 +520,7 @@ class PhoneSync internal constructor(
     // Capture the authenticated identity under the same lock as redemption. A later
     // sign-in must never become the target of the invitation's profile review.
     suspend fun join(join: SyncJoin, review: ReviewIdentity = { IdentityChoice.Cancel }): SyncAccount? = run { local ->
-        if (connect(beforeJoin(local), join.address, useProfiles = false, join = join, review = review)) {
+        if (connect(beforeJoin(local), join.address, useProfiles = null, join = join, review = review)) {
             checkNotNull(lastSignIn)
         } else null
     }
@@ -651,10 +674,73 @@ class PhoneSync internal constructor(
             saved?.takeUnless { it.needsSignIn }?.localAccountId)
     }
 
-    internal suspend fun introduceAccounts(initial: JsonObject): JsonObject {
+    private suspend fun readMatch(local: JsonObject): MatchPlan {
+        local.requirePublishedList()
+        // Even a 304 must come from the store during this review. Never fall back to the cache.
+        val fresh = store.refresh(local)
+        val generation = identities.generation.value
+        if (tokens.hasTemporaryScope()) throw SyncReviewChanged()
+        val accounts = registry.accounts.value
+        val entries = registry.entries.value
+        val active = registry.activeAccountId.value
+        val owners = tablet?.profileOwners().orEmpty()
+        val saved = accounts.sortedBy { it.localAccountId }.map { row ->
+            val server = entries.singleOrNull { it.id == row.serverId } ?: throw SyncReviewChanged()
+            val login = tokens.savedLoginId(row.serverId, row.localAccountId)
+            val owner = owners[row.localAccountId]
+            if (owner != null && owner.loginId != login) throw SyncReviewChanged()
+            MatchLogin(row.serverId, row.localAccountId, server.verifiedServerId, row.serverUserId,
+                row.username?.takeIf { it.isNotBlank() } ?: row.serverUserId.orEmpty(),
+                server.url.savedSyncAddress(), login, row.needsSignIn,
+                owner != null || (row.needsSignIn && tablet?.requiresPairing(row) == true))
+        }
+        if (identities.generation.value != generation || registry.accounts.value != accounts ||
+            registry.entries.value != entries || registry.activeAccountId.value != active ||
+            owners != tablet?.profileOwners().orEmpty() || tokens.hasTemporaryScope()) throw SyncReviewChanged()
+        return fresh.deviceMatch(saved, active)
+    }
+
+    suspend fun readDeviceMatch() = run { SyncDeviceMatch(readMatch(it)) }
+
+    suspend fun restoreForMatch(review: SyncDeviceMatch) = run { local ->
+        val plan = review.plan
+        plan.requireCurrent(readMatch(local))
+        if (plan.add.isEmpty()) throw SyncReviewChanged()
+        val staged = plan.add.entries.fold(load()) { state, (member, status) -> state.accessStatus(member, status) }
+        vault.write(staged)
+        val previous = lastSignIn
+        val restored = introduceAccounts(staged, plan.add.keys)
+        if (plan.active != null && registry.activeAccountId.value == plan.active) lastSignIn = previous
+        // Introductions can publish device keys. Compare the accepted record again before allowing removal.
+        store.refresh(restored)
+        Unit
+    }
+
+    suspend fun removeForMatch(
+        review: SyncDeviceMatch,
+        switch: suspend (server: String, slot: String) -> Unit,
+        signOut: ReviewedSignOut,
+    ) = run {
+        review.plan.removeExtras(
+            read = { readMatch(load()) },
+            switch = { server, slot ->
+                try {
+                    switch(server, slot)
+                } finally {
+                    if (registry.activeAccountId.value == slot) {
+                        lastSignIn = review.plan.keep.entries.single { it.value.slot == slot }.key
+                    }
+                }
+            },
+            signOut = signOut,
+        )
+    }
+
+    internal suspend fun introduceAccounts(initial: JsonObject, selected: Set<SyncAccount>? = null): JsonObject {
         val previous = registry.activeAccount.value?.takeUnless { it.needsSignIn }
         val connected = mutableListOf<org.siloserver.silo.model.server.AccountEntry>()
         for (account in initial.book().members()) {
+            if (selected != null && account !in selected) continue
             val local = load()
             if (local.access(account) !in setOf(AccountAccess.Waiting, AccountAccess.Offline)) continue
             val result = withTimeoutOrNull(20_000) { attemptAccount(local, account) }
@@ -677,7 +763,7 @@ class PhoneSync internal constructor(
         }
         // Flush the journal once, after all selections settle. Always read the
         // latest vault under its lock, including edits made while we waited.
-        if (connected.isNotEmpty()) background.launch {
+        if (connected.isNotEmpty() && selected == null) background.launch {
             try {
                 this@PhoneSync.run { store.refresh(it) }
             } catch (cancel: CancellationException) {

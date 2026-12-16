@@ -173,6 +173,60 @@ class SyncSavedLoginRecoveryTest {
         }
     }
 
+    @Test
+    fun matchingRechecksThePublishedListAndTheExactSavedLogin() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("sync-device-match", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val barrier = DefaultIdentityTransitionBarrier()
+        val registry = AndroidServerRegistry(prefs, barrier)
+        val tokens = EncryptedTokenManagerImpl(prefs, registry, barrier)
+        val server = registry.addOrUpdate(url)
+        registry.setVerifiedServerId(server, target.serverId)
+        suspend fun login(user: String) = tokens.replaceAccountSession(serverId = server, accessToken = user,
+            refreshToken = "refresh", expiresIn = 3600, account = AccountSignIn(user, user))
+        val extra = login("extra")
+        val viewer = login(target.accountId)
+        val original = enrolled(server, viewer, requireNotNull(tokens.savedLoginId(server, viewer)), false)
+        val vault = object : RecordVault by original {
+            val saved = original.read().set("record", random(16).b64()).set("version", 1)
+                .set("store", "https://store.example.com").set("token", "device")
+            override fun read() = saved
+        }
+        var offline = false
+        val transport = SyncTransport { request ->
+            check(request.url.host == "store.example.com" && request.header("If-None-Match") == "\"1\"")
+            if (offline) throw IOException("offline")
+            SyncResponse(emptyBody, 304, null)
+        }
+        val phone = PhoneSync(context, registry, tokens, RegistryPairingAuthPort(tokens, registry),
+            RegistryCompanionPairingServerStore(registry, tokens, barrier), object : CompanionDeviceLoginApprover {
+                override suspend fun lookup(destination: CompanionPairingDestination, code: String) = error("Unexpected")
+                override suspend fun approve(destination: CompanionPairingDestination, code: String) = error("Unexpected")
+                override suspend fun deny(destination: CompanionPairingDestination, code: String) = error("Unexpected")
+            }, barrier, object : CleartextOriginConsent {
+                override suspend fun isApproved(origin: String) = false
+            }, vault = vault, http = transport)
+        val review = phone.readDeviceMatch()
+        assertTrue(review.summary.canRemove)
+        assertEquals(extra, review.summary.remove.single().localId)
+        val remove: ReviewedSignOut = { sid, slot, login, check ->
+            check()
+            tokens.signOutAccount(sid, slot, login)
+        }
+        val switch: suspend (String, String) -> Unit = { _, _ -> error("The viewer should remain active") }
+        offline = true
+        assertFailsWith<IOException> { phone.removeForMatch(review, switch, remove) }
+        offline = false
+        assertEquals(extra, login("extra"))
+        registry.switchToAccount(server, viewer)
+        assertFailsWith<SyncReviewChanged> { phone.removeForMatch(review, switch, remove) }
+        assertEquals(2, registry.accounts.value.size)
+        phone.removeForMatch(phone.readDeviceMatch(), switch, remove)
+        assertEquals(viewer, registry.accounts.value.single().localAccountId)
+        assertEquals(viewer, registry.activeAccountId.value)
+    }
+
     @Test fun anExpiredInactiveLoginCanUseItsEnrolledKey() = exercise("recover")
     @Test fun interveningSwitchDropsTheLateRecovery() = exercise("switch")
     @Test fun cancellationReleasesTheOriginalVaultLock() = exercise("cancel")

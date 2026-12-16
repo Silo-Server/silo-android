@@ -15,7 +15,6 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.sync.PhoneSync
 import org.siloserver.silo.common.sync.PhoneSyncState
 import org.siloserver.silo.common.sync.SyncEntry
-import org.siloserver.silo.common.sync.AccountAccess
 import org.siloserver.silo.android.ui.screens.settings.SettingsNavigationRow
 import org.siloserver.silo.android.ui.screens.settings.SettingsSectionCard
 import org.siloserver.silo.model.profile.ActiveProfileStore
@@ -78,27 +77,10 @@ internal fun SyncAccountActions(offer: SyncWatchOffer, sync: PhoneSync, profiles
                 enabled = enabled, showChevron = false, onClick = offer::finish,
             )
         }
-        for (account in state.accounts) {
-            val action = when (state.access[account]) {
-                AccountAccess.Offline -> CommonR.string.sync_introOffline
-                AccountAccess.Approval -> CommonR.string.sync_approval
-                AccountAccess.ChangedKey -> CommonR.string.sync_serverKeyChanged
-                AccountAccess.SignIn -> CommonR.string.sync_introSignIn
-                AccountAccess.Waiting -> CommonR.string.common_signIn
-                else -> when {
-                    account in state.unverified -> CommonR.string.sync_introSignIn
-                    account in state.pendingProfiles -> CommonR.string.sync_profilePending
-                    else -> continue
-                }
-            }
-            SettingsNavigationRow(
-                label = "${account.name} · ${account.server}", description = stringResource(action),
-                enabled = enabled, onClick = { sync.showPanel(SyncEntry.Accounts, account = account) },
-            )
-        }
         SettingsNavigationRow(
             label = stringResource(CommonR.string.sync_title),
-            enabled = enabled, onClick = { sync.showPanel(SyncEntry.Accounts) },
+            description = syncStatusLabel(state),
+            enabled = enabled, onClick = { sync.showPanel() },
         )
     }
 }

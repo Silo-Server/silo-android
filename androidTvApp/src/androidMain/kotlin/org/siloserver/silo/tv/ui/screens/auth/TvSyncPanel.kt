@@ -37,6 +37,7 @@ import org.siloserver.silo.tv.ui.components.tvOutlinedTextFieldColors
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeButton
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeButtonKind
 import org.siloserver.silo.model.auth.DeviceCodeFormat
+import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.tv.ui.components.TvDialog
 import org.siloserver.silo.tv.ui.components.TvDialogAction
 import org.siloserver.silo.tv.ui.components.TvDialogActionStyle
@@ -47,6 +48,7 @@ import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeSetupSteps
 internal fun AdvertiseSyncCode(
     advertisement: PairingAdvertisement,
     onPaired: (List<PairingCommittedAccount>) -> Unit,
+    renewal: AccountEntry? = null,
     sync: TvSync = koinInject(),
 ) {
     val paired by rememberUpdatedState(onPaired)
@@ -65,9 +67,9 @@ internal fun AdvertiseSyncCode(
             TvMarqueeCodeTiles(DeviceCodeFormat.display(code))
         }
     }
-    LaunchedEffect(owner, sync, advertisement, revision, attempt) {
+    LaunchedEffect(owner, sync, advertisement, renewal, revision, attempt) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            val accounts = sync.advertise(advertisement)
+            val accounts = sync.advertise(advertisement, renewal)
             if (accounts.isNotEmpty()) paired(accounts)
         }
     }

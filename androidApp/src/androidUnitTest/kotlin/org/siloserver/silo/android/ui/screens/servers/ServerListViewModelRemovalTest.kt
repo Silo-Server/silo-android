@@ -66,14 +66,36 @@ class ServerListViewModelRemovalTest {
         }
     }
 
-    private fun viewModel(unregisterPush: suspend (String) -> PushRemoval?): ServerListViewModel {
+    @Test
+    fun settingsRetriesTheRequestedSignInAfterActivationFails() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        var fail = true
+        val viewModel = viewModel({ null }, registry(beforeSwitch = { check(!fail) }))
+        try {
+            viewModel.onAddAccount("cabin")
+            assertEquals(FailedAccountSwitch("cabin", null), viewModel.uiState.value.failedSwitch)
+            assertEquals(null, viewModel.uiState.value.switchedTo)
+            fail = false
+            viewModel.retrySwitch()
+            assertEquals(null, viewModel.uiState.value.failedSwitch)
+            assertEquals(ServerSwitchDestination.Login, viewModel.uiState.value.switchedTo)
+        } finally {
+            viewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+            Dispatchers.resetMain()
+        }
+    }
+
+    private fun viewModel(
+        unregisterPush: suspend (String) -> PushRemoval?,
+        servers: ServerRegistry = registry(),
+    ): ServerListViewModel {
         val tokens = TokenManagerImpl()
         val profiles = ProfileRepository(ProfileApi(http, ApiV2Gate.Unrestricted), tokens)
         val launchPreferences = RuntimeEnvironment.getApplication().getSharedPreferences("launch", Context.MODE_PRIVATE)
         return ServerListViewModel(
-            serverRegistry = registry(),
+            serverRegistry = servers,
             tokenManager = tokens,
-            authRepository = AuthRepository(AuthApi(http, ApiV2Gate.Unrestricted), tokens),
+            authRepository = AuthRepository(AuthApi(http, ApiV2Gate.Unrestricted), tokens, servers),
             activeProfileReset = ActiveProfileReset(
                 profiles, idle(), ProfileLaunchPreferences(launchPreferences), idle(),
                 ActiveProfileStore(profiles), idle(), idle(), idle(), idle(),

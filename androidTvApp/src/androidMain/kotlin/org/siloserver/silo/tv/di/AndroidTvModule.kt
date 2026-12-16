@@ -2,11 +2,12 @@
 
 package org.siloserver.silo.tv.di
 
+import org.siloserver.silo.tv.ui.util.visibleOnTv
+import org.siloserver.silo.network.getOrNull
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.SettingsRepository
 import org.siloserver.silo.tv.BuildConfig
 import org.siloserver.silo.tv.data.preferences.LegacyTvPrefsMigration
-import org.siloserver.silo.tv.data.preferences.TvHomeSectionPreferences
 import org.siloserver.silo.tv.data.preferences.TvLibrarySelectionStore
 import org.siloserver.silo.common.network.AndroidDeviceMetadataProvider
 import org.siloserver.silo.common.pairing.TvDeviceName
@@ -308,9 +309,18 @@ val androidTvModule = module {
         org.siloserver.silo.common.settings.BrowsePrefsStore(androidContext(), get(), keyPrefix = "androidtv")
     }
 
-    // tvOS-parity Home row visibility/order, local to this TV and partitioned
-    // by active server + profile.
-    single { TvHomeSectionPreferences(androidContext(), get()) }
+    // Home Sections editor: the active profile's Home row order and
+    // visibility, read from and saved to the server.
+    single<org.siloserver.silo.repository.LegacyHomeLayoutStore> {
+        org.siloserver.silo.tv.ui.screens.settings.LegacyTvHomeLayout(androidContext())
+    }
+    viewModel {
+        val data = get<org.siloserver.silo.repository.PersonalDataRepository>()
+        org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel(get(), get()) {
+            val libraries = data.knownUserLibraries().getOrNull().orEmpty()
+            org.siloserver.silo.tv.ui.screens.settings.tvHomeRowFilter(libraries)
+        }
+    }
 
     // One-shot legacy `tv_prefs` import (playback settings → server device
     // overrides; selected-library id → active profile's selection store).
@@ -368,18 +378,19 @@ val androidTvModule = module {
     // that might be the active destination at the moment the link arrives.
     single<MutableStateFlow<Uri?>>(named("pendingDeepLink")) { MutableStateFlow(null) }
 
-    // LAN companion-pairing receiver engine (TV). The advertiser owns the NSD +
+    // Use the TV metadata spelling for QR, device sign-in and future invitations.
     single {
         val context = androidContext()
         org.siloserver.silo.common.sync.TvSync(
             context, get(), get(),
             org.siloserver.silo.common.pairing.RegistryPairingAuthPort(get(), get(), get(), get()),
-            deviceName = { org.siloserver.silo.common.pairing.TvDeviceName.current(context) },
+            deviceName = { TvDeviceName.current(context) },
+            devicePlatform = "android-tv",
         )
     }
     single { org.siloserver.silo.common.sync.TvSharedProfiles(get(), get(), get(), get()) }
-    // TLS-PSK socket lifecycle; the receiver is the transport-agnostic state
-    // machine. A later step wires the UI to PairingReceiver.status.
+    // The advertiser owns NSD and the TLS-PSK socket lifecycle.
+    // The receiver runs the pairing session and publishes progress to the UI.
     single {
         val identityApi = get<org.siloserver.silo.network.api.ServerIdentityApi>()
         org.siloserver.silo.common.pairing.PairingReceiver(
@@ -584,7 +595,13 @@ val androidTvModule = module {
 
     // Content ViewModels
     // Starts hidden: the screens that show its rows report when they are on screen.
-    viewModel { HomeViewModel(get(), get(), get(), get(), getOrNull(), get(), get(), catalogLanguage = get(), startShown = false) }
+    viewModel {
+        HomeViewModel(
+            get(), get(), get(), get(), getOrNull(), get(), get(),
+            catalogLanguage = get(), startShown = false, homeLayoutChanges = get(), homeLayouts = get(),
+            hasVisibleCards = { rows -> rows.visibleOnTv().isNotEmpty() },
+        )
+    }
     viewModel { org.siloserver.silo.tv.ui.screens.home.TvUpcomingViewModel(get()) }
     viewModel { RecommendationsViewModel(get(), catalogLanguage = get()) }
     // The Requests page loads its view models when it composes.
@@ -700,6 +717,7 @@ val androidTvModule = module {
     viewModel {
         val catalog = get<org.siloserver.silo.repository.CatalogRepository>()
         org.siloserver.silo.viewmodel.WatchPartyPickerViewModel(
+            catalog = catalog,
             repository = get(),
             availability = get(),
             search = { query ->

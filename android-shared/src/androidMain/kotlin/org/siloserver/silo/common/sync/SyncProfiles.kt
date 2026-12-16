@@ -92,6 +92,13 @@ private fun JsonObject.update(target: SyncAccount, changes: JsonObject): JsonObj
     return replaceRow("servers", server) { it.str("server_id") }
 }
 private fun JsonObject.enabled() = yes("uses_profiles") && !yes("profile_detach")
+
+/** Absence of uses_profiles means the person has not chosen yet. */
+internal fun JsonObject.profileSharing(accounts: List<SyncAccount>): Map<SyncAccount, Boolean> =
+    accounts.mapNotNull { member ->
+        val row = server(member.serverId)?.account(member.accountId) ?: return@mapNotNull null
+        if ("uses_profiles" !in row) null else member to row.enabled()
+    }.toMap()
 private fun JsonObject.selects(id: String) = enabled() && ("profile_selection" !in this || id in ids("profile_selection"))
 private fun JsonObject.base() = if ("profile_base_version" in this) number("profile_base_version") else 0L
 private fun JsonObject.version() = number("version").also { require(it in 0..MAX_VERSION) }
@@ -920,6 +927,17 @@ internal class SyncProfiles(
         }
         return state
     }
+}
+
+/** Record a first choice without detaching profiles that another device has since shared. */
+suspend fun PhoneSync.keepProfilesSeparate(account: SyncAccount, expectedVersion: Long) = run { local ->
+    val state = store.refresh(local)
+    val doc = state.book()
+    val version = if ("record" in state) state.number("version") else 0L
+    if (version != expectedVersion || account !in doc.members() || "uses_profiles" in doc.row(account) ||
+        "unverified" in state.value("accounts").value(account.key())) throw SyncReviewChanged()
+    store.commitProfiles(state, doc.update(account, emptyBody.with("uses_profiles" to JsonPrimitive(false))))
+    Unit
 }
 
 suspend fun PhoneSync.retryProfileDeletion(review: ProfileReview, pin: String?) =

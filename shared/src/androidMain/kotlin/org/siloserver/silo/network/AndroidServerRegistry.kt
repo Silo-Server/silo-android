@@ -182,7 +182,15 @@ class AndroidServerRegistry(
     }
 
     override suspend fun setCachedProfiles(accountId: String, profiles: List<CachedProfile>) {
-        mutex.withLock { updateAccountLocked(accountId) { it.copy(cachedProfiles = profiles) } }
+        mutex.withLock {
+            updateAccountLocked(accountId) { account ->
+                // Older servers can omit sync_id. Keep it only for the same account and profile.
+                val previous = account.cachedProfiles.associateBy { it.id }
+                account.copy(cachedProfiles = profiles.map { profile ->
+                    if (profile.syncId != null) profile else profile.copy(syncId = previous[profile.id]?.syncId)
+                })
+            }
+        }
     }
 
     override suspend fun setMaxProfiles(accountId: String, maxProfiles: Int?) {

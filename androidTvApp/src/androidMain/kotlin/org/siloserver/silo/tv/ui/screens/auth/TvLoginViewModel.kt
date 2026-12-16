@@ -280,7 +280,7 @@ class TvLoginViewModel(
     private val manualSignIn: suspend (AccountEntry, String) -> Boolean = { _, _ -> true },
 ) : ViewModel(), NearbySignInCodeSource {
 
-    private val expiredAccount = serverRegistry?.activeAccount?.value?.takeIf { it.needsSignIn }
+    internal val expiredAccount = serverRegistry?.activeAccount?.value?.takeIf { it.needsSignIn }
 
     private val _uiState = MutableStateFlow(
         TvLoginUiState(pairingRequired = if (expiredAccount == null) false else null, sessionExpired = sessionExpired),
@@ -502,7 +502,10 @@ class TvLoginViewModel(
      * turned password sign-in off while the TV sat in the background).
      */
     fun onStart() {
-        if (_uiState.value.pairingRequired != false) return
+        if (_uiState.value.pairingRequired != false) {
+            visible = true
+            return
+        }
         if (!visible && !authCompleted) refreshSignInOptions()
         if (visible && deviceLoginJob?.isActive == true) return
         visible = true

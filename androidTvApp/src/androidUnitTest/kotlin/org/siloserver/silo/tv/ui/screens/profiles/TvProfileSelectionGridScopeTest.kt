@@ -10,6 +10,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import org.siloserver.silo.common.R as CommonR
@@ -27,6 +28,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.siloserver.silo.model.profile.Profile
+import org.siloserver.silo.model.server.ServerContract
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
@@ -48,8 +50,12 @@ class TvProfileSelectionGridScopeTest {
         Dispatchers.resetMain()
     }
 
-    private class Picker(val onRefresh: suspend () -> Unit = {}) : TvProfilePicker {
-        val tile = Profile(id = "shared", name = "Shared", syncId = "shared-id")
+    private class Picker(
+        hasPin: Boolean = false,
+        val onSelect: suspend (() -> Boolean) -> TvProfileResult = { TvProfileResult.Offline },
+        val onRefresh: suspend () -> Unit = {},
+    ) : TvProfilePicker {
+        val tile = Profile(id = "shared", name = "Shared", syncId = "shared-id", hasPin = hasPin)
         val destinations = mutableListOf<String>()
         var calls = 0
         override suspend fun refresh(): List<TvProfileFace> {
@@ -63,7 +69,7 @@ class TvProfileSelectionGridScopeTest {
             expected: AuthScopeSnapshot, face: TvProfileFace, destination: String, pin: String?, current: () -> Boolean,
         ): TvProfileResult {
             destinations += destination
-            return TvProfileResult.Offline
+            return onSelect(current)
         }
     }
 
@@ -78,6 +84,42 @@ class TvProfileSelectionGridScopeTest {
         advanceUntilIdle()
         assertEquals(2, picker.calls)
         assertEquals(emptyList(), model.uiState.value.faces)
+    }
+
+    @Test
+    fun `reload invalidates a pending shared PIN result before showing the replacement grid`() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val barrier = DefaultIdentityTransitionBarrier()
+        val tokens = TvScopeTokenManager(barrier).apply { accountId = "account" }
+        val resume = CompletableDeferred<Unit>()
+        val currentAtReply = CompletableDeferred<Boolean>()
+        val picker = Picker(hasPin = true, onSelect = { current ->
+            resume.await()
+            currentAtReply.complete(current())
+            TvProfileResult.Locked
+        })
+        val replacement = Profile(id = "local", name = "Local", hasPin = true)
+        val repository = TvQueueProfileRepository(
+            tokens, barrier,
+            ArrayDeque(listOf(ApiResult.Success(listOf(picker.tile)), ApiResult.Success(listOf(replacement)))),
+        )
+        val model = TvProfileSelectionViewModel(repository, shared = picker)
+        advanceUntilIdle()
+        model.onProfileSelected(picker.tile)
+        model.onPinEntered("1234")
+        advanceUntilIdle()
+        assertEquals(listOf("account"), picker.destinations)
+
+        model.loadProfiles()
+        advanceUntilIdle()
+        assertNull(model.uiState.value.pinProfile)
+        model.onProfileSelected(replacement)
+        resume.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(false, currentAtReply.await())
+        assertEquals(replacement, model.uiState.value.pinProfile)
+        assertNull(model.uiState.value.pinError)
+        assertNull(model.uiState.value.selectedProfileId)
     }
 
     @Test
@@ -171,6 +213,34 @@ class TvProfileSelectionGridScopeTest {
     }
 
     @Test
+    fun accountChangeDuringListingReloadsTheOpenAccount() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val barrier = DefaultIdentityTransitionBarrier()
+        val tokens = TvScopeTokenManager(barrier)
+        val registry = MutableContractRegistry(ServerContract.V2)
+        registry.activeAccountId.value = "old"
+        val current = Profile(id = "new-profile", name = "New profile")
+        val repository = TvQueueProfileRepository(
+            tokens, barrier,
+            ArrayDeque(
+                listOf(
+                    ApiResult.Success(listOf(Profile(id = "old-profile", name = "Old profile"))),
+                    ApiResult.Success(listOf(current)),
+                ),
+            ),
+        ) { call ->
+            if (call == 1) {
+                barrier.changing(IdentityTransitionKind.SERVER_SWITCH) {
+                    registry.activeAccountId.value = "new"
+                }
+            }
+        }
+        val picker = TvProfileSelectionViewModel(repository, serverRegistry = registry)
+        advanceUntilIdle()
+        assertEquals(listOf(current), picker.uiState.value.profiles)
+    }
+
+    @Test
     fun `failed reload under a new scope does not qualify the old grid as new`() = runTest {
         Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
         val barrier = DefaultIdentityTransitionBarrier()
@@ -252,8 +322,8 @@ private class TvQueueProfileRepository(
     tokenManager: TokenManager,
     barrier: DefaultIdentityTransitionBarrier,
     private val results: ArrayDeque<ApiResult<List<Profile>>>,
-    private val beforeResult: suspend (Int) -> Unit = {},
     client: HttpClient = HttpClient(MockEngine { respond("{}") }),
+    private val beforeResult: suspend (Int) -> Unit = {},
 ) : ProfileRepository(
     profileApi = ProfileApi(client, ApiV2Gate.Unrestricted, tokenManager),
     tokenManager = tokenManager,

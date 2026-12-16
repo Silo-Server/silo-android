@@ -95,6 +95,11 @@ class SignOutTeardown(
         if (!authRepository.logout(target)) return false
         nativeSignIn.discardPending()
         if (signedOutOf != null) nativeSignIn.requestAccountChoice(signedOutOf, autoStart = startSignIn)
+        clearAccountCaches()
+        return true
+    }
+
+    internal fun clearAccountCaches() {
         libraryPlaybackPrefsStore.clear()
         overlayPrefsStore.clear()
         activeProfileStore.reset()
@@ -104,7 +109,6 @@ class SignOutTeardown(
         episodeSpoilerStore.clear()
         requestsFeatureStore.reset()
         metadataAiFeatureStore.reset()
-        return true
     }
 
     /**
@@ -140,10 +144,32 @@ class SignOutTeardown(
         if (serverRegistry.activeServerId.value == serverId && serverRegistry.activeAccountId.value == accountId) {
             return signOut()
         }
+        return signOutInactive(serverId, accountId, null) {}
+    }
+
+    /** Sync switches away from any departing viewer before removing a reviewed login. */
+    suspend fun signOutReviewedAccount(
+        serverId: String,
+        accountId: String,
+        login: String,
+        recheck: suspend () -> Unit,
+    ): Boolean = signOutInactive(serverId, accountId, login, recheck)
+
+    private suspend fun signOutInactive(
+        serverId: String,
+        accountId: String,
+        expectedLogin: String?,
+        recheck: suspend () -> Unit,
+    ): Boolean {
         var removal: PushRemoval? = null
         tolerateFailure { removal = unregisterPush(serverId, accountId) }
-        val signedOut = authRepository.signOutAccount(serverId, accountId)
-        if (!signedOut) removal?.let { tolerateFailure { restorePush(it) } }
-        return signedOut
+        var signedOut = false
+        try {
+            recheck()
+            signedOut = authRepository.signOutAccount(serverId, accountId, expectedLogin)
+            return signedOut
+        } finally {
+            if (!signedOut) removal?.let { tolerateFailure { restorePush(it) } }
+        }
     }
 }

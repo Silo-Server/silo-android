@@ -67,14 +67,16 @@ class SyncEnrollmentTest {
 
     @Test
     fun disabledKeysDoNotPromptForSignInOrPin() = runTest {
-        val client = SyncSignIn(SyncTransport { call ->
-            assertEquals("/silo/api/v2/auth/keys/capability", call.url.encodedPath)
-            SyncResponse(emptyBody.set("server_id", "server").set("state", "disabled")
-                .with("enroll" to JsonPrimitive(true)), 200, null)
-        }, "phone")
-        val error = assertFailsWith<EnrollmentRefused> { client.enrollmentCapability("https://example.test/silo", "server") }
-        assertTrue(error.disabled)
-        assertFalse(error.signInAgain)
+        for ((state, enroll) in listOf("disabled" to true, "available" to false)) {
+            val client = SyncSignIn(SyncTransport { call ->
+                assertEquals("/silo/api/v2/auth/keys/capability", call.url.encodedPath)
+                SyncResponse(emptyBody.set("server_id", "server").set("state", state)
+                    .with("enroll" to JsonPrimitive(enroll)), 200, null)
+            }, "phone")
+            val error = assertFailsWith<EnrollmentRefused> { client.enrollmentCapability("https://example.test/silo", "server") }
+            assertTrue(error.disabled)
+            assertFalse(error.signInAgain)
+        }
     }
 
     @Test

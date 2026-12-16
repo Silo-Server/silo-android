@@ -147,15 +147,20 @@ class AuthRepository(
      * active: ends its session on the server with a request pinned to that
      * account (best effort; an expired account has none to end), then deletes
      * the account on this device ([TokenManager.signOutAccount]). False when
-     * it is the active account, which signs out through [logout].
+     * it is the active account, which signs out through [logout]. With
+     * [expectedLogin], only remove the login confirmed in a Sync review.
      */
-    suspend fun signOutAccount(serverId: String, accountId: String): Boolean {
+    suspend fun signOutAccount(serverId: String, accountId: String, expectedLogin: String? = null): Boolean {
         val registry = serverRegistry ?: return false
         if (registry.activeServerId.value == serverId && registry.activeAccountId.value == accountId) return false
         val account = registry.accounts.value.firstOrNull { it.localAccountId == accountId && it.serverId == serverId }
             ?: return false
         val url = registry.entries.value.firstOrNull { it.id == serverId }?.url
         val generation = runCatching { tokenManager.captureAccountSessionExpectation() }.getOrNull()?.generation
+        // Check after capturing the request generation. A later replacement
+        // invalidates the pinned request and the final local removal.
+        if (expectedLogin != null && (expectedLogin.isBlank() ||
+                tokenManager.savedLoginId(serverId, accountId) != expectedLogin)) return false
         if (!account.needsSignIn && url != null && generation != null) {
             try {
                 authApi.logout(AuthScopeSnapshot.profileless(serverId, url, generation, accountId))
@@ -166,7 +171,7 @@ class AuthRepository(
                 // Best effort: an unreachable server must not block local sign-out.
             }
         }
-        return tokenManager.signOutAccount(serverId, accountId)
+        return tokenManager.signOutAccount(serverId, accountId, expectedLogin)
     }
 
     /**

@@ -450,6 +450,13 @@ private fun TvDetailContent(
     onCollectionItem: (contentId: String) -> Unit,
     shuffleLauncher: org.siloserver.silo.common.ui.ShuffleLauncher,
 ) {
+    // Run only on the standalone page, after the series redirect decision.
+    // A cache read must not delay the detail request or the redirect.
+    if (detail.originalLanguage.isNullOrBlank()) {
+        detail.seriesId?.takeIf { it.isNotBlank() }?.let { seriesId ->
+            LaunchedEffect(viewModel, seriesId) { viewModel.loadSeriesAudioLanguage(seriesId) }
+        }
+    }
     val resources = localizedResources()
     val configuration = LocalConfiguration.current
     val playFocus = remember { FocusRequester() }

@@ -17,6 +17,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -87,7 +88,8 @@ class TvSearchBoxSetsTest {
             libraryScopeStore = TvLibraryScopeStore(ApplicationProvider.getApplicationContext(), tokens),
         )
         try {
-            awaitState { TvSearchMediaType.Movies in viewModel.uiState.value.availableMediaTypes }
+            // Movies is present before the initial library load sets the box set flag.
+            viewModel.viewModelScope.coroutineContext[Job]!!.children.toList().joinAll()
             viewModel.onQueryChanged("harry potter")
             viewModel.submitSearch()
             awaitState { viewModel.uiState.value.items.any { it.contentId == "hp1" } }

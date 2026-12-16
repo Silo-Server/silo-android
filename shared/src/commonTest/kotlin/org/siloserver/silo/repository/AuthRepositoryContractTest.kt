@@ -27,6 +27,7 @@ import kotlinx.coroutines.test.runTest
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.api.BrandingApi
 import org.siloserver.silo.network.api.BrandingStatus
+import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.model.server.ServerContract
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.ServerRegistry
@@ -40,6 +41,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -708,6 +710,41 @@ class AuthRepositoryContractTest {
         assertEquals(mapOf("a" to ServerContract.V2), registry.contracts)
     }
 
+    @Test
+    fun reviewedSignOutSkipsReplacedLoginsBeforeAndDuringLogout() = runTest {
+        val registry = ContractRegistry()
+        registry.accounts.value = listOf(AccountEntry("second", "b"))
+        var login = "new"
+        var requests = 0
+        val tokens = object : TokenManager by SwitchRecordingTokenManager() {
+            override suspend fun savedLoginId(serverId: String, accountId: String) = login
+            override suspend fun signOutAccount(serverId: String, accountId: String, expectedLogin: String?): Boolean {
+                assertEquals("b", serverId)
+                assertEquals("second", accountId)
+                assertEquals("reviewed", expectedLogin)
+                return login == expectedLogin
+            }
+        }
+        val http = client {
+            requests++
+            if (requests == 1) login = "replacement"
+            respond("", HttpStatusCode.NoContent)
+        }
+        try {
+            val auth = repository(registry, http, tokens)
+            assertFalse(auth.signOutAccount("b", "second", "reviewed"))
+            assertEquals(0, requests)
+            login = "reviewed"
+            assertFalse(auth.signOutAccount("b", "second", "reviewed"))
+            assertEquals(1, requests)
+            login = "reviewed"
+            assertTrue(auth.signOutAccount("b", "second", "reviewed"))
+            assertEquals(2, requests)
+        } finally {
+            http.close()
+        }
+    }
+
     private fun respondWith(status: HttpStatusCode, body: String, contentType: String) = client {
         respond(body, status, headersOf(HttpHeaders.ContentType, contentType))
     }
@@ -745,6 +782,7 @@ class AuthRepositoryContractTest {
 
 private class ContractRegistry(initialContract: ServerContract = ServerContract.UNKNOWN) : ServerRegistry {
     private val activeId = MutableStateFlow<String?>("a")
+    override val accounts = MutableStateFlow(emptyList<AccountEntry>())
     val contracts = mutableMapOf<String, ServerContract>()
     val fetchedNames = mutableMapOf<String, String?>()
 

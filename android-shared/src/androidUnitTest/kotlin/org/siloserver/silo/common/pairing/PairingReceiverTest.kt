@@ -808,6 +808,30 @@ class PairingReceiverTest {
     }
 
     @Test
+    fun cleanEofWaitsForTheFirstSaveBeforePublishingCompletion() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val auth = FakeAuthPort().apply { persistGate = gate }
+        val login = FakeDeviceLogin()
+        val recv = receiver(auth, login)
+        val transport = FakeTransport()
+        val job = launch { recv.run(transport) }
+        settle()
+        transport.deliver(PairingMessage.PushServer("https://srv.test", "Srv"))
+        settle()
+        recv.allowPendingServer()
+        settle()
+        login.approve()
+        settle()
+        transport.close()
+        settle()
+        assertTrue(job.isActive)
+        gate.complete(Unit)
+        job.join()
+        assertEquals("https://srv.test", auth.committedSessions.single().serverUrl)
+        assertEquals(PairingReceiverStatus.Completed(listOf("Srv")), recv.status.value)
+    }
+
+    @Test
     fun aSaveThatOutlivesItsConnectionLeavesTheNextRequestAlone() = runTest {
         val auth = FakeAuthPort().apply { persistGate = kotlinx.coroutines.CompletableDeferred() }
         val login = FakeDeviceLogin()

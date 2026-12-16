@@ -43,6 +43,7 @@ import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
+import org.siloserver.silo.pairing.PairingReceiverState
 
 class TvSyncApproval internal constructor(
     val server: String,
@@ -75,12 +76,15 @@ class TvSync internal constructor(
     private val vault: RecordVault,
     private val clock: () -> Instant = Instant::now,
     private val deviceName: (() -> String)? = null,
+    private val devicePlatform: String = "android",
     private val http: SyncTransport = SyncHttp(),
 ) {
     constructor(
         context: Context, registry: ServerRegistry, tokens: TokenManager, auth: RegistryPairingAuthPort,
         deviceName: (() -> String)? = null,
-    ) : this(context, registry, tokens, auth, SyncVault(context, "tv"), deviceName = deviceName)
+        devicePlatform: String = "android",
+    ) : this(context, registry, tokens, auth, SyncVault(context, "tv"),
+        deviceName = deviceName, devicePlatform = devicePlatform)
 
     val services = SyncServices(context)
     private val name get() = deviceName?.invoke() ?: TvDeviceName.fitted(Build.MODEL.orEmpty(), 120).ifBlank { TvDeviceName.FALLBACK }
@@ -93,6 +97,18 @@ class TvSync internal constructor(
     val removal = removed.asStateFlow()
     private val items = MutableStateFlow<List<TvInboxItem>>(emptyList())
     val accountInbox = items.asStateFlow()
+
+    // A withdrawal or accepted invitation can change the active login while
+    // another screen is open. Keep its generation across Activity recreation.
+    private val pendingSession = MutableStateFlow<Long?>(null)
+    val inboxSessionChange = pendingSession.asStateFlow()
+
+    suspend fun consumeInboxSessionChange(generation: Long): Boolean {
+        val active = tokens.snapshotCurrentScope()
+        return pendingSession.compareAndSet(generation, null) && active?.identityGeneration == generation &&
+            active.credentialGenerationId == null
+    }
+
     private val inboxGeneration = MutableStateFlow(0)
 
     /** Wake the existing foreground reader, including when a check was requested during its last read. */
@@ -139,7 +155,10 @@ class TvSync internal constructor(
         vault.write(vault.read().replaceRow("slots", slot))
     }
 
-    suspend fun advertise(advertisement: PairingAdvertisement = PairingAdvertisement.Setup): List<PairingCommittedAccount> = withContext(Dispatchers.IO) {
+    suspend fun advertise(
+        advertisement: PairingAdvertisement = PairingAdvertisement.Setup,
+        renewal: AccountEntry? = null,
+    ): List<PairingCommittedAccount> = withContext(Dispatchers.IO) {
         stale.value = false
         unavailable.value = false
         val signedIn = mutableListOf<PairingCommittedAccount>()
@@ -148,6 +167,13 @@ class TvSync internal constructor(
                 currentCoroutineContext().ensureActive()
                 try {
                     owner.first { it == null }
+                    // A saved account's Sign in again accepts only its own membership.
+                    // A separate setup visit can still add other accounts.
+                    val renewing = renewal?.let { expired ->
+                        pairedRows(expired).single().also { check(isCurrentRenewal(it)) }
+                    }
+                    val target = if (renewing == null) advertisement else
+                        PairingAdvertisement(PairingReceiverState.Login, serverIdentity = renewing.str("serverId"))
                     val token = Any()
                     try {
                         coroutineScope {
@@ -162,9 +188,9 @@ class TvSync internal constructor(
                                     // The direct route is already selected. Send hello
                                     // before waiting on any foreground inbox request.
                                     val device = UUID.randomUUID().toString()
-                                    sendHello(relay, first, advertisement, device)
+                                    sendHello(relay, first, target, device)
                                     lock.withLock {
-                                        exchange(relay, signedIn, advertisement, device, started = { _, _, start ->
+                                        exchange(relay, signedIn, target, device, renewing = renewing, started = { _, _, start ->
                                             comparison.value = start.str("user_code")
                                         }, finished = { comparison.value = null })
                                     }
@@ -219,7 +245,7 @@ class TvSync internal constructor(
             put("intent", "tv")
             put("tvName", name)
             put("tvDeviceId", device)
-            put("tvPlatform", "androidtv")
+            put("tvPlatform", devicePlatform)
             put("state", advertisement.state.wire)
             advertisement.serverIdentity?.let { put("serverIdentity", it) }
             put("supportedVersions", JsonArray(listOf(JsonPrimitive(1), JsonPrimitive(2))))
@@ -232,6 +258,7 @@ class TvSync internal constructor(
         accepted: () -> Unit = {},
         started: (String, String, JsonObject) -> Unit = { _, _, _ -> },
         finished: () -> Unit = {},
+        renewing: JsonObject? = null,
     ) = coroutineScope {
         var slot = tvSlot(device)
         var approvedStore: String? = null
@@ -247,12 +274,14 @@ class TvSync internal constructor(
                     val url = httpsAddress(message.str("serverURL"))
                     val scope = message.set("serverId", message.str("serverIdentity")).checkedScope()
                     val result = emptyBody.set("serverURL", message.str("serverURL"))
-                    if (advertisement.serverIdentity != null &&
-                        (advertisement.serverIdentity != scope.str("serverId") || signedIn.isNotEmpty())) {
+                    val wrongServer = advertisement.serverIdentity != null &&
+                        (advertisement.serverIdentity != scope.str("serverId") || signedIn.isNotEmpty())
+                    val wrongMembership = renewing != null && (!renewing.sameJoin(scope) || !isCurrentRenewal(renewing))
+                    if (wrongServer || wrongMembership) {
                         relay.send("serverResult", result.set("status", "failed").set("error", "identity_mismatch"))
                         continue
                     }
-                    val proposed = message.optional("storeURL")?.let(::serviceOrigin) ?: services.store
+                    val proposed = message.optional("storeURL")?.let(::serviceOrigin) ?: approvedStore ?: services.store
                     require(approvedStore == null || approvedStore == proposed)
                     val previous = pairedLogin(scope)
                     if (!ask(url, message.optional("accountName") ?: scope.str("accountId"),
@@ -264,7 +293,8 @@ class TvSync internal constructor(
                     accepted()
                     try {
                         val verified = verifiedAddress(url, message, scope.str("serverId"))
-                        val (saved, committed) = signIn(slot, scope, verified, message.optional("serverName"), relay, null, url, previous) {
+                        val (saved, committed) = signIn(slot, scope, verified, message.optional("serverName"),
+                            relay, null, url, previous, renewing) {
                             started(verified, message.optional("serverName") ?: url, it)
                         }
                         slot = saved
@@ -338,7 +368,7 @@ class TvSync internal constructor(
     ): LoginResponse {
         require(received.sameJoin(scope) && received.str("url") == url)
         val prior = wireJson.decodeFromJsonElement<LoginResponse>(received.getValue("tokens"))
-        val remaining = received.number("expires") - Instant.now().epochSecond
+        val remaining = received.number("expires") - clock().epochSecond
         if (remaining > 0) return prior.copy(expiresIn = minOf(remaining, prior.expiresIn))
         val rotated = try {
             http.request("$url/api/v2/auth/refresh", "POST", emptyBody.set("refresh_token", prior.refreshToken), headers).body
@@ -359,11 +389,17 @@ class TvSync internal constructor(
         offer: JsonObject?,
         pushedUrl: String = url,
         replacing: JsonObject? = null,
+        renewing: JsonObject? = null,
         started: (JsonObject) -> Unit = {},
     ): Pair<JsonObject, PairingCommittedAccount> {
         val serverId = scope.str("serverId")
         val accountId = scope.str("accountId")
-        val fence = auth.captureExpectedIdentity()
+        val identity = auth.captureExpectedIdentity()
+        val fence = if (renewing == null) identity else {
+            require(replacing == null && isCurrentRenewal(renewing))
+            requireNotNull(identity)
+            identity.copy(installationAllowed = { identity.installationAllowed() && isCurrentRenewal(renewing) })
+        }
         if (offer != null) require(SyncSignIn(http, name).identity(url) == serverId)
         val existing = registry.entries.value.filter { it.verifiedServerId == serverId || it.url.removeSuffix("/") == url }
         val live = registry.accounts.value.filter { account ->
@@ -374,7 +410,7 @@ class TvSync internal constructor(
             require(live.single().localAccountId == previous.str("localAccount") && pairedLogin(scope) == previous)
         }
         val priorLogout = replacing?.let { logoutJob(it) }
-        val headers = mapOf("X-Silo-Device-Id" to slot.str("id"), "X-Silo-Device-Platform" to "androidtv")
+        val headers = mapOf("X-Silo-Device-Id" to slot.str("id"), "X-Silo-Device-Platform" to devicePlatform)
         val base = "$url/api/v2/auth/device"
         val capability = http.request("$base/capability", headers = headers).body
         require(capability.str("state") == "available" && capability["session_binding"]?.jsonPrimitive?.booleanOrNull == true)
@@ -383,7 +419,7 @@ class TvSync internal constructor(
         val start = if (offer == null) {
             http.request("$base/start", "POST", buildJsonObject {
                 put("device_name", name)
-                put("device_platform", "androidtv")
+                put("device_platform", devicePlatform)
                 put("binding", binding)
             }, headers).body
         } else null
@@ -421,16 +457,20 @@ class TvSync internal constructor(
                             interval = poll.number("poll_after").coerceAtLeast(1)
                             return@withContext null
                         }
-                        if (offer != null && poll.str("status") in setOf("consumed", "denied", "expired")) throw EndedOffer()
+                        if (offer != null && poll.str("status") in setOf("consumed", "denied", "expired", "canceled")) {
+                            throw EndedOffer()
+                        }
                         require(poll.str("status") == "approved")
+                        require("temporary" !in poll || poll["temporary"] == JsonPrimitive(false))
                         wireJson.decodeFromJsonElement<LoginResponse>(poll.getValue("tokens"))
                     }
                     require(login.user.id == accountId && login.expiresIn > 0)
                     completed = true
                     val pending = scope.set("url", url).set("name", login.user.username.ifBlank { accountId })
                         .set("binding", binding)
+                        .let { if (renewing == null) it else it.set("renewed", renewing.str("login")) }
                     val journal = if (offer == null) slot else slot.replaceRow("received",
-                        scope.set("id", binding).set("url", url).set("expires", Instant.now().epochSecond + login.expiresIn)
+                        scope.set("id", binding).set("url", url).set("expires", clock().epochSecond + login.expiresIn)
                             .with("tokens" to wireJson.encodeToJsonElement(login)))
                     val staged = journal.with("installing" to if (priorLogout == null) pending else pending.with("previous" to priorLogout))
                     save(staged)
@@ -441,14 +481,19 @@ class TvSync internal constructor(
                 return withContext(NonCancellable) {
                     var installation = staged
                     val saved = requireNotNull(auth.commitSyncSession(url, serverName, login.accessToken, login.refreshToken,
-                        login.expiresIn, fence, serverId, login.user, replacing?.str("localServer")) { localServer, loginId ->
+                        login.expiresIn, fence, serverId, login.user, (renewing ?: replacing)?.str("localServer")) { localServer, loginId ->
                         installation = staged.with("installing" to staged.value("installing")
                             .set("localServer", localServer).set("login", loginId))
                         save(installation)
                     })
-                    val updated = reconcileLogin(installation)
-                    check(updated.ownedLogin(scope) != null)
-                    updated to saved
+                    try {
+                        val updated = reconcileLogin(installation)
+                        check(updated.ownedLogin(scope) != null)
+                        updated to saved
+                    } finally {
+                        // The credential commit changed viewers even if the receipt needs recovery.
+                        if (offer != null && fence != null) pendingSession.value = fence.generation + 1
+                    }
                 }
             }
         } finally {
@@ -474,6 +519,7 @@ class TvSync internal constructor(
         if ("installing" !in slot) return slot
         val pending = slot.value("installing")
         var next = JsonObject(slot - "installing")
+        var replaced: String? = null
         for (user in registry.accounts.value.filter { it.serverUserId == pending.str("accountId") && !it.needsSignIn }) {
             val server = user.serverId
             val account = user.localAccountId
@@ -489,21 +535,28 @@ class TvSync internal constructor(
                 if (access.encodeToByteArray().hash().b64() != original) continue
             }
             check(tokens.savedLoginId(server, account) == login)
-            val owned = JsonObject(pending - "accessHash" - "previous").set("localServer", server)
+            val owned = JsonObject(pending - "accessHash" - "previous" - "renewed").set("localServer", server)
                 .set("localAccount", account).set("login", login)
             next = next.with("accounts" to JsonArray(next.rows("accounts").filterNot { it.sameJoin(owned) } + owned))
+            replaced = pending.value("previous").optional("id") ?: pending.optional("renewed")
             if ("previous" in pending) next = next.replaceRow("logouts", pending.value("previous"))
             next.rows("offers").firstOrNull { it.str("fingerprint") == pending.str("binding") }?.let {
                 next = next.dropRow("received", pending.str("binding")).retireOffer(it)
             }
             break
         }
-        save(next)
-        val replaced = pending.value("previous").optional("id")
-        if (replaced != null && next.member("logouts", replaced) != null) {
-            for (prior in vault.read().rows("slots")) {
-                if (prior.rows("accounts").any { it.str("login") == replaced }) save(prior.dropRowByLogin(replaced))
+        // Publish the new owner and retire the old claim together. After expiry
+        // there is no credential left to log out, but the old claim still exists.
+        synchronized(vault) {
+            var doc = vault.read().replaceRow("slots", next)
+            if (replaced != null) {
+                for (prior in doc.rows("slots")) {
+                    if (prior.rows("accounts").any { it.str("login") == replaced }) {
+                        doc = doc.replaceRow("slots", prior.dropRowByLogin(replaced))
+                    }
+                }
             }
+            vault.write(doc)
         }
         return next
     }
@@ -536,7 +589,11 @@ class TvSync internal constructor(
                     slot = slot.replaceRow("logouts", job).replaceRow("notices", emptyBody.set("id", login).set("label", label))
                     save(slot)
                 }
+                val active = tokens.snapshotCurrentScope()
                 check(tokens.signOutSavedLogin(server, user, login))
+                if (active?.serverId == server && active.accountId == user && registry.activeAccountId.value == null) {
+                    pendingSession.value = active.identityGeneration + 1
+                }
             }
             slot = slot.dropRowByLogin(login).also(::save)
         }
@@ -565,20 +622,30 @@ class TvSync internal constructor(
         return slot
     }
 
+    private fun pairedRows(expired: AccountEntry): List<JsonObject> {
+        val verified = registry.entries.value.singleOrNull { it.id == expired.serverId }?.verifiedServerId
+        return synchronized(vault) {
+            vault.read().rows("slots").flatMap { slot ->
+                slot.rows("accounts").filter { row ->
+                    row.str("localServer") == expired.serverId && row.str("localAccount") == expired.localAccountId &&
+                        row.str("accountId") == expired.serverUserId && (verified == null || row.str("serverId") == verified)
+                }
+            }
+        }
+    }
+
+    private fun isCurrentRenewal(row: JsonObject): Boolean {
+        val active = registry.activeAccount.value ?: return false
+        return active.needsSignIn && active.serverId == row.str("localServer") &&
+            active.localAccountId == row.str("localAccount") && active.serverUserId == row.str("accountId")
+    }
+
     // Expiry clears the token marker. The saved account still belongs to its
     // pairing, including while a withdrawal waits. Only signIn can bind a new session.
     suspend fun requiresPairing(expired: AccountEntry): Boolean = withContext(Dispatchers.IO) {
         if (!expired.needsSignIn) return@withContext false
         try {
-            val verified = registry.entries.value.singleOrNull { it.id == expired.serverId }?.verifiedServerId
-            synchronized(vault) {
-                vault.read().rows("slots").any { slot ->
-                    slot.rows("accounts").any { row ->
-                        row.str("localServer") == expired.serverId && row.str("localAccount") == expired.localAccountId &&
-                            row.str("accountId") == expired.serverUserId && (verified == null || row.str("serverId") == verified)
-                    }
-                }
-            }
+            pairedRows(expired).isNotEmpty()
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
@@ -640,7 +707,7 @@ class TvSync internal constructor(
         val original = vault.read().member("slots", choice.slot) ?: return@withLock false
         val current = refreshSlot(original)
         val offer = current.rows("offers").singleOrNull { it == choice.offer } ?: return@withLock false
-        if (!offer.validOffer(Instant.now())) return@withLock false
+        if (!offer.validOffer(clock())) return@withLock false
         val endpoint = offer.savedInvitationEndpoint()
         val updated = if (!accept || endpoint == null) {
             current.retireOffer(offer, declined = true).also(::save)
@@ -723,8 +790,14 @@ class TvSync internal constructor(
             var nextExpiry: Instant? = null
             try {
                 lock.withLock {
-                    for (original in vault.read().rows("slots")) {
+                    val slots = vault.read().rows("slots")
+                    val recovering = slots.any { "installing" in it }
+                    for (entry in slots) {
                         try {
+                            // Recovering a newer installation can retire a claim in another slot.
+                            val original = if (recovering) {
+                                vault.read().member("slots", entry.str("id")) ?: continue
+                            } else entry
                             val deadline = original.nextRetirement()
                             if (expiryWake == generation && (deadline == null || deadline > clock())) {
                                 if (deadline != null) nextExpiry = minOf(nextExpiry ?: deadline, deadline)

@@ -48,6 +48,7 @@ class MembershipV2Api(
             client.request("/api/v2/$list/${itemId.encodeURLPathPart()}") {
                 method = if (present) HttpMethod.Put else HttpMethod.Delete
                 scope?.let { authScope(it) }
+                freshSiloAuth()
                 singleAttempt()
             }
         }) { }

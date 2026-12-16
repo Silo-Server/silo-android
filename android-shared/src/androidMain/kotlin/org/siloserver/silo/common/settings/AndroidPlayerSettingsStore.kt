@@ -445,9 +445,14 @@ class AndroidPlayerSettingsStore(
     // re-sent. Anything already a tag passes through untouched.
     override val audioLanguageFlow: Flow<String> =
         profileScopedFlow("") { p, s ->
-            LanguageOptions.migrateLegacyValue(
-                p.stringFor(s, PlaybackSettingsKeys.AudioLanguage, ""),
-            )
+            val key = PlaybackSettingsKeys.AudioLanguage
+            val stored = p.stringFor(s, key, "")
+            // A null device row means Original. Only removing the row inherits the profile.
+            if (stored.isEmpty() && key in p[deviceOverridesKey(s)].orEmpty()) {
+                LanguageOptions.ORIGINAL
+            } else {
+                LanguageOptions.migrateLegacyValue(stored)
+            }
         }
 
     override val videoGravityFlow: Flow<String> =

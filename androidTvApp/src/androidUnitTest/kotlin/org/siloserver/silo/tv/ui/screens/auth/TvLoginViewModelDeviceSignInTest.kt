@@ -726,6 +726,29 @@ class TvLoginViewModelDeviceSignInTest {
     }
 
     @Test
+    fun ordinaryLoginFollowsVisibilityWhileThePairingCheckIsPending() = runTest(dispatcher) {
+        for (resumeDuringCheck in listOf(false, true)) {
+            val expired = AccountEntry("saved", "entry-1", "1", "alice", needsSignIn = true)
+            val registry = FakeRegistry().apply { activeAccount.value = expired }
+            val api = FakeDeviceApi()
+            val vm = viewModel(FakeTokens(), api, registry = registry, requiresPairing = {
+                delay(1_000)
+                false
+            })
+            runCurrent()
+            vm.onStop()
+            if (resumeDuringCheck) vm.onStart()
+            advanceTimeBy(1_100)
+            assertEquals(if (resumeDuringCheck) 1 else 0, api.starts)
+            if (!resumeDuringCheck) vm.onStart()
+            runCurrent()
+            assertEquals(1, api.starts)
+            assertEquals(1, api.polls)
+            vm.onStop()
+        }
+    }
+
+    @Test
     fun pairedTvRequiresSetupBeforePasswordNetworkOrDeviceApproval() = runTest(dispatcher) {
         val expired = AccountEntry("saved", "entry-1", "1", "alice", needsSignIn = true)
         val registry = FakeRegistry().apply { activeAccount.value = expired }

@@ -88,10 +88,8 @@ val isBuildingBundle = gradle.startParameter.taskNames.any {
 
 kotlin {
     androidTarget {
-        compilations.all {
-            kotlinOptions {
-                jvmTarget = "21"
-            }
+        compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
         }
     }
 
@@ -291,6 +289,8 @@ android {
             // BouncyCastle (bcprov/bctls/bcutil) + jspecify each ship this OSGi
             // multi-release stub; drop the duplicates so the APK packages.
             excludes += "/META-INF/versions/*/OSGI-INF/MANIFEST.MF"
+            // Preserve the license files shipped by all three Bouncy Castle modules.
+            merges += "/META-INF/LICENSE.md"
         }
     }
 

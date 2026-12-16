@@ -147,8 +147,13 @@ fun SettingsScreen(
     val matchesHistory = search.matches(*searchTerms(CommonR.string.settings_search_terms_history, "library", "history", "watch history"))
     val matchesCollections = search.matches(*searchTerms(CommonR.string.settings_search_terms_collections, "library", "collections"))
     val sync = org.koin.compose.koinInject<org.siloserver.silo.common.sync.PhoneSync>()
-    val matchesDevices = search.matches(stringResource(CommonR.string.sync_devices), stringResource(CommonR.string.sync_pairTv))
-    val matchesSync = search.matches(stringResource(CommonR.string.sync_title), stringResource(CommonR.string.sync_join))
+    val syncState by sync.state.collectAsState()
+    val matchesSync = search.matches(
+        stringResource(CommonR.string.sync_title), stringResource(CommonR.string.sync_join),
+        stringResource(CommonR.string.sync_devices), stringResource(CommonR.string.sync_pairTv),
+        stringResource(CommonR.string.siloSync_security), stringResource(CommonR.string.sync_recoveryCode),
+        stringResource(CommonR.string.siloSync_addDevice), stringResource(CommonR.string.sync_addPasskey),
+    )
     val matchesServer = search.matches(*searchTerms(CommonR.string.settings_search_terms_server, "server", "connection", "accounts"), serverLabel)
     val matchesPairDevice = search.matches(*searchTerms(CommonR.string.settings_search_terms_pairDevice, "connection", "pair", "device", "tv", "link", "sign in"))
     // External sign-in (OIDC/LDAP): shown only on servers that have it.
@@ -160,7 +165,7 @@ fun SettingsScreen(
 
     val hasResults = matchesInterface || matchesNotifications || matchesProfileSelection || matchesPlayback || matchesSubtitles ||
         matchesDownloads || matchesWatchlist || matchesFavorites || matchesHistory || matchesCollections ||
-        showDiagnostics || matchesSync || matchesDevices || matchesServer || matchesPairDevice || matchesExperimental ||
+        showDiagnostics || matchesSync || matchesServer || matchesPairDevice || matchesExperimental ||
         matchesAbout || matchesSignOut || matchesSignIn
 
     Scaffold(
@@ -332,7 +337,7 @@ fun SettingsScreen(
                 }
             }
 
-            if (matchesSync || matchesDevices || matchesServer || matchesPairDevice) {
+            if (matchesSync || matchesServer || matchesPairDevice) {
                 item(key = "connection") {
                     SettingsSection(title = stringResource(CommonR.string.settings_overview_connection)) {
                         if (matchesServer) {
@@ -344,17 +349,11 @@ fun SettingsScreen(
                                 onClick = onNavigateToServers,
                             )
                         }
-                        if (matchesDevices) {
-                            SettingsNavigationRow(
-                                label = stringResource(CommonR.string.sync_devices),
-                                icon = Icons.Filled.ConnectedTv,
-                                onClick = { sync.showPanel(org.siloserver.silo.common.sync.SyncEntry.Devices) },
-                            )
-                        }
                         if (matchesSync) {
                             SettingsNavigationRow(
                                 label = stringResource(CommonR.string.sync_title),
                                 icon = Icons.Filled.Sync,
+                                value = org.siloserver.silo.android.ui.screens.auth.syncStatusLabel(syncState),
                                 onClick = { sync.showPanel() },
                             )
                         }

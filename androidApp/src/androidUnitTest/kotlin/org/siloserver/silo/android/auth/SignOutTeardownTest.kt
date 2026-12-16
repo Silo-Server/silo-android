@@ -105,6 +105,22 @@ class SignOutTeardownTest {
         assertNull(tokens.getAccessToken())
     }
 
+    @Test
+    fun aChangedSyncReviewRestoresPushBeforeLeavingTheLoginAlone() = runTest {
+        val events = mutableListOf<String>()
+        val teardown = teardown(TokenManagerImpl(), nativeSignIn(),
+            unregisterPush = { events += "remove"; PushRemoval(it, Any(), ApiResult.Success(Unit)) },
+            restorePush = { events += "restore" },
+        )
+        assertFailsWith<IllegalStateException> {
+            teardown.signOutReviewedAccount("studio", "alex", "session") {
+                events += "recheck"
+                error("list changed")
+            }
+        }
+        assertEquals(listOf("remove", "recheck", "restore"), events)
+    }
+
     private fun TestScope.nativeSignIn() = NativeSignInCoordinator(
         InMemoryPendingNativeSignInStore(),
         idle(),

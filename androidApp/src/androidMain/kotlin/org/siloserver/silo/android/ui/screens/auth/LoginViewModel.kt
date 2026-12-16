@@ -119,8 +119,13 @@ class LoginViewModel(
      * ending while in use): its username
      * is filled in, and signing in as someone else asks before replacing it.
      */
-    private val expiredAccount = serverRegistry.activeAccount.value
+    internal val expiredAccount = serverRegistry.activeAccount.value
         ?.takeIf { it.needsSignIn && it.serverId == screenServerId }
+
+    // The provider callback can arrive after the new account has already been saved.
+    private val previousAccounts = serverRegistry.accounts.value.mapTo(mutableSetOf()) { it.localAccountId }
+    internal var syncCandidate: SyncLoginCandidate? = null
+        private set
 
     private val _uiState = MutableStateFlow(LoginUiState(pairingRequired = if (expiredAccount == null) false else null))
     val uiState: StateFlow<LoginUiState> = _uiState.asStateFlow()
@@ -414,6 +419,9 @@ class LoginViewModel(
                 return
             }
         }
+        syncCandidate = if (expired == null && active?.serverId == serverId && active?.serverUserId == userId) {
+            SyncLoginCandidate.from(active, previousAccounts)
+        } else null
         val stillSaved = expired != null && serverRegistry.accounts.value.any { it.localAccountId == expired.localAccountId }
         if (expired == null || serverId == null || !stillSaved ||
             serverRegistry.activeAccountId.value == expired.localAccountId

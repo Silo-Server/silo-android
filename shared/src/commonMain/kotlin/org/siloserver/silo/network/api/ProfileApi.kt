@@ -86,6 +86,12 @@ class ProfileApi(
     suspend fun listProfiles(): ApiResult<ProfilesResponse> =
         profileList<ProfileCollectionV2>().map { it.toResponse() }
 
+    suspend fun avatarCatalog(locale: String): ApiResult<List<AvatarCategory>> =
+        exchange<AvatarCatalog>(
+            "/api/v2/profiles/avatar-catalog", HttpMethod.Get, HttpStatusCode.OK,
+            withoutProfile = true,
+        ) { parameter("locale", locale) }.map { it.pickerCategories() }
+
     /** Diagnostics requires an explicit answer. The general profile model defaults a missing flag to false. */
     suspend fun profileChildStatus(profileId: String): ApiResult<Boolean?> =
         profileList<ProfileChildStatuses>().map { response ->
@@ -155,12 +161,6 @@ class ProfileApi(
             project = { it.project() }, configure = {},
         )
 
-    /**
-     * Sent with no profile headers, on the account only. Declaring the device's
-     * selected profile would make the server check that profile's stored token
-     * first, and a stale one (its PIN or the account's access policy changed
-     * since) turns every correct PIN into 403 `profile_verification_required`.
-     */
     /** One PIN attempt on a saved login. A failed PIN counts against this account's limit. */
     suspend fun verifyPin(scope: AuthScopeSnapshot, id: String, pin: String): ApiResult<VerifyPinResponse> =
         safeApiV2Call<VerifyPinResponse>(apiV2Gate.forServer(scope.serverId)) {
@@ -173,6 +173,12 @@ class ProfileApi(
             }
         }
 
+    /**
+     * Sent with no profile headers, on the account only. Declaring the device's
+     * selected profile would make the server check that profile's stored token
+     * first, and a stale one (its PIN or the account's access policy changed
+     * since) turns every correct PIN into 403 `profile_verification_required`.
+     */
     suspend fun verifyPin(id: String, pin: String): ApiResult<VerifyPinResponse> =
         exchange(
             "/api/v2/profiles/${id.encodeURLPathPart()}/verify-pin", HttpMethod.Post, HttpStatusCode.OK,
@@ -245,6 +251,7 @@ internal fun UpdateProfileRequest.toProfileUpdate(): ProfileUpdate = ProfileUpda
         "" -> Patch.Clear
         else -> Patch.Set(MaxPlaybackQuality(maxPlaybackQuality))
     },
+    requestsAllowed = Patch.ofOptional(requestsAllowed),
 )
 
 private fun clearable(value: String?): Patch<String> = when (value) {
@@ -275,6 +282,7 @@ internal fun ProfileV2.toProfile(): Profile = Profile(
     libraryRestrictionsEnabled = libraryRestrictionsEnabled,
     allowedLibraryIds = allowedLibraryIds.mapNotNull { it.toIntOrNull() },
     maxPlaybackQuality = maxPlaybackQuality.wire,
+    requestsAllowed = requestsAllowed,
     createdAt = createdAt,
     updatedAt = updatedAt,
     syncId = syncId,
@@ -295,6 +303,12 @@ private data class ProfileCollectionV2(
     /** How many profiles the account may have; absent when the server did not say. */
     @SerialName("max_profiles") val maxProfiles: Int? = null,
     @SerialName("farm_avatars_supported") val farmAvatarsSupported: Boolean = false,
+    @SerialName("requests_allowed_supported") val requestsAllowedSupported: Boolean = false,
 ) {
-    fun toResponse() = ProfilesResponse(items.map { it.toProfile() }, maxProfiles, farmAvatarsSupported)
+    fun toResponse() = ProfilesResponse(
+        profiles = items.map { it.toProfile() },
+        maxProfiles = maxProfiles,
+        farmAvatarsSupported = farmAvatarsSupported,
+        requestsAllowedSupported = requestsAllowedSupported,
+    )
 }
