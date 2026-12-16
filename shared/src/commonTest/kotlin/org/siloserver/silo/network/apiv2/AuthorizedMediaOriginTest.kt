@@ -1,5 +1,6 @@
 package org.siloserver.silo.network.apiv2
 
+import org.siloserver.silo.network.AuthScopeSnapshot
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -140,6 +141,36 @@ class AuthorizedMediaOriginTest {
         assertFalse(scope.authorizes("https://other-silo.example", progressive))
         assertFalse(scope.authorizes("http://silo.example", progressive))
         assertFalse(scope.authorizes("", progressive))
+    }
+
+    @Test fun theBearerFollowsTheStreamOnlyForTheIdentityThatFirstReadIt() {
+        fun identity(generation: Long, account: String? = null) = AuthScopeSnapshot(
+            serverId = "server-1", profileId = "profile-1", serverUrl = server, profileToken = null,
+            identityGeneration = generation, isIdentityGenerationStamped = true, credentialEpoch = 7L, accountId = account,
+        )
+        val scope = assertNotNull(scope())
+        val owner = identity(1)
+        // An uncovered URL pins nobody.
+        assertFalse(scope.authorizes(server, "https://proxy.example/stream/v3/session-2", identity(9)))
+        assertTrue(scope.authorizes(server, progressive, owner))
+        assertTrue(scope.authorizes(server, "$progressive/segment/a", owner))
+        // Any change of server, account, profile or borrowed identity moves the generation.
+        assertFalse(scope.authorizes(server, progressive, identity(2)))
+        // A sign-out and sign-in on this server moves the credential epoch.
+        assertFalse(scope.authorizes(server, progressive, owner.copy(credentialEpoch = 8L)))
+        // Once an identity owns the stream, a request that names none gets nothing.
+        assertFalse(scope.authorizes(server, progressive))
+        assertTrue(scope.authorizes(server, progressive, owner))
+    }
+
+    @Test fun aProxyThatRefusedAFreshTokenIsRemembered() {
+        val scope = assertNotNull(scope())
+        assertFalse(scope.refusesFreshTokens)
+        scope.noteFreshTokenRefused()
+        assertTrue(scope.refusesFreshTokens)
+        // The bearer itself still goes: only another refresh is pointless.
+        assertTrue(scope.authorizes(server, progressive))
+        assertFalse(assertNotNull(scope()).refusesFreshTokens)
     }
 
     @Test fun describingTheScopeNamesNoUrl() {

@@ -207,15 +207,21 @@ The video data source decides the session headers of each request by its origin:
   `/stream/v3/{session_id}/segment/{name}` for the plan's own session
   (`AuthorizedMediaOrigin`). The origin must be `https` unless the server
   itself is `http`. The scope is replaced or cleared by the next mounted
-  stream, and stops applying when the signed-in server changes.
+  stream. It stops applying when the signed-in server changes, and when the
+  identity changes from the one that first read the stream: another account or
+  profile, or the TV's own login once a phone's borrowed identity ends.
 - **Any other origin:** no session header.
 
 A `401` from the first two refreshes the access token once and retries with the
-new one. A proxy's `403`, `404`, `410` and `503` answers are load errors like
-any other. Plan-supplied request headers keep precedence over session headers.
-Per-origin cleartext consent and the removal of credentials on a cross-origin
-redirect apply to proxy requests as to every other. Sidecar subtitle requests do
-not use the proxy scope.
+new one. A proxy that answers `401` to the token the server just issued is not
+refreshed for again while its stream is mounted, so a proxy that rejects valid
+tokens costs one refresh, not one per request. A proxy's `403`, `404`, `410` and
+`503` answers are load errors like any other. Plan-supplied request headers keep
+precedence over session headers. Per-origin cleartext consent and the removal of
+credentials on a cross-origin redirect apply to proxy requests as to every
+other. A redirect from a `/stream/v3/` route also drops them when it stays on
+the proxy, because no plan issued the URL it names. Sidecar subtitle requests
+do not use the proxy scope.
 
 ### 3.4 Direct eligibility
 

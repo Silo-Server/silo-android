@@ -1,5 +1,6 @@
 package org.siloserver.silo.network.apiv2
 
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.httpOrigin
 import org.siloserver.silo.network.isSameHttpOrigin
 
@@ -41,14 +42,47 @@ class AuthorizedMediaOrigin private constructor(
         return name != path && name.isNotEmpty() && '/' !in name
     }
 
+    // The identity whose bearer this stream first sent, kept for the stream's
+    // life. Written from Media3 loader threads; two first requests that race
+    // both write the identity current at that moment.
+    @kotlin.concurrent.Volatile private var owner: AuthScopeSnapshot? = null
+
     /**
-     * Whether a session signed in to [currentServerUrl] may send its bearer to
-     * [requestUrl]: [covers], while that server is still the one whose plan
-     * named this origin. A stream outlives a server switch by a moment, and
-     * the next server's bearer must not follow it.
+     * Set once a request here answered 401 to a token the server had just
+     * issued: this proxy refuses valid tokens (its signing secret is out of
+     * date, say), so another refresh cannot help and each one would rotate the
+     * account's tokens for nothing.
      */
-    fun authorizes(currentServerUrl: String, requestUrl: String): Boolean =
-        isSameHttpOrigin(serverUrl, currentServerUrl) && covers(requestUrl)
+    @kotlin.concurrent.Volatile var refusesFreshTokens: Boolean = false
+        private set
+
+    fun noteFreshTokenRefused() {
+        refusesFreshTokens = true
+    }
+
+    /**
+     * Whether the session [current], signed in to [currentServerUrl], may send
+     * its bearer to [requestUrl]: [covers], while that server is still the one
+     * whose plan named this origin and the identity is still the one that
+     * first read the stream. A stream outlives a server or account switch, and
+     * the end of a phone's borrowed identity on a TV, by a moment; the next
+     * identity's bearer must not follow it.
+     *
+     * [current] is null under a token manager that has one identity per
+     * server, where the server check is all there is to compare.
+     */
+    fun authorizes(currentServerUrl: String, requestUrl: String, current: AuthScopeSnapshot? = null): Boolean {
+        if (!isSameHttpOrigin(serverUrl, currentServerUrl) || !covers(requestUrl)) return false
+        val pinned = owner
+        return when {
+            current == null -> pinned == null
+            pinned == null -> {
+                owner = current
+                true
+            }
+            else -> pinned.isSameIdentityAs(current)
+        }
+    }
 
     override fun toString(): String = "AuthorizedMediaOrigin(<redacted>)"
 

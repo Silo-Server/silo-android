@@ -32,6 +32,7 @@ import org.siloserver.silo.common.player.audio.DelayAudioProcessor
 import org.siloserver.silo.common.player.subtitle.SubtitleOffsetHolder
 import org.siloserver.silo.libass.LibassBridge
 import org.siloserver.silo.model.playback.PlayMethod
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.network.apiv2.AuthorizedMediaOrigin
 import org.siloserver.silo.network.apiv2.ProxyAuxiliaryRequestHeaders
@@ -191,6 +192,102 @@ class AuthorizedMediaOriginDataSourceTest {
         val segment = source.request("$stream/segment/seg-1.m4s?silo_transport=t1")
         assertEquals("Bearer second-access", segment.getHeader("Authorization"))
         assertNull(segment.getHeader("X-Profile-Id"))
+    }
+
+    @Test
+    fun `a redirect from the stream route carries no credential, even on the proxy`() {
+        for (target in listOf("/stream/v3/session-2", "/admin/anything", "/stream/v3/session-1/master.m3u8")) {
+            proxy.enqueue(MockResponse().setResponseCode(302).setHeader("Location", target))
+            proxy.enqueue(ok())
+            val source = dataSource(scope())
+            source.open(DataSpec(Uri.parse(stream)))
+            source.close()
+
+            val issued = assertNotNull(proxy.takeRequest(1, TimeUnit.SECONDS), target)
+            val followed = assertNotNull(proxy.takeRequest(1, TimeUnit.SECONDS), target)
+            assertEquals("Bearer first-access", issued.getHeader("Authorization"), target)
+            assertEquals(target, followed.path, target)
+            assertEquals(
+                mapOf("Authorization" to null, "X-Profile-Id" to null, "X-Profile-Token" to null),
+                followed.sessionHeaders(),
+                target,
+            )
+        }
+
+        // A redirect inside the server's own origin keeps the session, as before.
+        api.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/api/v2/stream/session-1?seek=5"))
+        api.enqueue(ok())
+        val source = dataSource(scope())
+        source.open(DataSpec(Uri.parse(api.url("/api/v2/stream/session-1").toString())))
+        source.close()
+        api.takeRequest(1, TimeUnit.SECONDS)
+        val own = assertNotNull(api.takeRequest(1, TimeUnit.SECONDS))
+        assertEquals("Bearer first-access", own.getHeader("Authorization"))
+        assertEquals("profile-1", own.getHeader("X-Profile-Id"))
+    }
+
+    @Test
+    fun `a proxy that refuses a fresh token is refreshed for once, not on every open`() {
+        val scope = scope()
+        val source = dataSource(scope)
+        api.enqueue(MockResponse().setBody("""{"access_token":"second-access","refresh_token":"second-refresh","expires_in":3600}"""))
+        proxy.enqueue(MockResponse().setResponseCode(401))
+        proxy.enqueue(MockResponse().setResponseCode(401))
+        assertFalse(scope.refusesFreshTokens)
+        assertFailsWith<HttpDataSource.InvalidResponseCodeException> { source.open(DataSpec(Uri.parse(stream))) }
+        source.close()
+        assertTrue(scope.refusesFreshTokens)
+        assertEquals(1, api.requestCount)
+        assertEquals(2, proxy.requestCount)
+
+        // Later opens of this stream fail on the first 401 and ask the server for nothing.
+        repeat(3) {
+            proxy.enqueue(MockResponse().setResponseCode(401))
+            assertFailsWith<HttpDataSource.InvalidResponseCodeException> {
+                source.open(DataSpec(Uri.parse("$stream/segment/seg-$it.m4s")))
+            }
+            source.close()
+        }
+        assertEquals(1, api.requestCount)
+        assertEquals(5, proxy.requestCount)
+
+        // A 401 from the server's own origin still refreshes.
+        api.enqueue(MockResponse().setResponseCode(401))
+        api.enqueue(MockResponse().setBody("""{"access_token":"third-access","refresh_token":"third-refresh","expires_in":3600}"""))
+        api.enqueue(ok())
+        source.open(DataSpec(Uri.parse(api.url("/api/v2/stream/session-1").toString())))
+        source.close()
+        assertEquals(4, api.requestCount)
+    }
+
+    @Test
+    fun `the bearer stays with the identity that first read the stream`() {
+        fun identity(generation: Long) = AuthScopeSnapshot(
+            serverId = "server-1", profileId = "profile-1", serverUrl = serverUrl, profileToken = null,
+            identityGeneration = generation, isIdentityGenerationStamped = true, credentialEpoch = 1L,
+        )
+        fun headers(scope: AuthorizedMediaOrigin, who: AuthScopeSnapshot, url: String = stream) = authenticatedHeadersFor(
+            serverUrl = serverUrl,
+            requestUrl = url,
+            sessionHeaders = session,
+            explicitHeaders = emptyMap(),
+            authorizedOrigin = scope,
+            sessionScope = who,
+        )
+        val scope = scope()
+        val owner = identity(generation = 4)
+        assertEquals(mapOf("Authorization" to "Bearer session"), headers(scope, owner))
+        // The same identity again, as after a token refresh, which changes no part of it.
+        assertEquals(mapOf("Authorization" to "Bearer session"), headers(scope, owner.copy(profileToken = "rotated")))
+        // Another account on this server, or the TV's own login once a phone's borrowed one ends.
+        val next = identity(generation = 5)
+        assertEquals(emptyMap(), headers(scope, next))
+        assertEquals(emptyMap(), headers(scope, next, "$stream/segment/seg-1.m4s"))
+        assertFalse(shouldRefreshMediaRequest(serverUrl, stream, 401, scope, next))
+        assertTrue(shouldRefreshMediaRequest(serverUrl, stream, 401, scope, owner))
+        // It never moves to the newcomer, and a fresh mount starts over.
+        assertEquals(mapOf("Authorization" to "Bearer session"), headers(scope, owner))
+        assertEquals(mapOf("Authorization" to "Bearer session"), headers(scope(), next))
     }
 
     @Test
