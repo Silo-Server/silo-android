@@ -1438,6 +1438,7 @@ fun TvMainShell(
                 }
                 shellComposable(TvMainRoute.Audio.route) {
                     TvLibrariesScreen(
+                        onPlayItem = onPlayItem,
                         onItemClick = openLibraryItemDetail,
                         onExploreSection = { section, libraryId -> openLibrarySection(section, libraryId, null) },
                         onLibraryCollectionClick = openLibraryCollectionDetail,
@@ -1448,6 +1449,7 @@ fun TvMainShell(
                 }
                 shellComposable(TvMainRoute.Libraries.route) {
                     TvLibrariesScreen(
+                        onPlayItem = onPlayItem,
                         onItemClick = openLibraryItemDetail,
                         onExploreSection = { section, libraryId -> openLibrarySection(section, libraryId, null) },
                         onLibraryCollectionClick = openLibraryCollectionDetail,
@@ -1463,6 +1465,7 @@ fun TvMainShell(
                 // selector arrives in Stage 4.
                 shellComposable(TvMainRoute.Movies.route) {
                     TvLibraryTypeContent(
+                        onPlayItem = onPlayItem,
                         type = TvLibraryTabType.Movies,
                         onScopedCollectionClick = openScopedCollection,
                         library = activeLibrary(TvLibraryTabType.Movies),
@@ -1482,6 +1485,7 @@ fun TvMainShell(
                 }
                 shellComposable(TvMainRoute.Series.route) {
                     TvLibraryTypeContent(
+                        onPlayItem = onPlayItem,
                         type = TvLibraryTabType.Series,
                         onScopedCollectionClick = openScopedCollection,
                         library = activeLibrary(TvLibraryTabType.Series),
@@ -1501,6 +1505,7 @@ fun TvMainShell(
                 }
                 shellComposable(TvMainRoute.Music.route) {
                     TvLibraryTypeContent(
+                        onPlayItem = onPlayItem,
                         type = TvLibraryTabType.Music,
                         onScopedCollectionClick = openScopedCollection,
                         library = activeLibrary(TvLibraryTabType.Music),
@@ -1520,6 +1525,7 @@ fun TvMainShell(
                 }
                 shellComposable(TvMainRoute.Audiobooks.route) {
                     TvLibraryTypeContent(
+                        onPlayItem = onPlayItem,
                         type = TvLibraryTabType.Audiobooks,
                         onScopedCollectionClick = openScopedCollection,
                         library = activeLibrary(TvLibraryTabType.Audiobooks),
@@ -1927,6 +1933,7 @@ fun TvMainShell(
  */
 @Composable
 private fun TvLibraryTypeContent(
+    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?, libraryId: Int?) -> Unit,
     type: TvLibraryTabType,
     onScopedCollectionClick: (Int, String, String, String, Boolean) -> Unit,
     library: UserLibrary?,
@@ -1973,6 +1980,7 @@ private fun TvLibraryTypeContent(
     // state from the previous library.
     key(library.id) {
         TvLibraryDetailScreen(
+            onPlayItem = onPlayItem,
             libraryId = library.id,
             libraryTitle = library.name,
             libraryType = library.type,
