@@ -5,6 +5,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -46,7 +47,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
-import org.siloserver.silo.android.ui.components.MainAppHeaderBodyHeight
 import org.siloserver.silo.android.ui.components.MainAppTopBar
 import org.siloserver.silo.android.ui.components.TabContentTop
 import org.siloserver.silo.android.ui.components.LocalTabHeaderScrim
@@ -350,12 +350,8 @@ fun MainScreen(
         )
     }
 
-    // The shared top bar floats over content; its real height is the status-bar
-    // inset plus the fixed bar body. Offset tab content by that so the bar can't
-    // overlap content on tall-cutout / large-display devices. Tabs without a
-    // pill row (Downloads) start at the first-row line instead.
+    // For You and Downloads scroll beneath the same floating header.
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val headerContentTop = statusBarTop + MainAppHeaderBodyHeight
     val tabContentTop = statusBarTop + TabContentTop
 
     // If the user is on a tab no longer supported by their libraries (or
@@ -529,35 +525,45 @@ fun MainScreen(
     }
     Scaffold(
         bottomBar = {
-            // The slot's holder rests above the nav menu (iOS
-            // tabViewBottomAccessory placement) and moves inline beside the
-            // minimized control; the Scaffold pads tab content past the whole
-            // chrome.
-            SiloBottomNavBar(
-                currentTab = currentTab,
-                minimizedToCurrentTab = bottomNavMinimized,
-                onTabSelected = { tab ->
-                    if (tab == currentTab) {
-                        // The minimized control remains tappable. A tap on
-                        // the current tab expands the full capsule without
-                        // navigating or moving the page's scroll position.
-                        expandBottomNav()
-                    } else {
-                        navController.navigate(tab.route) {
-                            // Pop to the tab stack's live anchor, not a
-                            // hard-coded Home and not the graph's declared
-                            // start (which can name a tab that has since
-                            // been removed). Popping to a route that is not
-                            // on the stack pops nothing — every tab then
-                            // stacked, so Back walked back through
-                            // previously visited tabs instead of leaving.
-                            tabSwitchNavOptions(navController.bottomMostTabRoute())
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                // Include the retry button in the measured bottom bar so it
+                // cannot cover a tab's first row or block the last item.
+                if (reachabilityState.status == ServerReachabilityStatus.Unreachable) {
+                    MobileServerOfflinePill(
+                        onRetry = { reachabilityScope.launch { reachabilityMonitor.retryNow() } },
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                }
+                // The slot's holder rests above the nav menu (iOS
+                // tabViewBottomAccessory placement) and moves inline beside the
+                // minimized control; the Scaffold pads tab content past the whole
+                // chrome.
+                SiloBottomNavBar(
+                    currentTab = currentTab,
+                    minimizedToCurrentTab = bottomNavMinimized,
+                    onTabSelected = { tab ->
+                        if (tab == currentTab) {
+                            // The minimized control remains tappable. A tap on
+                            // the current tab expands the full capsule without
+                            // navigating or moving the page's scroll position.
+                            expandBottomNav()
+                        } else {
+                            navController.navigate(tab.route) {
+                                // Pop to the tab stack's live anchor, not a
+                                // hard-coded Home and not the graph's declared
+                                // start (which can name a tab that has since
+                                // been removed). Popping to a route that is not
+                                // on the stack pops nothing — every tab then
+                                // stacked, so Back walked back through
+                                // previously visited tabs instead of leaving.
+                                tabSwitchNavOptions(navController.bottomMostTabRoute())
+                            }
                         }
-                    }
-                },
-                tabs = visibleTabs,
-                accessory = bottomNavAccessory,
-            )
+                    },
+                    tabs = visibleTabs,
+                    accessory = bottomNavAccessory,
+                )
+            }
         },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
@@ -679,7 +685,7 @@ fun MainScreen(
                                 navController.navigate(Route.ItemDetail(contentId).route)
                             },
                             menu = requireNotNull(forYou),
-                            contentTopPadding = headerContentTop,
+                            contentTopPadding = tabContentTop,
                             viewModel = recommendationsViewModel,
                         )
                     }
@@ -734,8 +740,6 @@ fun MainScreen(
                             onReadEbook = { contentId, fileId ->
                                 navController.navigate(Route.BookReader(contentId, fileId).route)
                             },
-                            // Downloads has no pill row; its list still starts
-                            // where every other tab's first row does.
                             contentTopPadding = tabContentTop,
                         )
                     }
@@ -771,19 +775,6 @@ fun MainScreen(
                             )
                         }
                     },
-                )
-            }
-
-            if (reachabilityState.status == ServerReachabilityStatus.Unreachable) {
-                MobileServerOfflinePill(
-                    onRetry = { reachabilityScope.launch { reachabilityMonitor.retryNow() } },
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(
-                            top = headerContentTop + 8.dp,
-                            start = 20.dp,
-                            end = 20.dp,
-                        ),
                 )
             }
 
