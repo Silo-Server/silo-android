@@ -4,6 +4,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.cast.SiloCastLaunchRequest
 import org.siloserver.silo.cast.SiloCastPlaybackRequest
 import org.siloserver.silo.common.ui.detailResumePosition
+import org.siloserver.silo.model.catalog.EpisodeRange
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.WatchDetail
 import org.siloserver.silo.model.catalog.normalizedEditionKey
@@ -52,16 +53,24 @@ internal fun ItemDetailUiState.tvPlayback(
         ?: selectedEpisodeDetail?.takeIf { it.contentId == play.contentId }
     val versions = fresh?.versions ?: page?.versions ?: return null
     val variants = fresh?.playbackVariants ?: page?.playbackVariants.orEmpty()
-    // A successful read with no user data clears the page's old progress.
-    val watch = if (fresh != null) fresh.userData else page?.userData
-    val pinned = page != null && hasExplicitVersionSelection
+    val displayedProgress = page?.let(::displayUserData)
+    // An empty watch response clears old progress, except for an episode
+    // folded into a shared video whose position lives on its anchor row.
+    val watch = when {
+        fresh == null -> displayedProgress
+        fresh.userData != null -> fresh.userData
+        else -> EpisodeRange.anchorOf(episodes, play.contentId)?.userData
+    }
     val shown = page?.let {
         val index = detailDisplayVersionIndex(
-            it.versions, it.playbackVariants, selectedVersionIndex.takeIf { pinned },
-            selectedEditionId, it.userData, preferredQuality, selectedVersionIndex,
+            it.versions, it.playbackVariants, selectedVersionIndex.takeIf { hasExplicitVersionSelection },
+            selectedEditionId, displayedProgress, preferredQuality, selectedVersionIndex,
         )
         it.versions.getOrNull(index)
     }
+    // Track ordinals describe the displayed file, even when Version is Auto.
+    val pinned = page != null &&
+        (hasExplicitVersionSelection || hasExplicitAudioSelection || hasExplicitSubtitleSelection)
     // Keep the displayed cut, but follow its resume point to the right part.
     val edition = shown?.let { normalizedEditionKey(it.editionKey) }
         ?: selectedEditionId.takeIf { page != null }
@@ -85,10 +94,7 @@ internal fun ItemDetailUiState.tvPlayback(
         fileId = start.fileId,
         pinsVersion = true.takeIf { pinned },
         audioTrackIndex = selectedAudioIndex.takeIf { sameFile && hasExplicitAudioSelection },
-        // Off has the same meaning on every file. Other choices are ordinals.
-        subtitleTrackIndex = selectedSubtitleIndex.takeIf {
-            page != null && hasExplicitSubtitleSelection && (sameFile || it == -1)
-        },
+        subtitleTrackIndex = selectedSubtitleIndex.takeIf { sameFile && hasExplicitSubtitleSelection },
         startFromBeginning = play.fromBeginning,
         // A null override lets the receiver reuse progress from another cut.
         resumePosition = resume ?: 0.0,
