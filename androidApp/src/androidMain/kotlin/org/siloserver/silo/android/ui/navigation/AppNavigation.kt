@@ -846,7 +846,7 @@ fun AppNavigation(
         // this the host wraps to content, leaking unbounded height into screens
         // like the reader whose WebView paginates against the viewport height.
         modifier = Modifier.fillMaxSize(),
-        // A title pull already animates the departing page. Keep the source
+        // A detail pull already animates the departing page. Keep the source
         // visible underneath it, and use the usual fades for other navigation.
         enterTransition = { fadeIn(tween(PageFadeDurationMs)) },
         exitTransition = { fadeOut(tween(PageFadeDurationMs)) },
@@ -1286,7 +1286,8 @@ fun AppNavigation(
                 onBack = { navController.popBackStack() },
             )
         }
-        composable(
+        detailPage(
+            detailPull,
             route = Route.AccountDetail.ROUTE,
             arguments = listOf(navArgument("accountId") { type = NavType.StringType }),
         ) { backStackEntry ->
@@ -1760,7 +1761,8 @@ fun AppNavigation(
                 onLibraryItemClick = openRequestLibraryItem,
             )
         }
-        composable(
+        detailPage(
+            detailPull,
             route = Route.RequestDetail.ROUTE,
             arguments = listOf(
                 navArgument("mediaType") { type = NavType.StringType },
@@ -1804,7 +1806,8 @@ fun AppNavigation(
             )
         }
 
-        composable(
+        detailPage(
+            detailPull,
             route = Route.CollectionDetail.ROUTE,
             arguments = listOf(
                 navArgument("collectionId") { type = NavType.StringType },
@@ -1877,23 +1880,19 @@ fun AppNavigation(
         }
 
         // ---- Detail screens ----
-        composable(
+        detailPage(
+            detailPull,
             route = Route.BoxSet.ROUTE,
             arguments = listOf(
                 navArgument("boxSetId") { type = NavType.StringType },
                 navArgument("libraryId") { type = NavType.StringType },
             ),
         ) { backStackEntry ->
-            if (detailPull?.completed === backStackEntry) return@composable
             val boxSetId = backStackEntry.arguments?.getString("boxSetId").orEmpty()
             val boxSetLibraryId = backStackEntry.arguments?.getString("libraryId").orEmpty()
             val libraryId = boxSetLibraryId.toIntOrNull()
             BoxSetScreen(
                 viewModel = koinViewModel { parametersOf(boxSetId, boxSetLibraryId) },
-                onPullDismiss = detailPull?.takeIf { navController.previousBackStackEntry != null }?.let { input ->
-                    { input.finish(backStackEntry) }
-                },
-                onPullProgress = { detailPull?.progress(backStackEntry, it) },
                 onBackClick = { navController.popBackStack() },
                 onPlayMovie = { contentId, resumePositionSeconds ->
                     val launchedRemotely = siloCastController.launchOnConnectedTarget(
@@ -1924,7 +1923,8 @@ fun AppNavigation(
             )
         }
 
-        composable(
+        detailPage(
+            detailPull,
             route = Route.ItemDetail.ROUTE,
             arguments = listOf(
                 navArgument("libraryId") {
@@ -1945,7 +1945,6 @@ fun AppNavigation(
                 },
             ),
         ) { backStackEntry ->
-            if (detailPull?.completed === backStackEntry) return@composable
             val libraryId = backStackEntry.arguments?.getString("libraryId")?.toIntOrNull()
             // Keep the destination scope available to media cards nested in
             // the detail page so the poster shared-element hand-off still runs.
@@ -2013,10 +2012,6 @@ fun AppNavigation(
                 remoteVisible = visibleEntry?.destination?.route == Route.SiloCastRemote.route,
                 openingArtworkUrl = openingArtworkUrl,
                 openingArtworkThumbhash = openingArtworkThumbhash,
-                onPullDismiss = detailPull?.takeIf { navController.previousBackStackEntry != null }?.let { input ->
-                    { input.finish(backStackEntry) }
-                },
-                onPullProgress = { detailPull?.progress(backStackEntry, it) },
                 onBackClick = { navController.popBackStack() },
                 onPlayClick = {
                         contentId, fileId, versionChosen, audioTrackIndex, subtitleTrackIndex, resumePositionSeconds ->
@@ -2250,7 +2245,8 @@ fun AppNavigation(
             )
         }
 
-        composable(
+        detailPage(
+            detailPull,
             route = Route.PersonDetail.ROUTE,
             arguments = listOf(
                 navArgument("personId") { type = NavType.LongType },

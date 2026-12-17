@@ -9,6 +9,7 @@ import org.siloserver.silo.common.i18n.text
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.catalog.parentPoster
+import org.siloserver.silo.android.ui.navigation.DetailLifecycleEffect
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import org.siloserver.silo.android.ui.components.SiloDropdownMenu
 import org.siloserver.silo.android.ui.components.SiloConfirmDialog
@@ -70,7 +71,6 @@ import androidx.compose.ui.unit.dp
 import org.siloserver.silo.android.downloads.LEGACY_PUBLIC_DOWNLOAD_PERMISSION
 import org.siloserver.silo.android.downloads.hasLegacyPublicDownloadPermission
 import org.siloserver.silo.android.ui.components.ErrorView
-import org.siloserver.silo.android.ui.components.pullDownToDismiss
 import org.siloserver.silo.android.ui.theme.SiloOverlayPillSurface
 import org.siloserver.silo.android.ui.theme.SiloNavPillSurface
 import org.siloserver.silo.android.ui.theme.SiloNavPillBorder
@@ -176,8 +176,6 @@ fun ItemDetailScreen(
     openingArtworkUrl: String? = null,
     openingArtworkThumbhash: String? = null,
     onBackClick: () -> Unit,
-    onPullDismiss: (() -> Boolean)? = { onBackClick(); true },
-    onPullProgress: (Float) -> Unit = {},
     /** Content, file, whether the viewer picked that file's version, audio, subtitle, resume position. */
     onPlayClick: (String, Int?, Boolean, Int?, Int?, Double?) -> Unit,
     /** A title picked from the "More like this" rail. */
@@ -302,17 +300,7 @@ fun ItemDetailScreen(
     // title the viewer can no longer see shows the unavailable state.
     OnViewerAccessChanged(accessSignals, viewModel.accessChanges) { viewModel.refreshAfterAccessChange() }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> viewModel.onRouteResumed()
-                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> viewModel.onRoutePaused()
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    DetailLifecycleEffect(onResume = viewModel::onRouteResumed, onPause = viewModel::onRoutePaused)
 
     // iOS parity haptic: success/error sensory feedback when a download
     // starts or fails to register (the only haptic iOS mobile has).
@@ -488,15 +476,9 @@ fun ItemDetailScreen(
     val resources = localizedResources()
     val displayDetail = state.detail?.withSeasonDisplayTitle(resources)
     val detailScroll = remember { DetailScrollState() }
-    val canDismiss = displayDetail?.type == "movie" || displayDetail?.type == "series"
     Box(
         modifier = modifier
             .fillMaxSize()
-            .pullDownToDismiss(
-                onDismiss = if (canDismiss) onPullDismiss else null,
-                atTop = { detailScroll.parallaxDp == 0f },
-                onPullProgress = onPullProgress,
-            )
             .background(MaterialTheme.colorScheme.background),
     ) {
         CompositionLocalProvider(

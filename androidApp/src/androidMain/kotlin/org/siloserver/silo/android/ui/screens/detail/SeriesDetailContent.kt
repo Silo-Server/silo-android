@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.android.ui.navigation.rememberDetailListState
 import org.siloserver.silo.android.ui.metadata.*
 import org.siloserver.silo.android.ui.screens.collections.rememberCollectionPicker
 import org.siloserver.silo.common.i18n.LocaleFormat
@@ -51,7 +52,6 @@ import org.siloserver.silo.model.catalog.trailerRailEntries
 import org.siloserver.silo.model.settings.EpisodeSpoilers
 import org.siloserver.silo.model.catalog.isEpisodeDescriptionTranslating
 import org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalDensity
@@ -360,7 +360,7 @@ fun SeriesDetailContent(
 
     // iOS below-fold section spacing is 36 (hero→first section 32). Use 36
     // uniformly — the closest single-value match to the iOS column rhythm.
-    val feedState = rememberLazyListState()
+    val feedState = rememberDetailListState()
     // Feed the pinned header. Only the first item (the hero) matters: it is
     // taller than the fade range, so once it has scrolled away the header is
     // already fully settled.
