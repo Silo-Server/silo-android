@@ -172,7 +172,14 @@ class SiloDirectCoordinator(
     /** The last capability fetch brought no document; a network that comes up fetches again. */
     private var capabilityFailed = false
     /** The served client's search for a path, which an Automatic start waits on ([awaitDirect]). */
-    private val search = DirectPathSearch(scope, directSearchMs, now, log)
+    private val search = DirectPathSearch(scope, directSearchMs, now, log, enrolled = { enrolled })
+    /**
+     * The served client took a ticket and nothing since has taken it away: a
+     * change of connection path (the bundle stops counting it), an enrollment
+     * that brought none, another client. A ticket that ran out unrenewed is
+     * not noticed.
+     */
+    private var enrolled = false
 
     private var inForeground = false
     /** The plans open on the served client, each a play of its account's own login: they hold [presence] in the background. */
@@ -274,6 +281,7 @@ class SiloDirectCoordinator(
         scope.launch {
             if (path != connectionPath) {
                 connectionPath = path
+                enrolled = false
                 client?.let { guarded("connection path") { it.setConnectionPath(path) } }
                 _state.value = _state.value.copy(directOnly = isDirectOnly)
             }
@@ -928,6 +936,7 @@ class SiloDirectCoordinator(
         waitingForLogin = false
         capabilityFailed = false
         localRouteActive = false
+        enrolled = false
         publish(reason)
         return stopped
     }
@@ -1180,10 +1189,12 @@ class SiloDirectCoordinator(
             EnrollAnswer.NoResponse
         }
         if (!current()) return
+        if (answer !is EnrollAnswer.Ticket) enrolled = false
         try {
             when (answer) {
                 is EnrollAnswer.Ticket -> {
                     from.setTicket(action.enrollId, answer.ticket, answer.expiresAtUnixMs)
+                    enrolled = true
                     log("enrolled ${action.id}")
                     if (enrollRefusal != null) {
                         enrollRefusal = null
