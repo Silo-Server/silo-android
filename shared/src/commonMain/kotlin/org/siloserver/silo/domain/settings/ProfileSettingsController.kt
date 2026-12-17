@@ -4,6 +4,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import org.siloserver.silo.model.settings.EffectiveSettingValue
 import org.siloserver.silo.model.settings.SettingKeys
+import org.siloserver.silo.model.settings.SettingScope
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.repository.SettingsRepository
@@ -138,7 +139,17 @@ class ProfileSettingsController(
         if (captureAuthority != null && owner?.profileId == null) return WriteResult(false, null)
         val result = if (value == null) repository.clearProfileValue(key, owner) else write(key, value, owner)
         if (result !is ApiResult.Success) return WriteResult(false, null)
-        return resolved(repository.clearProfileDeviceValue(key, owner), owner)
+        val cleanup = repository.clearProfileDeviceValue(key, owner)
+        if (cleanup is ApiResult.Success) return resolved(cleanup, owner)
+
+        // The profile edit already landed. A lost delete response does not
+        // imply that a device override still shadows it.
+        val readback = repository.getEffectiveValues(PROFILE_KEYS, authority = owner)
+        if (readback !is ApiResult.Success) return WriteResult(false, null)
+        val effective = readback.data[key] ?: return WriteResult(false, null)
+        val device = SettingScope.PROFILE_DEVICE.wire
+        if (effective.scope == device || effective.source == device) return WriteResult(false, null)
+        return WriteResult(true, snapshotOf(readback.data))
     }
 
     /** [language] is a BCP 47 tag, or "" to inherit the library's language. */

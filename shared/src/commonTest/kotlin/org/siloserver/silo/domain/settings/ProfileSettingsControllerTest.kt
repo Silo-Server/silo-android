@@ -106,6 +106,23 @@ class ProfileSettingsControllerTest {
         assertFalse(controllerFor(api).setShowForcedSubtitles(false).succeeded)
     }
 
+    @Test
+    fun `failed cleanup with no device row retains the confirmed profile choice`() = runTest {
+        val api = FakeSettingsApi(
+            deleteResult = ApiResult.Error(503, "unavailable", "Retry"),
+            effective = ApiResult.Success(EffectiveSettingValuesResponse(settings = listOf(
+                EffectiveSettingValue(
+                    key = SettingKeys.PLAYBACK_SUBTITLE_MODE,
+                    value = JsonPrimitive("always"),
+                    scope = SettingScope.PROFILE.wire,
+                ),
+            ))),
+        )
+        val result = controllerFor(api).setSubtitleMode("always")
+        assertTrue(result.succeeded)
+        assertEquals("always", result.snapshot?.subtitleMode)
+    }
+
     private fun controllerFor(api: SettingsApi) =
         ProfileSettingsController(SettingsRepository(api))
 

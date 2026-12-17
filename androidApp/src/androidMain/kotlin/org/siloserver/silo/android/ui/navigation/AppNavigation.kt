@@ -2506,7 +2506,9 @@ fun AppNavigation(
             ?.takeIf {
                 val route = currentEntry?.destination?.route
                 route != null && route !in ProfileFreeRoutes &&
-                    route != Route.Diagnostics.route && route != Route.SettingsSupportAbout.route &&
+                    // Tablet Support & About shares the Settings root destination.
+                    route != Route.Settings.route && route != Route.SettingsSupportAbout.route &&
+                    route != Route.Diagnostics.route &&
                     route != Route.DiagnosticsReport.ROUTE
             }
             ?.let { prompt ->

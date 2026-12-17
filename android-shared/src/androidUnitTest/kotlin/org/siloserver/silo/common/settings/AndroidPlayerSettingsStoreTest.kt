@@ -1072,7 +1072,13 @@ class AndroidPlayerSettingsStoreTest {
 
     @Test
     fun `using the profile setting clears every key the control writes`() = runTest {
-        val store = newStore(repository = SettingsRepository(FakeSettingsApi()))
+        val api = FakeSettingsApi(mapOf(
+            defaulted(PlaybackSettingsKeys.CellularPreferredQuality, JsonPrimitive("auto")),
+            defaulted(PlaybackSettingsKeys.CellularMaxBitrateKbps, JsonPrimitive(10000)),
+            defaulted(PlaybackSettingsKeys.IntroSkipMode, JsonPrimitive("ask")),
+            defaulted(PlaybackSettingsKeys.AutoSkipIntro, JsonPrimitive(false)),
+        ))
+        val store = newStore(repository = SettingsRepository(api))
         store.setCellularQuality("1080p", 8000)
         store.setIntroSkipMode(IntroSkipMode.NEVER)
 
@@ -1094,7 +1100,10 @@ class AndroidPlayerSettingsStoreTest {
 
     @Test
     fun `the resolution and bitrate pickers go back to the profile separately`() = runTest {
-        val store = newStore(repository = SettingsRepository(FakeSettingsApi()))
+        val api = FakeSettingsApi(mapOf(
+            defaulted(PlaybackSettingsKeys.PreferredQuality, JsonPrimitive("auto")),
+        ))
+        val store = newStore(repository = SettingsRepository(api))
         store.setPreferredQuality("1080p")
         store.setMaxBitrateKbps(8000)
 
@@ -1109,7 +1118,8 @@ class AndroidPlayerSettingsStoreTest {
 
     @Test
     fun `no audio language preference clears the device value instead of storing null`() = runTest {
-        val store = newStore(repository = SettingsRepository(FakeSettingsApi()))
+        val api = FakeSettingsApi(mapOf(defaulted(PlaybackSettingsKeys.AudioLanguage, JsonNull)))
+        val store = newStore(repository = SettingsRepository(api))
         store.setAudioLanguage("ja")
         assertTrue(PlaybackSettingsKeys.AudioLanguage in store.deviceOverrideKeysFlow.first())
 
@@ -1118,6 +1128,7 @@ class AndroidPlayerSettingsStoreTest {
         val audio = fakeFlusher.calls.filter { it.key == PlaybackSettingsKeys.AudioLanguage }
         assertEquals(listOf(false, true), audio.map { it.isDelete }, "a PUT for ja, then a DELETE")
         assertFalse(PlaybackSettingsKeys.AudioLanguage in store.deviceOverrideKeysFlow.first())
+        assertEquals("", store.audioLanguageFlow.first())
     }
 
     @Test
@@ -1381,6 +1392,30 @@ class AndroidPlayerSettingsStoreTest {
         fakeFlusher.pending = setOf(PlaybackSettingsKeys.SubtitleBrightness)
         store.refreshFromServer()
         assertEquals(fresh.fontColor, store.subtitleAppearanceFlow.first().fontColor)
+    }
+
+    @Test
+    fun `reset retains a retry marker while support is unknown`() = runTest {
+        val store = brightnessStore({ ApiResult.NetworkError(IllegalStateException("offline")) }, FakeSettingsApi(), "reset")
+        store.setNextUpEnabled(false)
+        fakeFlusher.pending = setOf(PlaybackSettingsKeys.NextUpEnabled)
+        assertFalse(store.resetAllDeviceSettings())
+        assertTrue(PlaybackSettingsKeys.NextUpEnabled in store.deviceOverrideKeysFlow.first())
+    }
+
+    @Test
+    fun `theme music reset remains available until the clear lands`() = runTest {
+        val key = PlaybackSettingsKeys.ThemeMusicEnabled
+        val api = FakeSettingsApi(mapOf(defaulted(key, JsonPrimitive(false))))
+        val store = newStore(repository = SettingsRepository(api))
+        store.setThemeMusicEnabled(true)
+        fakeFlusher.pending = setOf(key)
+        store.resetDeviceSetting(key)
+        assertTrue(key in store.deviceOverrideKeysFlow.first())
+        fakeFlusher.pending = emptySet()
+        store.resetDeviceSetting(key)
+        assertFalse(key in store.deviceOverrideKeysFlow.first())
+        assertFalse(store.themeMusicEnabledFlow.first())
     }
 
     // ---- Subtitle brightness (revision 32) -----------------------------

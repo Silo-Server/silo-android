@@ -1240,65 +1240,34 @@ class AndroidPlayerSettingsStore(
         }
     }
 
-    /**
-     * Goes back to the profile's value for [key] on this device: deletes the
-     * device-scoped row through the same scoped queue every write uses, so a
-     * profile switch or an offline spell treats the clear exactly like a set.
-     *
-     * Keys one control writes together ([PlaybackSettingsKeys.deviceOverrideGroup])
-     * are cleared together. The override marker is dropped right away, so the
-     * picker shows the choice at once; the value itself follows from the
-     * refresh once the delete has landed. Until then the device keeps playing
-     * with the value it had, because the refresh leaves a key with an unsent
-     * write alone.
-     */
     override suspend fun resetDeviceSetting(key: String) {
         val keys = PlaybackSettingsKeys.deviceOverrideGroup(key).filter { it in RemoteDeviceSettings }
-        if (keys.isEmpty()) return
-        withScope { scope, store ->
-            val unstored = keysUnstoredBy(scope.serverUrl)
-            store.edit {
-                clearDeviceOverride(it, scope, *keys.toTypedArray())
-                it[unconfirmedKeysKey(scope)] = it[unconfirmedKeysKey(scope)].orEmpty() - keys.toSet()
-                for (cleared in keys) {
-                    if (cleared in unstored) removeLocalValue(it, scope, cleared)
-                    serverSettingsFlusher.enqueueDelete(scope.profileId, cleared, scope.serverUrl, scope.authority)
-                }
-            }
-            serverSettingsFlusher.flushNow()
-            refreshFromServer()
-        }
+        if (keys.isNotEmpty()) resetDeviceKeys(keys)
     }
 
-    /**
-     * Strictly resets **Playback** device overrides (`PlaybackSettingsKeys.PlaybackResetDeviceSettings`)
-     * back to the profile's values. Never wipes subtitle appearance, subtitle
-     * brightness, subtitle sync timing, theme music, or hardware display/audio
-     * calibration toggles.
-     */
-    override suspend fun resetAllDeviceSettings(): Boolean {
+    // Playback reset excludes subtitle settings, theme music and hardware calibration.
+    override suspend fun resetAllDeviceSettings(): Boolean = resetDeviceKeys(PlaybackResetRemoteSettings)
+
+    private suspend fun resetDeviceKeys(keys: List<String>): Boolean {
         var landed = false
         withScope { scope, store ->
-            val playbackKeys = PlaybackResetRemoteSettings
-            val playbackKeySet = playbackKeys.toSet()
-            val unstored = keysUnstoredBy(scope.serverUrl)
-            store.edit {
-                // Keep markers for server rows until the reset is confirmed, so a
-                // failed reset still offers a retry. Local-only values reset here.
-                for (key in playbackKeys) {
+            val resetting = keys.toSet()
+            store.edit { prefs ->
+                prefs[unconfirmedKeysKey(scope)] = prefs[unconfirmedKeysKey(scope)].orEmpty() - resetting
+                for (key in keys) {
+                    val supported = contractRevision?.let { it.stores(scope.serverUrl, key) }
+                    // A legacy local value falls back to its default now. Keep the
+                    // retry action until we know no remote override remains.
+                    if (contractRevision != null && supported != true) removeLocalValue(prefs, scope, key)
+                    if (supported == false) clearDeviceOverride(prefs, scope, key)
                     serverSettingsFlusher.enqueueDelete(scope.profileId, key, scope.serverUrl, scope.authority)
-                    if (key in unstored) clearDeviceOverride(it, scope, key)
-                }
-                it[unconfirmedKeysKey(scope)] = it[unconfirmedKeysKey(scope)].orEmpty() - playbackKeySet
-                for (key in unstored) {
-                    if (key in playbackKeySet) removeLocalValue(it, scope, key)
                 }
             }
-            serverSettingsFlusher.flushNow()
-            val unsent = serverSettingsFlusher.pendingKeys(scope.profileId).any { it in playbackKeySet }
+            if (settingsRepository == null) serverSettingsFlusher.flushNow()
             val confirmed = refreshFromServerConfirmed(pinned = scope)
+            val unsent = serverSettingsFlusher.pendingKeys(scope.profileId).any { it in resetting }
             val remaining = store.data.first()[deviceOverridesKey(scope)].orEmpty()
-            landed = !unsent && confirmed && remaining.none { it in playbackKeySet } && isStillCurrent(scope)
+            landed = !unsent && confirmed && remaining.none { it in resetting } && isStillCurrent(scope)
         }
         return landed
     }
@@ -1333,7 +1302,15 @@ class AndroidPlayerSettingsStore(
                 // from the response is one this server's contract does not
                 // know (older revision); the local value is kept rather than
                 // guessed at.
-                val entry = effective[key] ?: continue
+                val entry = effective[key]
+                if (entry == null) {
+                    // The capability probe may have completed since an offline reset.
+                    // A newer local edit still owns its marker.
+                    if (key in overrides && contractRevision?.stores(scope.serverUrl, key) == false &&
+                        prefs.localWireValue(scope, key) == null
+                    ) overrides -= key
+                    continue
+                }
                 if (key in unconfirmed) {
                     if (entry.scope == SettingScope.PROFILE_DEVICE.wire) {
                         unconfirmed -= key
