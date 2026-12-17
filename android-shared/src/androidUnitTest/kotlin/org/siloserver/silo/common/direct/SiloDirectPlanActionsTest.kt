@@ -7,7 +7,6 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -44,7 +43,7 @@ class SiloDirectPlanActionsTest {
     private val serverPlan = """{"plan_id":"plan-1","plan_attempt_key":"k","session_id":"s1","media_transport":"direct","delivery":"original_http","stream":{"url":"/api/v2/stream/s1","protocol":"http_progressive"},"decision_reason":"direct","requested_media_file_id":"42","effective_media_file_id":"42"}"""
 
     private class Tokens : TokenManager by TokenManagerImpl() {
-        override val tokensSaved: SharedFlow<Unit> = MutableSharedFlow()
+        override val tokensSaved: MutableSharedFlow<Unit> = MutableSharedFlow()
         override suspend fun getAccessTokenForScope(scope: AuthScopeSnapshot): String = "bearer-1"
     }
 
@@ -73,7 +72,7 @@ class SiloDirectPlanActionsTest {
             return DirectRoute(routed, "plan-1", PlanRoute.Executor.GATEWAY, MediaTransport.DIRECT, requireHttp11)
         }
         override fun closePlan(route: DirectRoute) { calls += "close" }
-        override fun updateAuthorization(route: DirectRoute, bearer: String) = Unit
+        override fun updateAuthorization(route: DirectRoute, bearer: String) { calls += "authorize" }
         override fun dismissAction(actionId: String, planId: String?) {
             calls += "dismiss $actionId" + (planId?.let { " $it" } ?: "")
             answer(actionId)
@@ -148,6 +147,7 @@ class SiloDirectPlanActionsTest {
     }
 
     private val clients = mutableListOf<Client>()
+    private val tokens = Tokens()
     private val sessions = Sessions()
     private val sampler = Sampler()
     private val logs = mutableListOf<String>()
@@ -174,7 +174,7 @@ class SiloDirectPlanActionsTest {
         coordinator = SiloDirectCoordinator(backgroundScope, { key -> Client(key.baseUrl).also { clients += it } }, server, log = { logs += it })
         coordinator.update(account)
         runCurrent()
-        playback = SiloDirectPlayback(Tokens(), { coordinator }, backgroundScope, log = {})
+        playback = SiloDirectPlayback(tokens, { coordinator }, backgroundScope, log = {})
         actions = SiloDirectPlanActions(playback, sessions, sampler, deviceId = { "device-1" }, coordinator = { coordinator }, log = { logs += it })
         coordinator.planActionHandler = actions
         open()
@@ -193,7 +193,7 @@ class SiloDirectPlanActionsTest {
     private val stop = DirectPlanAction.StopDirectOnly("x1", "plan-1", FailureReason.DIRECT_UNAVAILABLE)
     private val sample = DirectPlanAction.RegularSample("r1", "sample-1", "plan-1", 2_000_000, 3_000, false)
 
-    private fun Client.answers() = calls.filterNot { it == "open" || it == "close" }
+    private fun Client.answers() = calls.filterNot { it == "open" || it == "close" || it == "authorize" }
 
     // replan
 
@@ -247,6 +247,25 @@ class SiloDirectPlanActionsTest {
         assertEquals(emptyList(), client.answers())
         assertEquals(emptyList(), clients.last().answers())
         assertTrue(logs.any { "replan p1 dropped: its client is gone" in it })
+    }
+
+    @Test
+    fun `a token refresh while a replan's order waits re-authorizes the route in place and leaves the order waiting`() = runTest {
+        val client = playing()
+        sessions.hold = CompletableDeferred()
+        client.raise(replan)
+        runCurrent()
+        // The saved tokens change: the route gets the new bearer, and nothing is opened, closed or answered.
+        tokens.tokensSaved.emit(Unit)
+        runCurrent()
+        assertEquals(listOf("open", "authorize"), client.calls)
+        assertEquals(listOf("replan regular http11=true"), sessions.calls)
+        assertTrue(!sessions.cancelled)
+        assertEquals(listOf<DirectAction>(replan), client.actions)
+        // The order goes on to its own end: its successor's open answers it, as before.
+        sessions.hold!!.complete(DirectReplanOutcome.OPENED)
+        runCurrent()
+        assertEquals(emptyList(), client.answers())
     }
 
     @Test

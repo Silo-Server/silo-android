@@ -187,6 +187,9 @@ class PlaybackSessionManagerDirectRouteTest {
         var probeEstimate: Int? = null
         /** How many replans the server still refuses with a problem and no decision. */
         val replanRefusals = java.util.concurrent.atomic.AtomicInteger(0)
+        /** Holds the server's reply to the next replan until completed, as a slow server; a replan cancelled meanwhile got none. */
+        @Volatile
+        var replanGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         private val identity = Identity()
         private val journal = object : PlaybackJournalStore {
             var entries = emptyList<PlaybackJournalEntry>()
@@ -200,22 +203,33 @@ class PlaybackSessionManagerDirectRouteTest {
                 val path = request.url.encodedPath
                 fun reply(body: String, status: HttpStatusCode = HttpStatusCode.OK) =
                     respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))
+                // A request the test queued no answer for gets a server problem, never a thrown
+                // error: that reads as a lost network, which the manager resends with no end, and
+                // its backoff passes at once in virtual time.
+                fun unqueued(kind: String) = reply(
+                    """{"type":"https://siloserver.org/problems/test_fixture","title":"No $kind queued","status":500,"detail":"the test queued no $kind answer"}""",
+                    HttpStatusCode.InternalServerError,
+                )
                 suspend fun body() = SiloJson.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
                 when {
                     path == "/api/v2/playback/capabilities" -> reply(
                         """{"installation_id":"11111111-1111-4111-8111-111111111111","revision":"1","state":"available","allowed":true,"protocol_versions":[3],"features":["sequenced_progress_v1","header_authenticated_media_v1","authorized_media_origins_v1"],"deliveries":["server_remux_hls"]}""",
                     )
                     path == "/api/v2/account/me" -> reply("""{"id":"account-1","username":"test","email":"","role":"user"}""")
-                    path == "/api/v2/playback/start" -> { startBodies += body(); reply(wire(starts.removeFirst()), HttpStatusCode.Created) }
+                    path == "/api/v2/playback/start" -> {
+                        startBodies += body()
+                        starts.removeFirstOrNull()?.let { reply(wire(it), HttpStatusCode.Created) } ?: unqueued("start")
+                    }
                     path.endsWith("/replan") -> {
                         replanBodies += body()
+                        replanGate?.also { replanGate = null }?.await()
                         if (replanRefusals.getAndUpdate { (it - 1).coerceAtLeast(0) } > 0) {
                             reply(
                                 """{"type":"https://siloserver.org/problems/validation_failed","title":"Refused","status":422,"detail":"refused"}""",
                                 HttpStatusCode.UnprocessableEntity,
                             )
                         } else {
-                            reply(wire(replans.removeFirst()))
+                            replans.removeFirstOrNull()?.let { reply(wire(it)) } ?: unqueued("replan")
                         }
                     }
                     path == "/api/v2/playback/route-events" -> {
@@ -658,28 +672,52 @@ class PlaybackSessionManagerDirectRouteTest {
 
     // Silo Direct plan actions (contract v1 step 8)
 
-    /** The screen: its recovery is the ordinary network-failure replan, off the test's thread as the player's is. */
+    /**
+     * The screen: its recovery is the ordinary network-failure replan, off the
+     * test's thread as the player's is. As the phone and TV screens do
+     * ([directRecoveryDecision]), it starts none while its own runs or while it
+     * shows an error, shows the ordinary playback error when its recovery
+     * fails, and tells the manager when that recovery ends.
+     */
     private class Screen(val manager: PlaybackSessionManager) : DirectRecoveryTarget {
         val recoveries = Collections.synchronizedList(mutableListOf<String>())
         val stops = Collections.synchronizedList(mutableListOf<String>())
-        /** False: the screen does not start one (a recovery already runs). */
+        /** False: the screen does not start one (other work of its own is in flight). */
         var starts = true
         /** True: the screen fails when asked. */
         var throws = false
+        /** The session the screen shows; null for whatever the manager names. */
+        @Volatile
+        var shows: String? = null
+        /** The ordinary playback error is on screen: its recovery failed. */
+        @Volatile
+        var showsError = false
         @Volatile
         var result: kotlinx.coroutines.Deferred<ApiResult<VideoSessionStartV3>>? = null
 
         override suspend fun recoverForDirect(sessionId: String): Boolean {
             recoveries += sessionId
             if (throws) throw IllegalStateException("screen gone")
-            if (!starts) return false
-            result = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).async {
+            val decision = directRecoveryDecision(
+                showsSession = shows == null || shows == sessionId,
+                showsError = showsError,
+                recoveryRunning = result?.isActive == true,
+                seekInFlight = false,
+                loadInFlight = !starts,
+            )
+            if (decision != DirectRecoveryDecision.START) return false
+            val recovery = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).async {
                 manager.replanActiveVideoSession(
                     classification = "transport_stall",
                     positionSeconds = 10.0,
                     audioTrackIndex = null,
                     subtitleTrackIndex = null,
                 )
+            }
+            result = recovery
+            recovery.invokeOnCompletion { cause ->
+                if (cause != null || recovery.getCompleted() !is ApiResult.Success) showsError = true
+                manager.directRecoveryMayStart()
             }
             return true
         }
@@ -689,6 +727,9 @@ class PlaybackSessionManagerDirectRouteTest {
             return true
         }
     }
+
+    /** A copy of a list the server's replies append to, taken under its lock. */
+    private fun <T> List<T>.snapshot(): List<T> = synchronized(this) { toList() }
 
     private suspend fun <T> onDefault(block: suspend () -> T): T =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { block() }
@@ -889,7 +930,7 @@ class PlaybackSessionManagerDirectRouteTest {
     }
 
     @Test
-    fun `a recovery that carried the order and got no decision leaves it to the session's end, with no second start`() = runTest {
+    fun `a recovery that carried the order and got no decision leaves the screen on its error until the session ends`() = runTest {
         val harness = Harness(decisions(plan("s1")))
         harness.replanRefusals.set(1)
         harness.ready()
@@ -899,10 +940,12 @@ class PlaybackSessionManagerDirectRouteTest {
         assertIs<ApiResult.Error>(screen.result!!.within())
         assertEquals(MEDIA_TRANSPORT_REGULAR, harness.replanBodies.single()["media_transport"]?.jsonPrimitive?.content)
 
-        // The refused replan's outcome is uncertain, so the journal sends no other: the manager starts none.
+        // The refused replan's outcome is uncertain, so the journal sends no other. The
+        // manager offers the order again, and a screen on its error starts nothing.
         harness.manager.directRecoveryMayStart()
         onDefault { kotlinx.coroutines.delay(100) }
-        assertEquals(listOf("s1"), screen.recoveries)
+        assertTrue(screen.showsError)
+        assertEquals(1, harness.replanBodies.size)
         assertFalse(waiting.isCompleted)
 
         // The screen's error path stops the session, which ends the order.
@@ -1038,8 +1081,8 @@ class PlaybackSessionManagerDirectRouteTest {
             )
             val event = onDefault {
                 kotlinx.coroutines.withTimeout(5_000) {
-                    while (routeEvents.none { it["event"]?.jsonPrimitive?.content == "plan_summary" }) kotlinx.coroutines.delay(10)
-                    routeEvents.first { it["event"]?.jsonPrimitive?.content == "plan_summary" }
+                    while (routeEvents.snapshot().none { it["event"]?.jsonPrimitive?.content == "plan_summary" }) kotlinx.coroutines.delay(10)
+                    routeEvents.snapshot().first { it["event"]?.jsonPrimitive?.content == "plan_summary" }
                 }
             }
             return event["diagnostics"]?.jsonObject?.get("bandwidth_estimate_kbps")?.jsonPrimitive?.content
@@ -1140,8 +1183,8 @@ class PlaybackSessionManagerDirectRouteTest {
             )
             val event = onDefault {
                 kotlinx.coroutines.withTimeout(5_000) {
-                    while (routeEvents.none { it["event"]?.jsonPrimitive?.content == "plan_summary" }) kotlinx.coroutines.delay(10)
-                    routeEvents.first { it["event"]?.jsonPrimitive?.content == "plan_summary" }
+                    while (routeEvents.snapshot().none { it["event"]?.jsonPrimitive?.content == "plan_summary" }) kotlinx.coroutines.delay(10)
+                    routeEvents.snapshot().first { it["event"]?.jsonPrimitive?.content == "plan_summary" }
                 }
             }
             return event["diagnostics"]?.jsonObject?.get("bandwidth_estimate_kbps")?.jsonPrimitive?.content
@@ -1321,5 +1364,320 @@ class PlaybackSessionManagerDirectRouteTest {
         // Remounted, so the old plan's fixes went with it.
         harness.stage()
         assertEquals(JsonArray(emptyList()), harness.replanBodies.last()["local_mutations"] ?: JsonArray(emptyList()))
+    }
+
+    // The four fallback races (contract v1 step 7 items 8 and 9, step 8)
+
+    /** Waits until [condition] holds, failing rather than hanging when it never does. */
+    private suspend fun until(condition: () -> Boolean) =
+        onDefault { kotlinx.coroutines.withTimeout(10_000) { while (!condition()) kotlinx.coroutines.delay(5) } }
+
+    @Test
+    fun `each re-open leaves the session's route, the plan the manager holds and the URLs the player mounts on the newest open`() = runTest {
+        val harness = Harness(decisions(plan("s1")))
+        harness.ready()
+        var route: PlaybackRoute = harness.opener.live.getValue("s1")
+        for (token in listOf("T2", "T3")) {
+            val replaced = route
+            assertTrue(harness.manager.reopenForDirect(replaced))
+            route = harness.opener.live.getValue("s1")
+            val url = "http://127.0.0.1:41234/d/$token${path("s1")}"
+            assertEquals(url, harness.opener.liveUrl("s1", path("s1")))
+            // The table: the new open is the session's route, and the one it replaced is no longer.
+            assertTrue(harness.manager.isPlaying(route))
+            assertFalse(harness.manager.isPlaying(replaced))
+            // The plan the manager holds, and the URLs the player mounts.
+            assertEquals(url, harness.manager.activePlanForTest()!!.stream.url)
+            val change = assertIs<VideoRouteReturn.Reopened>(harness.manager.takeRouteChange("s1"))
+            assertEquals(url, change.plan.stream.url)
+            assertEquals(url, change.session.streamUrl)
+        }
+        assertEquals(listOf("plan-s1", "plan-s1"), harness.opener.retired)
+
+        // A plan that cannot be opened again: no route of the session stays registered, and the player recovers.
+        harness.opener.answers += { RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable") }
+        assertFalse(harness.manager.reopenForDirect(route))
+        assertFalse(harness.manager.isPlaying(route))
+        assertEquals(emptyMap(), harness.opener.live)
+        assertIs<VideoRouteReturn.Unavailable>(harness.manager.takeRouteChange("s1"))
+        harness.manager.stopSession("s1")
+        assertEquals(3, harness.opener.closed.size)
+    }
+
+    @Test
+    fun `a re-open after a rollback's return to its plan replaces the route the rollback registered`() = runTest {
+        val harness = Harness(decisions(plan("s1")), replans = decisions(plan("s1", planId = "plan-r1")))
+        harness.ready()
+        assertIs<ApiResult.Success<VideoSessionStartV3.Ready>>(harness.manager.commitStagedVideoReplan(harness.stage(), deferPublication = true))
+        assertTrue(harness.manager.rollbackUnpublishedVideoSession("s1"))
+        assertIs<VideoRouteReturn.Reopened>(harness.manager.takeRouteChange("s1"))
+        val returned = harness.opener.live.getValue("s1")
+        assertTrue(harness.manager.isPlaying(returned))
+
+        assertTrue(harness.manager.reopenForDirect(returned))
+        val url = harness.opener.liveUrl("s1", path("s1"))
+        assertEquals("http://127.0.0.1:41234/d/T4${path("s1")}", url)
+        assertFalse(harness.manager.isPlaying(returned))
+        assertTrue(harness.manager.isPlaying(harness.opener.live.getValue("s1")))
+        assertEquals(url, harness.manager.activePlanForTest()!!.stream.url)
+        assertEquals(url, assertIs<VideoRouteReturn.Reopened>(harness.manager.takeRouteChange("s1")).plan.stream.url)
+    }
+
+    @Test
+    fun `a re-open whose caller goes away while the plan opens still leaves the session on its new route`() = runTest {
+        val harness = Harness(decisions(plan("s1")))
+        harness.ready()
+        val route = harness.opener.live.getValue("s1")
+        harness.opener.gate = kotlinx.coroutines.CompletableDeferred()
+        val reopening = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch { harness.manager.reopenForDirect(route) }
+        until { harness.opener.opened.size == 2 }
+        // The action's client went away: its handler is cancelled mid-open.
+        reopening.cancel()
+        harness.opener.gate!!.complete(Unit)
+        onDefault { reopening.join() }
+
+        val live = harness.opener.live.getValue("s1")
+        assertTrue(harness.manager.isPlaying(live), "the open that went live is the session's route")
+        assertEquals(harness.opener.liveUrl("s1", path("s1")), harness.manager.activePlanForTest()!!.stream.url)
+        assertIs<VideoRouteReturn.Reopened>(harness.manager.takeRouteChange("s1"))
+        assertEquals(listOf("plan-s1"), harness.opener.closed)
+        harness.manager.stopSession("s1")
+        assertEquals(emptyMap(), harness.opener.live)
+        assertEquals(2, harness.opener.closed.size)
+    }
+
+    @Test
+    fun `a re-open in the failed route's place answers its order, and the manager starts no recovery after it`() = runTest {
+        val harness = Harness(decisions(plan("s1")))
+        harness.ready()
+        val screen = Screen(harness.manager).apply { starts = false }.also(harness.manager::attachDirectRecoveryTarget)
+        val failed = harness.opener.live.getValue("s1")
+        val waiting = waitingReplan(harness)
+        until { screen.recoveries.isNotEmpty() }
+
+        assertTrue(harness.manager.reopenForDirect(failed))
+        assertEquals(DirectReplanOutcome.OPENED, waiting.within())
+
+        // The screen's work ends: the session plays the bundle's new route, and nothing is replanned onto it.
+        screen.starts = true
+        harness.manager.directRecoveryMayStart()
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(1, screen.recoveries.size)
+        assertEquals(emptyList(), harness.replanBodies)
+    }
+
+    @Test
+    fun `a seek's successor plan answers the order, by re-anchor and by seek recovery`() = runTest {
+        for (recovery in listOf(false, true)) {
+            // A re-anchor keeps the plan; its open still gives the session a new route. A seek recovery brings another plan.
+            val successor = if (recovery) "plan-r1" else "plan-s1"
+            val harness = Harness(
+                ArrayDeque(listOf(decision(plan("s1"), seek = true))),
+                replans = ArrayDeque(listOf(decision(plan("s1", planId = successor), seek = true))),
+            )
+            harness.ready()
+            val screen = Screen(harness.manager).apply { starts = false }.also(harness.manager::attachDirectRecoveryTarget)
+            val waiting = waitingReplan(harness)
+            until { screen.recoveries.isNotEmpty() }
+
+            val landed = if (recovery) {
+                harness.manager.recoverActiveVideoSessionAfterSeek(positionSeconds = 30.0, classification = "seek_reanchor_failed")
+            } else {
+                harness.manager.reanchorActiveVideoSession(positionSeconds = 30.0)
+            }
+            assertEquals(successor, assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(landed, "$landed").data).plan.planId)
+            assertEquals(listOf("plan-s1", successor), harness.opener.opened)
+            assertEquals(DirectReplanOutcome.OPENED, waiting.within(), "recovery=$recovery")
+
+            screen.starts = true
+            harness.manager.directRecoveryMayStart()
+            onDefault { kotlinx.coroutines.delay(100) }
+            assertEquals(1, screen.recoveries.size, "recovery=$recovery")
+            assertEquals(1, harness.replanBodies.size, "recovery=$recovery")
+        }
+    }
+
+    @Test
+    fun `a replan that carried the order and ended with no decision gives the order back, and its recovery surfaces the screen's error`() = runTest {
+        val harness = Harness(decisions(plan("s1")))
+        harness.ready()
+        // The screen's seek is in flight: the order waits.
+        val screen = Screen(harness.manager).apply { starts = false }.also(harness.manager::attachDirectRecoveryTarget)
+        val waiting = waitingReplan(harness)
+        until { screen.recoveries.isNotEmpty() }
+
+        // The seek ends, and the screen's queued subtitle retry runs first: a failure recovery, so it
+        // carries the order. The server refuses it with no decision, which the screen only notes.
+        screen.starts = true
+        harness.replanRefusals.set(1)
+        assertIs<ApiResult.Error>(
+            harness.manager.replanActiveVideoSession(
+                classification = org.siloserver.silo.model.playback.SUBTITLE_EMBEDDED_FAILED_CLASSIFICATION,
+                positionSeconds = 10.0, audioTrackIndex = null, subtitleTrackIndex = null,
+            ),
+        )
+        assertEquals(MEDIA_TRANSPORT_REGULAR, harness.replanBodies.single()["media_transport"]?.jsonPrimitive?.content)
+
+        // The order's own recovery starts. The journal holds the refused replan's outcome as
+        // uncertain and sends nothing, so the screen shows its ordinary playback error.
+        until { screen.result != null }
+        assertEquals("replan_pending", assertIs<ApiResult.Error>(screen.result!!.within()).error)
+        until { screen.showsError }
+        assertEquals(1, harness.replanBodies.size)
+        assertFalse(waiting.isCompleted)
+        harness.manager.stopSession("s1")
+        assertEquals(DirectReplanOutcome.ENDED, waiting.within())
+    }
+
+    @Test
+    fun `a replan of the screen's refused while an order waits ends with the order's recovery and the screen's error`() = runTest {
+        // None carries the order: a buffering lowering, the viewer's audio pick and a staged subtitle pick.
+        val replans = mapOf<String, suspend (PlaybackSessionManager) -> ApiResult<*>>(
+            "buffering" to {
+                it.replanActiveVideoSession(
+                    classification = "quality_changed", positionSeconds = 10.0, audioTrackIndex = null, subtitleTrackIndex = null,
+                    bufferingQuality = org.siloserver.silo.domain.player.BufferingQualityReplan("720p"),
+                )
+            },
+            "audio" to {
+                it.replanActiveVideoSession(classification = "audio_track_changed", positionSeconds = 10.0, audioTrackIndex = 2, subtitleTrackIndex = null)
+            },
+            "staged subtitle" to {
+                it.stageActiveVideoSessionReplan(classification = "subtitle_track_changed", positionSeconds = 10.0, audioTrackIndex = null, subtitleTrackIndex = 3)
+            },
+        )
+        for ((name, replan) in replans) {
+            val harness = Harness(decisions(plan("s1")))
+            harness.ready()
+            val screen = Screen(harness.manager).apply { starts = false }.also(harness.manager::attachDirectRecoveryTarget)
+            val waiting = waitingReplan(harness)
+            until { screen.recoveries.isNotEmpty() }
+
+            harness.replanRefusals.set(1)
+            assertIs<ApiResult.Error>(replan(harness.manager), name)
+            assertFalse(waiting.isCompleted, name)
+
+            // That work ended: the order's recovery cannot be sent, and the screen shows its error.
+            screen.starts = true
+            harness.manager.directRecoveryMayStart()
+            until { screen.showsError }
+            assertEquals("replan_pending", assertIs<ApiResult.Error>(screen.result!!.within()).error, name)
+            assertEquals(1, harness.replanBodies.size, name)
+            harness.manager.stopSession("s1")
+            assertEquals(DirectReplanOutcome.ENDED, waiting.within(), name)
+        }
+    }
+
+    @Test
+    fun `a quiet replan cancelled with no reply while an order waits is settled first, and the order's recovery opens the successor`() = runTest {
+        val harness = Harness(
+            decisions(plan("s1")),
+            replans = decisions(plan("s1", planId = "plan-r1"), plan("s1", planId = "plan-r2", transport = MEDIA_TRANSPORT_REGULAR)),
+        )
+        harness.ready()
+        val screen = Screen(harness.manager).apply { starts = false }.also(harness.manager::attachDirectRecoveryTarget)
+        val waiting = waitingReplan(harness)
+        until { screen.recoveries.isNotEmpty() }
+
+        // The buffering lowering is cancelled before the server replies: its outcome is uncertain.
+        harness.replanGate = kotlinx.coroutines.CompletableDeferred()
+        val lowering = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            harness.manager.replanActiveVideoSession(
+                classification = "quality_changed", positionSeconds = 10.0, audioTrackIndex = null, subtitleTrackIndex = null,
+                bufferingQuality = org.siloserver.silo.domain.player.BufferingQualityReplan("720p"),
+            )
+        }
+        until { harness.replanBodies.size == 1 }
+        lowering.cancel()
+        onDefault { lowering.join() }
+
+        // That work ended: the order's recovery settles the uncertain replan, then sends its own.
+        screen.starts = true
+        harness.manager.directRecoveryMayStart()
+        assertEquals(DirectReplanOutcome.OPENED, waiting.within())
+        val recovered = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(screen.result!!.within()).data)
+        assertEquals("plan-r2", recovered.plan.planId)
+        assertEquals(harness.replanBodies[0], harness.replanBodies[1], "the uncertain replan resent as it was")
+        assertEquals(MEDIA_TRANSPORT_REGULAR, harness.replanBodies[2]["media_transport"]?.jsonPrimitive?.content)
+        assertTrue(harness.manager.isPlaying(harness.opener.live.getValue("s1")))
+        assertEquals(harness.opener.liveUrl("s1", path("s1")), recovered.plan.stream.url)
+    }
+
+    @Test
+    fun `an order's recovery that runs between a subtitle pick's staging and its commit leaves the session on a live route`() = runTest {
+        val harness = Harness(
+            decisions(plan("s1")),
+            replans = decisions(plan("s1", planId = "plan-r1"), plan("s1", planId = "plan-r2", transport = MEDIA_TRANSPORT_REGULAR)),
+        )
+        harness.ready()
+        val staged = harness.stage(classification = "subtitle_track_changed")
+        val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+        assertEquals(DirectReplanOutcome.OPENED, waitingReplan(harness).within())
+        assertIs<ApiResult.Success<VideoSessionStartV3>>(screen.result!!.within())
+
+        // The subtitle pick commits after the recovery: whatever it does, the session plays a registered route.
+        harness.manager.commitStagedVideoReplan(staged)
+        val live = harness.opener.live.getValue("s1")
+        assertTrue(harness.manager.isPlaying(live))
+        assertEquals(harness.opener.liveUrl("s1", path("s1")), harness.manager.activePlanForTest()!!.stream.url)
+    }
+
+    @Test
+    fun `an order for a session the screen has not committed waits, and starts once the screen shows it`() = runTest {
+        val harness = Harness(decisions(plan("s1")), replans = decisions(plan("s1", planId = "plan-r1", transport = MEDIA_TRANSPORT_REGULAR)))
+        harness.ready()
+        // The plan is open, and the screen still shows the previous title.
+        val screen = Screen(harness.manager).apply { shows = "s0" }.also(harness.manager::attachDirectRecoveryTarget)
+        val waiting = waitingReplan(harness)
+        until { screen.recoveries.isNotEmpty() }
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(emptyList(), harness.replanBodies, "no replan beside the load")
+
+        // The load commits on the screen, which says so as its load ends.
+        screen.shows = "s1"
+        harness.manager.directRecoveryMayStart()
+        assertEquals(DirectReplanOutcome.OPENED, waiting.within())
+        assertEquals(MEDIA_TRANSPORT_REGULAR, harness.replanBodies.single()["media_transport"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `a stop ends the session's order and its recovery in flight, and nothing of it acts on the next session`() = runTest {
+        // The order waits on the screen's work.
+        Harness(decisions(plan("s1"), plan("s2"))).run {
+            ready()
+            val screen = Screen(manager).apply { starts = false }.also(manager::attachDirectRecoveryTarget)
+            val waiting = waitingReplan(this)
+            until { screen.recoveries.isNotEmpty() }
+            // A new title: its start, then the old session's stop.
+            ready()
+            manager.stopSession("s1")
+            assertEquals(DirectReplanOutcome.ENDED, waiting.within())
+            screen.starts = true
+            manager.directRecoveryMayStart()
+            onDefault { kotlinx.coroutines.delay(100) }
+            assertEquals(listOf("s1"), screen.recoveries)
+            assertEquals(emptyList(), replanBodies)
+            assertTrue(manager.isPlaying(opener.live.getValue("s2")))
+        }
+        // The order's recovery is in flight, waiting for the server.
+        Harness(decisions(plan("s1"), plan("s2")), replans = decisions(plan("s1", planId = "plan-r1"))).run {
+            ready()
+            replanGate = kotlinx.coroutines.CompletableDeferred()
+            val gate = replanGate!!
+            val screen = Screen(manager).also(manager::attachDirectRecoveryTarget)
+            val waiting = waitingReplan(this)
+            until { replanBodies.size == 1 }
+            onDefault { manager.stopSession("s1") }
+            gate.complete(Unit)
+            assertEquals(DirectReplanOutcome.ENDED, waiting.within())
+            assertFalse(screen.result!!.within() is ApiResult.Success, "the stop interrupted the recovery")
+            ready()
+            manager.directRecoveryMayStart()
+            onDefault { kotlinx.coroutines.delay(100) }
+            assertEquals(1, replanBodies.size)
+            assertFalse("s2" in screen.recoveries)
+            assertTrue(manager.isPlaying(opener.live.getValue("s2")))
+            assertEquals(listOf("plan-s1"), opener.closed)
+        }
     }
 }

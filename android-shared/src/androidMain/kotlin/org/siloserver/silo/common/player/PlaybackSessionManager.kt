@@ -720,11 +720,15 @@ open class PlaybackSessionManager(
      * Settles [order] after the replan that carried it ended with [outcome]:
      * adopted, or failed for good (a terminal answer, which ends the
      * session's attempt), or else waiting again, unless the session ended
-     * meanwhile. The manager owes it no second start: after a replan that
-     * ended with no decision the journal holds that replan's outcome as
-     * uncertain and refuses another (`replan_pending`), so only the screen's
-     * error path, which stops the session and starts again, moves it on, and
-     * that stop ends the order.
+     * meanwhile. Waiting again, it is owed the screen's recovery once more:
+     * the replan that carried it may be one whose failure the screen only
+     * notes (a subtitle retry). After a replan that ended with no decision
+     * the journal holds its outcome as uncertain and refuses another
+     * (`replan_pending`), so that recovery is not sent and the screen shows
+     * its ordinary playback error; a screen on that error already starts
+     * none. Either way the viewer is never left on a dead route with nothing
+     * to act on, and the screen's error path, which stops the session, ends
+     * the order.
      */
     private fun settleCarriedOrder(order: DirectReplanOrder, outcome: ApiResult<VideoSessionStartV3>?) {
         val decision = (outcome as? ApiResult.Success)?.data
@@ -734,6 +738,10 @@ open class PlaybackSessionManager(
             else -> {
                 order.carried.set(false)
                 directSessionRouteGone(order.sessionId)
+                if (!order.outcome.isCompleted) {
+                    order.startOwed.set(true)
+                    directRecoveryMayStart()
+                }
             }
         }
     }
@@ -748,20 +756,28 @@ open class PlaybackSessionManager(
 
     override suspend fun reopenForDirect(route: PlaybackRoute): Boolean {
         val sessionId = sessionOf(route) ?: return false
-        val returned = withSettledVideoAttempt {
-            val active = activeVideoAttempt.get()?.takeIf { it.sessionId == sessionId } ?: return@withSettledVideoAttempt null
-            val current = sessionRoutes[sessionId]?.takeIf { it.route === route } ?: return@withSettledVideoAttempt null
-            // Its URLs are dead: the plan is opened again as on a return to it.
-            sessionRoutes.remove(sessionId, current)
-            val reopened = returnToPlanLocked(active)
-            // Retired only for a successor whose mount is on its way; with none its errors count.
-            routes.close(current.route, replaced = reopened is VideoRouteReturn.Reopened)
-            directSessionRouteGone(sessionId)
-            reopened
-        } ?: return false
-        // The player mounts the new URLs, or recovers when there are none.
-        publishRouteChange(sessionId, returned)
-        return returned is VideoRouteReturn.Reopened
+        // Runs to the end, as a rollback's return does: the route leaves the table before its plan
+        // opens again, so a re-open stopped half way would leave the session's live route
+        // unregistered and the player on it with no route change.
+        return withContext(NonCancellable) {
+            val returned = withSettledVideoAttempt {
+                val active = activeVideoAttempt.get()?.takeIf { it.sessionId == sessionId } ?: return@withSettledVideoAttempt null
+                val current = sessionRoutes[sessionId]?.takeIf { it.route === route } ?: return@withSettledVideoAttempt null
+                // Its URLs are dead: the plan is opened again as on a return to it.
+                sessionRoutes.remove(sessionId, current)
+                val reopened = returnToPlanLocked(active)
+                // Retired only for a successor whose mount is on its way; with none its errors count.
+                routes.close(current.route, replaced = reopened is VideoRouteReturn.Reopened)
+                // The new open replaced the route: it answered a `replan` raised for it, as any
+                // successor's does. With none, the route's close answered it.
+                if (reopened is VideoRouteReturn.Reopened) directReplanAnswered(sessionId, current.route)
+                directSessionRouteGone(sessionId)
+                reopened
+            } ?: return@withContext false
+            // The player mounts the new URLs, or recovers when there are none.
+            publishRouteChange(sessionId, returned)
+            returned is VideoRouteReturn.Reopened
+        }
     }
 
     /**
