@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.repository.AuthRepository
@@ -62,10 +63,10 @@ class TvSignOut(
     /**
      * Runs the credential discard after withdrawing the account's Silo Direct
      * enrollment and closing its client
-     * ([org.siloserver.silo.common.direct.SiloDirect.signingOut]).
+     * ([SiloDirect.signingOut]).
      */
     private val directSignOut: suspend (serverEntryId: String, accountId: String?, discard: suspend () -> Boolean) -> Boolean =
-        { _, _, discard -> discard() },
+        { serverEntryId, accountId, discard -> SiloDirect.signingOut(serverEntryId, accountId, discard) },
     private val playbackStopTimeoutMs: Long = PLAYBACK_STOP_TIMEOUT_MS,
     private val endBorrowedIdentityTimeoutMs: Long = END_BORROWED_IDENTITY_TIMEOUT_MS,
 ) {

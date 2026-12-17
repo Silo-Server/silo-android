@@ -124,12 +124,13 @@ interface PlayerSettingsStore {
     val defaultDownloadQualityFlow: Flow<String>
 
     /**
-     * `playback.connection_path`, the Silo Direct connection path: `automatic`
-     * or `direct_only`. Local-only per profile, like the other client-local
-     * keys. Read only; there is no control for it yet.
+     * `playback.connection_path`, the Silo Direct connection path of saved
+     * account [accountId] (`AccountEntry.localAccountId`) on this device:
+     * `automatic` or `direct_only`. The key is `client_local` and the device
+     * enrolls with it, so it is kept per account, not per profile or address.
+     * Read only; there is no control for it yet.
      */
-    val connectionPathFlow: Flow<String>
-        get() = flowOf(CONNECTION_PATH_AUTOMATIC)
+    fun connectionPathFlow(accountId: String): Flow<String> = flowOf(CONNECTION_PATH_AUTOMATIC)
 
     // Doubles
     val playbackSpeedFlow: Flow<Double>

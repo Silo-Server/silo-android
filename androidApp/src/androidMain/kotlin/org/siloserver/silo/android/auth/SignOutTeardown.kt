@@ -3,6 +3,7 @@ package org.siloserver.silo.android.auth
 import org.siloserver.silo.android.push.AndroidPushRegistrar
 import org.siloserver.silo.android.push.PushRemoval
 import org.siloserver.silo.android.push.tolerateFailure
+import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.EpisodeSpoilerStore
 import org.siloserver.silo.common.settings.LibraryPlaybackPrefsStore
@@ -52,10 +53,10 @@ class SignOutTeardown(
     /**
      * Runs the credential discard of the account leaving after withdrawing its
      * Silo Direct enrollment and closing its client
-     * ([org.siloserver.silo.common.direct.SiloDirect.signingOut]).
+     * ([SiloDirect.signingOut]).
      */
     private val directSignOut: suspend (serverEntryId: String, accountId: String?, discard: suspend () -> Boolean) -> Boolean =
-        { _, _, discard -> discard() },
+        { serverEntryId, accountId, discard -> SiloDirect.signingOut(serverEntryId, accountId, discard) },
 ) {
     /**
      * Push settings still waiting to sync. Call before switching servers so

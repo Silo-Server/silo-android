@@ -1,9 +1,10 @@
 package org.siloserver.silo.common.direct
 
 import kotlinx.coroutines.flow.Flow
-import org.siloserver.direct.Action
 import org.siloserver.direct.ConnectionPath
+import org.siloserver.direct.FailureReason
 import org.siloserver.direct.Intent
+import org.siloserver.direct.MediaTransport
 
 /**
  * The active server and its durable signed-in account, as Silo Direct needs
@@ -46,7 +47,7 @@ data class DirectStatus(
     val actions: List<DirectAction>,
 )
 
-/** A bundle `Action`. */
+/** A bundle `Action`, in the app's own types. */
 sealed interface DirectAction {
     val id: String
     val type: String
@@ -67,18 +68,50 @@ sealed interface DirectAction {
         override val type get() = "refresh_capability"
     }
 
-    /**
-     * `replan`, `stop_direct_only`, `regular_sample` or `reopen_plans`: each
-     * belongs to an open plan, which the playback side handles. [action] is
-     * the bundle's own, null only in tests.
-     */
-    data class PlanBound(override val id: String, override val type: String, val action: Action?) : DirectAction
-
     /** A type this app does not know: skipped. */
     data class Unknown(override val id: String, override val type: String) : DirectAction
 }
 
-/** The calls the coordinator makes on one `SiloDirectClient`; tests replace it. */
+/** An action that belongs to an open plan; the playback side handles it. */
+sealed interface DirectPlanAction : DirectAction {
+    /** Replan [planId] with [mediaTransport]; [reason] is never sent to the server. */
+    data class Replan(
+        override val id: String,
+        val planId: String,
+        val mediaTransport: MediaTransport,
+        val requireHttp11: Boolean,
+        val reason: FailureReason,
+    ) : DirectPlanAction {
+        override val type get() = "replan"
+    }
+
+    /** The direct-only device lost its path: stop playing [planId] and say why. */
+    data class StopDirectOnly(override val id: String, val planId: String, val reason: FailureReason) : DirectPlanAction {
+        override val type get() = "stop_direct_only"
+    }
+
+    /** Fetch a short regular sample of [planId], then record it with [sampleId]. */
+    data class RegularSample(
+        override val id: String,
+        val sampleId: String,
+        val planId: String,
+        val maxBytes: Long,
+        val maxMs: Long,
+        val requireHttp11: Boolean,
+    ) : DirectPlanAction {
+        override val type get() = "regular_sample"
+    }
+
+    /** Open each of [planIds] again. */
+    data class ReopenPlans(override val id: String, val planIds: List<String>) : DirectPlanAction {
+        override val type get() = "reopen_plans"
+    }
+}
+
+/**
+ * The calls the coordinator makes on one `SiloDirectClient`; tests replace it.
+ * Each is one bundle call; the plan calls the playback side needs join it here.
+ */
 interface DirectClient {
     val statuses: Flow<DirectStatus>
     suspend fun setCapability(document: String)
@@ -103,6 +136,9 @@ sealed interface CapabilityAnswer {
     /** The server asked to try again after [afterSeconds] (503 with `Retry-After`). */
     data class RetryAfter(val afterSeconds: Long) : CapabilityAnswer
 
+    /** The server has no capability endpoint (404): it predates Silo Direct. */
+    data object Unsupported : CapabilityAnswer
+
     /** [reason] is a problem code or status, for the log. */
     data class Failed(val reason: String) : CapabilityAnswer
 
@@ -125,6 +161,18 @@ sealed interface EnrollAnswer {
     data object NoLogin : EnrollAnswer
 }
 
+/** How asking a server for its `server_id` went. */
+enum class IdentityAnswer {
+    /** Recorded on the entry; the registry's update feeds the account again. */
+    RECORDED,
+
+    /** The server predates the identity operation. */
+    UNSUPPORTED,
+
+    /** No answer; asked again on the next foreground. */
+    UNKNOWN,
+}
+
 /** The server calls the coordinator makes; tests replace it. */
 interface DirectServer {
     suspend fun capability(account: DirectAccount): CapabilityAnswer
@@ -132,21 +180,29 @@ interface DirectServer {
 
     /** Whether the server answered 204. */
     suspend fun withdraw(account: DirectAccount): Boolean
+
+    /** Asks [account]'s server for its `server_id` and records it. */
+    suspend fun identify(account: DirectAccount): IdentityAnswer
+
+    /**
+     * Whether the identity in use now is [account]'s own durable login: false
+     * under a borrowed identity or once another account is active.
+     */
+    suspend fun isOwnLogin(account: DirectAccount): Boolean
 }
 
 /**
  * Handles the actions that belong to an open plan. The playback side
- * registers one once it opens plans; until then the coordinator logs and
- * leaves them.
+ * registers one once it opens plans; until then the coordinator keeps them.
  */
 fun interface DirectPlanActionHandler {
-    fun handle(action: Action)
+    suspend fun handle(action: DirectPlanAction)
 }
 
 /** What the coordinator holds now, for later slices and the debug broadcast. */
 data class DirectState(
     val hasClient: Boolean,
-    /** Why there is no client (`missing_server_id`, `signed_out`, ...); null with one. */
+    /** Why there is no client (`not_https`, `capability_unavailable`, ...); null with one. */
     val reason: String?,
     val status: DirectStatus?,
 )

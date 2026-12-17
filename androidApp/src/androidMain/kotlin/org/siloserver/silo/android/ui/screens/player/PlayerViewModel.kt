@@ -1822,6 +1822,9 @@ class PlayerViewModel(
         // renewal) unless the viewer explicitly changes play/pause intent
         // while the load is in flight or a Watch Party controls playback.
         preservePaused: Boolean? = null,
+        // The viewer's Play or Resume, or an autoplay of the next item (Silo
+        // Direct's play intent); retries, renewals and restarts leave it false.
+        playIntent: Boolean = false,
     ) {
         if (room != null &&
             (contentId != room.contentId || preferredFileId != room.fileId || libraryId != room.libraryId)
@@ -1997,6 +2000,7 @@ class PlayerViewModel(
                         recoveryStartParams = recoveryStartParams,
                         room = room,
                         carriedTrackChoices = loadTrackChoices,
+                        playIntent = playIntent,
                     ),
                 )) {
                     is VideoPlayerUiState.Ready -> {
@@ -6605,7 +6609,7 @@ class PlayerViewModel(
         viewModelScope.launch {
             val outgoingSession = retainedOwnedSessionId ?: _uiState.value.sessionId
             if (!sessionLifecycle.stop(expectedSessionId = outgoingSession)) return@launch
-            loadContent(contentId = contentId, libraryId = null)
+            loadContent(contentId = contentId, libraryId = null, playIntent = true)
         }
     }
 
@@ -6883,6 +6887,7 @@ class PlayerViewModel(
                 contentId = nextContentId,
                 resumePositionOverride = 0.0,
                 suppressResumeRewind = true,
+                playIntent = true,
             )
         }
     }
@@ -6999,6 +7004,7 @@ class PlayerViewModel(
                 resumePositionOverride = 0.0,
                 suppressResumeRewind = true,
                 preserveRouteIntent = true,
+                playIntent = true,
             )
         }
     }
@@ -7042,6 +7048,7 @@ class PlayerViewModel(
                 // Like the first pick, every shuffled item plays from the start.
                 resumePositionOverride = 0.0,
                 suppressResumeRewind = true,
+                playIntent = true,
             )
         }
     }

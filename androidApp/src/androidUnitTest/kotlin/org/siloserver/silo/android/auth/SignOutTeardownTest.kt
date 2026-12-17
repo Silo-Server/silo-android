@@ -9,7 +9,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.siloserver.silo.common.direct.DirectAccount
+import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.model.feature.MetadataAiFeatureStore
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.android.push.PushRemoval
@@ -34,9 +37,25 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SignOutTeardownTest {
-    private val http = HttpClient(MockEngine { respond("", HttpStatusCode.NoContent) })
+    private val events = mutableListOf<String>()
+    private val http = HttpClient(MockEngine { events += "logout"; respond("", HttpStatusCode.NoContent) })
 
-    @AfterTest fun tearDown() = http.close()
+    @AfterTest fun tearDown() {
+        http.close()
+        SiloDirect.install(null)
+    }
+
+    @Test
+    fun theSiloDirectEnrollmentIsWithdrawnAndClosedBeforeTheLogout() = runTest {
+        val tokens = TokenManagerImpl().apply { saveTokens("access", "refresh", 3600) }
+        val account = DirectAccount("home", null, "https://home.example", "device", "server", "user", "profile", signedIn = true)
+        SiloDirect.install(directWithClient(account, events))
+        runCurrent()
+
+        assertTrue(teardown(tokens, nativeSignIn()).signOut())
+
+        assertEquals(listOf("withdraw", "close", "logout"), events)
+    }
 
     /**
      * An explicit sign-out asks the server's next provider sign-in to offer

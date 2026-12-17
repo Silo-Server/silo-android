@@ -156,6 +156,40 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     }
 
     @Test
+    fun onlyTheViewersPlayTellsSiloDirectNotARetryOrAWatchPartyLoad() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            // The screen's own load: the viewer's Play or Resume.
+            viewModel.loadContent(contentId = "movie", preferredFileId = 1, playIntent = true)
+            starter.awaitRequestCount(1)
+            assertTrue(starter.request(0).sendsPlayIntent())
+            starter.complete(0, ready(starter.request(0), "session-1"))
+            viewModel.awaitState { it.sessionId == "session-1" && !it.isLoading }
+
+            // "Try Anyway" replays the last load as a retry.
+            viewModel.playIgnoringServerReachability()
+            starter.awaitRequestCount(2)
+            assertFalse(starter.request(1).sendsPlayIntent())
+            starter.complete(1, ready(starter.request(1), "session-2"))
+            viewModel.awaitState { it.sessionId == "session-2" && !it.isLoading }
+
+            viewModel.startRoomPlayback(
+                WatchPartyPlaybackContext(
+                    roomId = "room", selectionRevision = 1, contentId = "movie", fileId = 1, libraryId = null,
+                    positionSeconds = 0.0, paused = true,
+                ),
+            )
+            starter.awaitRequestCount(3)
+            assertFalse(starter.request(2).sendsPlayIntent())
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
     fun recreatedScreenObservesAppliedSubtitleMountWithoutRemountingRetainedPlayback() = runTest(dispatcher) {
         val starter = DeferredNonCooperativeStarter()
         val fixture = playerViewModel(starter, backgroundScope)

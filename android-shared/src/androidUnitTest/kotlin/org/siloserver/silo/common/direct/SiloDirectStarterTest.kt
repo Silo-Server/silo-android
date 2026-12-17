@@ -1,0 +1,83 @@
+package org.siloserver.silo.common.direct
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.siloserver.direct.ConnectionPath
+import org.siloserver.silo.model.server.AccountEntry
+import org.siloserver.silo.model.server.ServerEntry
+
+class SiloDirectStarterTest {
+
+    private val entry = ServerEntry(id = "entry-1", url = "https://silo.example/base", profileId = "profile-1", verifiedServerId = "server-1")
+    private val account = AccountEntry(localAccountId = "local-1", serverId = "entry-1", serverUserId = "user-1")
+
+    @Test
+    fun `the account's storage key comes from the verified server ID and the server-side user ID only`() {
+        val direct = directAccountOf(entry, account, "device-1", signedIn = true)!!
+        val key = clientKeyOf(direct).first!!
+        assertEquals(directStorageKey("server-1", "user-1"), key.storageKey)
+        assertEquals("https://silo.example/base", key.baseUrl)
+
+        // A new address, entry ID or local account ID names the same account.
+        val moved = directAccountOf(
+            entry.copy(id = "entry-9", url = "https://other.example"),
+            account.copy(localAccountId = "local-9", serverId = "entry-9"),
+            "device-1",
+            signedIn = true,
+        )!!
+        assertEquals(key.storageKey, clientKeyOf(moved).first!!.storageKey)
+
+        // Without a verified server ID or a server-side user ID there is none.
+        assertEquals("missing_server_id", clientKeyOf(directAccountOf(entry.copy(verifiedServerId = null), account, "device-1", true)).second)
+        assertEquals("missing_account_id", clientKeyOf(directAccountOf(entry, account.copy(serverUserId = null), "device-1", true)).second)
+    }
+
+    @Test
+    fun `an account of another entry is not this entry's account`() {
+        val direct = directAccountOf(entry, account.copy(serverId = "entry-2"), "device-1", signedIn = true)!!
+        assertEquals(false, direct.signedIn)
+        assertNull(direct.userId)
+        assertNull(directAccountOf(null, account, "device-1", signedIn = true))
+    }
+
+    @Test
+    fun `the connection path follows the account and ignores profile and address changes`() = runTest {
+        val stored = mapOf("local-1" to MutableStateFlow("direct_only"), "local-2" to MutableStateFlow("automatic"))
+        val active = MutableStateFlow<String?>("local-1")
+        val seen = mutableListOf<ConnectionPath>()
+        val reads = mutableListOf<String>()
+        backgroundScope.launch {
+            connectionPaths(active) { id -> reads += id; stored.getValue(id) }.collect { seen += it }
+        }
+        runCurrent()
+        assertEquals(listOf(ConnectionPath.DIRECT_ONLY), seen)
+
+        // A profile switch or a new address republishes the same account.
+        active.value = "local-1"
+        runCurrent()
+        assertEquals(listOf("local-1"), reads)
+
+        active.value = "local-2"
+        runCurrent()
+        active.value = null
+        runCurrent()
+        stored.getValue("local-1").value = "automatic"
+        active.value = "local-1"
+        runCurrent()
+        assertEquals(listOf(ConnectionPath.DIRECT_ONLY, ConnectionPath.AUTOMATIC), seen)
+        assertEquals(listOf("local-1", "local-2", "local-1"), reads)
+    }
+
+    @Test
+    fun `no account reads automatic`() = runTest {
+        assertEquals(listOf(ConnectionPath.AUTOMATIC), connectionPaths(flowOf(null)) { flowOf("direct_only") }.take(1).toList())
+    }
+}

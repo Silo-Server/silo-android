@@ -593,9 +593,6 @@ val androidModule = module {
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
             unregisterPush = { serverId, accountId -> get<AndroidPushRegistrar>().unregisterDevice(serverId, accountId) },
             restorePush = { get<AndroidPushRegistrar>().restoreRegistration(it) },
-            directSignOut = { serverId, accountId, discard ->
-                org.siloserver.silo.common.direct.SiloDirect.signingOut(serverId, accountId, discard)
-            },
         )
     }
     single {

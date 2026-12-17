@@ -26,7 +26,6 @@ import org.siloserver.silo.network.requireSiloAuth
 data class DirectEnrollmentV2(
     val ticket: String,
     @SerialName("expires_at") val expiresAt: String,
-    @SerialName("coordination_url") val coordinationUrl: String? = null,
 ) {
     // The ticket is a credential.
     override fun toString(): String = "DirectEnrollmentV2(ticket=<redacted>, expiresAt=$expiresAt)"
@@ -89,7 +88,7 @@ class DirectConnectionsV2Api(
      * `X-Silo-Device-Id`) under the login session of [scope].
      */
     suspend fun enroll(scope: AuthScopeSnapshot, nodeKey: String, connectionPath: String): ApiResult<DirectEnrollmentV2> =
-        ownedV2Call<DirectEnrollmentV2, DirectEnrollmentV2>(gate, null, null, OwnerPolicy.FULL, HttpStatusCode.OK, {
+        ownedV2Call<DirectEnrollmentV2, DirectEnrollmentV2>(gate, tokens = null, owner = null, expected = HttpStatusCode.OK, block = {
             client.post(ENROLLMENT_PATH) {
                 authScope(scope); requireSiloAuth(); stayOnSavedAddress()
                 contentType(ContentType.Application.Json)
@@ -99,7 +98,7 @@ class DirectConnectionsV2Api(
 
     /** HTTP 204: withdraws this device's enrollment. A device with none also gets 204. */
     suspend fun withdraw(scope: AuthScopeSnapshot): ApiResult<Unit> =
-        ownedV2Call<Unit, Unit>(gate, null, null, OwnerPolicy.FULL, HttpStatusCode.NoContent, {
+        ownedV2Call<Unit, Unit>(gate, tokens = null, owner = null, expected = HttpStatusCode.NoContent, block = {
             client.delete(ENROLLMENT_PATH) { authScope(scope); requireSiloAuth(); stayOnSavedAddress() }
         }) { it }
 

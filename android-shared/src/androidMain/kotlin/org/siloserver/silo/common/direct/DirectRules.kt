@@ -1,8 +1,12 @@
 package org.siloserver.silo.common.direct
 
 import java.time.Instant
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.siloserver.direct.ConnectionPath
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.apiv2.DirectCapabilityReadV2
 import org.siloserver.silo.network.apiv2.DirectEnrollmentV2
 
@@ -18,10 +22,45 @@ fun directStorageKey(serverId: String, userId: String): String =
 internal fun clientKeyOf(account: DirectAccount?): Pair<DirectClientKey?, String> {
     if (account == null) return null to "no_server"
     if (!account.signedIn) return null to "signed_out"
+    // Silo rule 8: a plain-HTTP address never enrolls, so it gets no client.
+    if (!isHttps(account.baseUrl)) return null to "not_https"
     val deviceId = account.deviceId?.takeIf { it.isNotBlank() } ?: return null to "missing_device_id"
     val serverId = account.serverId?.takeIf { it.isNotBlank() } ?: return null to "missing_server_id"
     val userId = account.userId?.takeIf { it.isNotBlank() } ?: return null to "missing_account_id"
     return DirectClientKey(account.baseUrl, deviceId, directStorageKey(serverId, userId)) to ""
+}
+
+internal fun isHttps(url: String): Boolean = url.trim().startsWith("https://", ignoreCase = true)
+
+/**
+ * Whether [scope] is [account]'s own durable login: the same saved server and
+ * the same saved account, and no borrowed (temporary) credential.
+ */
+internal fun isAccountLogin(scope: AuthScopeSnapshot?, account: DirectAccount): Boolean =
+    scope != null &&
+        scope.credentialGenerationId == null &&
+        scope.serverId == account.entryId &&
+        account.localAccountId != null &&
+        scope.accountId == account.localAccountId
+
+/**
+ * Null when the capability [document] lets this account use Direct (`state`
+ * is `available` and `allowed` is true), else why not. Decides only whether a
+ * client is made; the client reads the rest of the document itself.
+ */
+internal fun capabilityRefusal(document: String): String? {
+    val head = try {
+        Json.parseToJsonElement(document) as? JsonObject
+    } catch (e: Exception) {
+        null
+    } ?: return "capability_unreadable"
+    val state = (head["state"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    val allowed = (head["allowed"] as? JsonPrimitive)?.takeIf { !it.isString }?.content == "true"
+    return when {
+        state != "available" -> "capability_unavailable"
+        !allowed -> "capability_not_allowed"
+        else -> null
+    }
 }
 
 /** The `playback.connection_path` setting's value; anything but `direct_only` is automatic. */
@@ -54,6 +93,8 @@ fun capabilityAnswerOf(read: DirectCapabilityReadV2): CapabilityAnswer = when (r
         val after = read.retryAfterSeconds
         if (read.status == 503 && after != null && after >= 0) {
             CapabilityAnswer.RetryAfter(after)
+        } else if (read.status == 404) {
+            CapabilityAnswer.Unsupported
         } else {
             CapabilityAnswer.Failed(read.code.ifEmpty { "status_${read.status}" })
         }

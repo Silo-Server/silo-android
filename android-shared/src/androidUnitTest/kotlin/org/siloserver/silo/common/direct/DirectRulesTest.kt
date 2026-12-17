@@ -8,6 +8,7 @@ import kotlin.test.assertNull
 import java.io.IOException
 import org.siloserver.direct.ConnectionPath
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.apiv2.DirectCapabilityReadV2
 import org.siloserver.silo.network.apiv2.DirectEnrollmentV2
 
@@ -37,6 +38,7 @@ class DirectRulesTest {
         assertEquals("missing_device_id", clientKeyOf(full.copy(deviceId = " ")).second)
         assertEquals("missing_server_id", clientKeyOf(full.copy(serverId = null)).second)
         assertEquals("missing_account_id", clientKeyOf(full.copy(userId = "")).second)
+        assertEquals("not_https", clientKeyOf(full.copy(baseUrl = "http://silo.lan")).second)
         val key = clientKeyOf(full).first
         // The saved URL is passed as stored, path included.
         assertEquals(DirectClientKey("https://silo.example/base", "device", directStorageKey("server", "user")), key)
@@ -100,5 +102,38 @@ class DirectRulesTest {
         val document = capabilityAnswerOf(DirectCapabilityReadV2.Document("{\"state\":\"available\"}"))
         assertIs<CapabilityAnswer.Document>(document)
         assertEquals("{\"state\":\"available\"}", document.body)
+    }
+
+    @Test
+    fun `only the account's own durable login on its own entry is its login`() {
+        val account = DirectAccount("entry", "local", "https://silo.example", "device", "server", "user", "profile", true)
+        val own = AuthScopeSnapshot(serverId = "entry", profileId = "profile", serverUrl = "https://silo.example", profileToken = null, accountId = "local")
+        assertEquals(true, isAccountLogin(own, account))
+        // Another saved account on the same server, or an unnamed one.
+        assertEquals(false, isAccountLogin(own.copy(accountId = "local-2"), account))
+        assertEquals(false, isAccountLogin(own.copy(accountId = null), account))
+        // Another saved server.
+        assertEquals(false, isAccountLogin(own.copy(serverId = "entry-2"), account))
+        // A phone's borrowed identity on a TV, even on the same entry.
+        assertEquals(false, isAccountLogin(own.copy(credentialGenerationId = "phone-1"), account))
+        assertEquals(false, isAccountLogin(null, account))
+        assertEquals(false, isAccountLogin(own, account.copy(localAccountId = null)))
+    }
+
+    @Test
+    fun `a client is made only for a document that is available and allowed`() {
+        assertNull(capabilityRefusal("""{"revision":"r","state":"available","allowed":true,"hosts":[]}"""))
+        assertEquals("capability_unavailable", capabilityRefusal("""{"state":"disabled","allowed":false}"""))
+        assertEquals("capability_unavailable", capabilityRefusal("""{"state":"something_new","allowed":true}"""))
+        assertEquals("capability_unavailable", capabilityRefusal("""{"allowed":true}"""))
+        assertEquals("capability_not_allowed", capabilityRefusal("""{"state":"available","allowed":false}"""))
+        assertEquals("capability_not_allowed", capabilityRefusal("""{"state":"available"}"""))
+        assertEquals("capability_unreadable", capabilityRefusal("[]"))
+        assertEquals("capability_unreadable", capabilityRefusal(""))
+    }
+
+    @Test
+    fun `a 404 capability read means the server has no Direct`() {
+        assertEquals(CapabilityAnswer.Unsupported, capabilityAnswerOf(DirectCapabilityReadV2.Refused(404, "not_found", null)))
     }
 }

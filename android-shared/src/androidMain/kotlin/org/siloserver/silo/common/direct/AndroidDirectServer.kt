@@ -4,6 +4,7 @@ import org.siloserver.direct.ConnectionPath
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.DurableLoginAuthorityProvider
+import org.siloserver.silo.network.api.ServerIdentityProbe
 import org.siloserver.silo.network.apiv2.DirectConnectionsV2Api
 
 /**
@@ -15,6 +16,8 @@ import org.siloserver.silo.network.apiv2.DirectConnectionsV2Api
 internal class AndroidDirectServer(
     private val api: DirectConnectionsV2Api,
     private val authorities: DurableLoginAuthorityProvider,
+    /** Probes the saved server [entryId]'s address for its `server_id` and records it; null for an unknown entry. */
+    private val probeIdentity: suspend (entryId: String) -> ServerIdentityProbe?,
 ) : DirectServer {
     override suspend fun capability(account: DirectAccount): CapabilityAnswer {
         val scope = loginOf(account) ?: return CapabilityAnswer.NoLogin
@@ -31,9 +34,15 @@ internal class AndroidDirectServer(
         return api.withdraw(scope) is ApiResult.Success
     }
 
+    override suspend fun identify(account: DirectAccount): IdentityAnswer = when (probeIdentity(account.entryId)) {
+        is ServerIdentityProbe.Identity -> IdentityAnswer.RECORDED
+        ServerIdentityProbe.UnsupportedServer -> IdentityAnswer.UNSUPPORTED
+        ServerIdentityProbe.Unreachable, null -> IdentityAnswer.UNKNOWN
+    }
+
+    override suspend fun isOwnLogin(account: DirectAccount): Boolean = loginOf(account) != null
+
     /** The durable login of [account], when it is the one in use. */
     private suspend fun loginOf(account: DirectAccount): AuthScopeSnapshot? =
-        authorities.snapshotDurableLoginAuthority()?.scope?.takeIf {
-            it.serverId == account.entryId && (it.accountId == null || it.accountId == account.localAccountId)
-        }
+        authorities.snapshotDurableLoginAuthority()?.scope?.takeIf { isAccountLogin(it, account) }
 }

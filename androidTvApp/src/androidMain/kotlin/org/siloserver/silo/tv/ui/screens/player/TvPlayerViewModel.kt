@@ -2393,7 +2393,7 @@ class TvPlayerViewModel(
             // A Watch Party waits for the room's playback context
             // (loadRoomPlayback): the route's own content and file must never
             // start solo playback first.
-            loadContent(startPositionOverride = resumePositionOverride)
+            loadContent(startPositionOverride = resumePositionOverride, playIntent = true)
         }
     }
 
@@ -2905,6 +2905,9 @@ class TvPlayerViewModel(
         // renewal) unless the viewer explicitly changes play/pause intent
         // while the load is in flight or a Watch Party controls playback.
         preservePaused: Boolean? = null,
+        // The viewer's Play or Resume, or an autoplay of the next item (Silo
+        // Direct's play intent); retries, renewals and restarts leave it false.
+        playIntent: Boolean = false,
     ) {
         // A Watch Party only ever starts the room's exact file and position.
         // Retry, the reachability retries and the 404 renewal all come through
@@ -3024,6 +3027,7 @@ class TvPlayerViewModel(
                         recoveryStartParams = recoveryStartParams,
                         room = requestRoom,
                         versionChosen = versionChosen,
+                        playIntent = playIntent,
                     )
                 // Adopted only when this load publishes: a superseded one must
                 // not replace the owner of the playback that is on screen.
@@ -6063,6 +6067,7 @@ class TvPlayerViewModel(
             loadContent(
                 startPositionOverride = 0.0,
                 suppressResumeRewind = true,
+                playIntent = true,
             )
         }
     }

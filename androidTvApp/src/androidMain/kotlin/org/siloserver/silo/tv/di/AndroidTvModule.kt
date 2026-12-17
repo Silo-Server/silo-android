@@ -556,9 +556,6 @@ val androidTvModule = module {
             awaitPlaybackStop = playbackLifecycle::awaitPendingStop,
             borrowedIdentity = { identityManager.activeIdentity?.generationId },
             endBorrowedIdentity = { identityManager.end(it) },
-            directSignOut = { serverId, accountId, discard ->
-                org.siloserver.silo.common.direct.SiloDirect.signingOut(serverId, accountId, discard)
-            },
             clearProfileCaches = {
                 profileReset.clearProfileCaches()
                 // As the phone's sign-out (SignOutTeardown) drops them too.
