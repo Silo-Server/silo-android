@@ -86,6 +86,7 @@ import kotlinx.coroutines.sync.withPermit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewModelScope
+import org.siloserver.silo.android.ui.components.TabContentGap
 import org.siloserver.silo.android.ui.components.TabHeaderPillGap
 import org.siloserver.silo.android.ui.components.TabHeaderRowHeight
 import org.siloserver.silo.android.ui.components.TopBarEdgeMargin
@@ -1442,8 +1443,6 @@ private fun RecommendedTabContent(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 // Rows start below the floating chrome and scroll up under it.
-                // The chrome already ends at TabContentTop, where Home's first
-                // row sits.
                 contentPadding = PaddingValues(top = topInset),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
@@ -1848,7 +1847,7 @@ private fun LibrariesFloatingChrome(
                     modifier = Modifier.padding(horizontal = TopBarEdgeMargin),
                 )
             }
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(TabContentGap))
         }
     }
 }
