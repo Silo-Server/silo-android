@@ -10,9 +10,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The engine's search for a direct path, followed from the client's status,
- * and the one wait an Automatic start makes on it. Everything here reads the
- * status's advice, never its path: the path can read `direct` while the
- * advice is still regular (a ticket that no longer counts being renewed).
+ * and the one wait an Automatic start makes on it. On Automatic it reads the
+ * status's advice, not its path: the path can read `direct` while the advice
+ * is still regular (a ticket that no longer counts being renewed). On Direct
+ * only the advice says nothing: the bundle advises Direct there whatever it
+ * found, so the two places that must know whether a path is there read the
+ * path as well ([leftDirectOnly], and what clears a finding in [observe]).
  *
  * A search begins when the engine starts, or when the advice was Direct and
  * is no longer while the engine may still find it again, and runs for
@@ -76,7 +79,8 @@ internal class DirectPathSearch(
             next.advice == "direct" -> {
                 if (began != null) log("direct search: path direct")
                 end()
-                rearm("path direct")
+                // Direct only advises Direct with no path too: only a path that is there clears a finding.
+                if (next.path == "direct") rearm("path direct")
             }
             // An engine that stops could not look: the search ends with no finding, and starts
             // waiting on it end now. One a start woke that has not come up yet keeps that start's search.
@@ -104,16 +108,18 @@ internal class DirectPathSearch(
     }
 
     /**
-     * The device left Direct only for Automatic. With no Direct advice at
-     * that moment, the search Direct only ran found no path, so starts do not
-     * wait for one until [rearm] or [reset]. The status cannot say so itself:
-     * the change makes the bundle read `not_enrolled` until it has enrolled
-     * again, whatever it had concluded, and that would bring the hold back,
-     * begin a search and hold the next start for the whole bound.
+     * The device left Direct only for Automatic. With no direct path at that
+     * moment, the search Direct only ran found none, so starts do not wait
+     * for one until [rearm] or [reset]. The advice cannot say so: it read
+     * Direct for as long as Direct only was on, and the change turns it to
+     * `not_enrolled` until the bundle has enrolled again, which reads here as
+     * a path just lost and would hold the next start for the whole bound.
+     * On the Local route nothing was looked for, and nothing is recorded.
      */
     fun leftDirectOnly() {
         val known = status ?: return
-        if (known.advice != "direct") foundNothing("left Direct only with no path")
+        if (localRoute || known.path == "direct") return
+        foundNothing("left Direct only with no path")
     }
 
     /** The client is gone: everything known about its engine goes with it. */
