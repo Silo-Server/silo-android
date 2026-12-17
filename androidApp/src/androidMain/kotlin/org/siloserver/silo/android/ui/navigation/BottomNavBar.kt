@@ -4,12 +4,9 @@ import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -79,10 +76,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -131,20 +125,9 @@ import org.siloserver.silo.android.ui.theme.SiloNavPillSurface
  * It never shrinks while the tab is on screen (see [rememberNonShrinking]):
  * the chrome gets shorter as the bar minimizes with its accessory inline, or
  * when a now-playing bar ends, and shrinking the padding then would pull a
- * list resting at its end downward. Anything that floats just above the
- * chrome uses [LocalBottomChromeHeight] instead.
+ * list resting at its end downward.
  */
 val LocalBottomChromeInset = compositionLocalOf { 0.dp }
-
-/**
- * The bottom chrome's live height, following it as it minimizes and expands.
- * For elements pinned just above the chrome (the Libraries dock while a
- * now-playing bar holds the tab bar's accessory slot), not for scroll padding.
- * It changes every frame while the bar moves, so read it only at placement
- * time (`Modifier.offset {}`), never in composition. Zero outside the tab
- * scaffold.
- */
-val LocalBottomChromeHeight = staticCompositionLocalOf<() -> Dp> { { 0.dp } }
 
 /**
  * Tell the tab shell that the page moved itself to its top without a user
@@ -273,8 +256,7 @@ private fun <T> chromeMotion(): FiniteAnimationSpec<T> =
     spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
 
 /**
- * What holds the tab bar's accessory slot (iOS `tabViewBottomAccessory`): a
- * now-playing bar, or the page dock of the tab on screen.
+ * Remote control or audiobook playback above the tab bar.
  *
  * The bar draws the one card, moving and resizing it between its resting
  * place above the capsule and the row beside the minimized control; [content]
@@ -284,17 +266,8 @@ private fun <T> chromeMotion(): FiniteAnimationSpec<T> =
 class BottomNavAccessory(
     /** Who holds the slot; a new holder takes over the same card (see [AccessoryOccupant]). */
     val key: Any,
-    val style: BottomNavAccessoryStyle,
     val content: @Composable (inline: Boolean) -> Unit,
 )
-
-enum class BottomNavAccessoryStyle {
-    /** Remote Control or the audiobook: a rounded card above the capsule. */
-    NowPlaying,
-
-    /** A page's dock: the capsule's own glass, as a capsule. */
-    PageDock,
-}
 
 /**
  * Floating pill tab bar, matching the iOS app's detached bottom capsule.
@@ -353,29 +326,11 @@ fun SiloBottomNavBar(
             animationSpec = chromeMotion(),
             label = "bottomNavAccessoryPresence",
         )
-        // A page dock arriving in an empty slot is part of the page, not an
-        // event: it is there as the page appears (entering Libraries, Back from
-        // a title) instead of springing in each time. The page offers it from an
-        // effect, a frame after the bar first composes. Now-playing bars still
-        // spring in when a session starts; a holder already there when the bar
-        // first composes starts in place either way.
-        val arrival = remember { BooleanArray(2) } // [hadHolder, appearsInstantly]
-        when {
-            accessory == null -> arrival[1] = false
-            accessory.style != BottomNavAccessoryStyle.PageDock -> arrival[1] = false
-            !arrival[0] -> arrival[1] = lastAccessory[0] == null || presenceAnimation.value < 0.001f
-        }
-        arrival[0] = accessory != null
         if (accessory != null) lastAccessory[0] = accessory
-        val appearsInstantly = arrival[1]
-        val presence: () -> Float = { if (appearsInstantly) 1f else presenceAnimation.value }
+        val presence = { presenceAnimation.value }
         val shownAccessory = accessory ?: lastAccessory[0]?.takeIf { presenceAnimation.value > 0.001f }
 
-        val style = shownAccessory?.style ?: BottomNavAccessoryStyle.NowPlaying
-        val look = style.look()
-        val sideMargin by animateDpAsState(look.sideMargin, chromeMotion(), label = "accessoryMargin")
-        val topPad by animateDpAsState(look.topPadding, chromeMotion(), label = "accessoryTop")
-        val bottomPad by animateDpAsState(look.bottomPadding, chromeMotion(), label = "accessoryBottom")
+        val sideMargin = 16.dp
         val aboveWidth = if (isExpandedWindow) {
             (maxWidth - sideMargin * 2).coerceAtMost(PillExpandedMaxWidth)
         } else {
@@ -397,7 +352,6 @@ fun SiloBottomNavBar(
                 if (shownAccessory != null) {
                     AccessoryCard(
                         accessory = shownAccessory,
-                        look = look,
                         aboveWidth = aboveWidth,
                         inlineWidth = inlineWidth,
                         inlineProgress = inlineProgress,
@@ -420,15 +374,14 @@ fun SiloBottomNavBar(
                 ?: card.height
             val q = inlineProgress.value
             val a = presence()
-            val top = topPad.roundToPx()
-            val bottom = bottomPad.roundToPx()
+            val padding = 8.dp.roundToPx()
             // Room above the capsule: the card's resting place, giving way as
             // the card moves inline and as it arrives or leaves.
-            val aboveBlock = ((aboveHeight + top + bottom) * a * (1f - q)).roundToInt()
+            val aboveBlock = ((aboveHeight + padding * 2) * a * (1f - q)).roundToInt()
             layout(width, aboveBlock + pill.height) {
                 pill.placeRelative(0, aboveBlock)
                 val restX = (width - aboveWidth.roundToPx()) / 2
-                val restY = aboveBlock - bottom - aboveHeight
+                val restY = aboveBlock - padding - aboveHeight
                 val inlineX = (PillHorizontalMargin + PillHeight + InlineAccessoryGap).roundToPx()
                 val inlineY = aboveBlock + PillTopMargin.roundToPx()
                 card.placeRelative(
@@ -442,42 +395,6 @@ fun SiloBottomNavBar(
 
 private val ZeroState: State<Float> = object : State<Float> {
     override val value: Float = 0f
-}
-
-/** How a slot holder's card looks above the capsule. */
-private class CardLook(
-    val color: Color,
-    val border: Color?,
-    val shadow: Dp,
-    val sideMargin: Dp,
-    val topPadding: Dp,
-    val bottomPadding: Dp,
-    /** Corner radius at rest above the capsule; a capsule when larger than half its height. */
-    val restingCorner: Dp,
-)
-
-@Composable
-private fun BottomNavAccessoryStyle.look(): CardLook = when (this) {
-    // The now-playing bars' own card, as they drew it before the bar took it over.
-    BottomNavAccessoryStyle.NowPlaying -> CardLook(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = null,
-        shadow = 8.dp,
-        sideMargin = 16.dp,
-        topPadding = 8.dp,
-        bottomPadding = 8.dp,
-        restingCorner = 18.dp,
-    )
-    // The floating Libraries dock's capsule and its gap above the tab bar.
-    BottomNavAccessoryStyle.PageDock -> CardLook(
-        color = SiloNavPillSurface,
-        border = SiloNavPillBorder,
-        shadow = 16.dp,
-        sideMargin = 20.dp,
-        topPadding = 0.dp,
-        bottomPadding = 8.dp,
-        restingCorner = 999.dp,
-    )
 }
 
 /** The card's height at rest above the capsule, reported to the bar's layout. */
@@ -496,7 +413,6 @@ private const val InlineSlot = "inline"
 @Composable
 private fun AccessoryCard(
     accessory: BottomNavAccessory,
-    look: CardLook,
     aboveWidth: Dp,
     inlineWidth: Dp,
     inlineProgress: State<Float>,
@@ -504,12 +420,8 @@ private fun AccessoryCard(
     presence: () -> Float,
     inert: Boolean,
 ) {
-    val color by animateColorAsState(look.color, chromeMotion(), label = "accessoryColor")
-    val borderColor by animateColorAsState(look.border ?: Color.Transparent, chromeMotion(), label = "accessoryBorder")
-    val shadow by animateDpAsState(look.shadow, chromeMotion(), label = "accessoryShadow")
-    val restingCorner by animateDpAsState(look.restingCorner, chromeMotion(), label = "accessoryCorner")
+    val color = MaterialTheme.colorScheme.surfaceContainerHigh
     val density = LocalDensity.current
-    val borderPx = with(density) { 1.dp.toPx() }
     // Contents are composed only while they can be seen or are being moved to.
     val showsAbove by remember(inlineTarget) { derivedStateOf { !inlineTarget || inlineProgress.value < 0.999f } }
     val showsInline by remember(inlineTarget) { derivedStateOf { inlineTarget || inlineProgress.value > 0.001f } }
@@ -517,29 +429,20 @@ private fun AccessoryCard(
 
     fun cornerPx(height: Float, q: Float): Float {
         val half = height / 2f
-        return lerp(min(with(density) { restingCorner.toPx() }, half), half, q)
+        return lerp(min(with(density) { 18.dp.toPx() }, half), half, q)
     }
 
     Layout(
         modifier = Modifier
             .graphicsLayer {
                 alpha = presence()
-                shadowElevation = shadow.toPx()
+                shadowElevation = 8.dp.toPx()
                 shape = RoundedCornerShape(CornerSize(cornerPx(size.height, inlineProgress.value)))
                 clip = true
             }
             .drawBehind {
                 val radius = CornerRadius(cornerPx(size.height, inlineProgress.value))
                 drawRoundRect(color = color, cornerRadius = radius)
-                if (borderColor.alpha > 0f) {
-                    drawRoundRect(
-                        color = borderColor,
-                        topLeft = Offset(borderPx / 2, borderPx / 2),
-                        size = Size(size.width - borderPx, size.height - borderPx),
-                        cornerRadius = CornerRadius((radius.x - borderPx / 2).coerceAtLeast(0f)),
-                        style = Stroke(borderPx),
-                    )
-                }
             }
             .then(if (inert) InertModifier else Modifier),
         content = {
@@ -598,10 +501,7 @@ private val InertModifier = Modifier
     }
 
 /**
- * The holder's content; the card resizes to a new holder. Between two
- * now-playing bars the contents crossfade. To or from the page dock they swap
- * at once: the page floats or drops its own dock in that same frame, so a
- * fading copy here would show two docks (or a dead dock) on screen together.
+ * Crossfade between the remote and audiobook bars as the card resizes.
  * Leaving content takes no touches or TalkBack focus: its session has ended.
  */
 @Composable
@@ -610,16 +510,8 @@ private fun AccessoryOccupant(accessory: BottomNavAccessory, inline: Boolean) {
         targetState = accessory,
         contentKey = { it.key },
         transitionSpec = {
-            val swapsDock = initialState.style == BottomNavAccessoryStyle.PageDock ||
-                targetState.style == BottomNavAccessoryStyle.PageDock
-            val contents = if (swapsDock) {
-                // Snapped fades: the leaving content stays composed while the
-                // card resizes, so it must turn invisible at once.
-                fadeIn(snap()) togetherWith fadeOut(snap())
-            } else {
-                fadeIn(chromeMotion()) togetherWith fadeOut(chromeMotion())
-            }
-            contents.using(SizeTransform(clip = false) { _, _ -> chromeMotion() })
+            (fadeIn(chromeMotion()) togetherWith fadeOut(chromeMotion()))
+                .using(SizeTransform(clip = false) { _, _ -> chromeMotion() })
         },
         contentAlignment = Alignment.CenterStart,
         label = "bottomNavAccessoryHolder",
@@ -637,8 +529,8 @@ private fun AccessoryOccupant(accessory: BottomNavAccessory, inline: Boolean) {
 /**
  * The largest [value] seen while this composition lives, so content padding
  * derived from the chrome does not pull a list resting at its end downward
- * when the chrome gets shorter (the bar minimizing, a now-playing bar ending,
- * the dock moving into the tab bar). New [keys] (a new window size) start over.
+ * when the bar minimizes or playback ends. New [keys] (a new window size)
+ * start over.
  *
  * [value] may read state that changes every frame (the chrome's live height
  * while the bar moves); readers of the result are invalidated only when it

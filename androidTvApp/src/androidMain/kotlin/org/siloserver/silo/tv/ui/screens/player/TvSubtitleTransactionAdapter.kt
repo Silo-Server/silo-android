@@ -105,6 +105,7 @@ internal data class TvSubtitleStageRequest(
     val classification: String = "subtitle_track_changed",
     /** Picks a quality other than the committed one, whatever else changes with it. */
     val qualityChanged: Boolean = false,
+    val qualityFromMenu: Boolean = false,
     val capabilities: ClientCodecCapabilities,
     val clientPlaybackContext: ClientPlaybackContext,
     /**
@@ -814,6 +815,7 @@ internal class TvSubtitleTransactionAdapter(
     fun selectQuality(
         qualityPreference: String?,
         bufferingQuality: BufferingQualityReplan? = null,
+        fromMenu: Boolean = bufferingQuality == null,
     ) {
         if (bufferingQuality != null && context?.sessionId == null) {
             // Without a session the pick commits locally and nothing is sent.
@@ -821,7 +823,7 @@ internal class TvSubtitleTransactionAdapter(
             return
         }
         bufferingQualityIntent = bufferingQuality?.let(::BufferingQualityIntent)
-        mutate(UpdateQualityPreference(qualityPreference), explicit = true)
+        mutate(UpdateQualityPreference(qualityPreference, fromMenu), explicit = true)
     }
 
     /** The buffering replan that went out on [generation] failed. */
@@ -1413,6 +1415,7 @@ internal class TvSubtitleTransactionAdapter(
             positionSeconds = requestContext.positionSeconds,
             audioTrackIndex = requested.audioTrackIndex,
             qualityPreference = requested.qualityPreference,
+            qualityFromMenu = requested.qualityFromMenu,
             subtitleTrackIndex = requested.identity.serverTrackIndex(),
             outputRouteGeneration = desiredOutputRouteGeneration,
             capabilities = requestContext.capabilities,
@@ -2677,7 +2680,7 @@ internal class PlaybackSessionManagerTvSubtitleStagedReplanPort(
     private val manager: PlaybackSessionManager,
     private val lifecycle: PlaybackSessionLifecycle,
     /**
-     * The pair an Auto picked in the player sends; null for other picks.
+     * The pair a quality picked in the player sends; null keeps the session's cap.
      * Asked only when the request changes the quality: a track change keeps
      * the session's quality and cap.
      */
@@ -2713,7 +2716,13 @@ internal class PlaybackSessionManagerTvSubtitleStagedReplanPort(
                 qualityPreference = request.qualityPreference,
                 capabilities = input.capabilities,
                 clientPlaybackContext = input.clientPlaybackContext,
-                qualityPair = if (request.qualityChanged) inPlayerQuality(request.qualityPreference) else null,
+                // Only the viewer's own pick replaces the cap. A buffering
+                // replan keeps the session's, as on the phone.
+                qualityPair = if (request.qualityChanged && request.qualityFromMenu) {
+                    inPlayerQuality(request.qualityPreference)
+                } else {
+                    null
+                },
                 bufferingQuality = request.bufferingQuality,
                 userIntent = request.userIntent,
             )

@@ -8,17 +8,15 @@ internal enum class TvPlayerRemoteKeyAction {
     SkipBack,
     SkipForward,
     /**
-     * The settings entry point — the remote's Menu/Settings key and the
-     * transport's Tune button. Opens the HUD on Video, matching tvOS
-     * `applyHUDEntryPoint(.settings)`.
+     * The remote's Menu/Settings key: opens the Playback menu, as the
+     * transport's Playback button does.
      */
-    OpenSettingsHud,
+    OpenPlaybackMenu,
     /**
-     * The playback entry point — Down from clean playback. Opens the HUD on
-     * whichever tab that press was most likely reaching for (audio, else
-     * subtitles), matching tvOS `preferredPlaybackHUDTab`.
+     * Down from clean playback: opens Info at the top of the screen, matching
+     * tvOS `openHUD(.info)`.
      */
-    OpenPlaybackHud,
+    OpenInfo,
     /**
      * The remote's Stop key. Ends playback and leaves the player, the same as
      * Back from a paused frame. Left unmapped, the key reaches the Media3
@@ -43,8 +41,8 @@ internal enum class TvPlayerRemoteKeyAction {
  * Compose focus navigation. The dedicated transport seek keys
  * (rewind/fast-forward/skip) are never focus navigation, so they skip in
  * every surface state and deliberately ignore [dpadHorizontalSeek]. Down
- * focuses the transport, or opens the playback HUD from clean playback when
- * [dpadDownOpensHud] is set; Menu/Settings open the settings HUD on key UP.
+ * focuses the transport, or opens Info from clean playback when
+ * [dpadDownOpensInfo] is set; Menu/Settings open the Playback menu on key UP.
  *
  * A null action is what lets the player bridge reveal the controls for an
  * unknown key from clean playback and swallow the press — so every key that
@@ -58,10 +56,10 @@ internal fun tvPlayerRemoteKeyAction(
     // overlay, HUD, Up Next) is on screen. When one is, Left/Right must fall
     // through so Compose focus navigation keeps moving the selection.
     dpadHorizontalSeek: Boolean = true,
-    // Down opens the settings HUD only from clean playback. With the transport
-    // overlay up, Down still belongs to it — that is the press that reaches the
-    // buttons under the scrubber.
-    dpadDownOpensHud: Boolean = false,
+    // Down opens Info only from clean playback. With the transport overlay up,
+    // Down still belongs to it — that is the press that reaches the buttons
+    // under the scrubber.
+    dpadDownOpensInfo: Boolean = false,
     metaState: Int = 0,
 ): TvPlayerRemoteKeyAction? = if (
     // Ctrl+Space (and Alt/Meta+Space) are system shortcuts such as switching
@@ -85,15 +83,13 @@ internal fun tvPlayerRemoteKeyAction(
         TvPlayerRemoteKeyAction.ConsumeOnly
     }
 
-    // From clean playback Down opens the settings HUD, which is the tvOS
-    // idiom and the gesture people reach for to change audio or subtitles.
-    // Once the overlay is up Down belongs to it again, moving focus into the
-    // transport row.
+    // From clean playback Down opens Info, the tvOS idiom. Once the overlay
+    // is up Down belongs to it again, moving focus into the transport row.
     KeyEvent.KEYCODE_DPAD_DOWN ->
         when {
             action != KeyEvent.ACTION_DOWN -> null
             repeatCount != 0 -> TvPlayerRemoteKeyAction.ConsumeOnly
-            dpadDownOpensHud -> TvPlayerRemoteKeyAction.OpenPlaybackHud
+            dpadDownOpensInfo -> TvPlayerRemoteKeyAction.OpenInfo
             else -> TvPlayerRemoteKeyAction.FocusTransport
         }
 
@@ -145,7 +141,7 @@ internal fun tvPlayerRemoteKeyAction(
 
     KeyEvent.KEYCODE_MENU,
     KeyEvent.KEYCODE_SETTINGS,
-    -> if (action == KeyEvent.ACTION_UP) TvPlayerRemoteKeyAction.OpenSettingsHud else null
+    -> if (action == KeyEvent.ACTION_UP) TvPlayerRemoteKeyAction.OpenPlaybackMenu else null
 
     else -> null
 }
