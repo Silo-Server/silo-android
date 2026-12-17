@@ -1884,6 +1884,7 @@ fun AppNavigation(
                 navArgument("libraryId") { type = NavType.StringType },
             ),
         ) { backStackEntry ->
+            if (detailPull?.completed === backStackEntry) return@composable
             val boxSetId = backStackEntry.arguments?.getString("boxSetId").orEmpty()
             val boxSetLibraryId = backStackEntry.arguments?.getString("libraryId").orEmpty()
             val libraryId = boxSetLibraryId.toIntOrNull()
@@ -1944,6 +1945,7 @@ fun AppNavigation(
                 },
             ),
         ) { backStackEntry ->
+            if (detailPull?.completed === backStackEntry) return@composable
             val libraryId = backStackEntry.arguments?.getString("libraryId")?.toIntOrNull()
             // Keep the destination scope available to media cards nested in
             // the detail page so the poster shared-element hand-off still runs.
