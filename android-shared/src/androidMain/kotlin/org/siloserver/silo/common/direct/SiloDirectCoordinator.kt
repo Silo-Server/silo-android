@@ -483,7 +483,7 @@ class SiloDirectCoordinator(
         while (true) {
             try {
                 val probe = bound.client.openProbe(sizeBytes, bearer)
-                return if (isServed(bound)) DirectProbeOpening.Opened(probe) else DirectProbeOpening.Unavailable
+                return if (isServed(bound)) DirectProbeOpening.Opened(probe, bound) else DirectProbeOpening.Unavailable
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {

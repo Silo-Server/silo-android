@@ -432,8 +432,9 @@ class PlaybackV2BandwidthProbeServer(
  *   regular one ([DIRECT_LEG_BYTES]), each leg for at most
  *   [DIRECT_LEG_MAX_MS], and POSTs it with its receipt, only when it has one.
  *   Every finished test goes to the bundle as a reading when a client serves
- *   its identity and the stack named its HTTP version; an automatic test asks
- *   the bundle nothing else.
+ *   its identity and the stack named its HTTP version, a regular one only off
+ *   the server's Local route, and the Direct one only to the client that
+ *   opened its probe; an automatic test asks the bundle nothing else.
  * - **Reporting**: only the single connection result is POSTed with its transport,
  *   and `lower_bound` when it is one. It is kept for starts once the server
  *   stored it, or when the POST got no answer; a result the server refused
@@ -973,13 +974,11 @@ class BandwidthProbeScheduler(
             reportBaseline(target, networkKey, manual, estimate, measured, readings.connectionReceipt)
         }
         run.reporting = false
-        recordReading(
-            target,
-            Reading.Transport.REGULAR,
-            if (manual) Reading.Source.MANUAL else Reading.Source.QUICK,
-            readings,
-            startedUnixMs,
-        )
+        // Over the Local route the test measured the LAN, not the regular path the bundle compares with Direct.
+        if (localRoute.value?.serverId != target.serverId) {
+            reading(Reading.Transport.REGULAR, if (manual) Reading.Source.MANUAL else Reading.Source.QUICK, readings, startedUnixMs)
+                ?.let { direct.record(target.scope, it) }
+        }
         log(
             "bandwidth probe: ${mode.name.lowercase()} test ${estimate.describe()} over ${measured.durationMs} ms " +
                 "on ${estimate.transport}$comparison" + when (report) {
@@ -1010,17 +1009,19 @@ class BandwidthProbeScheduler(
      * [directLeg]'s; it does not touch the regular readings.
      */
     private suspend fun measureDirect(target: BandwidthProbeTarget, networkKey: String, transport: String) {
-        val probeUrl = when (val opening = direct.openProbe(target.scope, DIRECT_LEG_BYTES)) {
+        val opened = when (val opening = direct.openProbe(target.scope, DIRECT_LEG_BYTES)) {
             DirectProbeOpening.NoLeg -> return
             DirectProbeOpening.Unavailable -> {
                 directLegEnded(null, "unavailable")
                 return
             }
-            is DirectProbeOpening.Opened -> opening.probe
+            is DirectProbeOpening.Opened -> opening
         }
         val startedUnixMs = wallClock()
         val limits = SpeedTestLimits(DIRECT_LEG_BYTES, DIRECT_LEG_MAX_MS)
-        val result = probe.measure(SpeedTestMode.ACCURATE, null, limits) { read -> directDownload.download(probeUrl, read) }
+        val result = probe.measure(SpeedTestMode.ACCURATE, null, limits, DIRECT_PROBE_READ_WITHIN_MS) { read ->
+            directDownload.download(opened.probe, read)
+        }
         if (networkKey(network.snapshot(), localRoute.value) != networkKey || activeServer.value != target.serverId) return
         val readings = when (result) {
             is BandwidthProbeResult.Measured -> result
@@ -1055,7 +1056,9 @@ class BandwidthProbeScheduler(
                 ProbeReport.UNSENT
             }
         }
-        recordReading(target, Reading.Transport.DIRECT, Reading.Source.MANUAL, readings, startedUnixMs)
+        // Only the client that opened the probe: a replaced or closed one gets nothing.
+        reading(Reading.Transport.DIRECT, Reading.Source.MANUAL, readings, startedUnixMs)
+            ?.let { direct.recordDirect(opened.binding, it) }
         directLegEnded(
             DirectLegOutcome.Measured(startedUnixMs, transport),
             "${measured.kbps} kbps" + (if (measured.lowerBound) " (lower bound)" else "") +
@@ -1069,32 +1072,27 @@ class BandwidthProbeScheduler(
     }
 
     /**
-     * Hands a finished test to the bundle ([DirectSpeedTests.record]), which
-     * keeps it only for a client of [target]'s identity. A test whose HTTP
-     * version the stack did not name is not recorded.
+     * A finished test as the bundle's reading; null when the stack did not
+     * name its HTTP version, which is then not recorded.
      */
-    private suspend fun recordReading(
-        target: BandwidthProbeTarget,
+    private fun reading(
         transport: Reading.Transport,
         source: Reading.Source,
         readings: BandwidthProbeResult.Measured,
         startedUnixMs: Long,
-    ) {
-        val protocol = readings.protocol ?: return
+    ): Reading? {
+        val protocol = readings.protocol ?: return null
         val measured = readings.measurement
-        direct.record(
-            target.scope,
-            Reading(
-                transport = transport,
-                kbps = measured.kbps.toLong(),
-                bytes = measured.bytes,
-                ms = measured.durationMs.toLong(),
-                startedUnixMs = startedUnixMs,
-                lanes = 1,
-                source = source,
-                protocol = protocol.toReadingProtocol(),
-                lowerBound = measured.lowerBound,
-            ),
+        return Reading(
+            transport = transport,
+            kbps = measured.kbps.toLong(),
+            bytes = measured.bytes,
+            ms = measured.durationMs.toLong(),
+            startedUnixMs = startedUnixMs,
+            lanes = 1,
+            source = source,
+            protocol = protocol.toReadingProtocol(),
+            lowerBound = measured.lowerBound,
         )
     }
 

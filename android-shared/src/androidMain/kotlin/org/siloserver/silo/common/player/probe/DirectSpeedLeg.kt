@@ -1,6 +1,7 @@
 package org.siloserver.silo.common.player.probe
 
 import java.io.IOException
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -14,6 +15,7 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import org.siloserver.direct.Reading
+import org.siloserver.silo.common.direct.DirectBinding
 import org.siloserver.silo.common.direct.DirectProbeOpening
 import org.siloserver.silo.common.direct.DirectProbeUrl
 import org.siloserver.silo.common.direct.DirectSpeedComparison
@@ -42,10 +44,19 @@ const val DIRECT_LEG_BYTES = 500_000_000L
 
 /**
  * How long each leg of a **Test speed** with a Direct leg reads at most, so
- * the two rates compare. A Direct probe's URL stops working 10 seconds after
- * it opens, so this leaves time for the request and its first byte.
+ * the two rates compare. The Direct leg can read less
+ * ([DIRECT_PROBE_READ_WITHIN_MS]).
  */
 const val DIRECT_LEG_MAX_MS = 8_000L
+
+/**
+ * How long after `openProbe` returns the Direct leg reads at most, whatever
+ * its first byte took. The probe URL stops working 10 seconds after it opens
+ * and the gateway then cuts a body in progress, so the leg stops a second
+ * before that: it measures for [DIRECT_LEG_MAX_MS] or the whole windows left,
+ * the smaller.
+ */
+const val DIRECT_PROBE_READ_WITHIN_MS = 9_000L
 
 /** Silo Direct, as the speed test uses it. [None] without it. */
 interface DirectSpeedTests {
@@ -55,8 +66,11 @@ interface DirectSpeedTests {
     /** Opens the Direct leg's probe of [sizeBytes] for a **Test speed** made as [scope]. */
     suspend fun openProbe(scope: AuthScopeSnapshot, sizeBytes: Long): DirectProbeOpening
 
-    /** Hands [reading], a finished test made as [scope], to the client of that identity when one exists. */
+    /** Hands [reading], a finished regular test made as [scope], to the client of that identity when one exists. */
     suspend fun record(scope: AuthScopeSnapshot, reading: Reading)
+
+    /** Hands [reading], a finished Direct leg, to the client [binding] names, the one that opened its probe, while it is served. */
+    suspend fun recordDirect(binding: DirectBinding, reading: Reading)
 
     /** The bundle's direct and regular readings, or null with no client. */
     fun comparison(): DirectSpeedComparison?
@@ -66,6 +80,7 @@ interface DirectSpeedTests {
             override suspend fun runsDirectLeg(scope: AuthScopeSnapshot) = false
             override suspend fun openProbe(scope: AuthScopeSnapshot, sizeBytes: Long) = DirectProbeOpening.NoLeg
             override suspend fun record(scope: AuthScopeSnapshot, reading: Reading) = Unit
+            override suspend fun recordDirect(binding: DirectBinding, reading: Reading) = Unit
             override fun comparison(): DirectSpeedComparison? = null
         }
     }
@@ -84,8 +99,8 @@ fun interface DirectProbeDownload {
  * the account's authorization and the device ID itself, so this request
  * carries nothing of the app's: [base] must be a client with no interceptor
  * of the app's own. It goes only to the probe URL itself, cleartext on the
- * IPv4 loopback address the gateway serves: no redirect is followed and any
- * other URL is refused before a byte leaves. Errors name no URL.
+ * IPv4 loopback address the gateway serves, through no proxy: no redirect is
+ * followed and any other URL is refused before a byte leaves. Errors name no URL.
  */
 class LoopbackProbeDownload(private val base: OkHttpClient) : DirectProbeDownload {
     override suspend fun download(
@@ -114,6 +129,8 @@ class LoopbackProbeDownload(private val base: OkHttpClient) : DirectProbeDownloa
 
     internal fun clientFor(url: String): OkHttpClient = base.newBuilder()
         .apply { interceptors().clear(); networkInterceptors().clear() }
+        // The URL carries a token: a system or Wi-Fi proxy that does not exclude loopback must never see it.
+        .proxy(Proxy.NO_PROXY)
         .addNetworkInterceptor(OnlyUrl(url))
         .followRedirects(false)
         .followSslRedirects(false)

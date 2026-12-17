@@ -3,7 +3,9 @@ package org.siloserver.silo.common.settings
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.siloserver.silo.common.player.PlaybackNetworkSnapshot
 import org.siloserver.silo.common.player.probe.BandwidthEstimate
 import org.siloserver.silo.common.direct.DirectSpeedComparison
@@ -159,6 +162,8 @@ fun ConnectionSpeedUiState.shownIn(mode: BufferingQualityMode, learnedLimit: Pla
  * @param timeSource times a `429`'s wait.
  * @param directClient whether the active account has a Silo Direct client,
  *   which shows the Direct connection speed row.
+ * @param bundleDispatcher where the bundle's readings are read: a native
+ *   call, kept off the main thread.
  */
 class ConnectionSpeedSettingsModel(
     private val probe: BandwidthProbeScheduler,
@@ -167,6 +172,7 @@ class ConnectionSpeedSettingsModel(
     private val hasCellularQuality: Boolean = false,
     private val timeSource: TimeSource = TimeSource.Monotonic,
     private val directClient: Flow<Boolean> = flowOf(false),
+    private val bundleDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     /** The bundle's readings as last read, and when (epoch milliseconds): its ages count from then. */
     private class DirectRead(val comparison: DirectSpeedComparison?, val atEpochMs: Long)
@@ -246,8 +252,9 @@ class ConnectionSpeedSettingsModel(
     }
 
     /** Reads the bundle's direct reading again; it asks the bundle nothing that wakes its engine. */
-    private fun readDirect() {
-        directRead.value = DirectRead(probe.directComparison(), System.currentTimeMillis())
+    private suspend fun readDirect() {
+        val comparison = withContext(bundleDispatcher) { probe.directComparison() }
+        directRead.value = DirectRead(comparison, System.currentTimeMillis())
     }
 
     /**
@@ -265,6 +272,8 @@ class ConnectionSpeedSettingsModel(
             var waitEnds: TimeMark? = null
             try {
                 val outcome = probe.runNow()
+                // The reading the test just took, whatever the connection read below comes to.
+                readDirect()
                 message = when (outcome) {
                     is ProbeOutcome.Measured -> when {
                         !outcome.saved -> ConnectionSpeedMessage.NotSaved

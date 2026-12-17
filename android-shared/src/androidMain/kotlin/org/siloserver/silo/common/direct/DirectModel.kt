@@ -184,7 +184,8 @@ sealed interface DirectProbeOpening {
     /** The bundle found no direct path (`not_ready` twice) or refused: Direct unavailable. */
     data object Unavailable : DirectProbeOpening
 
-    class Opened(val probe: DirectProbeUrl) : DirectProbeOpening {
+    /** Opened by the client [binding] names: the leg's reading goes to that client alone. */
+    class Opened(val probe: DirectProbeUrl, val binding: DirectBinding) : DirectProbeOpening {
         override fun toString(): String = "Opened(<redacted>)"
     }
 }
