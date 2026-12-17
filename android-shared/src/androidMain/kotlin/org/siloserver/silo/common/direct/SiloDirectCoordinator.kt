@@ -273,8 +273,6 @@ class SiloDirectCoordinator(
     fun connectionPath(path: ConnectionPath, localAccountId: String?) {
         scope.launch {
             if (path != connectionPath) {
-                // Before the client hears of it: its status still tells what Direct only found.
-                if (isDirectOnly) search.leftDirectOnly()
                 connectionPath = path
                 client?.let { guarded("connection path") { it.setConnectionPath(path) } }
                 _state.value = _state.value.copy(directOnly = isDirectOnly)
@@ -300,7 +298,7 @@ class SiloDirectCoordinator(
     /** The default network came up or changed. Fetches the document again only when the last fetch brought none. */
     fun networkAvailable() {
         scope.launch {
-            search.rearm("network change")
+            search.networkChanged()
             if (!capabilityFailed) return@launch
             lifecycle.withLock { if (capabilityFailed) fetchCapability() }
         }

@@ -56,9 +56,11 @@ class SiloDirectDefaultTest {
 
     private val client get() = clients.single()
 
-    private fun status(engine: String, path: String, reason: String, lowPower: Boolean = false, actions: List<DirectAction> = emptyList()) = DirectStatus(
+    private fun status(
+        engine: String, path: String, reason: String, lowPower: Boolean = false, actions: List<DirectAction> = emptyList(), facts: List<String> = emptyList(),
+    ) = DirectStatus(
         engine = engine, path = path, advice = if (reason.isEmpty()) "direct" else "regular", adviceReason = reason,
-        facts = emptyList(), actions = actions, lowPower = lowPower,
+        facts = facts, actions = actions, lowPower = lowPower,
     )
 
     private fun enroll(id: String) = DirectAction.Enroll(id, "enroll-$id", "demand", "node-key", ConnectionPath.AUTOMATIC)
@@ -69,6 +71,8 @@ class SiloDirectDefaultTest {
     private val direct = status("active", "direct", "")
     /** Direct only with no path, as the engine reports it: Direct is advised all the same. */
     private val strictNoPath = status("active", "regular", "")
+    /** Just after the switch from Direct only: the ticket stopped counting until the bundle has enrolled again. */
+    private val enrolling = status("active", "regular", "not_enrolled")
 
     /** The answer and how long it took. */
     private suspend fun TestScope.timed(answer: suspend () -> MediaTransportAdvice): Pair<String, Long> {
@@ -245,49 +249,132 @@ class SiloDirectDefaultTest {
         direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
         direct.update(account)
         runCurrent()
-        client.emit(idle)
-        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+        client.emit(status("off", "regular", "")) // parked, and Direct advised all the same
+        assertEquals("direct" to 0L, timed { direct.mediaTransport(own) })
         assertTrue(client.intents.isEmpty(), "no intent from the app")
         assertEquals(1, client.asked)
     }
 
-    // Direct only advises Direct whatever it finds (the engine's status then reads advice direct, reason
-    // empty), so these tests give the status the engine gives: only its path tells whether one is there.
+    // Leaving Direct only. The fake reports what the engine reports there: Direct only advises Direct
+    // whether or not a path is there (reason empty), a refusal turns it regular, and the switch to
+    // Automatic reads `not_enrolled` until the bundle has enrolled again, with the facts unchanged.
 
-    @Test
-    fun `leaving Direct only with no path does not make the next start wait, until a path is there again`() = runTest {
-        val direct = coordinator()
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        direct.foreground()
-        direct.update(account)
+    /** A coordinator on Direct only with its client made and [first] as the client's status. */
+    private fun TestScope.onDirectOnly(first: DirectStatus): SiloDirectCoordinator = coordinator().also {
+        it.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        it.update(account)
         runCurrent()
-        client.emit(strictNoPath)
+        client.emit(first)
+    }
 
-        // Switch to Automatic after a start was stopped: the bundle stops counting its ticket and
-        // reads not_enrolled until it has enrolled again.
-        client.afterConnectionPath = status("active", "regular", "not_enrolled")
+    /** The viewer picks Automatic (the Switch to Automatic button or Settings); the engine then reports [after]. */
+    private fun TestScope.toAutomatic(direct: SiloDirectCoordinator, after: DirectStatus = enrolling) {
+        client.afterConnectionPath = after
         direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
         runCurrent()
-        advanceTimeBy(200)
-        client.emit(searching)
+    }
+
+    @Test
+    fun `a start stopped on Direct only had its search, and the retry on Automatic does not wait`() = runTest {
+        val direct = onDirectOnly(strictNoPath)
+        // The bundle's own start wait (10 s) outlasts the bound: the clock ran out on Direct only.
+        advanceTimeBy(10_000)
+        assertTrue(logs.any { it.startsWith("direct search: no path within $search ms (engine start); starts do not wait") }, "$logs")
+
+        toAutomatic(direct)
         assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
         assertTrue("direct wait: none (no_path_found)" in logs, "$logs")
+        // The finding stands once the engine parks: a start wakes nothing.
+        client.emit(status("off", "regular", "not_enrolled"))
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+        assertTrue(client.intents.isEmpty(), "$logs")
+    }
 
-        // A network change clears it like any other finding; so does leaving Direct only again.
+    @Test
+    fun `an engine that restarted on Direct only is waited for on Automatic for what is left of its search`() = runTest {
+        for (pathComes in listOf(true, false)) {
+            logs.clear()
+            clients.clear()
+            val direct = onDirectOnly(status("off", "regular", ""))
+            client.emit(status("starting", "regular", "")) // the return to the app restarts it
+            advanceTimeBy(1_000)
+            client.emit(strictNoPath)
+            advanceTimeBy(2_000)
+
+            toAutomatic(direct)
+            val answer = async { timed { direct.mediaTransport(own) } }
+            runCurrent()
+            assertTrue(logs.any { it.startsWith("direct wait: waiting up to 5000 of $search ms") }, "$logs")
+            if (pathComes) {
+                advanceTimeBy(2_000)
+                client.emit(this@SiloDirectDefaultTest.direct)
+                assertEquals("direct" to 2_000L, answer.await())
+            } else {
+                assertEquals("regular" to 5_000L, answer.await())
+            }
+        }
+    }
+
+    @Test
+    fun `a network change after a stop on Direct only restarts the search, and the switch waits for what is left`() = runTest {
+        val direct = onDirectOnly(strictNoPath)
+        advanceTimeBy(search + 1) // network A: nothing found
         direct.networkAvailable()
         runCurrent()
         assertTrue("direct wait: armed again (network change)" in logs, "$logs")
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        assertTrue("direct search: began (network change)" in logs, "$logs")
+        advanceTimeBy(2_000)
+
+        toAutomatic(direct)
+        val answer = async { timed { direct.mediaTransport(own) } }
         runCurrent()
-        client.emit(strictNoPath)
+        assertTrue(logs.any { it.startsWith("direct wait: waiting up to 6000 of $search ms") }, "$logs")
+        advanceTimeBy(1_000)
+        client.emit(this@SiloDirectDefaultTest.direct)
+        assertEquals("direct" to 1_000L, answer.await())
+    }
+
+    @Test
+    fun `a round trip through Direct only neither begins nor ends a search`() = runTest {
+        val direct = started(searching)
         direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
         runCurrent()
-        client.emit(searching)
-        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+        advanceTimeBy(2_000)
+        client.afterConnectionPath = strictNoPath
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        runCurrent()
+        advanceTimeBy(2_000)
+        toAutomatic(direct)
+        assertTrue(logs.none { it.startsWith("direct search: ended") || it.startsWith("direct wait: armed again") }, "$logs")
 
-        // A path that is there clears the finding: when it is lost, the search is waited on again.
-        client.emit(this@SiloDirectDefaultTest.direct)
-        client.emit(searching)
+        assertEquals("regular" to 4_000L, timed { direct.mediaTransport(own) })
+        assertEquals(1, logs.count { it.startsWith("direct search: began") }, "$logs")
+    }
+
+    @Test
+    fun `a refusal on Direct only records no finding at the switch`() = runTest {
+        server.enrollment = EnrollAnswer.Problem("direct_device_limit")
+        val direct = coordinator()
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        direct.update(account)
+        runCurrent()
+        // The engine runs and asks for a ticket; the server refuses it, and the bundle turns the advice regular.
+        client.afterRefusal = status("active", "regular", "device_limit")
+        client.emit(status("active", "regular", "", actions = listOf(enroll("e1"))))
+        assertEquals("direct_device_limit", direct.state.value.enrollRefusal)
+        advanceTimeBy(search + 1)
+
+        // The switch clears the refusal in the bundle, which enrolls again.
+        toAutomatic(direct)
+        assertTrue(logs.none { it.contains("starts do not wait") }, "$logs")
+
+        // The engine parks; later an enrollment succeeds and the refusal is gone. A start wakes the engine and waits.
+        client.emit(status("off", "regular", "not_enrolled"))
+        server.enrollment = EnrollAnswer.Ticket("ticket", Long.MAX_VALUE)
+        client.afterTicket = idle
+        client.emit(status("off", "regular", "not_enrolled", actions = listOf(enroll("e2"))))
+        assertEquals(null, direct.state.value.enrollRefusal)
+        client.onPlay = searching
         val answer = async { timed { direct.mediaTransport(own) } }
         advanceTimeBy(1_000)
         assertFalse(answer.isCompleted, "$logs")
@@ -296,56 +383,40 @@ class SiloDirectDefaultTest {
     }
 
     @Test
-    fun `a Direct-only status that arrives after the switch does not clear the finding`() = runTest {
-        val direct = coordinator()
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        direct.foreground()
-        direct.update(account)
-        runCurrent()
-        client.emit(strictNoPath)
+    fun `a path lost during a play on Direct only leaves a fact, and the retry on Automatic does not wait`() = runTest {
+        for (fact in listOf("direct_unavailable", "udp_slow", "udp_blocked")) {
+            logs.clear()
+            clients.clear()
+            val direct = onDirectOnly(this@SiloDirectDefaultTest.direct)
+            // The bundle stops the play and notes the fact; Direct is still advised.
+            client.emit(status("active", "regular", "", facts = listOf(fact)))
+            advanceTimeBy(2_000)
 
-        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
-        runCurrent()
-        // The last status of Direct only, delivered late: it advises Direct, with no path.
-        client.emit(strictNoPath)
-        client.emit(status("active", "regular", "not_enrolled"))
-        advanceTimeBy(200)
-        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+            // The reason reads not_enrolled after the switch; the fact is still there.
+            toAutomatic(direct, status("active", "regular", "not_enrolled", facts = listOf(fact)))
+            assertEquals("regular" to 0L, timed { direct.mediaTransport(own) }, fact)
+            assertTrue("direct wait: none ($fact)" in logs, "$fact: $logs")
+        }
     }
 
     @Test
-    fun `leaving Direct only after its path was lost during a play does not make the retry wait`() = runTest {
-        val direct = coordinator()
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        direct.foreground()
-        direct.update(account)
-        runCurrent()
-        client.emit(this@SiloDirectDefaultTest.direct)
-        // The path goes during the play; the bundle stops the session, and the viewer taps two seconds later.
-        client.emit(strictNoPath)
-        advanceTimeBy(2_000)
+    fun `the switch from Direct only with no path and no search under way begins none`() = runTest {
+        val direct = onDirectOnly(this@SiloDirectDefaultTest.direct)
+        client.emit(status("active", "regular", "", facts = listOf("direct_unavailable")))
+        advanceTimeBy(60_000)
+        client.emit(strictNoPath) // the fact ran out; Direct only still advises Direct, with no path
 
-        client.afterConnectionPath = status("active", "regular", "not_enrolled")
-        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
-        runCurrent()
-        advanceTimeBy(200)
+        toAutomatic(direct)
         assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+        assertTrue("direct wait: none (engine running, no search)" in logs, "$logs")
+        assertTrue(logs.none { it == "direct search: began (path lost)" }, "$logs")
     }
 
     @Test
-    fun `leaving Direct only with its path up leaves no finding, and the start waits for the new enrollment`() = runTest {
-        val direct = coordinator()
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        direct.foreground()
-        direct.update(account)
-        runCurrent()
-        client.emit(this@SiloDirectDefaultTest.direct)
-
-        // The path stays up while the ticket is renewed; only the advice turns regular for that time.
-        client.afterConnectionPath = status("active", "direct", "not_enrolled")
-        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
-        runCurrent()
-        assertTrue(logs.none { "left Direct only" in it }, "$logs")
+    fun `leaving Direct only with its path up, the start waits for the new enrollment`() = runTest {
+        val direct = onDirectOnly(this@SiloDirectDefaultTest.direct)
+        // The path stays up while the bundle enrolls again; only the advice turns regular for that time.
+        toAutomatic(direct, status("active", "direct", "not_enrolled"))
         val answer = async { timed { direct.mediaTransport(own) } }
         advanceTimeBy(300)
         assertFalse(answer.isCompleted, "$logs")
@@ -354,50 +425,58 @@ class SiloDirectDefaultTest {
     }
 
     @Test
-    fun `leaving Direct only with its engine parked or only starting records nothing, and the start wakes it and waits`() = runTest {
-        for (engine in listOf("off", "starting")) {
-            logs.clear()
-            clients.clear()
-            val direct = coordinator()
-            direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-            direct.update(account)
-            runCurrent()
-            // Direct only advises Direct with its engine parked too; nothing has looked for a path.
-            client.emit(status(engine, "regular", ""))
+    fun `a Direct-only status that arrives after the switch neither clears a finding nor touches the search`() = runTest {
+        // A finding recorded on Direct only stays through a late status of Direct only.
+        val found = onDirectOnly(strictNoPath)
+        advanceTimeBy(search + 1)
+        toAutomatic(found)
+        client.emit(strictNoPath)
+        client.emit(enrolling)
+        assertEquals("regular" to 0L, timed { found.mediaTransport(own) })
+        assertTrue("direct wait: none (no_path_found)" in logs, "$logs")
 
-            client.afterConnectionPath = status(engine, "regular", "not_enrolled")
-            direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
-            runCurrent()
-            assertTrue(logs.none { "left Direct only" in it }, "$engine: $logs")
-
-            // The start wakes the engine and waits for its search, as before this rule.
-            client.onPlay = searching
-            val answer = async { timed { direct.mediaTransport(own) } }
-            advanceTimeBy(500)
-            assertFalse(answer.isCompleted, "$engine: $logs")
-            client.emit(this@SiloDirectDefaultTest.direct)
-            assertEquals("direct" to 500L, answer.await(), engine)
-        }
+        // A search under way is neither ended nor begun again by one.
+        logs.clear()
+        clients.clear()
+        val running = onDirectOnly(strictNoPath)
+        advanceTimeBy(2_000)
+        toAutomatic(running)
+        advanceTimeBy(1_000)
+        client.emit(strictNoPath)
+        client.emit(enrolling)
+        assertEquals("regular" to 5_000L, timed { running.mediaTransport(own) })
+        assertEquals(1, logs.count { it.startsWith("direct search: began") }, "$logs")
     }
 
     @Test
-    fun `nothing is recorded going to Direct only, on a setting that did not change, or on the Local route`() = runTest {
+    fun `a network change with the engine running and no path clears a finding and begins the search again`() = runTest {
         val direct = started(searching)
-        direct.foreground()
-        runCurrent()
-        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        runCurrent()
-        assertTrue(logs.none { "left Direct only" in it }, "$logs")
+        advanceTimeBy(search + 1)
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
 
-        // On the Local route Direct only looked for nothing.
-        direct.localRoute("entry-1")
+        direct.networkAvailable()
         runCurrent()
-        client.emit(status("off", "local", "local_route"))
-        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
+        assertTrue("direct wait: armed again (network change)" in logs, "$logs")
+        advanceTimeBy(3_000)
+        assertEquals("regular" to search - 3_000, timed { direct.mediaTransport(own) })
+
+        // A start waiting when the network changes ends at once: the search it waited on is over.
+        direct.networkAvailable()
         runCurrent()
-        assertTrue(logs.none { "left Direct only" in it }, "$logs")
+        val waiting = async { timed { direct.mediaTransport(own) } }
+        runCurrent()
+        advanceTimeBy(1_000)
+        direct.networkAvailable()
+        runCurrent()
+        assertEquals("regular" to 1_000L, waiting.await())
+        assertTrue("direct wait: ended after 1000 ms: search ended" in logs, "$logs")
+
+        // With a path there is nothing to look for again.
+        client.emit(this@SiloDirectDefaultTest.direct)
+        val began = logs.count { it.startsWith("direct search: began") }
+        direct.networkAvailable()
+        runCurrent()
+        assertEquals(began, logs.count { it.startsWith("direct search: began") }, "$logs")
     }
 
     @Test
@@ -436,10 +515,11 @@ class SiloDirectDefaultTest {
         advanceTimeBy(search + 1)
         assertTrue(logs.any { it.startsWith("direct search: no path within $search ms (engine start)") }, "$logs")
 
-        // Within a minute the wait is armed again (here by a network change) while the engine never parked.
-        direct.networkAvailable()
+        // Within a minute the wait is armed again (here by a changed offer) while the engine never parked.
+        server.capability = CapabilityAnswer.Document("""{"state":"unavailable","allowed":false}""")
+        direct.invalidateCapability()
         runCurrent()
-        assertTrue("direct wait: armed again (network change)" in logs, "$logs")
+        assertTrue("direct wait: armed again (capability offer changed)" in logs, "$logs")
         assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
         assertTrue("direct wait: none (engine running, no search)" in logs, "$logs")
         assertTrue(logs.none { it == "direct search: began (start)" }, "$logs")

@@ -10,25 +10,33 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The engine's search for a direct path, followed from the client's status,
- * and the one wait an Automatic start makes on it. On Automatic it reads the
- * status's advice, not its path: the path can read `direct` while the advice
- * is still regular (a ticket that no longer counts being renewed). On Direct
- * only the advice says nothing: the bundle advises Direct there whatever it
- * found, so the two places that must know whether a path is there read the
- * path as well ([leftDirectOnly], and what clears a finding in [observe]).
+ * and the one wait an Automatic start makes on it.
  *
- * A search begins when the engine starts, or when the advice was Direct and
- * is no longer while the engine may still find it again, and runs for
- * [boundMs]. It ends with a path (the advice is Direct), or without one. Only
- * one end records that the network found nothing: the bound passed while the
- * engine ran, enrolled and looking, with only its path missing
- * (`path_unconfirmed`). Then starts do not wait until a path shows, the
+ * A path is there when the advice and the path both read Direct. The advice
+ * alone does not say it: Direct only advises Direct whether or not a path is
+ * there, and the path can read `direct` while the advice is regular (a ticket
+ * that no longer counts being renewed, or a new enrollment after the switch
+ * from Direct only). The engine is looking while it runs with no path and
+ * either its reason is one it can still change ([WAITABLE]) or it is on
+ * Direct only. A fact the bundle found about the network (`udp_blocked`,
+ * `udp_slow`, `direct_unavailable`) ends any wait, whatever the reason reads:
+ * `not_enrolled` hides it from the reason until the bundle has enrolled.
+ *
+ * A search begins when the engine starts, when a path is lost while the
+ * engine may still find it again, or when the network changes with the engine
+ * running and no path ([networkChanged]); it runs for [boundMs] from then,
+ * whichever connection path the device is on, and a change between the two
+ * neither begins nor ends it. It ends with a path, or without one. Only one
+ * end records that the network found nothing: the bound passed while the
+ * engine ran and looked, with only its path missing (`path_unconfirmed`, or
+ * Direct only with no path). Then starts do not wait until a path shows, the
  * network changes, the client changes ([reset]) or a capability read changes
  * whether Direct is offered ([rearm]). Every other end (the engine stopped,
- * it never got a ticket, the Local route came up, a reason ruled Direct out,
- * the bound passed while the process could not run) ends the search and the
- * starts waiting on it at once, and the next start waits on a search again.
- * A start waits only for what is left of the search it finds.
+ * it never got a ticket, the Local route came up, a reason or a fact ruled
+ * Direct out, the network changed, the bound passed while the process could
+ * not run) ends the search and the starts waiting on it at once, and the next
+ * start waits on a search again. A start waits only for what is left of the
+ * search it finds.
  *
  * The bundle's Automatic advice answers at once from what it knows now; a
  * bundle whose advice waited the same way would replace [await], and its
@@ -42,13 +50,13 @@ internal class DirectPathSearch(
 ) {
     /** What a start would find now. */
     sealed interface Verdict {
-        /** The advice is Direct. */
+        /** A path is there: the advice and the path are Direct. */
         data object Path : Verdict
 
         /** The last search ran out with no path. */
         data object NoPath : Verdict
 
-        /** Nothing to look for: [reason] is why Direct is out (`udp_slow`, `local_route`, ...). */
+        /** Nothing to look for: [reason] is why Direct is out (a fact such as `udp_slow`, `local_route`, ...). */
         data class NotLooking(val reason: String) : Verdict
 
         /** The engine may still find a path (it is enrolling or confirming one). */
@@ -65,28 +73,31 @@ internal class DirectPathSearch(
 
     fun verdict(): Verdict {
         if (localRoute) return Verdict.NotLooking("local_route")
+        val status = status
+        if (status != null && hasPath(status)) return Verdict.Path
+        status?.let(::finding)?.let { return Verdict.NotLooking(it) }
         if (foundNothing) return Verdict.NoPath
-        val status = status ?: return Verdict.Searching
-        if (status.advice == "direct") return Verdict.Path
-        return if (status.adviceReason in WAITABLE) Verdict.Searching else Verdict.NotLooking(status.adviceReason)
+        if (status == null || searchable(status)) return Verdict.Searching
+        return Verdict.NotLooking(status.adviceReason)
     }
 
-    /** The client's latest status: a search begins when its engine starts or its advice stops being Direct, and ends with that advice or a stopped engine. */
+    /** The client's latest status: a search begins when its engine starts or it loses its path, and ends with a path or a stopped engine. */
     fun observe(next: DirectStatus) {
         val before = status
         status = next
         when {
-            next.advice == "direct" -> {
+            hasPath(next) -> {
                 if (began != null) log("direct search: path direct")
                 end()
-                // Direct only advises Direct with no path too: only a path that is there clears a finding.
-                if (next.path == "direct") rearm("path direct")
+                rearm("path direct")
             }
             // An engine that stops could not look: the search ends with no finding, and starts
             // waiting on it end now. One a start woke that has not come up yet keeps that start's search.
             !running(next) -> if (running(before)) ended("engine stopped")
             !running(before) -> begin("engine start")
-            before?.advice == "direct" && next.adviceReason in WAITABLE -> begin("path lost")
+            // Only a path that was there can be lost: Direct only's advice with none is not one,
+            // and a change of connection path alone begins nothing and ends nothing.
+            before != null && hasPath(before) && searchable(next) && finding(next) == null -> begin("path lost")
         }
         val verdict = verdict()
         if (verdict is Verdict.NotLooking) ended(verdict.reason)
@@ -108,20 +119,16 @@ internal class DirectPathSearch(
     }
 
     /**
-     * The device left Direct only for Automatic. With no direct path at that
-     * moment, the search Direct only ran found none, so starts do not wait
-     * for one until [rearm] or [reset]. The advice cannot say so: it read
-     * Direct for as long as Direct only was on, and the change turns it to
-     * `not_enrolled` until the bundle has enrolled again, which reads here as
-     * a path just lost and would hold the next start for the whole bound.
-     * Nothing is recorded when nothing looked: on the Local route, or with
-     * the engine parked or only starting (Direct only advises Direct then
-     * too), where the next start wakes it and waits as any other does.
+     * The default network changed: a finding goes ([rearm]), and an engine
+     * running with no path looks again on the new network, so its search
+     * begins again there. A start waiting on the search it replaces ends now.
      */
-    fun leftDirectOnly() {
-        val known = status ?: return
-        if (localRoute || known.path == "direct" || known.engine != "active") return
-        foundNothing("left Direct only with no path")
+    fun networkChanged() {
+        rearm("network change")
+        val status = status ?: return
+        if (localRoute || !running(status) || hasPath(status)) return
+        ended("network change")
+        begin("network change")
     }
 
     /** The client is gone: everything known about its engine goes with it. */
@@ -190,7 +197,7 @@ internal class DirectPathSearch(
             when {
                 // The timer fired well after the bound: the process was frozen for part of the search, and the engine with it.
                 late > LATE_MS -> ended("bound passed $late ms late")
-                running(status) && status?.adviceReason == "path_unconfirmed" && verdict() == Verdict.Searching ->
+                running(status) && status != null && looking(status) && verdict() == Verdict.Searching ->
                     foundNothing("no path within $boundMs ms ($why)")
                 else -> ended("bound passed, ${status?.adviceReason ?: "no_status"}, engine ${status?.engine ?: "unknown"}")
             }
@@ -199,7 +206,7 @@ internal class DirectPathSearch(
         return at
     }
 
-    /** No path was found (the search ran out with the engine looking, or the device left Direct only without one): starts do not wait until [rearm], and those waiting end now. */
+    /** The search under way ran out with the engine looking and no path: starts do not wait until [rearm], and those waiting end now. */
     private fun foundNothing(how: String) {
         end()
         foundNothing = true
@@ -223,6 +230,20 @@ internal class DirectPathSearch(
 
     private fun running(s: DirectStatus?) = s?.engine == "starting" || s?.engine == "active"
 
+    private fun hasPath(s: DirectStatus) = s.advice == "direct" && s.path == "direct"
+
+    /** Direct only with no path: Direct is advised all the same. */
+    private fun directOnlyNoPath(s: DirectStatus) = s.advice == "direct" && s.path != "direct"
+
+    /** A reason the engine can still change, or Direct only with no path: it may find a path. */
+    private fun searchable(s: DirectStatus) = s.adviceReason in WAITABLE || directOnlyNoPath(s)
+
+    /** Only the path is missing: enrolled and confirming one, or on Direct only, where a missing ticket reads the same. */
+    private fun looking(s: DirectStatus) = s.adviceReason == "path_unconfirmed" || directOnlyNoPath(s)
+
+    /** A fact the bundle found about this network that rules Direct out, whatever the reason reads. */
+    private fun finding(s: DirectStatus) = s.facts.firstOrNull { it in FINDINGS }
+
     private fun nameOf(verdict: Verdict): String = when (verdict) {
         Verdict.Path -> "direct"
         Verdict.NoPath -> "no_path_found"
@@ -233,6 +254,9 @@ internal class DirectPathSearch(
     companion object {
         /** Advice reasons the search can still change. Any other reason, known or not, waits for nothing and holds nothing. */
         val WAITABLE = setOf("not_enrolled", "path_unconfirmed")
+
+        /** The bundle's own findings about the network, listed in the status's facts while they hold. */
+        private val FINDINGS = setOf("udp_blocked", "udp_slow", "direct_unavailable")
 
         /** How late the bound's timer may fire and still count: later, the process did not run for part of the search. */
         private const val LATE_MS = 1_000L
