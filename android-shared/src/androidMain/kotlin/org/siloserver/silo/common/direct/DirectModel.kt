@@ -48,6 +48,8 @@ data class DirectStatus(
     val adviceReason: String,
     val facts: List<String>,
     val actions: List<DirectAction>,
+    /** The OS's battery saver is on (never on a TV). */
+    val lowPower: Boolean = false,
 )
 
 /** A bundle `Action`, in the app's own types. */
@@ -146,7 +148,12 @@ interface DirectClient {
 }
 
 /** A bundle `TransportAdvice`, in the app's own types. */
-data class DirectAdvice(val mediaTransport: MediaTransport, val stop: Boolean)
+data class DirectAdvice(
+    val mediaTransport: MediaTransport,
+    val stop: Boolean,
+    /** Why the advice is not Direct, for the log only; null when it is. */
+    val reason: String? = null,
+)
 
 /**
  * A bundle `PlanRoute`, in the app's own types: [plan] is the plan JSON to

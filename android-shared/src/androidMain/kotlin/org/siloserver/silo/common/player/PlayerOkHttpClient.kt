@@ -69,6 +69,7 @@ internal fun buildPlayerOkHttpClient(
         // client built from this one (HTTP/1.1, sidecar subtitles, parallel
         // ranges) keeps the selector.
         .proxySelector(LoopbackDirectProxySelector())
+        .addInterceptor(playerFetchLog)
         // Network interceptors run once for the initial request and again for
         // every redirect follow-up. This is the last boundary before bytes
         // leave the process, so arbitrary plan headers and query credentials

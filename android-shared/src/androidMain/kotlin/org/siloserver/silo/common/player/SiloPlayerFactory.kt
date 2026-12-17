@@ -753,6 +753,7 @@ class SiloPlayerFactory(
         // MediaItem's tag so prebuilt or secondary items never mutate another
         // player's live video renderer state.
         val mountInstanceId = nextMountInstanceId.incrementAndGet()
+        playerFetchLog.mounted(mountInstanceId)
         val effectiveRuntimeCorrections = (runtimeCorrections + activeClaims).toSet()
         subtitleOffsetHolder.setTimelineOffsetSeconds(timelineOffsetSeconds)
         val absoluteUrl = buildAbsoluteUrl(serverUrl, streamUrl)

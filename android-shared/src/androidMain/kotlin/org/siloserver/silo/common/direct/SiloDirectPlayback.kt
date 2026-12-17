@@ -70,8 +70,15 @@ class SiloDirectPlayback(
         scope.launch { tokenManager.tokensSaved.collect { reauthorize() } }
     }
 
+    override suspend fun awaitDirect(scope: AuthScopeSnapshot) {
+        coordinator()?.awaitDirect(scope)
+    }
+
     override suspend fun advise(scope: AuthScopeSnapshot): MediaTransportAdvice =
-        coordinator()?.mediaTransport(scope) ?: MediaTransportAdvice.NotEligible
+        coordinator()?.adviseAfterWait(scope) ?: MediaTransportAdvice.NotEligible
+
+    override suspend fun adviseWithoutWait(scope: AuthScopeSnapshot): MediaTransportAdvice =
+        coordinator()?.mediaTransport(scope, waitForDirect = false) ?: MediaTransportAdvice.NotEligible
 
     override suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot): MediaTransportAdvice =
         coordinator()?.mediaTransportWithoutDirect(scope) ?: MediaTransportAdvice.NotEligible

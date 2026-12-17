@@ -452,7 +452,18 @@ class SequencedPlayback(
          * Send `media_transport: regular` whatever Silo Direct advises: the
          * retry of a start whose Direct plan the bundle could not run.
          */
-        regularTransport: Boolean = false): ApiResult<PlaybackDecisionResponseV3> = mutex.withLock {
+        regularTransport: Boolean = false): ApiResult<PlaybackDecisionResponseV3> {
+        // Contract v1 step 6: the wait for Silo Direct to find a path runs before the journal's
+        // lock, so another session's stop, progress or replan never waits behind it. The advice
+        // itself is still taken under the lock, as the body is encoded, and answers at once then.
+        val awaited = if (regularTransport) null else tokens.snapshotCurrentScope()?.takeIf { canUseDirect(request, it) }
+        if (awaited != null) mediaTransport.awaitDirect(awaited)
+        return mutex.withLock { startLocked(request, expectedMetadataOwner, allowsLocalRoute, regularTransport, awaited) }
+    }
+
+    /** [awaited]: the identity [PlaybackMediaTransport.awaitDirect] already ran for, or null with none. */
+    private suspend fun startLocked(request: PlaybackStartRequestV3, expectedMetadataOwner: AuthScopeSnapshot?,
+        allowsLocalRoute: Boolean, regularTransport: Boolean, awaited: AuthScopeSnapshot?): ApiResult<PlaybackDecisionResponseV3> =
         withStableIdentity(null, expectedMetadataOwner, request.profileId) { guard ->
             val current = tokens.snapshotCurrentScope()
                 ?: return@withStableIdentity failure("identity_unavailable", "Playback needs an authenticated profile.")
@@ -526,7 +537,11 @@ class SequencedPlayback(
                 }
                 negotiated
             } else {
-                when (val advice = mediaTransport.advise(current)) {
+                // A forced regular retry follows a Direct plan the bundle could not run: it does not wait for Direct.
+                // Nor does an identity that changed since the wait: nothing was awaited for it, so its own
+                // decision is waited for here, and it takes Direct only when the path is already up.
+                val advice = if (regularTransport || current != awaited) mediaTransport.adviseWithoutWait(current) else mediaTransport.advise(current)
+                when (advice) {
                     MediaTransportAdvice.NotEligible -> negotiated
                     // The same bytes as NotEligible; only its plans are marked.
                     MediaTransportAdvice.LocalOnly -> negotiated.also { localOnlyStart = true }
@@ -566,7 +581,6 @@ class SequencedPlayback(
             guard()
             sendStart(entry, current, expectedMetadataOwner, allowsLocalRoute)
         }
-    }
 
     private suspend fun sendStart(entry: PlaybackJournalEntry, captured: AuthScopeSnapshot,
         expectedMetadataOwner: AuthScopeSnapshot?, allowsLocalRoute: Boolean): ApiResult<PlaybackDecisionResponseV3> =
@@ -775,7 +789,8 @@ class SequencedPlayback(
             context?.actionTransport != null -> context.actionTransport
             !userIntent && known.binding.isLive -> context?.renderedTransport ?: known.started
             else -> {
-                val chosen = when (val advice = mediaTransport.advise(captured)) {
+                // No replan waits for Direct: it takes Direct when the path is up and never holds a playing stream.
+                val chosen = when (val advice = mediaTransport.adviseWithoutWait(captured)) {
                     // No client for this identity: this attempt still names its transport, and regular needs none.
                     MediaTransportAdvice.NotEligible, MediaTransportAdvice.LocalOnly -> MEDIA_TRANSPORT_REGULAR
                     MediaTransportAdvice.Stop -> return@withLock directUnavailable()

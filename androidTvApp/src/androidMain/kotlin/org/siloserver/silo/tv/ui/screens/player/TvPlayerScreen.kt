@@ -160,6 +160,7 @@ import org.siloserver.silo.common.player.video.ManualMarkerKind
 import org.siloserver.silo.common.player.SessionState
 import org.siloserver.silo.common.player.rememberPlayerSpinnerVisible
 import org.siloserver.silo.common.player.SiloPlaybackService
+import org.siloserver.silo.common.player.stopSessionPlayerOnScreenExit
 import org.siloserver.silo.common.player.SleepTimerState
 import org.siloserver.silo.common.player.SubtitleManager
 import org.siloserver.silo.common.player.VideoPlayerMediaSpec
@@ -1198,6 +1199,7 @@ fun TvPlayerScreen(
         viewModel.setControlsVisible(true)
     }
 
+    val latestVideoBackend by rememberUpdatedState(videoBackend)
     DisposableEffect(context) {
         val sessionToken = SessionToken(
             context,
@@ -1218,15 +1220,13 @@ fun TvPlayerScreen(
             // SiloPlaybackService keeps running (background playback after
             // leaving the screen). MainTvActivity declares configChanges, so this
             // dispose only fires on a real screen exit, not a config change.
-            // Mirrors phone PlayerScreen's dispose.
-            mediaController?.let { controller ->
-                runCatching {
-                    controller.pause()
-                    controller.stop()
-                    controller.clearMediaItems()
-                }
-                controller.release()
-            }
+            // A player screen that replaced this one may already have mounted
+            // its stream: that one is left playing. Mirrors phone PlayerScreen's dispose.
+            stopSessionPlayerOnScreenExit(
+                player = activePlayerHolder.player.value,
+                ownMountInstanceId = latestVideoBackend?.activeMountInstanceId,
+            )
+            mediaController?.release()
             mediaController = null
             if (!future.isDone) future.cancel(true)
         }

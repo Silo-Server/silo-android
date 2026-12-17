@@ -21,7 +21,7 @@ internal class BundleDirectClient(private val client: SiloDirectClient) : Direct
     override fun setTicket(enrollId: String, ticket: String, expiresAtUnixMs: Long) = client.setTicket(enrollId, ticket, expiresAtUnixMs)
     override suspend fun enrollFailed(enrollId: String, code: String) = client.enrollFailed(enrollId, code)
     override fun noteIntent(intent: Intent) = client.noteIntent(intent)
-    override suspend fun mediaTransport(): DirectAdvice = client.mediaTransport().let { DirectAdvice(it.mediaTransport, it.stop) }
+    override suspend fun mediaTransport(): DirectAdvice = client.mediaTransport().let { DirectAdvice(it.mediaTransport, it.stop, it.reason?.wire) }
     override suspend fun openPlan(plan: String, bearer: String): DirectRoute =
         client.openPlan(plan, MediaAuthorization(bearer)).let {
             DirectRoute(it.plan, it.planId, it.executor, it.mediaTransport, it.requireHttp11, bundle = it)
@@ -57,6 +57,7 @@ internal fun Status.toDirectStatus() = DirectStatus(
     adviceReason = adviceReason.wire,
     facts = facts.map { it.wire },
     actions = actions.map { it.toDirectAction() },
+    lowPower = lowPower,
 )
 
 private fun Action.toDirectAction(): DirectAction = when (this) {
