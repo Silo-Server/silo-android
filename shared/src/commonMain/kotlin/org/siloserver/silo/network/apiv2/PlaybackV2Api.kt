@@ -24,6 +24,10 @@ private val PROBE_REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
 /** The wait a 429 implies when its `Retry-After` is missing or unreadable (an HTTP date, say). */
 private const val DEFAULT_PROBE_RETRY_AFTER_SECONDS = 30
 private const val PROBE_GROUP = "Silo-Probe-Group"
+private const val CONNECTION_RECEIPT = "Silo-Connection-Receipt"
+
+/** The longest `connection_receipt` the server accepts. */
+private const val MAX_CONNECTION_RECEIPT_CHARS = 2_048
 
 /** Reopens the exact endpoint that served the baseline, with the same credential policy. */
 fun interface ParallelProbeDownload {
@@ -95,6 +99,14 @@ data class PlaybackBandwidthProbeResultV2(
      * on this connection clears the limit, as Settings → Reset does.
      */
     val manual: Boolean? = null,
+    /**
+     * The `Silo-Connection-Receipt` the probe download answered with, returned
+     * as received: it names the connection that carried the bytes, so the
+     * server files the reading under it. A device enrolled for direct
+     * connections must send one or the result is refused. Null, and so
+     * omitted, when the download carried none.
+     */
+    @SerialName("connection_receipt") val connectionReceipt: String? = null,
 )
 
 /** How a bandwidth probe download answered ([PlaybackV2Api.bandwidthProbe]). */
@@ -112,6 +124,8 @@ sealed interface BandwidthProbeResponseV2 {
     /** HTTP 200: [read] fills a buffer with the next bytes and returns the count, or -1 at the end. */
     class Body(
         val parallel: ParallelProbeDownload? = null,
+        /** The `Silo-Connection-Receipt` of the host that serves these bytes, to return with the result; null without one. */
+        val connectionReceipt: String? = null,
         val read: suspend (ByteArray) -> Int,
     ) : BandwidthProbeResponseV2
 }
@@ -320,7 +334,10 @@ class PlaybackV2Api(
             HttpStatusCode.OK -> {
                 val body = response.bodyAsChannel()
                 val supported = parallel?.takeIf { response.headers[PROBE_GROUP] == "supported" }
-                read(BandwidthProbeResponseV2.Body(supported) { buffer -> body.readAvailable(buffer, 0, buffer.size) })
+                // One too long for the result is dropped: the server would refuse the whole result for it.
+                val receipt = response.headers[CONNECTION_RECEIPT]?.trim()
+                    ?.takeIf { it.isNotEmpty() && it.length <= MAX_CONNECTION_RECEIPT_CHARS }
+                read(BandwidthProbeResponseV2.Body(supported, receipt) { buffer -> body.readAvailable(buffer, 0, buffer.size) })
             }
             // A value under 1 second waits 1 second.
             HttpStatusCode.TooManyRequests -> read(

@@ -985,6 +985,7 @@ fun PlayerScreen(
             initialSubtitleTrackIndex = initialSubtitleTrackIndex,
             resumePositionOverride = resumePositionOverride,
             routeResumePositionSeconds = resumePositionOverride,
+            playIntent = true,
         )
     }
 

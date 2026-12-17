@@ -3,6 +3,7 @@ package org.siloserver.silo.android.auth
 import org.siloserver.silo.android.push.AndroidPushRegistrar
 import org.siloserver.silo.android.push.PushRemoval
 import org.siloserver.silo.android.push.tolerateFailure
+import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.EpisodeSpoilerStore
 import org.siloserver.silo.common.settings.LibraryPlaybackPrefsStore
@@ -49,6 +50,13 @@ class SignOutTeardown(
     private val unregisterPush: suspend (serverEntryId: String, accountId: String?) -> PushRemoval? = { _, _ -> null },
     /** Undoes that removal when the sign-out then stops ([AndroidPushRegistrar.restoreRegistration]). */
     private val restorePush: suspend (PushRemoval) -> Unit = {},
+    /**
+     * Runs the credential discard of the account leaving after withdrawing its
+     * Silo Direct enrollment and closing its client
+     * ([SiloDirect.signingOut]).
+     */
+    private val directSignOut: suspend (serverEntryId: String, accountId: String?, discard: suspend () -> Boolean) -> Boolean =
+        { serverEntryId, accountId, discard -> SiloDirect.signingOut(serverEntryId, accountId, discard) },
 ) {
     /**
      * Push settings still waiting to sync. Call before switching servers so
@@ -92,7 +100,13 @@ class SignOutTeardown(
             removal?.let { tolerateFailure { restorePush(it) } }
             return false
         }
-        if (!authRepository.logout(target)) return false
+        // Silo Direct's order: withdraw, close, then discard the credentials.
+        val loggedOut = if (signedOutOf != null) {
+            directSignOut(signedOutOf, signedOutAccount) { authRepository.logout(target) }
+        } else {
+            authRepository.logout(target)
+        }
+        if (!loggedOut) return false
         nativeSignIn.discardPending()
         if (signedOutOf != null) nativeSignIn.requestAccountChoice(signedOutOf, autoStart = startSignIn)
         libraryPlaybackPrefsStore.clear()

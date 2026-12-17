@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.repository.AuthRepository
@@ -59,6 +60,13 @@ class TvSignOut(
     private val endBorrowedIdentity: suspend (generationId: String) -> Boolean,
     /** Drops what this device cached for the signed-out profile. */
     private val clearProfileCaches: () -> Unit,
+    /**
+     * Runs the credential discard after withdrawing the account's Silo Direct
+     * enrollment and closing its client
+     * ([SiloDirect.signingOut]).
+     */
+    private val directSignOut: suspend (serverEntryId: String, accountId: String?, discard: suspend () -> Boolean) -> Boolean =
+        { serverEntryId, accountId, discard -> SiloDirect.signingOut(serverEntryId, accountId, discard) },
     private val playbackStopTimeoutMs: Long = PLAYBACK_STOP_TIMEOUT_MS,
     private val endBorrowedIdentityTimeoutMs: Long = END_BORROWED_IDENTITY_TIMEOUT_MS,
 ) {
@@ -96,6 +104,7 @@ class TvSignOut(
     private suspend fun signOut(removeServer: Boolean): TvSignOutResult {
         // Captured before anything it waits on: this is the account that leaves.
         val serverId = serverRegistry.activeServerId.value ?: return TvSignOutResult.Refused(SESSION_CHANGED)
+        val accountId = serverRegistry.activeAccountId.value
         val loginId = tokenManager.loginSessionId(serverId)
         suspend fun stillTheSameLogin() =
             serverRegistry.activeServerId.value == serverId && tokenManager.loginSessionId(serverId) == loginId
@@ -125,7 +134,8 @@ class TvSignOut(
             return TvSignOutResult.Refused(SESSION_CHANGED)
         }
         val signedOut = try {
-            authRepository.logout(target)
+            // Silo Direct's order: withdraw, close, then discard the credentials.
+            directSignOut(serverId, accountId) { authRepository.logout(target) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

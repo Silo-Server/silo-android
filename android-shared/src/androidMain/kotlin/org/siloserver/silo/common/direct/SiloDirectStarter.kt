@@ -1,0 +1,245 @@
+package org.siloserver.silo.common.direct
+
+import android.Manifest
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.util.Log
+import androidx.annotation.RequiresPermission
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.siloserver.direct.ConnectionPath
+import org.siloserver.direct.Intent
+import org.siloserver.silo.common.settings.CONNECTION_PATH_AUTOMATIC
+import org.siloserver.silo.common.settings.PlayerSettingsStore
+import org.siloserver.silo.model.catalog.isAudiobookItemType
+import org.siloserver.silo.model.catalog.isBookLikeItemType
+import org.siloserver.silo.model.catalog.isPodcastItemType
+import org.siloserver.silo.model.server.AccountEntry
+import org.siloserver.silo.model.server.ServerEntry
+import org.siloserver.silo.network.AccessChangeSignals
+import org.siloserver.silo.network.DeviceMetadataProvider
+import org.siloserver.silo.network.DurableLoginAuthorityProvider
+import org.siloserver.silo.network.IdentityTransitionBarrier
+import org.siloserver.silo.network.ServerRegistry
+import org.siloserver.silo.network.TokenManager
+import org.siloserver.silo.network.apiv2.DirectConnectionsV2Api
+import org.siloserver.silo.network.localroute.LocalRoutes
+import org.siloserver.silo.repository.ServerIdentityRepository
+
+/**
+ * The process's Silo Direct coordinator, once [SiloDirectStarter] has started
+ * it. Before that, and when it failed to start, every call does nothing and a
+ * sign-out goes on without it.
+ */
+object SiloDirect {
+    @Volatile
+    var coordinator: SiloDirectCoordinator? = null
+        private set
+
+    /** The starter installs the process's coordinator; tests install their own and null after. */
+    fun install(coordinator: SiloDirectCoordinator?) {
+        this.coordinator = coordinator
+    }
+
+    /** The detail page of an item of [type] opened. Audio and reading items play nothing from here. */
+    fun detailOpened(type: String?) {
+        if (isAudiobookItemType(type) || isBookLikeItemType(type) || isPodcastItemType(type)) return
+        coordinator?.noteIntent(Intent.DETAIL)
+    }
+
+    /** A Play, Resume or autoplay of on-device video was committed ([org.siloserver.silo.common.player.video.VideoPlaybackStartRequest.sendsPlayIntent]). */
+    fun playCommitted() {
+        coordinator?.noteIntent(Intent.PLAY)
+    }
+
+    /** See [SiloDirectCoordinator.signingOut]. */
+    suspend fun <T> signingOut(entryId: String, accountId: String?, discard: suspend () -> T): T {
+        val current = coordinator ?: return discard()
+        return current.signingOut(entryId, accountId, discard)
+    }
+}
+
+/**
+ * The account the coordinator is given: the saved entry and its signed-in
+ * account. Its storage key comes from the server's verified `server_id` and
+ * the account's server-side user ID only, never from the address or the
+ * local IDs, which name the account on this device alone.
+ */
+internal fun directAccountOf(entry: ServerEntry?, account: AccountEntry?, deviceId: String?, signedIn: Boolean): DirectAccount? {
+    entry ?: return null
+    val own = account?.takeIf { it.serverId == entry.id }
+    return DirectAccount(
+        entryId = entry.id,
+        localAccountId = own?.localAccountId,
+        baseUrl = entry.url,
+        deviceId = deviceId,
+        serverId = entry.verifiedServerId,
+        userId = own?.serverUserId,
+        profileId = entry.profileId,
+        signedIn = signedIn && own != null,
+    )
+}
+
+/**
+ * `playback.connection_path` of each active saved account in turn. The value
+ * belongs to the device and the account: a profile switch or a new address
+ * changes nothing, and no account reads `automatic`.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun connectionPaths(accountIds: Flow<String?>, read: (accountId: String) -> Flow<String>): Flow<ConnectionPath> =
+    accountIds.distinctUntilChanged()
+        .flatMapLatest { id -> if (id == null) flowOf(CONNECTION_PATH_AUTOMATIC) else read(id) }
+        .map(::connectionPathOf)
+        .distinctUntilChanged()
+
+/**
+ * Feeds [SiloDirectCoordinator] on Android, for the phone and TV apps alike:
+ * the active server and its durable account from the registry (never a TV's
+ * borrowed identity, which the registry does not hold), the device ID, the
+ * account's connection path, the local route, foreground returns, network
+ * returns and access changes.
+ */
+class SiloDirectStarter private constructor(
+    private val context: Context,
+    private val registry: ServerRegistry,
+    private val tokenManager: TokenManager,
+    private val deviceMetadata: DeviceMetadataProvider?,
+    private val settings: PlayerSettingsStore,
+    private val accessChanges: AccessChangeSignals,
+    private val identityTransitions: IdentityTransitionBarrier,
+    private val coordinator: SiloDirectCoordinator,
+    private val scope: CoroutineScope,
+) : DefaultLifecycleObserver {
+
+    /** [lifecycle] is the process lifecycle (`ProcessLifecycleOwner`). */
+    @RequiresPermission(Manifest.permission.ACCESS_NETWORK_STATE)
+    fun start(lifecycle: Lifecycle) {
+        SiloDirect.install(coordinator)
+        scope.launch {
+            // The generation moves on every sign-in, sign-out, profile switch
+            // and borrowed identity, so a login that appears or ends is seen.
+            combine(registry.activeEntry, registry.activeAccount, identityTransitions.generation) { _, _, _ -> }
+                .collect { publishAccount() }
+        }
+        scope.launch {
+            connectionPaths(registry.activeAccount.map { it?.localAccountId }, settings::connectionPathFlow)
+                .catch { Log.w(TAG, "connection path unreadable: ${it::class.simpleName}") }
+                .collect { coordinator.connectionPath(it) }
+        }
+        scope.launch {
+            LocalRoutes.state.active.collect { coordinator.localRoute(it?.serverId) }
+        }
+        scope.launch {
+            accessChanges.changes.collect { coordinator.invalidateCapability() }
+        }
+        lifecycle.addObserver(this)
+        runCatching {
+            context.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(DefaultNetworkCallback())
+        }.onFailure { Log.w(TAG, "no network callback: ${it::class.simpleName}") }
+    }
+
+    override fun onStart(owner: LifecycleOwner) {
+        scope.launch { publishAccount() }
+        coordinator.foreground()
+    }
+
+    private val updates = Mutex()
+
+    /** Tells the coordinator about the active account as it is now, one at a time. */
+    private suspend fun publishAccount() {
+        updates.withLock {
+            val entry = registry.activeEntry.value
+            val account = registry.activeAccount.value
+            val signedIn = entry != null && account != null && !account.needsSignIn &&
+                tokenManager.loginSessionId(entry.id) != null
+            val deviceId = try {
+                deviceMetadata?.current()?.id
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            // A switch during the lookups publishes itself next.
+            if (registry.activeEntry.value?.id != entry?.id) return
+            coordinator.update(directAccountOf(entry, account, deviceId, signedIn))
+        }
+    }
+
+    /** The default network came up or changed: a capability fetch that got no answer is tried again. */
+    private inner class DefaultNetworkCallback : ConnectivityManager.NetworkCallback() {
+        private var network: Network? = null
+
+        override fun onAvailable(network: Network) {
+            if (network == this.network) return
+            this.network = network
+            coordinator.networkAvailable()
+        }
+
+        override fun onLost(network: Network) {
+            if (network == this.network) this.network = null
+        }
+    }
+
+    companion object {
+        private const val TAG = "SiloDirect"
+
+        /** A failure here costs Silo Direct, never the app: playback stays regular. */
+        private val logFailures = CoroutineExceptionHandler { _, failure ->
+            // Class name only: the message can carry the server's address.
+            Log.w(TAG, "Silo Direct step failed: ${failure::class.simpleName}")
+        }
+
+        fun create(
+            context: Context,
+            registry: ServerRegistry,
+            tokenManager: TokenManager,
+            deviceMetadata: DeviceMetadataProvider?,
+            identities: ServerIdentityRepository,
+            authorities: DurableLoginAuthorityProvider,
+            api: DirectConnectionsV2Api,
+            settings: PlayerSettingsStore,
+            accessChanges: AccessChangeSignals,
+            identityTransitions: IdentityTransitionBarrier,
+        ): SiloDirectStarter {
+            val coordinator = SiloDirectCoordinator(
+                // One coroutine at a time: the coordinator's state is confined to it.
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1) + logFailures),
+                clients = BundleDirectClient.factory(context),
+                server = AndroidDirectServer(api, authorities) { entryId ->
+                    registry.entries.value.firstOrNull { it.id == entryId }?.let { identities.verify(it) }
+                },
+                log = { Log.i(TAG, it) },
+                handlers = Dispatchers.Default,
+            )
+            return SiloDirectStarter(
+                context = context.applicationContext,
+                registry = registry,
+                tokenManager = tokenManager,
+                deviceMetadata = deviceMetadata,
+                settings = settings,
+                accessChanges = accessChanges,
+                identityTransitions = identityTransitions,
+                coordinator = coordinator,
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + logFailures),
+            )
+        }
+    }
+}

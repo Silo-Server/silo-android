@@ -60,7 +60,15 @@ data class VideoPlaybackStartRequest(
      * laid over the target's effective tracks when it is the same series.
      */
     val carriedTrackChoices: org.siloserver.silo.model.playback.CarriedSeriesTrackChoices? = null,
+    /**
+     * The viewer's Play or Resume, or an autoplay of the next item. A retry, a
+     * renewal, a version switch or another restart in place leaves it false.
+     */
+    val playIntent: Boolean = false,
 ) {
+    /** Whether this start tells Silo Direct a play was committed: a [playIntent] outside a Watch Party. */
+    fun sendsPlayIntent(): Boolean = playIntent && room == null && roomId == null
+
     /**
      * `allow_alternate_versions` for this start. False pins the file: a Watch
      * Party room, or a version the viewer chose. A renewal keeps what its

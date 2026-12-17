@@ -1,0 +1,222 @@
+package org.siloserver.silo.common.direct
+
+import kotlinx.coroutines.flow.Flow
+import org.siloserver.direct.ConnectionPath
+import org.siloserver.direct.FailureReason
+import org.siloserver.direct.Intent
+import org.siloserver.direct.MediaTransport
+
+/**
+ * The active server and its durable signed-in account, as Silo Direct needs
+ * them. Built from the registry, so a phone's borrowed identity on a TV never
+ * appears here.
+ */
+data class DirectAccount(
+    /** `ServerEntry.id`. */
+    val entryId: String,
+    /** `AccountEntry.localAccountId`. */
+    val localAccountId: String?,
+    /** `ServerEntry.url` as saved, path included. */
+    val baseUrl: String,
+    /** The `X-Silo-Device-Id` value. */
+    val deviceId: String?,
+    /** `ServerEntry.verifiedServerId`. */
+    val serverId: String?,
+    /** `AccountEntry.serverUserId`. */
+    val userId: String?,
+    val profileId: String?,
+    /** A durable login is saved for the account and the server has not refused it. */
+    val signedIn: Boolean,
+) {
+    // The address and IDs stay out of the logs.
+    override fun toString(): String = "DirectAccount(signedIn=$signedIn, profile=${profileId != null})"
+}
+
+/** What a client is made from. A change to any of these makes a new client. */
+data class DirectClientKey(val baseUrl: String, val deviceId: String, val storageKey: String) {
+    override fun toString(): String = "DirectClientKey(<redacted>)"
+}
+
+/** A bundle `Status`, in the app's own types so tests can build one. */
+data class DirectStatus(
+    val engine: String,
+    val path: String,
+    val advice: String,
+    val adviceReason: String,
+    val facts: List<String>,
+    val actions: List<DirectAction>,
+)
+
+/** A bundle `Action`, in the app's own types. */
+sealed interface DirectAction {
+    val id: String
+    val type: String
+
+    data class Enroll(
+        override val id: String,
+        val enrollId: String,
+        /** For the log only. */
+        val reason: String,
+        val nodeKey: String,
+        val connectionPath: ConnectionPath,
+    ) : DirectAction {
+        override val type get() = "enroll"
+        override fun toString(): String = "Enroll(id=$id, enrollId=$enrollId, reason=$reason, path=${connectionPath.wire})"
+    }
+
+    data class RefreshCapability(override val id: String, val operation: String, val status: Int) : DirectAction {
+        override val type get() = "refresh_capability"
+    }
+
+    /** A type this app does not know: skipped. */
+    data class Unknown(override val id: String, override val type: String) : DirectAction
+}
+
+/** An action that belongs to an open plan; the playback side handles it. */
+sealed interface DirectPlanAction : DirectAction {
+    /** Replan [planId] with [mediaTransport]; [reason] is never sent to the server. */
+    data class Replan(
+        override val id: String,
+        val planId: String,
+        val mediaTransport: MediaTransport,
+        val requireHttp11: Boolean,
+        val reason: FailureReason,
+    ) : DirectPlanAction {
+        override val type get() = "replan"
+    }
+
+    /** The direct-only device lost its path: stop playing [planId] and say why. */
+    data class StopDirectOnly(override val id: String, val planId: String, val reason: FailureReason) : DirectPlanAction {
+        override val type get() = "stop_direct_only"
+    }
+
+    /** Fetch a short regular sample of [planId], then record it with [sampleId]. */
+    data class RegularSample(
+        override val id: String,
+        val sampleId: String,
+        val planId: String,
+        val maxBytes: Long,
+        val maxMs: Long,
+        val requireHttp11: Boolean,
+    ) : DirectPlanAction {
+        override val type get() = "regular_sample"
+    }
+
+    /** Open each of [planIds] again. */
+    data class ReopenPlans(override val id: String, val planIds: List<String>) : DirectPlanAction {
+        override val type get() = "reopen_plans"
+    }
+}
+
+/**
+ * The calls the coordinator makes on one `SiloDirectClient`; tests replace it.
+ * Each is one bundle call; the plan calls the playback side needs join it here.
+ */
+interface DirectClient {
+    val statuses: Flow<DirectStatus>
+    suspend fun setCapability(document: String)
+    fun setConnectionPath(path: ConnectionPath)
+    fun setLocalRoute(active: Boolean)
+    fun setTicket(enrollId: String, ticket: String, expiresAtUnixMs: Long)
+    suspend fun enrollFailed(enrollId: String, code: String)
+    fun noteIntent(intent: Intent)
+    suspend fun close()
+}
+
+fun interface DirectClientFactory {
+    suspend fun create(key: DirectClientKey): DirectClient
+}
+
+/** How the capability fetch went. */
+sealed interface CapabilityAnswer {
+    class Document(val body: String) : CapabilityAnswer {
+        override fun toString(): String = "Document(<redacted>)"
+    }
+
+    /** The server asked to try again after [afterSeconds] (503 with `Retry-After`). */
+    data class RetryAfter(val afterSeconds: Long) : CapabilityAnswer
+
+    /** The server has no capability endpoint (404): it predates Silo Direct. */
+    data object Unsupported : CapabilityAnswer
+
+    /** [reason] is a problem code or status, for the log. */
+    data class Failed(val reason: String) : CapabilityAnswer
+
+    /** The account's own login is not available now (a TV playing under a phone's identity). */
+    data object NoLogin : CapabilityAnswer
+}
+
+/** How an enrollment went. */
+sealed interface EnrollAnswer {
+    class Ticket(val ticket: String, val expiresAtUnixMs: Long) : EnrollAnswer {
+        override fun toString(): String = "Ticket(<redacted>, expiresAtUnixMs=$expiresAtUnixMs)"
+    }
+
+    /** A problem response; [code] is the last path segment of its `type`, empty when unreadable. */
+    data class Problem(val code: String) : EnrollAnswer
+
+    /** No response reached the app. */
+    data object NoResponse : EnrollAnswer
+
+    data object NoLogin : EnrollAnswer
+}
+
+/** How a withdrawal ended. */
+enum class WithdrawAnswer {
+    DONE,
+    REFUSED,
+    /** The account's own login was not the one in use, so nothing went out. */
+    NOT_SENT,
+}
+
+/** How asking a server for its `server_id` went. */
+enum class IdentityAnswer {
+    /** Recorded on the entry; the registry's update feeds the account again. */
+    RECORDED,
+
+    /** The server predates the identity operation. */
+    UNSUPPORTED,
+
+    /** No answer; asked again on the next foreground. */
+    UNKNOWN,
+}
+
+/** The server calls the coordinator makes; tests replace it. */
+interface DirectServer {
+    suspend fun capability(account: DirectAccount): CapabilityAnswer
+    suspend fun enroll(account: DirectAccount, nodeKey: String, connectionPath: ConnectionPath): EnrollAnswer
+
+    /** A 204 is [WithdrawAnswer.DONE]. */
+    suspend fun withdraw(account: DirectAccount): WithdrawAnswer
+
+    /** Asks [account]'s server for its `server_id` and records it. */
+    suspend fun identify(account: DirectAccount): IdentityAnswer
+
+    /**
+     * Whether the identity in use now is [account]'s own durable login: false
+     * under a borrowed identity or once another account is active.
+     */
+    suspend fun isOwnLogin(account: DirectAccount): Boolean
+}
+
+/**
+ * Handles the actions that belong to an open plan. The playback side
+ * registers one once it opens plans; until then the coordinator keeps them.
+ *
+ * Each action is handed over once. The coordinator does not cancel a handler
+ * at work, not when its action leaves the status and not when the client
+ * closes, so the handler finds out from its own calls that the plan or the
+ * client is gone. A handler that throws has taken its action: it is not
+ * offered again.
+ */
+fun interface DirectPlanActionHandler {
+    suspend fun handle(action: DirectPlanAction)
+}
+
+/** What the coordinator holds now, for later slices and the debug broadcast. */
+data class DirectState(
+    val hasClient: Boolean,
+    /** Why there is no client (`not_https`, `capability_unavailable`, ...); null with one. */
+    val reason: String?,
+    val status: DirectStatus?,
+)

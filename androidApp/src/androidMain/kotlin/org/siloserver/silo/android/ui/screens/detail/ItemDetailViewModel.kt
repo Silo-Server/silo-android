@@ -544,6 +544,8 @@ class ItemDetailViewModel(
                     }
                     // Restore a persisted audio/subtitle override for this item.
                     seedPersistedTrackSelection()
+                    // Lets Silo Direct get ready before a Play.
+                    org.siloserver.silo.common.direct.SiloDirect.detailOpened(detail.type)
                     if (similarRun == similarGeneration) {
                         similarJob = viewModelScope.launch { loadSimilar(detail, similarOwner, similarRun) }
                     }

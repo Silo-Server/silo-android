@@ -1,0 +1,831 @@
+package org.siloserver.silo.common.direct
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.siloserver.direct.ConnectionPath
+import org.siloserver.direct.ErrorCode
+import org.siloserver.direct.FailureReason
+import org.siloserver.direct.Intent
+import org.siloserver.direct.MediaTransport
+import org.siloserver.direct.SiloDirectException
+
+class SiloDirectCoordinatorTest {
+
+    private val events = mutableListOf<String>()
+    private val logs = mutableListOf<String>()
+    private val clients = mutableListOf<FakeClient>()
+    private val server = FakeServer()
+    /** Thrown by the next creations, in order; an empty queue creates. */
+    private val createFailures = ArrayDeque<Throwable>()
+    private var creates = 0
+    /** The client calls (`path`, `local`, `capability`) that throw. */
+    private val failingCalls = mutableSetOf<String>()
+
+    private val account = DirectAccount(
+        entryId = "entry-1",
+        localAccountId = "local-1",
+        baseUrl = "https://silo.example/base",
+        deviceId = "device-1",
+        serverId = "server-1",
+        userId = "user-1",
+        profileId = "profile-1",
+        signedIn = true,
+    )
+
+    private fun TestScope.coordinator() = SiloDirectCoordinator(
+        scope = backgroundScope,
+        clients = DirectClientFactory { key ->
+            creates++
+            createFailures.removeFirstOrNull()?.let { throw it }
+            FakeClient(key).also {
+                clients += it
+                events += "create ${key.baseUrl}"
+            }
+        },
+        server = server,
+        log = { logs += it },
+    )
+
+    private fun TestScope.started(with: DirectAccount = account): SiloDirectCoordinator = coordinator().also {
+        it.update(with)
+        runCurrent()
+    }
+
+    private fun status(vararg actions: DirectAction, engine: String = "off") =
+        DirectStatus(engine, "regular", "regular", "not_enrolled", emptyList(), actions.toList())
+
+    private val enroll = DirectAction.Enroll("a1", "e1", "missing", "nodekey:" + "1".repeat(64), ConnectionPath.AUTOMATIC)
+    private val replan = DirectPlanAction.Replan("p1", "plan-1", MediaTransport.REGULAR, true, FailureReason.PATH_LOST)
+
+    // Client identity
+
+    @Test
+    fun `a signed-in account with every ID gets one client, set up and handed the document as fetched`() = runTest {
+        val direct = coordinator()
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY)
+        direct.localRoute("entry-1")
+        direct.update(account)
+        runCurrent()
+
+        val client = clients.single()
+        assertEquals(DirectClientKey("https://silo.example/base", "device-1", directStorageKey("server-1", "user-1")), client.key)
+        assertEquals(listOf("path direct_only", "local true", "capability $AVAILABLE"), client.calls)
+        assertTrue(direct.state.value.hasClient)
+    }
+
+    @Test
+    fun `no client while the server ID or account ID is missing`() = runTest {
+        val direct = coordinator()
+        direct.update(account.copy(serverId = null))
+        runCurrent()
+        assertTrue(clients.isEmpty())
+        assertEquals("missing_server_id", direct.state.value.reason)
+
+        direct.update(account.copy(userId = null))
+        runCurrent()
+        assertTrue(clients.isEmpty())
+        assertEquals("missing_account_id", direct.state.value.reason)
+
+        direct.update(account)
+        runCurrent()
+        assertEquals(1, clients.size)
+    }
+
+    @Test
+    fun `a change of address closes the old client before the next is made`() = runTest {
+        val direct = started()
+        direct.update(account.copy(baseUrl = "https://other.example"))
+        runCurrent()
+
+        assertEquals(listOf("create https://silo.example/base", "close https://silo.example/base", "create https://other.example"), events)
+        assertEquals(2, clients.size)
+    }
+
+    @Test
+    fun `a new device ID, server ID or account ID at the same address makes a new client`() = runTest {
+        for (changed in listOf(account.copy(deviceId = "device-2"), account.copy(serverId = "server-2"), account.copy(userId = "user-2"))) {
+            clients.clear()
+            val direct = started()
+            direct.update(changed)
+            runCurrent()
+            assertEquals(2, clients.size, "$changed")
+            assertTrue(clients.first().closed)
+            assertEquals(changed.deviceId, clients.last().key.deviceId)
+            assertEquals(directStorageKey(changed.serverId!!, changed.userId!!), clients.last().key.storageKey)
+        }
+    }
+
+    @Test
+    fun `a profile change keeps the client and fetches the document again`() = runTest {
+        val direct = started()
+        direct.update(account.copy(profileId = "profile-2"))
+        runCurrent()
+
+        assertEquals(1, clients.size)
+        assertEquals(2, clients.single().calls.count { it.startsWith("capability") })
+    }
+
+    @Test
+    fun `the connection path and the local route reach a client that already exists`() = runTest {
+        val direct = started()
+        val client = clients.single()
+        client.calls.clear()
+
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY)
+        direct.localRoute("entry-1")
+        runCurrent()
+        direct.localRoute("entry-2")
+        runCurrent()
+
+        assertEquals(listOf("path direct_only", "local true", "local false"), client.calls)
+    }
+
+    @Test
+    fun `signing out or a refused session closes the client`() = runTest {
+        val direct = started()
+        direct.update(account.copy(signedIn = false))
+        runCurrent()
+
+        assertTrue(clients.single().closed)
+        assertFalse(direct.state.value.hasClient)
+        assertEquals("signed_out", direct.state.value.reason)
+    }
+
+    // Creation failures
+
+    @Test
+    fun `a native library that will not load turns Direct off for the process`() = runTest {
+        createFailures += UnsatisfiedLinkError("libgojni.so")
+        val direct = started()
+        assertEquals("unsupported_abi", direct.state.value.reason)
+        assertEquals(1, creates)
+
+        // No account, foreground or capability event asks again, nor the server.
+        val fetched = server.capabilityCalls
+        direct.update(account.copy(deviceId = "device-2", serverId = "server-2"))
+        direct.foreground()
+        direct.invalidateCapability()
+        runCurrent()
+        assertEquals(1, creates)
+        assertEquals(fetched, server.capabilityCalls)
+        assertEquals("unsupported_abi", direct.state.value.reason)
+    }
+
+    @Test
+    fun `a failed creation is not tried again until the client identity changes`() = runTest {
+        createFailures += listOf(IllegalStateException("boom"), SiloDirectException(ErrorCode.INVALID_ARGUMENT))
+        val direct = started()
+        assertEquals("create_failed", direct.state.value.reason)
+
+        direct.update(account.copy())
+        direct.foreground()
+        direct.invalidateCapability()
+        runCurrent()
+        assertEquals(1, creates)
+
+        direct.update(account.copy(deviceId = "device-2"))
+        runCurrent()
+        assertEquals(2, creates)
+        assertEquals("create_failed_invalid_argument", direct.state.value.reason)
+
+        direct.update(account.copy(deviceId = "device-3"))
+        runCurrent()
+        assertEquals(3, creates)
+        assertTrue(direct.state.value.hasClient)
+    }
+
+    // What makes a client
+
+    @Test
+    fun `a plain-HTTP server gets no client and no capability request`() = runTest {
+        val direct = started(account.copy(baseUrl = "http://silo.lan"))
+        direct.foreground()
+        direct.networkAvailable()
+        direct.noteIntent(Intent.PLAY)
+        runCurrent()
+
+        assertEquals(0, server.capabilityCalls)
+        assertEquals(0, creates)
+        assertEquals("not_https", direct.state.value.reason)
+    }
+
+    @Test
+    fun `a document that is not available or not allowed makes no client`() = runTest {
+        for ((document, reason) in listOf(
+            """{"state":"disabled","allowed":false}""" to "capability_unavailable",
+            """{"state":"not_configured","allowed":false}""" to "capability_unavailable",
+            """{"state":"available","allowed":false}""" to "capability_not_allowed",
+            """{"state":"available","allowed":"true"}""" to "capability_not_allowed",
+            "not json" to "capability_unreadable",
+        )) {
+            server.capabilityAnswers += CapabilityAnswer.Document(document)
+            val direct = started()
+            assertEquals(0, creates, document)
+            assertEquals(reason, direct.state.value.reason, document)
+        }
+    }
+
+    @Test
+    fun `once a client exists every document reaches it as fetched`() = runTest {
+        val direct = started()
+        server.capabilityAnswers += CapabilityAnswer.Document("""{"state":"disabled","allowed":false}""")
+        direct.foreground()
+        runCurrent()
+
+        assertTrue(direct.state.value.hasClient)
+        assertEquals("capability {\"state\":\"disabled\",\"allowed\":false}", clients.single().calls.last())
+    }
+
+    @Test
+    fun `Direct turned on later is found on the next foreground`() = runTest {
+        server.capabilityAnswers += CapabilityAnswer.Document("""{"state":"disabled","allowed":false}""")
+        val direct = started()
+        assertEquals(0, creates)
+        direct.foreground()
+        runCurrent()
+        assertEquals(1, creates)
+    }
+
+    @Test
+    fun `a server without the capability operation is not asked again in this process`() = runTest {
+        server.capabilityAnswers += CapabilityAnswer.Unsupported
+        val direct = started()
+        assertEquals("server_unsupported", direct.state.value.reason)
+
+        direct.foreground()
+        direct.invalidateCapability()
+        direct.networkAvailable()
+        direct.update(account.copy(profileId = "profile-2"))
+        runCurrent()
+        assertEquals(1, server.capabilityCalls)
+        assertEquals(0, creates)
+    }
+
+    @Test
+    fun `a server without the identity operation is not asked again in this process`() = runTest {
+        server.identifyAnswer = IdentityAnswer.UNSUPPORTED
+        val direct = started(account.copy(serverId = null))
+        assertEquals(1, server.identifyCalls)
+        assertEquals("server_unsupported", direct.state.value.reason)
+
+        direct.foreground()
+        runCurrent()
+        direct.update(account.copy(serverId = null, profileId = "profile-2"))
+        runCurrent()
+        assertEquals(1, server.identifyCalls)
+        assertEquals(0, server.capabilityCalls)
+    }
+
+    @Test
+    fun `an unanswered identity request is made again on the next foreground only`() = runTest {
+        server.identifyAnswer = IdentityAnswer.UNKNOWN
+        val direct = started(account.copy(serverId = null))
+        direct.update(account.copy(serverId = null, profileId = "profile-2"))
+        runCurrent()
+        assertEquals(1, server.identifyCalls)
+
+        direct.foreground()
+        runCurrent()
+        assertEquals(2, server.identifyCalls)
+        assertEquals("missing_server_id", direct.state.value.reason)
+    }
+
+    @Test
+    fun `no document is fetched without a profile`() = runTest {
+        val direct = started(account.copy(profileId = null))
+        assertEquals(0, server.capabilityCalls)
+        assertEquals("no_profile", direct.state.value.reason)
+    }
+
+    // Capability
+
+    @Test
+    fun `a 503 with Retry-After is tried once more after the wait`() = runTest {
+        server.capabilityAnswers += listOf(CapabilityAnswer.RetryAfter(5), CapabilityAnswer.RetryAfter(5))
+        val direct = coordinator()
+        direct.update(account)
+        advanceTimeBy(4_000)
+        assertEquals(1, server.capabilityCalls)
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(2, server.capabilityCalls)
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(2, server.capabilityCalls)
+        assertTrue(clients.isEmpty())
+    }
+
+    @Test
+    fun `a network that comes up after a failed fetch fetches again`() = runTest {
+        server.capabilityAnswers += CapabilityAnswer.Failed("unreachable")
+        val direct = started()
+        assertEquals(0, creates)
+        assertEquals("capability_failed", direct.state.value.reason)
+
+        direct.networkAvailable()
+        runCurrent()
+        assertEquals(2, server.capabilityCalls)
+        assertEquals(1, creates)
+
+        // After a fetch that was answered, a network change fetches nothing.
+        direct.networkAvailable()
+        runCurrent()
+        assertEquals(2, server.capabilityCalls)
+    }
+
+    @Test
+    fun `a 503 refused twice is fetched again when the network comes up`() = runTest {
+        server.capabilityAnswers += listOf(CapabilityAnswer.RetryAfter(5), CapabilityAnswer.RetryAfter(5))
+        val direct = started()
+        advanceTimeBy(5_001)
+        runCurrent()
+        assertEquals(2, server.capabilityCalls)
+        assertEquals("capability_failed", direct.state.value.reason)
+
+        direct.networkAvailable()
+        runCurrent()
+        assertEquals(3, server.capabilityCalls)
+        assertTrue(direct.state.value.hasClient)
+    }
+
+    @Test
+    fun `a foreground return during a fetch starts no second one`() = runTest {
+        server.capabilityGate = CompletableDeferred()
+        val direct = started()
+        direct.foreground()
+        runCurrent()
+        assertEquals(1, server.capabilityCalls)
+    }
+
+    @Test
+    fun `a bundle call that throws costs that call only`() = runTest {
+        failingCalls += listOf("path", "local", "capability")
+        val direct = started()
+        val client = clients.single()
+        assertTrue(direct.state.value.hasClient)
+
+        // The client is still observed and answered.
+        server.enrollAnswer = EnrollAnswer.Ticket("ticket-1", 1L)
+        client.out.emit(status(enroll))
+        runCurrent()
+        assertEquals("ticket e1 ticket-1 1", client.calls.last())
+    }
+
+    @Test
+    fun `no ticket, node key, document or address reaches the log`() = runTest {
+        val direct = started()
+        val client = clients.single()
+        server.enrollAnswer = EnrollAnswer.Ticket("ticket-secret", 1L)
+        client.out.emit(status(enroll))
+        runCurrent()
+        server.enrollAnswer = EnrollAnswer.Problem("direct_device_limit")
+        client.out.emit(status(enroll.copy(id = "a2", enrollId = "e2")))
+        runCurrent()
+        server.enrollFailure = IllegalStateException("https://silo.example/base refused nodekey:1")
+        client.out.emit(status(enroll.copy(id = "a3", enrollId = "e3"), DirectAction.RefreshCapability("r1", "netmap", 409)))
+        runCurrent()
+        direct.signingOut("entry-1", "local-1") { }
+
+        assertTrue(logs.any { it.startsWith("enrolled") } && logs.any { it.startsWith("capability handed over") }, "$logs")
+        for (secret in listOf("ticket-secret", "nodekey:", "silo.example", "available", "allowed")) {
+            assertTrue(logs.none { secret in it }, "$secret in $logs")
+        }
+    }
+
+    @Test
+    fun `refresh_capability fetches the document again`() = runTest {
+        started()
+        clients.single().out.emit(status(DirectAction.RefreshCapability("r1", "register", 409)))
+        runCurrent()
+        assertEquals(2, server.capabilityCalls)
+    }
+
+    // Enroll
+
+    @Test
+    fun `an action is started once however many statuses list it`() = runTest {
+        started()
+        val client = clients.single()
+        client.out.emit(status(enroll))
+        runCurrent()
+        client.out.emit(status(enroll, engine = "starting"))
+        runCurrent()
+        assertEquals(1, server.enrolls.size)
+
+        // An ID that left the status is forgotten.
+        client.out.emit(status())
+        client.out.emit(status(enroll))
+        runCurrent()
+        assertEquals(2, server.enrolls.size)
+    }
+
+    @Test
+    fun `a ticket is handed over with its enroll ID`() = runTest {
+        server.enrollAnswer = EnrollAnswer.Ticket("ticket-1", 1_796_983_200_000L)
+        started()
+        clients.single().out.emit(status(enroll))
+        runCurrent()
+
+        assertEquals(listOf(enroll.nodeKey to ConnectionPath.AUTOMATIC), server.enrolls)
+        assertEquals("ticket e1 ticket-1 1796983200000", clients.single().calls.last())
+    }
+
+    @Test
+    fun `every enroll failure answers enrollFailed`() = runTest {
+        for ((setup, expected) in listOf<Pair<(FakeServer) -> Unit, String>>(
+            { it: FakeServer -> it.enrollAnswer = EnrollAnswer.Problem("direct_device_limit") } to "failed e1 direct_device_limit",
+            { it: FakeServer -> it.enrollAnswer = EnrollAnswer.Problem("direct_node_key_conflict") } to "failed e1 direct_node_key_conflict",
+            { it: FakeServer -> it.enrollAnswer = EnrollAnswer.Problem("session_expired") } to "failed e1 session_expired",
+            { it: FakeServer -> it.enrollAnswer = EnrollAnswer.NoResponse } to "failed e1 ",
+            // The server call or the login snapshot under it throws.
+            { it: FakeServer -> it.enrollFailure = IllegalStateException("no login") } to "failed e1 ",
+            { it: FakeServer -> it.enrollFailure = SecurityException("keystore") } to "failed e1 ",
+        )) {
+            clients.clear()
+            server.enrollFailure = null
+            setup(server)
+            started()
+            clients.single().out.emit(status(enroll))
+            runCurrent()
+            assertEquals(expected, clients.single().calls.last())
+        }
+    }
+
+    @Test
+    fun `an enrollment whose action leaves the status is cancelled`() = runTest {
+        val answer = CompletableDeferred<EnrollAnswer>()
+        server.enrollGate = answer
+        started()
+        val client = clients.single()
+        client.out.emit(status(enroll))
+        runCurrent()
+        assertEquals(1, server.enrolls.size)
+
+        client.out.emit(status())
+        runCurrent()
+        assertTrue(server.enrollCancelled)
+        answer.complete(EnrollAnswer.Ticket("ticket-1", 1L))
+        runCurrent()
+        assertTrue(client.calls.none { it.startsWith("ticket") || it.startsWith("failed") })
+    }
+
+    @Test
+    fun `a stale answer is dropped`() = runTest {
+        server.enrollAnswer = EnrollAnswer.Ticket("ticket-1", 1L)
+        started()
+        val client = clients.single()
+        client.stale = true
+        client.out.emit(status(enroll))
+        runCurrent()
+
+        // Nothing more is called for it, and the next action is still answered.
+        assertEquals(1, server.enrolls.size)
+        client.stale = false
+        client.out.emit(status(enroll.copy(id = "a2", enrollId = "e2")))
+        runCurrent()
+        assertEquals("ticket e2 ticket-1 1", client.calls.last())
+    }
+
+    @Test
+    fun `an enrollment without the account's login waits for it`() = runTest {
+        server.enrollAnswer = EnrollAnswer.NoLogin
+        val direct = started()
+        clients.single().out.emit(status(enroll))
+        runCurrent()
+        assertEquals(1, server.enrolls.size)
+
+        server.enrollAnswer = EnrollAnswer.Ticket("ticket-1", 1L)
+        direct.update(account.copy())
+        runCurrent()
+        assertEquals(2, server.enrolls.size)
+        assertEquals("ticket e1 ticket-1 1", clients.single().calls.last())
+    }
+
+    // Plan actions
+
+    @Test
+    fun `a plan action seen before a handler is delivered to it once it registers, once`() = runTest {
+        val direct = started()
+        val client = clients.single()
+        client.out.emit(status(replan, DirectAction.Unknown("u1", "teleport")))
+        runCurrent()
+        assertEquals(listOf("replan", "teleport"), direct.state.value.status?.actions?.map { it.type })
+
+        val handled = mutableListOf<DirectPlanAction>()
+        direct.planActionHandler = DirectPlanActionHandler { handled += it }
+        runCurrent()
+        assertEquals(listOf<DirectPlanAction>(replan), handled)
+
+        // Neither a later status nor a second registration delivers it again.
+        client.out.emit(status(replan, engine = "starting"))
+        runCurrent()
+        direct.planActionHandler = DirectPlanActionHandler { handled += it }
+        runCurrent()
+        assertEquals(listOf<DirectPlanAction>(replan), handled)
+    }
+
+    @Test
+    fun `a handler that throws does not stop later actions`() = runTest {
+        val direct = started()
+        val handled = mutableListOf<String>()
+        direct.planActionHandler = DirectPlanActionHandler {
+            handled += it.id
+            if (it.id == "p1") throw IllegalStateException("player gone")
+        }
+        val client = clients.single()
+        client.out.emit(status(replan))
+        runCurrent()
+        val sample = DirectPlanAction.RegularSample("s1", "sample-1", "plan-1", 1_000, 2_000, false)
+        server.enrollAnswer = EnrollAnswer.Ticket("ticket-1", 1L)
+        client.out.emit(status(replan, sample, enroll))
+        runCurrent()
+
+        assertEquals(listOf("p1", "s1"), handled)
+        assertEquals("ticket e1 ticket-1 1", client.calls.last())
+    }
+
+    @Test
+    fun `a plan action that leaves the status does not cancel its handler`() = runTest {
+        val direct = started()
+        val swapping = CompletableDeferred<Unit>()
+        val finished = mutableListOf<String>()
+        direct.planActionHandler = DirectPlanActionHandler {
+            swapping.await()
+            finished += it.id
+        }
+        val client = clients.single()
+        client.out.emit(status(replan))
+        runCurrent()
+
+        // Opening the successor plan takes the replan out of the status.
+        client.out.emit(status())
+        runCurrent()
+        swapping.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("p1"), finished)
+    }
+
+    // Intents and identity
+
+    @Test
+    fun `intents reach the client only under its account's own login`() = runTest {
+        val direct = coordinator()
+        direct.noteIntent(Intent.DETAIL) // before any client: dropped
+        direct.update(account)
+        runCurrent()
+        direct.noteIntent(Intent.PLAY)
+        runCurrent()
+        assertEquals("intent PLAY", clients.single().calls.last())
+
+        // A borrowed identity is playing: the TV's own engine stays asleep.
+        server.ownLogin = false
+        direct.noteIntent(Intent.DETAIL)
+        runCurrent()
+        assertEquals("intent PLAY", clients.single().calls.last())
+    }
+
+    // Sign-out
+
+    @Test
+    fun `sign-out withdraws, then closes, then discards the credentials`() = runTest {
+        val direct = started()
+        val result = direct.signingOut("entry-1", "local-1") { events += "discard"; true }
+
+        assertTrue(result)
+        assertEquals(listOf("withdraw", "close https://silo.example/base", "discard"), events.drop(1))
+    }
+
+    @Test
+    fun `nothing acts for the account between stopping and closing`() = runTest {
+        val direct = started()
+        val client = clients.single()
+        // An enrollment and a fetch are in flight when the sign-out starts.
+        val enrolling = CompletableDeferred<EnrollAnswer>()
+        server.enrollGate = enrolling
+        client.out.emit(status(enroll))
+        runCurrent()
+        val fetching = CompletableDeferred<CapabilityAnswer>()
+        server.capabilityGate = fetching
+        direct.invalidateCapability()
+        runCurrent()
+        val handled = mutableListOf<DirectPlanAction>()
+        direct.planActionHandler = DirectPlanActionHandler { handled += it }
+
+        val withdrawing = CompletableDeferred<WithdrawAnswer>()
+        server.withdrawGate = withdrawing
+        backgroundScope.launch { direct.signingOut("entry-1", "local-1") { events += "discard" } }
+        runCurrent()
+        assertEquals("withdraw", events.last())
+        client.calls.clear()
+
+        // Mid-withdraw: the old answers land, a new enroll and a plan action arrive.
+        enrolling.complete(EnrollAnswer.Ticket("ticket-1", 1L))
+        fetching.complete(CapabilityAnswer.Document(AVAILABLE))
+        server.enrollGate = null
+        client.out.emit(status(enroll.copy(id = "a2", enrollId = "e2"), replan, DirectAction.RefreshCapability("r1", "netmap", 409)))
+        direct.noteIntent(Intent.PLAY)
+        direct.update(account.copy())
+        runCurrent()
+
+        assertEquals(emptyList(), client.calls)
+        assertEquals(1, server.enrolls.size)
+        assertEquals(2, server.capabilityCalls)
+        assertEquals(emptyList(), handled)
+        assertEquals(1, creates)
+
+        withdrawing.complete(WithdrawAnswer.DONE)
+        runCurrent()
+        assertEquals(listOf("withdraw", "close https://silo.example/base", "discard"), events.drop(1))
+    }
+
+    @Test
+    fun `a sign-out cancelled during the withdrawal still closes its client`() = runTest {
+        val direct = started()
+        server.withdrawGate = CompletableDeferred()
+        val signOut = backgroundScope.launch { direct.signingOut("entry-1", "local-1") { events += "discard" } }
+        runCurrent()
+        assertEquals("withdraw", events.last())
+
+        signOut.cancel()
+        runCurrent()
+        assertTrue(clients.single().closed)
+        assertFalse("discard" in events)
+
+        // The account is still signed in: its next client is the only one open.
+        direct.update(account.copy())
+        runCurrent()
+        assertEquals(2, clients.size)
+        assertEquals(1, clients.count { !it.closed })
+    }
+
+    @Test
+    fun `a close that fails stops neither the sign-out nor the next account`() = runTest {
+        val direct = started()
+        clients.single().closeFailure = IllegalStateException("boom")
+        direct.update(account.copy(baseUrl = "https://other.example"))
+        runCurrent()
+        assertEquals("https://other.example", clients.last().key.baseUrl)
+        assertTrue(direct.state.value.hasClient)
+
+        clients.last().closeFailure = IllegalStateException("boom")
+        direct.signingOut("entry-1", "local-1") { events += "discard" }
+        assertEquals("discard", events.last())
+        assertEquals("signing_out", direct.state.value.reason)
+    }
+
+    @Test
+    fun `a failed withdrawal does not stop the sign-out`() = runTest {
+        server.withdrawFailure = IllegalStateException("boom")
+        val direct = started()
+        direct.signingOut("entry-1", "local-1") { events += "discard" }
+        assertEquals(listOf("withdraw", "close https://silo.example/base", "discard"), events.drop(1))
+    }
+
+    @Test
+    fun `a withdrawal that hangs is given up after the timeout`() = runTest {
+        server.withdrawHangs = true
+        val direct = started()
+        val done = CompletableDeferred<Unit>()
+        backgroundScope.launch { direct.signingOut("entry-1", "local-1") { events += "discard" }; done.complete(Unit) }
+        advanceTimeBy(SiloDirectCoordinator.WITHDRAW_TIMEOUT_MS - 1)
+        runCurrent()
+        assertFalse(done.isCompleted)
+        advanceTimeBy(2)
+        runCurrent()
+        assertTrue(done.isCompleted)
+        assertEquals(listOf("withdraw", "close https://silo.example/base", "discard"), events.drop(1))
+    }
+
+    @Test
+    fun `no client is made for the account while it signs out`() = runTest {
+        val direct = started()
+        direct.signingOut("entry-1", "local-1") {
+            // The registry still names the account until the discard is done.
+            direct.update(account.copy())
+            runCurrent()
+            assertEquals(1, clients.size)
+            events += "discard"
+        }
+        runCurrent()
+        assertEquals(1, clients.size)
+        // The registry's next word decides.
+        direct.update(account.copy(signedIn = false))
+        runCurrent()
+        assertEquals(1, clients.size)
+        direct.update(account.copy())
+        runCurrent()
+        assertEquals(2, clients.size)
+    }
+
+    @Test
+    fun `an account without a client sends no withdrawal`() = runTest {
+        val direct = started(account.copy(baseUrl = "http://silo.lan"))
+        direct.signingOut("entry-1", "local-1") { events += "discard" }
+        assertEquals(listOf("discard"), events)
+    }
+
+    @Test
+    fun `signing out another account leaves the client alone`() = runTest {
+        val direct = started()
+        direct.signingOut("entry-2", "local-9") { events += "discard" }
+        assertEquals(listOf("discard"), events.drop(1))
+        assertFalse(clients.single().closed)
+    }
+
+    private inner class FakeClient(val key: DirectClientKey) : DirectClient {
+        val out = MutableSharedFlow<DirectStatus>(replay = 1)
+        val calls = mutableListOf<String>()
+        var closed = false
+        var stale = false
+        var closeFailure: Throwable? = null
+
+        override val statuses: Flow<DirectStatus> get() = out
+
+        private fun record(call: String, detail: String) {
+            if (call in failingCalls) throw IllegalStateException("bundle bug")
+            calls += "$call $detail"
+        }
+
+        override suspend fun setCapability(document: String) = record("capability", document)
+        override fun setConnectionPath(path: ConnectionPath) = record("path", path.wire)
+        override fun setLocalRoute(active: Boolean) = record("local", "$active")
+        override fun setTicket(enrollId: String, ticket: String, expiresAtUnixMs: Long) {
+            if (stale) throw SiloDirectException(ErrorCode.STALE)
+            calls += "ticket $enrollId $ticket $expiresAtUnixMs"
+        }
+        override suspend fun enrollFailed(enrollId: String, code: String) {
+            if (stale) throw SiloDirectException(ErrorCode.STALE)
+            calls += "failed $enrollId $code"
+        }
+        override fun noteIntent(intent: Intent) { calls += "intent $intent" }
+        override suspend fun close() {
+            closeFailure?.let { throw it }
+            closed = true
+            events += "close ${key.baseUrl}"
+        }
+    }
+
+    private inner class FakeServer : DirectServer {
+        val capabilityAnswers = ArrayDeque<CapabilityAnswer>()
+        var capabilityGate: CompletableDeferred<CapabilityAnswer>? = null
+        var capabilityCalls = 0
+        var enrollAnswer: EnrollAnswer = EnrollAnswer.NoResponse
+        var enrollGate: CompletableDeferred<EnrollAnswer>? = null
+        var enrollFailure: Throwable? = null
+        var enrollCancelled = false
+        val enrolls = mutableListOf<Pair<String, ConnectionPath>>()
+        var withdrawFailure: Exception? = null
+        var withdrawHangs = false
+        var withdrawGate: CompletableDeferred<WithdrawAnswer>? = null
+        var identifyAnswer = IdentityAnswer.UNKNOWN
+        var identifyCalls = 0
+        var ownLogin = true
+
+        override suspend fun capability(account: DirectAccount): CapabilityAnswer {
+            capabilityCalls++
+            capabilityGate?.let { gate -> capabilityGate = null; return gate.await() }
+            return capabilityAnswers.removeFirstOrNull() ?: CapabilityAnswer.Document(AVAILABLE)
+        }
+
+        override suspend fun enroll(account: DirectAccount, nodeKey: String, connectionPath: ConnectionPath): EnrollAnswer {
+            enrolls += nodeKey to connectionPath
+            enrollFailure?.let { throw it }
+            val gate = enrollGate ?: return enrollAnswer
+            try {
+                return gate.await()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                enrollCancelled = true
+                throw e
+            }
+        }
+
+        override suspend fun withdraw(account: DirectAccount): WithdrawAnswer {
+            events += "withdraw"
+            withdrawFailure?.let { throw it }
+            if (withdrawHangs) awaitCancellation()
+            return withdrawGate?.await() ?: WithdrawAnswer.DONE
+        }
+
+        override suspend fun identify(account: DirectAccount): IdentityAnswer {
+            identifyCalls++
+            return identifyAnswer
+        }
+
+        override suspend fun isOwnLogin(account: DirectAccount): Boolean = ownLogin
+    }
+
+    private companion object {
+        const val AVAILABLE = """{"state":"available","allowed":true,"hosts":[]}"""
+    }
+}

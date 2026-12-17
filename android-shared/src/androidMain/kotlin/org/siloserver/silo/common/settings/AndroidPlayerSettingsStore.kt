@@ -1,6 +1,7 @@
 package org.siloserver.silo.common.settings
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
@@ -64,6 +65,10 @@ class AndroidPlayerSettingsStore(
     private val contractRevision: SettingsContractRevision? = null,
     /** The active saved account; each account's profiles keep their own files. */
     private val getActiveAccountId: suspend () -> String? = { null },
+    /** Values of one saved account on this device, whatever its profile or address ([AccountDeviceSettings]). */
+    private val accountDevicePrefs: () -> SharedPreferences = {
+        context.getSharedPreferences(AccountDeviceSettings.PREFS_NAME, Context.MODE_PRIVATE)
+    },
     private val dataStoreFactory: (accountId: String?, profileId: String) -> DataStore<Preferences> = { accountId, profileId ->
         PreferenceDataStoreFactory.create(
             produceFile = { context.preferencesDataStoreFile(fileNameFor(accountId, profileId)) },
@@ -357,6 +362,11 @@ class AndroidPlayerSettingsStore(
 
     override val downloadsWifiOnlyFlow: Flow<Boolean> =
         profileScopedFlow(true) { p, s -> p.boolFor(s, PlaybackSettingsKeys.DownloadsWifiOnly, true) }
+
+    override fun connectionPathFlow(accountId: String): Flow<String> {
+        val key = AccountDeviceSettings.key(accountId, SettingKeys.PLAYBACK_CONNECTION_PATH)
+        return AccountDeviceSettings.stringFlow(accountDevicePrefs(), key, CONNECTION_PATH_AUTOMATIC)
+    }
 
     override val keepWatchedDownloadsFlow: Flow<Boolean> =
         profileScopedFlow(false) { p, s -> p.boolFor(s, PlaybackSettingsKeys.KeepWatchedDownloads, false) }

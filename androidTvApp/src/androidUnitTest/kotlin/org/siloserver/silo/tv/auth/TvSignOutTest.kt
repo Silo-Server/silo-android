@@ -16,6 +16,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.siloserver.silo.cast.SiloCastHandoffOffer
+import org.siloserver.silo.common.direct.DirectAccount
+import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.common.profiles.ProfileLaunchBehavior
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
 import org.siloserver.silo.network.AndroidServerRegistry
@@ -37,6 +39,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -61,7 +64,23 @@ class TvSignOutTest {
         },
     )
 
-    @AfterTest fun tearDown() = http.close()
+    @AfterTest fun tearDown() {
+        http.close()
+        SiloDirect.install(null)
+    }
+
+    @Test
+    fun theSiloDirectEnrollmentIsWithdrawnAndClosedBeforeTheLogout() = runTest {
+        val tv = Tv(this)
+        val home = tv.signIn("home")
+        val account = DirectAccount(home, tv.registry.activeAccountId.value, "https://home.example", "device", "server", "user", "profile", true)
+        SiloDirect.install(directWithClient(account, events))
+        runCurrent()
+
+        assertIs<TvSignOutResult.SignedOut>(tv.signOut(removeServer = false))
+
+        assertEquals(listOf("withdraw", "close", "logout"), events)
+    }
 
     @Test
     fun signOutKeepsTheServerAndGoesToItsSignIn() = runTest {
