@@ -5,6 +5,7 @@ import org.siloserver.silo.common.settings.reconcileStart
 import org.siloserver.silo.common.settings.audioResetToAutoPending
 import android.util.Log
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
+import org.siloserver.silo.common.player.startBandwidthCapKbps
 import org.siloserver.silo.common.player.PlaybackCapabilityDetector
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
 import org.siloserver.silo.common.player.PlaybackSessionLifecycle
@@ -176,6 +177,7 @@ internal class MobileVideoPlaybackStarter(
         return seriesTrackChoiceWriter?.subtitleResetToAuto(key) == true
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override suspend fun start(request: VideoPlaybackStartRequest): VideoPlaybackStartResult {
         // Pre-play gate: don't launch a doomed server session when the origin is
         // unreachable (issue #33). Playable local downloads are already served by
@@ -295,7 +297,7 @@ internal class MobileVideoPlaybackStarter(
             // nothing on the playback path reads the stored setting — so
             // sending the resolution alone lets a capped preset ("1080p Low")
             // stream at the bandwidth the user explicitly declined.
-            val maxBitrateKbps = qualityPair.bandwidthCapKbps
+            val savedMaxBitrateKbps = qualityPair.bandwidthCapKbps
             val configuredAudioLanguage = playerSettingsStore.audioLanguageFlow
                 .first().ifBlank { null }
             val room = request.room
@@ -363,8 +365,11 @@ internal class MobileVideoPlaybackStarter(
                     MobilePlayerStartErrors.NO_PROFILE,
                     diagnosticsCode = PlaybackDiagnosticsCode.NO_ACTIVE_PROFILE,
                 )
-            val preferredAudioLanguage = configuredAudioLanguage
-                ?: activeProfile?.language.orNullIfBlank()
+            // The server knows the item's original language, so the phone leaves that choice to it.
+            val preferredAudioLanguage = TrackSelectionPresets.effectivePreferredAudioLanguage(
+                settingsLanguage = configuredAudioLanguage,
+                profileLanguage = activeProfile?.language,
+            )
             val accessToken = playbackSessionManager.getAccessToken()
                 ?: return failure(
                     request.contentId,
@@ -419,6 +424,13 @@ internal class MobileVideoPlaybackStarter(
                 return failure(request.contentId, MobilePlayerStartErrors.IDENTITY_CHANGED + MobilePlayerStartErrors.VIEWER_CHANGED_BEFORE_ADMISSION, diagnosticsCode = PlaybackDiagnosticsCode.START_REQUEST)
             // Watch Party playback stays on the saved address, admission included.
             val allowsLocalRoute = request.roomId.isNullOrBlank() && room == null
+            // A rung picked in the player on this file keeps the cap that pick played at.
+            val maxBitrateKbps = startBandwidthCapKbps(
+                quality = playbackQualityIntent,
+                fileId = version.fileId,
+                picked = request.pickedQuality,
+                saved = savedMaxBitrateKbps,
+            )
             val v3Start = when (
                 val r = sessionAllocator?.allocate(
                     MobileVideoSessionAllocation(
@@ -449,6 +461,7 @@ internal class MobileVideoPlaybackStarter(
                     allowAlternateVersions = allowAlternateVersions,
                     allowsLocalRoute = allowsLocalRoute,
                     pausedTimeout = true,
+                    watchPartyPreparation = room?.preparation,
                 )
             ) {
                 is ApiResult.Success -> r.data
@@ -533,6 +546,7 @@ internal class MobileVideoPlaybackStarter(
                     ?: readyV3.plan.resolvedSelectedSubtitleIndex(),
                 qualityPreference = carriedQuality,
                 startPosition = sourceStartPos,
+                preparingParty = room?.preparation != null,
                 clientPlaybackContext = readyV3.clientPlaybackContext,
                 allowAlternateVersions = allowAlternateVersions,
             )

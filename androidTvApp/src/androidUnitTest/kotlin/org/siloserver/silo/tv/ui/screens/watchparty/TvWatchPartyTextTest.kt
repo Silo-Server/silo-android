@@ -2,6 +2,7 @@ package org.siloserver.silo.tv.ui.screens.watchparty
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import org.siloserver.silo.model.watchtogether.GuestControlPolicy
 import org.siloserver.silo.model.watchtogether.RoomMember
 import org.siloserver.silo.model.watchtogether.RoomPhase
 import org.siloserver.silo.model.watchtogether.RoomPlaybackState
@@ -37,6 +38,16 @@ class TvWatchPartyTextTest {
         selectionRevision = revision,
         members = members,
     )
+
+    @Test
+    fun `the remote revokes a limited grant without first allowing seeks`() {
+        val hostOnly = room(RoomPlaybackState.Idle, listOf(self), phase = RoomPhase.Lobby)
+        val limited = hostOnly.copy(guestControlPolicy = GuestControlPolicy.GuestPlayPause, guestsCanSeek = false)
+        assertEquals(GuestControlPolicy.HostOnly, tvToggledGuestPolicy(limited))
+        assertEquals(GuestControlPolicy.HostOnly, tvToggledGuestPolicy(limited.copy(guestsCanSeek = true)))
+        assertEquals(GuestControlPolicy.GuestPlayPause, tvToggledGuestPolicy(hostOnly))
+        assertEquals(GuestControlPolicy.HostOnly, tvToggledGuestPolicy(hostOnly.copy(guestControlPolicy = GuestControlPolicy.Unknown)))
+    }
 
     @Test
     fun `members still not ready when the room plays again were left behind`() {

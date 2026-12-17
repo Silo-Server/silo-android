@@ -120,6 +120,7 @@ class SiloPlayerFactory(
     sidecarSubtitleHttpDataSourceFactory: HttpDataSource.Factory = httpDataSourceFactory,
     /** Opt-in app-packed IEC 61937 passthrough for TrueHD and DTS (#823). */
     private val appPackedPassthrough: AppPackedPassthroughSwitch = AppPackedPassthroughSwitch(),
+    rangeFactory: HttpDataSource.Factory? = null,
 ) {
     val isTv: Boolean = TvModeDetector.isTv(context)
 
@@ -195,6 +196,9 @@ class SiloPlayerFactory(
         isResumableDirectPlayUri = ::isResumableDirectPlayUri,
     )
 
+    private val bufferPolicy = PlaybackBufferPolicy.forConditions(playbackBufferDeviceProfile())
+    private val videoRanges = rangeFactory?.takeIf { bufferPolicy.canBufferParallelRanges() }
+
     /** The video itself (manifest, segments, progressive bytes): may take the local route. */
     private val contentDataSourceFactory = AuthenticatedDataSourceFactory(
         context = context,
@@ -204,6 +208,7 @@ class SiloPlayerFactory(
         requestHeadersProvider = { uri -> requestHeadersFor(uri).withLocalRoute(localRouteHeadersFor(uri)) },
         isResumableDirectPlayUri = ::isResumableDirectPlayUri,
         transferListener = throughputMeter,
+        rangeFactory = videoRanges,
     )
 
     private val embeddedSubtitleParserFactory = OffsetSubtitleParserFactory(
@@ -484,7 +489,6 @@ class SiloPlayerFactory(
         // bounded by the device's memory budget in SiloLoadControl; the gap
         // between min and max is fixed so the connection is never idle long
         // enough for an upstream proxy to close it.
-        val bufferPolicy = PlaybackBufferPolicy.forConditions(playbackBufferDeviceProfile())
         val loadControl = SiloLoadControl(bufferPolicy)
 
         val builder = ExoPlayer.Builder(context, renderersFactory)
@@ -696,17 +700,14 @@ class SiloPlayerFactory(
         val effectiveRuntimeCorrections = (runtimeCorrections + activeClaims).toSet()
         subtitleOffsetHolder.setTimelineOffsetSeconds(timelineOffsetSeconds)
         val absoluteUrl = buildAbsoluteUrl(serverUrl, streamUrl)
-        resumableDirectPlayUri = if (delivery == PlaybackDelivery.ORIGINAL_HTTP) {
-            android.net.Uri.parse(absoluteUrl)
-        } else {
-            null
-        }
+        val streamUri = android.net.Uri.parse(absoluteUrl)
+        resumableDirectPlayUri = streamUri.takeIf { delivery == PlaybackDelivery.ORIGINAL_HTTP }
         requestHeaderScope = requestHeaders.takeIf { it.isNotEmpty() }?.let {
-            RequestHeaderScope(android.net.Uri.parse(absoluteUrl), it)
+            RequestHeaderScope(streamUri, it)
         }
         val mimeType = mediaItemMimeType(playMethod, container, delivery)
         mediaRouteScope = mediaRouteScopeFor(
-            streamUri = android.net.Uri.parse(absoluteUrl),
+            streamUri = streamUri,
             serverUrl = serverUrl,
             allowsLocalRoute = allowsLocalRoute,
             isPlaylist = mimeType == MimeTypes.APPLICATION_M3U8,
@@ -735,6 +736,8 @@ class SiloPlayerFactory(
                         org.siloserver.silo.model.playback.CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM in activeClaims,
                     plannedBitrateBps = plannedBitrateBps?.takeIf { it > 0L },
                     isServerTranscode = playMethod == PlayMethod.TRANSCODE,
+                    parallelRanges = videoRanges != null && delivery == PlaybackDelivery.ORIGINAL_HTTP &&
+                        mediaRouteScope?.generation == null && streamUri.isRemoteMediaUri(),
                     runtimeCorrections = effectiveRuntimeCorrections,
                 ),
             )

@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
 import org.siloserver.silo.common.i18n.uiText
 import org.siloserver.silo.common.i18n.text
 import android.app.Activity
@@ -104,6 +105,8 @@ import org.siloserver.silo.common.player.plannedProgressiveBitrateBps
 import org.siloserver.silo.common.player.subtitlesForVideoMediaMount
 import org.siloserver.silo.common.player.mountedPlaybackKey
 import org.siloserver.silo.common.player.updatedVideoDecoderCounters
+import org.siloserver.silo.common.player.renderedVideoFrames
+import org.siloserver.silo.common.player.VideoPlaybackAnalyticsListener
 import org.siloserver.silo.common.player.videoMountToken
 import org.siloserver.silo.common.player.validatedColorRangeFallback
 import org.siloserver.silo.common.pip.SiloPictureInPictureCoordinator
@@ -126,7 +129,6 @@ import org.siloserver.silo.model.playback.SubtitleIdentity
 import org.siloserver.silo.model.playback.executableMedia3ClientTransformations
 import org.siloserver.silo.model.playback.activeOriginalHttpClaims
 import org.siloserver.silo.model.watchtogether.MemberRole
-import org.siloserver.silo.model.watchtogether.RoomPhase
 import org.siloserver.silo.model.watchtogether.RoomPlaybackState
 import org.siloserver.silo.android.cast.SiloCastState
 import org.siloserver.silo.android.ui.navigation.Route
@@ -545,7 +547,7 @@ fun PlayerScreen(
             when {
                 // An ended party is explained by the effect below.
                 snapshot == null || snapshot.roomId != id -> if (party.ended.value == null) exitPlayer()
-                snapshot.phase == RoomPhase.Lobby -> {
+                snapshot.confirmedLobby -> {
                     if (snapshot.selfRole != MemberRole.Host) {
                         Toast.makeText(context, context.getString(CommonR.string.player_watchParty_hostStoppedPlayback), Toast.LENGTH_SHORT).show()
                     }
@@ -1269,7 +1271,7 @@ fun PlayerScreen(
                     )
                 },
             )
-            val listener = object : AnalyticsListener {
+            val listener = object : VideoPlaybackAnalyticsListener {
                 override fun onTracksChanged(
                     eventTime: AnalyticsListener.EventTime,
                     tracks: Tracks,
@@ -1332,7 +1334,7 @@ fun PlayerScreen(
                     if (mountToken != viewModel.uiState.value.mediaMountGeneration) return
                     startupStallDetector.onFirstFrameRendered()
                     postResumeStallDetector.onFirstFrameRendered()
-                    viewModel.onFirstVideoFrameRendered(mountToken)
+                    viewModel.onFirstVideoFrameRendered(mountToken, player.renderedVideoFrames())
                 }
 
                 // Audio renders no frame, so a mount with audio and no video
@@ -1445,7 +1447,7 @@ fun PlayerScreen(
                         viewModel.onPlayingChanged(false)
                         // F2 fallback: surface (or upgrade) the Up Next card if
                         // no credits/prompt-seconds crossing fired first.
-                        viewModel.onApproachingEnd(videoEnded = true)
+                        viewModel.onApproachingEnd(videoEnded = true, servicePlayer = sessionPlayer)
                     }
                 }
 
@@ -1574,6 +1576,7 @@ fun PlayerScreen(
                         controller.currentPosition,
                         controller.duration,
                         controller.bufferedPosition.coerceAtLeast(0L),
+                        renderedFrames = sessionPlayer?.renderedVideoFrames(),
                     )
                 }
                 delay(500)
@@ -1634,7 +1637,7 @@ fun PlayerScreen(
                     startupStallDetector.onStallHandedOff(SystemClock.elapsedRealtime())
                 } else if (reason != null) {
                     Log.i(TAG, "Startup stall fallback: $reason")
-                    viewModel.onUnsupportedPlayback(reason, uiState.mediaMountGeneration)
+                    viewModel.onUnsupportedPlayback(reason, uiState.mediaMountGeneration, sessionPlayer)
                     return@repeatOnLifecycle
                 }
                 val sanitizedSamples = PlaybackRuntimeCorrectionMetrics.consumeDolbyVisionHdr10PlusSamples()
@@ -2187,6 +2190,7 @@ fun PlayerScreen(
                         state = uiState.withPlaybackClock(clock),
                         viewModel = viewModel,
                         roomSnapshot = roomSnapshot,
+                        onRoomMarker = { seconds, kind -> watchParty?.requestSeek(seconds, kind) },
                         inRoom = inRoom,
                         roomSuspended = roomSuspended,
                         roomStatus = roomStatus,
@@ -2243,8 +2247,7 @@ fun PlayerScreen(
                             }
                         },
                         onSeek = { position ->
-                            // Host seeks round-trip through the room and land with
-                            // its command; guests' seek controls are disabled.
+                            // Authorized seeks land only through the room's command.
                             val party = watchParty
                             if (party != null) party.requestSeek(position) else viewModel.onSeek(position)
                         },
@@ -2355,6 +2358,20 @@ fun PlayerScreen(
                 )
             }
         }
+    }
+
+    if (watchParty != null && uiState.error == null && !partyPanelVisible) {
+        WatchPartyOverlay(
+            party = watchParty,
+            room = roomSnapshot,
+            // A new load publishes its content ID before its title. Keep the
+            // previous episode's metadata off the countdown while it loads.
+            title = if (!uiState.isLoading && uiState.contentId == roomSnapshot?.selectedContentId) {
+                listOfNotNull(uiState.displaySubtitle().takeIf { it.isNotBlank() }, uiState.title.takeIf { it.isNotBlank() }).joinToString(" · ")
+            } else null,
+            playing = uiState.isPlaying,
+            onGuestBack = { partyPanelVisible = true },
+        )
     }
 
     // The party panel (D2) over the retained player. Dismissing it never

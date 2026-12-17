@@ -150,6 +150,8 @@ fun TvPlayerScrubber(
     onMoveDownToTransport: () -> Unit,
     onExitWhenIdle: () -> Unit,
     modifier: Modifier = Modifier,
+    /** False while a player menu above the timeline owns focus (tvOS `.focusable(!isHUDPresented)`). */
+    focusEnabled: Boolean = true,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
@@ -284,7 +286,7 @@ fun TvPlayerScrubber(
                 .requiredHeight(28.dp)
                 .focusRequester(onRequestFocus)
                 .onFocusChanged { /* state collected via interactionSource */ }
-                .focusable(interactionSource = interactionSource)
+                .focusable(enabled = focusEnabled, interactionSource = interactionSource)
                 .onPreviewKeyEvent { event ->
                     val isDown = event.type == KeyEventType.KeyDown
                     val isUp = event.type == KeyEventType.KeyUp

@@ -193,10 +193,48 @@ data class CreateMediaRequest(
     val overview: String = "",
     @SerialName("poster_path") val posterPath: String? = null,
     @SerialName("backdrop_path") val backdropPath: String? = null,
+    /** Series only: the season numbers to request; null asks for every aired season not yet complete. */
+    val seasons: List<Int>? = null,
+    /** A season card's catalog ID lets the server reject a changed series match or episode order. */
+    @SerialName("catalog_season_id") val catalogSeasonId: String? = null,
     @SerialName("options_offer") val optionsOffer: String? = null,
     val intent: RequestIntent? = null,
-    val seasons: List<Int>? = null,
     val options: Map<String, String>? = null,
+)
+
+/**
+ * What a season page offers for requesting that season
+ * (`getCatalogItemRequestState`): the answer the series' request page gives
+ * for it, with the exact [request] body that asks for it when it can be
+ * requested now.
+ */
+data class SeasonRequestOffer(
+    val seasonNumber: Int,
+    val state: State,
+    /** Set exactly when [state] is [State.Requestable]; it names only this season. */
+    val request: CreateMediaRequest? = null,
+    /** Someone else requested the season ([State.Requested]): the viewer can follow that request. */
+    val follow: Follow? = null,
+    /** Coverage alone does not confirm a submission by this viewer. */
+    val requestedByViewer: Boolean? = null,
+) {
+    enum class State { Requestable, Requested, None }
+
+    /** The series' request, followed by its [tmdbId]; [following] when the viewer already hears of it. */
+    data class Follow(val tmdbId: Int, val following: Boolean)
+}
+
+/** A request for this title, as the request page sends it. */
+fun RequestMediaDetail.toCreateMediaRequest(): CreateMediaRequest = CreateMediaRequest(
+    mediaType = mediaType,
+    tmdbId = tmdbId,
+    tvdbId = tvdbId,
+    imdbId = imdbId,
+    title = title,
+    year = year,
+    overview = overview,
+    posterPath = posterPath,
+    backdropPath = backdropPath,
 )
 
 @Serializable
@@ -293,6 +331,8 @@ data class RequestsFeatureStatus(
     @SerialName("request_versions_supported") val versionsSupported: Boolean = false,
     @SerialName("request_selections_supported") val selectionsSupported: Boolean = false,
     @SerialName("season_requests_supported") val seasonsSupported: Boolean = false,
+    /** A series already in the library can be requested for the seasons it is missing; absent (false) on older servers. */
+    @SerialName("missing_seasons_requestable") val missingSeasonsRequestable: Boolean = false,
 ) {
     /** The feature is on and this profile may use it; a blocked account sees `allowed: false`. */
     val isAvailable: Boolean

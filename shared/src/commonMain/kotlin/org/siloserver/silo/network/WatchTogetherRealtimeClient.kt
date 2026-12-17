@@ -1,5 +1,7 @@
 package org.siloserver.silo.network
 
+import org.siloserver.silo.model.watchtogether.PartyActivity
+import org.siloserver.silo.model.watchtogether.WsPartyAction
 import org.siloserver.silo.network.localroute.stayOnSavedAddress
 import org.siloserver.silo.model.watchtogether.RoomPlaybackState
 import org.siloserver.silo.model.watchtogether.RoomSnapshot
@@ -46,6 +48,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import org.siloserver.silo.model.notifications.WsTicketResponse
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.network.apiv2.safeApiV2Call
@@ -89,6 +92,7 @@ interface WatchTogetherRealtimeClient {
     suspend fun buffering(sessionId: String, positionSeconds: Double, isPaused: Boolean): Boolean
     suspend fun lobbyReady(ready: Boolean): Boolean = false
     suspend fun ping(clientSentAt: String): Boolean
+    suspend fun partyAction(connectionId: Long, frame: WsPartyAction): Boolean = false
 
     /** Opaque identity of the currently writable physical socket, if any. */
     suspend fun currentConnectionId(): Long? = null
@@ -102,6 +106,7 @@ interface WatchTogetherRealtimeClient {
         action: String,
         positionSeconds: Double?,
         isPaused: Boolean,
+        marker: String? = null,
     ): Boolean = false
 }
 
@@ -329,18 +334,24 @@ class DefaultWatchTogetherRealtimeClient private constructor(
     override suspend fun currentConnectionId(): Long? =
         sessionMutex.withLock { activeSessionId }
 
+    override suspend fun partyAction(connectionId: Long, frame: WsPartyAction): Boolean {
+        val writable = sessionMutex.withLock { session.takeIf { activeSessionId == connectionId } } ?: return false
+        return deliver(writable, json.encodeToString(WsPartyAction.serializer(), frame))
+    }
+
     override suspend fun transportRequestOnConnection(
         connectionId: Long,
         action: String,
         positionSeconds: Double?,
         isPaused: Boolean,
+        marker: String?,
     ): Boolean {
         val writable = sessionMutex.withLock {
             session.takeIf { activeSessionId == connectionId }
         } ?: return false
         val payload = json.encodeToString(
             WsTransportRequest.serializer(),
-            WsTransportRequest(action = action, positionSeconds = positionSeconds, isPaused = isPaused),
+            WsTransportRequest(action = action, positionSeconds = positionSeconds, isPaused = isPaused, intent = marker),
         )
         return deliver(writable, payload)
     }
@@ -420,6 +431,18 @@ fun decodeRoomFrame(json: Json, raw: String, receivedAtMs: Long? = null): RoomRe
     fun str(key: String) = (obj[key] as? JsonPrimitive)?.content ?: ""
 
     return when (type) {
+        WatchTogetherRealtime.TypePartyResult -> {
+            val id = str("request_id").takeIf { it.isNotBlank() } ?: return null
+            val action = str("action").takeIf { it.isNotBlank() } ?: return null
+            val ok = (obj["ok"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: return null
+            RoomRealtimeEvent.PartyResult(id, action, ok)
+        }
+        WatchTogetherRealtime.TypeActivity -> {
+            val activity = runCatching { json.decodeFromJsonElement(PartyActivity.serializer(), obj) }.getOrNull()
+                ?: return null
+            if (activity.eventId.isBlank() || activity.actorName.isBlank()) return null
+            RoomRealtimeEvent.Activity(activity)
+        }
         WatchTogetherRealtime.TypeSnapshot -> {
             val room = obj["room"] as? JsonObject ?: return RoomRealtimeEvent.Malformed(type)
             val snapshot = try {

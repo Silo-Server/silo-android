@@ -10,9 +10,12 @@ import org.siloserver.silo.model.profile.ProfileAccessLimits
 import org.siloserver.silo.model.profile.UpdateProfileRequest
 import org.siloserver.silo.model.profile.canonicalProfileQualityPreference
 import org.siloserver.silo.model.profile.hasProfileNamed
+import org.siloserver.silo.model.profile.needsProfileReload
 import org.siloserver.silo.model.profile.withAccessLimits
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.ProfileRepository
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,6 +43,8 @@ data class TvEditProfileUiState(
     val pin: String = "",
     val qualityPreference: String? = null,
     val subtitleMode: String? = null,
+    /** Null until we have both the profile and its server capabilities. */
+    val requestsAllowedSupported: Boolean? = null,
     val isLoading: Boolean = true,
     val isSaving: Boolean = false,
     val error: UiText? = null,
@@ -67,15 +72,16 @@ class TvEditProfileViewModel(
 
     /** The loaded profile's limits; the save sends only the ones that changed. */
     private var loadedAccess = ProfileAccessLimits()
+    private var libraryLoad: Job? = null
 
     init {
         loadProfile()
-        loadLibraries()
     }
 
     fun loadProfile() {
+        loadLibraries()
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
+            _uiState.update { it.copy(isLoading = true, requestsAllowedSupported = null, error = null) }
 
             when (val result = profileRepository.householdProfiles()) {
                 is ApiResult.Success -> {
@@ -94,8 +100,10 @@ class TvEditProfileViewModel(
                                 selectedAvatarUrl = profile.avatarUrl,
                                 access = loadedAccess,
                                 pinEnabled = profile.hasPin,
+                                pin = "",
                                 qualityPreference = profile.qualityPreference,
                                 subtitleMode = profile.subtitleMode,
+                                requestsAllowedSupported = result.data.requestsAllowedSupported,
                             )
                         }
                     } else {
@@ -129,19 +137,26 @@ class TvEditProfileViewModel(
     }
 
     fun loadLibraries() {
+        // Retrying the profile also reloads libraries, even if their first read is still pending.
+        libraryLoad?.cancel()
         _uiState.update { it.copy(libraries = it.libraries.loading()) }
-        viewModelScope.launch {
+        libraryLoad = viewModelScope.launch {
             val libraries = AssignableLibraries.from(profileRepository.listAssignableLibraries())
+            ensureActive()
             _uiState.update { it.copy(libraries = libraries) }
         }
     }
 
     fun onChildToggled(checked: Boolean) {
-        _uiState.update { it.copy(access = it.access.withChild(checked), error = null) }
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withChild(checked), error = null) }
     }
 
     fun onContentRatingSelected(rating: String?) {
         _uiState.update { it.copy(access = it.access.withContentRating(rating)) }
+    }
+
+    fun onRequestsAllowedToggled(allowed: Boolean) {
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withRequestsAllowed(allowed)) }
     }
 
     fun onLibraryRestrictionsToggled(enabled: Boolean) {
@@ -178,6 +193,8 @@ class TvEditProfileViewModel(
 
     fun onSaveClick() {
         val current = _uiState.value
+        if (current.isSaving) return
+        val requestsAllowedSupported = current.requestsAllowedSupported ?: return
 
         if (current.name.isBlank()) {
             _uiState.update { it.copy(error = UiText.Res(CommonR.string.profiles_error_nameRequired)) }
@@ -216,27 +233,25 @@ class TvEditProfileViewModel(
                 pin = pinValue,
                 qualityPreference = current.qualityPreference,
                 subtitleMode = current.subtitleMode,
-            ).withAccessLimits(current.access, loadedAccess, current.libraries.ids)
+            ).withAccessLimits(
+                current.access,
+                loadedAccess,
+                current.libraries.ids,
+                requestsAllowedSupported = requestsAllowedSupported,
+            )
 
             when (val result = profileRepository.updateProfile(current.profileId, request)) {
                 is ApiResult.Success -> {
                     _uiState.update { it.copy(isSaving = false, saveSuccess = true) }
                 }
 
-                is ApiResult.Error -> {
-                    // Surface the server's explanation (e.g. a name conflict)
-                    // instead of a generic failure.
+                is ApiResult.Error, is ApiResult.NetworkError -> {
                     _uiState.update {
                         it.copy(
                             isSaving = false,
+                            requestsAllowedSupported = requestsAllowedSupported.takeUnless { result.needsProfileReload() },
                             error = result.errorText(CommonR.string.profiles_error_updateFailed),
                         )
-                    }
-                }
-
-                is ApiResult.NetworkError -> {
-                    _uiState.update {
-                        it.copy(isSaving = false, error = UiText.Res(CommonR.string.profiles_error_network))
                     }
                 }
             }

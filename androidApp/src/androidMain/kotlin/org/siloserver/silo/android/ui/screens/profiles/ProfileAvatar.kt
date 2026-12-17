@@ -13,16 +13,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -30,11 +25,12 @@ import androidx.compose.ui.unit.sp
 import org.siloserver.silo.android.ui.screens.auth.AuthColors
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.stringResourceWithNames
-import org.siloserver.silo.common.ui.components.FarmAvatars
+import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.components.ProfileAvatarRef
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.components.isEmojiAvatar
 import org.siloserver.silo.common.ui.components.profileAvatarDisplayText
+import org.siloserver.silo.common.ui.components.rememberFarmAvatars
 import org.siloserver.silo.common.ui.components.rememberProfileAvatarImage
 
 /**
@@ -112,13 +108,14 @@ fun ProfileAvatar(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FarmAvatarPicker(selectedAvatar: String?, onSelect: (String) -> Unit) {
-    var category by remember { mutableStateOf(FarmAvatars.categoryFor(selectedAvatar)) }
+    val avatars = rememberFarmAvatars(selectedAvatar)
+    val category = avatars.category
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        FarmAvatars.categories.forEach { option ->
+        avatars.categories.forEach { option ->
             FilterChip(
                 selected = option == category,
-                onClick = { category = option },
-                label = { Text(stringResource(option.label)) },
+                onClick = { avatars.browse(option) },
+                label = { Text(option.label.text()) },
             )
         }
     }
@@ -127,14 +124,17 @@ fun FarmAvatarPicker(selectedAvatar: String?, onSelect: (String) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         category.presets.forEach { preset ->
-            val label = stringResource(preset.label)
+            val label = preset.label.text()
             ProfileAvatar(
                 avatar = ProfileAvatarRef(preset.ref),
                 name = label,
                 contentDescription = label,
                 size = 48.dp,
                 selected = selectedAvatar == preset.ref,
-                onClick = { onSelect(if (selectedAvatar == preset.ref) "" else preset.ref) },
+                onClick = {
+                    avatars.browse(category)
+                    onSelect(if (selectedAvatar == preset.ref) "" else preset.ref)
+                },
             )
         }
     }
