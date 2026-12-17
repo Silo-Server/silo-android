@@ -1047,12 +1047,14 @@ class PlayerViewModel(
         override suspend fun restartForDirect(sessionId: String): Boolean = withContext(Dispatchers.Main.immediate) {
             val state = _uiState.value
             val args = lastLoadArgs
-            if (args == null || !org.siloserver.silo.common.player.directRestartAccepted(state.sessionId == sessionId, state.error != null, hasLoad = true)) {
+            if (!org.siloserver.silo.common.player.directRestartAccepted(state.sessionId == sessionId, state.error != null, hasLoad = args != null) || args == null) {
                 return@withContext false
             }
+            // A viewer who had paused stays paused: nobody asked for playback.
+            val wasPaused = state.isPaused
             endSessionForDirect(sessionId, restart = true) { restartAt ->
                 // A refused start shows the stop, whose Switch to Automatic asks for this position.
-                replayLoad(args.resumingAt(restartAt), force = false)
+                replayLoad(args.resumingAt(restartAt), force = false, preservePaused = wasPaused)
             }
         }
     }
@@ -2337,7 +2339,7 @@ class PlayerViewModel(
         replayLoad(args, force = true)
     }
 
-    private fun replayLoad(args: LoadArgs, force: Boolean) {
+    private fun replayLoad(args: LoadArgs, force: Boolean, preservePaused: Boolean? = null) {
         loadContent(
             contentId = args.contentId,
             preferredFileId = args.preferredFileId,
@@ -2350,6 +2352,7 @@ class PlayerViewModel(
             force = force,
             preserveRouteIntent = true,
             room = args.room?.let(::roomRetryContext),
+            preservePaused = preservePaused,
         )
     }
 

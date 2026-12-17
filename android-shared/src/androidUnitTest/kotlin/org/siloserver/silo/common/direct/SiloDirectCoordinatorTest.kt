@@ -1285,6 +1285,25 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
+    fun `a client made while a start waits for the Local route answers it`() = runTest {
+        // The capability answer outlasts the decision wait, so the start goes on to wait for the route.
+        val gate = CompletableDeferred<CapabilityAnswer>()
+        server.capabilityGate = gate
+        val direct = coordinator()
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, account.localAccountId)
+        direct.update(account)
+        runCurrent()
+        val answered = async { direct.mediaTransport(own) }
+        advanceTimeBy(SiloDirectCoordinator.DECISION_WAIT_MS + 1_000)
+        assertFalse(answered.isCompleted)
+        gate.complete(CapabilityAnswer.Document(AVAILABLE))
+        runCurrent()
+        // At once, from the client, not Stop at the route wait's end.
+        assertTrue(answered.isCompleted)
+        assertTrue(answered.await() is org.siloserver.silo.repository.MediaTransportAdvice.Send)
+    }
+
+    @Test
     fun `a client whose transport call throws counts as none`() = runTest {
         val direct = started()
         clients.single().adviceFailure = SiloDirectException(ErrorCode.INTERNAL)

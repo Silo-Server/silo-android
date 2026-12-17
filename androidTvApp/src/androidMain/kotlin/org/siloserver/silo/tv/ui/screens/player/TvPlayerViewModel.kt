@@ -1620,8 +1620,10 @@ class TvPlayerViewModel(
             if (!org.siloserver.silo.common.player.directRestartAccepted(state.sessionId == sessionId, state.error != null, hasLoad = true)) {
                 return@withContext false
             }
+            // A viewer who had paused stays paused: nobody asked for playback.
+            val wasPaused = state.isPaused
             // A refused start shows the stop, whose Switch to Automatic asks for this position.
-            endSessionForDirect(sessionId, restart = true, then = ::restartLoad)
+            endSessionForDirect(sessionId, restart = true) { restartAt -> restartLoad(restartAt, preservePaused = wasPaused) }
         }
     }
 
@@ -8933,7 +8935,7 @@ class TvPlayerViewModel(
     fun retry() = restartLoad(_uiState.value.position.takeIf { it > 0.0 })
 
     /** Loads the current content again from [resumeAt], stopping the session it had first. */
-    private fun restartLoad(resumeAt: Double?) {
+    private fun restartLoad(resumeAt: Double?, preservePaused: Boolean? = null) {
         resetSeekRecoveryForContentChange()
         transportMountGate.beginLoad()
         val staleSessionId = _uiState.value.sessionId
@@ -8951,7 +8953,7 @@ class TvPlayerViewModel(
             // eats the cancellation, so check the flag before loading.
             coroutineContext.ensureActive()
             // Retry resumes exactly where it failed — no skip-back nudge.
-            loadContent(startPositionOverride = resumeAt, suppressResumeRewind = true)
+            loadContent(startPositionOverride = resumeAt, suppressResumeRewind = true, preservePaused = preservePaused)
         }
     }
 

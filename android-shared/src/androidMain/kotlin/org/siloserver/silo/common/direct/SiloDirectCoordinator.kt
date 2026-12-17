@@ -250,25 +250,34 @@ class SiloDirectCoordinator(
         withContext(confined) {
             awaitDecision(scope)
             if (!pathHeldFor(scope)) return@withContext unknownPath()
-            val current = client
-            val served = target
-            if (current != null && served != null && isAccountLogin(scope, served)) {
-                val binding = DirectBinding(current, generation, ::isServed)
-                val advice = try {
-                    current.mediaTransport()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    log("media transport not taken: ${nameOf(e)}")
-                    null
-                }
-                if (advice != null) {
-                    return@withContext if (advice.stop) MediaTransportAdvice.Stop
-                    else MediaTransportAdvice.Send(advice.mediaTransport.wire, binding)
-                }
-            }
-            withoutClient(scope)
+            val asked = client
+            askClient(scope)?.let { return@withContext it }
+            // The wait for the route also ends when a client is made meanwhile (a fetch that
+            // outlasted the decision wait): that client answers after all.
+            val answer = withoutClient(scope) { client != null && client !== asked }
+            if (answer == MediaTransportAdvice.Stop && client !== asked) askClient(scope) ?: answer else answer
         }
+
+    /**
+     * The served client's answer for [scope], its account's own login: null
+     * with no client for it, or when the client's call failed. The check and
+     * the call run with no suspension between them.
+     */
+    private suspend fun askClient(scope: AuthScopeSnapshot): MediaTransportAdvice? {
+        val current = client ?: return null
+        val served = target ?: return null
+        if (!isAccountLogin(scope, served)) return null
+        val binding = DirectBinding(current, generation, ::isServed)
+        val advice = try {
+            current.mediaTransport()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            log("media transport not taken: ${nameOf(e)}")
+            return null
+        }
+        return if (advice.stop) MediaTransportAdvice.Stop else MediaTransportAdvice.Send(advice.mediaTransport.wire, binding)
+    }
 
     /**
      * [mediaTransport] for a start whose server cannot serve Silo Direct to
@@ -292,14 +301,15 @@ class SiloDirectCoordinator(
      * waits first, at most [localRouteWaitMs], for an answer that is not: the
      * route is down for half a second at each network change, and comes up a
      * moment after launch. Any change of path, account or route ends the wait
-     * early, and the answer is read again from the inputs then.
+     * early, and so does [orUntil]; the answer is read again from the inputs then.
      */
-    private suspend fun withoutClient(scope: AuthScopeSnapshot): MediaTransportAdvice {
-        val now = withoutClientNow(scope)
-        if (now != MediaTransportAdvice.Stop) return now
-        return withTimeoutOrNull(localRouteWaitMs) {
-            combine(localRouteEntryId, accounts, _state) { _, _, _ -> withoutClientNow(scope) }.first { it != MediaTransportAdvice.Stop }
-        } ?: withoutClientNow(scope)
+    private suspend fun withoutClient(scope: AuthScopeSnapshot, orUntil: () -> Boolean = { false }): MediaTransportAdvice {
+        if (withoutClientNow(scope) == MediaTransportAdvice.Stop) {
+            withTimeoutOrNull(localRouteWaitMs) {
+                combine(localRouteEntryId, accounts, _state) { _, _, _ -> orUntil() || withoutClientNow(scope) != MediaTransportAdvice.Stop }.first { it }
+            }
+        }
+        return withoutClientNow(scope)
     }
 
     private fun withoutClientNow(scope: AuthScopeSnapshot): MediaTransportAdvice {
