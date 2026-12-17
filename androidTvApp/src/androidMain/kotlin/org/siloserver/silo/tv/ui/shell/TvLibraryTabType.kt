@@ -64,16 +64,6 @@ enum class TvLibraryTabType {
             Audiobooks -> Icons.Filled.Headphones
         }
 
-    /** Mono section header for the cascade level-1 panel (§5.3). */
-    @get:StringRes
-    val librariesHeaderRes: Int
-        get() = when (this) {
-            Movies -> CommonR.string.menu_libraries_movies
-            Series -> CommonR.string.menu_libraries_series
-            Music -> CommonR.string.menu_libraries_music
-            Audiobooks -> CommonR.string.menu_libraries_audiobooks
-        }
-
     /**
      * Whether a server [library] belongs under this tab. Mirrors tvOS
      * `TVLibraryTabType.matches`:

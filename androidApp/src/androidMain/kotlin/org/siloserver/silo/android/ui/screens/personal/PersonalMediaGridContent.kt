@@ -8,6 +8,7 @@ import org.siloserver.silo.model.settings.EpisodeSpoilers
 import androidx.annotation.StringRes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +52,7 @@ import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.PosterGridSkeleton
 import org.siloserver.silo.android.ui.screens.browse.CatalogGrid
+import org.siloserver.silo.android.ui.screens.browse.rememberCatalogGridState
 import org.siloserver.silo.android.ui.components.rememberShimmerProgress
 import org.siloserver.silo.android.ui.components.MediaCardContextMenu
 import org.siloserver.silo.android.ui.components.rememberBrowseItemCardActions
@@ -65,6 +67,7 @@ import org.siloserver.silo.overlays.OverlayDataExtractor
 import org.siloserver.silo.viewmodel.FavoritesViewModel
 import org.siloserver.silo.viewmodel.HistoryViewModel
 import org.siloserver.silo.viewmodel.PersonalListQuery
+import org.siloserver.silo.viewmodel.PersonalListViewModel
 import org.siloserver.silo.viewmodel.PersonalListUiState
 import org.siloserver.silo.viewmodel.WatchlistViewModel
 import org.koin.compose.viewmodel.koinViewModel
@@ -110,31 +113,21 @@ fun FavoritesGridContent(
     /** Sort/filter to fetch with; null keeps whatever the ViewModel has. */
     query: PersonalListQuery? = null,
     viewModel: FavoritesViewModel = koinViewModel(),
+    showMediaSelector: Boolean = true,
+    gridState: LazyGridState = rememberCatalogGridState(),
 ) {
-    val state by viewModel.uiState.collectAsState()
-    var mediaType by remember { mutableStateOf(PersonalMediaType.Movies) }
-    if (query != null) {
-        LaunchedEffect(query) { viewModel.applyQuery(query) }
-    }
-
-    PersonalMediaGridContent(
-        state = state,
+    SavedMediaGridContent(
+        viewModel = viewModel,
+        query = query,
+        showMediaSelector = showMediaSelector,
+        gridState = gridState,
+        onItemClick = onItemClick,
         modifier = modifier,
         contentPadding = contentPadding,
-        header = { listState ->
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                PersonalMediaTypeSelector(mediaType, onSelected = { mediaType = it })
-                header?.invoke(listState)
-            }
-        },
-        mediaType = mediaType,
+        header = header,
         emptyTitle = stringResource(CommonR.string.personal_favorites_empty),
         emptySubtitle = stringResource(CommonR.string.personal_favorites_emptyTapHint),
         emptyIcon = Icons.Outlined.FavoriteBorder,
-        onRetry = viewModel::retry,
-        onRefresh = viewModel::refresh,
-        onLoadMore = viewModel::loadMore,
-        onItemClick = onItemClick,
     )
 }
 
@@ -147,27 +140,69 @@ fun WatchlistGridContent(
     /** Sort/filter to fetch with; null keeps whatever the ViewModel has. */
     query: PersonalListQuery? = null,
     viewModel: WatchlistViewModel = koinViewModel(),
+    showMediaSelector: Boolean = true,
+    gridState: LazyGridState = rememberCatalogGridState(),
+) {
+    SavedMediaGridContent(
+        viewModel = viewModel,
+        query = query,
+        showMediaSelector = showMediaSelector,
+        gridState = gridState,
+        onItemClick = onItemClick,
+        modifier = modifier,
+        contentPadding = contentPadding,
+        header = header,
+        emptyTitle = stringResource(CommonR.string.personal_watchlist_empty),
+        emptySubtitle = stringResource(CommonR.string.personal_watchlist_emptyTapHint),
+        emptyIcon = Icons.Outlined.BookmarkBorder,
+    )
+}
+
+@Composable
+private fun SavedMediaGridContent(
+    viewModel: PersonalListViewModel,
+    query: PersonalListQuery?,
+    showMediaSelector: Boolean,
+    gridState: LazyGridState,
+    onItemClick: (String) -> Unit,
+    modifier: Modifier,
+    contentPadding: PaddingValues,
+    header: (@Composable (PersonalListUiState) -> Unit)?,
+    emptyTitle: String,
+    emptySubtitle: String,
+    emptyIcon: ImageVector,
 ) {
     val state by viewModel.uiState.collectAsState()
     var mediaType by remember { mutableStateOf(PersonalMediaType.Movies) }
     if (query != null) {
-        LaunchedEffect(query) { viewModel.applyQuery(query) }
+        LaunchedEffect(viewModel, query) {
+            if (!showMediaSelector && viewModel.hasLoadedOnce && state.query == query) {
+                viewModel.refresh()
+            } else {
+                viewModel.applyQuery(query)
+            }
+        }
     }
 
+    // Standalone saved lists have their own selector. In For You the toolbar
+    // sets the catalog type on every page, including subsequent grid pages.
     PersonalMediaGridContent(
         state = state,
         modifier = modifier,
         contentPadding = contentPadding,
-        header = { listState ->
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                PersonalMediaTypeSelector(mediaType, onSelected = { mediaType = it })
-                header?.invoke(listState)
+        gridState = gridState,
+        header = if (showMediaSelector) {
+            { listState ->
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    PersonalMediaTypeSelector(mediaType, onSelected = { mediaType = it })
+                    header?.invoke(listState)
+                }
             }
-        },
-        mediaType = mediaType,
-        emptyTitle = stringResource(CommonR.string.personal_watchlist_empty),
-        emptySubtitle = stringResource(CommonR.string.personal_watchlist_emptyTapHint),
-        emptyIcon = Icons.Outlined.BookmarkBorder,
+        } else header,
+        mediaType = mediaType.takeIf { showMediaSelector },
+        emptyTitle = emptyTitle,
+        emptySubtitle = emptySubtitle,
+        emptyIcon = emptyIcon,
         onRetry = viewModel::retry,
         onRefresh = viewModel::refresh,
         onLoadMore = viewModel::loadMore,
@@ -213,12 +248,12 @@ private fun PersonalMediaGridContent(
     onItemClick: (String) -> Unit,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
-    // Optional full-width row that scrolls with the grid (For You's saved-list
-    // pills, the sort/filter controls). It also renders above the loading /
+    // The header scrolls with the grid and also renders above the loading /
     // empty / error views so the controls stay reachable when the list has
     // nothing to show. Receives the state so it can show the item count.
     header: (@Composable (PersonalListUiState) -> Unit)? = null,
     mediaType: PersonalMediaType? = null,
+    gridState: LazyGridState = rememberCatalogGridState(),
 ) {
     val layoutDirection = LocalLayoutDirection.current
     val visibleItems = remember(state.items, mediaType) {
@@ -291,6 +326,7 @@ private fun PersonalMediaGridContent(
                 // items scroll edge to edge under any chrome the caller
                 // reserved space for.
                 CatalogGrid(
+                    gridState = gridState,
                     items = visibleItems,
                     isLoadingMore = state.isLoadingMore,
                     hasMore = state.hasMore && !state.isLoading,
