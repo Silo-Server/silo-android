@@ -13,7 +13,12 @@ import org.siloserver.silo.playback.selectDetailPlaybackVersion
 import org.siloserver.silo.repository.CatalogRepository
 
 internal sealed interface DetailTvAction {
-    data class Play(val contentId: String, val fromBeginning: Boolean = false) : DetailTvAction
+    data class Play(
+        val contentId: String,
+        val fromBeginning: Boolean = false,
+        // No TV at the tap means the viewer must choose one in the picker.
+        val targetDeviceId: String? = null,
+    ) : DetailTvAction
     data class Pick(val request: SiloCastLaunchRequest? = null) : DetailTvAction
 }
 
