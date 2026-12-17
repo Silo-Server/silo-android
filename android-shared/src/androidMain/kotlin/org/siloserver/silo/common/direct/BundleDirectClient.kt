@@ -7,6 +7,7 @@ import org.siloserver.direct.Action
 import org.siloserver.direct.ConnectionPath
 import org.siloserver.direct.Intent
 import org.siloserver.direct.MediaAuthorization
+import org.siloserver.direct.Reading
 import org.siloserver.direct.SiloDirectClient
 import org.siloserver.direct.Status
 
@@ -28,6 +29,8 @@ internal class BundleDirectClient(private val client: SiloDirectClient) : Direct
     override fun updateAuthorization(route: DirectRoute, bearer: String) =
         client.updateAuthorization(checkNotNull(route.bundle), MediaAuthorization(bearer))
     override fun dismissAction(actionId: String, planId: String?) = client.dismissAction(actionId, planId)
+    override fun sampleFailed(sampleId: String) = client.sampleFailed(sampleId)
+    override fun recordReading(reading: Reading) = client.recordReading(reading)
     override fun status(): DirectStatus = client.status().toDirectStatus()
     override suspend fun close() = client.close()
 

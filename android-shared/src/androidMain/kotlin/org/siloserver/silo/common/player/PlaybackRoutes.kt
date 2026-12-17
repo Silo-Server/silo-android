@@ -44,6 +44,9 @@ interface PlaybackRoute {
 
     /** `gateway` or `app`. */
     val executor: String
+
+    /** The route asks for HTTP/1.1 only on the app's own stack (an `app` route the slow-UDP rule moved). */
+    val requireHttp11: Boolean get() = false
 }
 
 sealed interface RouteOpening {

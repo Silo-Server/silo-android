@@ -162,6 +162,10 @@ val playerInfraModule = module {
             rangeFactory = { sessionAuthorization ->
                 parallelRangeFactory(get(PLAYER_TRANSPORT_OKHTTP_QUALIFIER), sessionAuthorization)
             },
+            http11DataSourceFactory = get(PLAYER_HTTP11_DATA_SOURCE_FACTORY_QUALIFIER),
+            sidecarSubtitleHttp11DataSourceFactory = get(PLAYER_SIDECAR_SUBTITLE_HTTP11_DATA_SOURCE_FACTORY_QUALIFIER),
+            // Read as each stream mounts; the manager does not depend on the factory.
+            requiresHttp11 = { url -> get<org.siloserver.silo.common.player.PlaybackSessionManager>().requiresHttp11(url) },
         )
     }
     // Video starts send the bandwidth probe's estimate, and plan summaries the
@@ -181,7 +185,18 @@ val playerInfraModule = module {
             bufferingQualityMode = { playerSettings.bufferingQualityModeFlow.first() },
             // Only this manager's plans play in this process's player.
             routes = get<org.siloserver.silo.common.direct.SiloDirectPlayback>(),
-        )
+        ).also { manager ->
+            // The process's one handler of Silo Direct plan actions, from the moment the
+            // video session manager exists (contract v1 step 8).
+            val deviceMetadata = getOrNull<DeviceMetadataProvider>()
+            org.siloserver.silo.common.direct.SiloDirect.planActionHandler =
+                org.siloserver.silo.common.direct.SiloDirectPlanActions(
+                    playback = get(),
+                    sessions = manager,
+                    sampler = org.siloserver.silo.common.direct.DirectRegularSampler(get(PLAYER_TRANSPORT_OKHTTP_QUALIFIER)),
+                    deviceId = { deviceMetadata?.current()?.id },
+                )
+        }
     }
     // Silo Direct for on-device video: transport advice and plan routes.
     single { org.siloserver.silo.common.direct.SiloDirectPlayback(get()) }

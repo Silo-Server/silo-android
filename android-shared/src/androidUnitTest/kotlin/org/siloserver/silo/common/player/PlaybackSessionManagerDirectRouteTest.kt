@@ -15,6 +15,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
@@ -69,7 +70,13 @@ class PlaybackSessionManagerDirectRouteTest {
         override val isLive = true
     }
 
-    private class Route(val name: String, val token: String, override val mediaTransport: String, override val executor: String) : PlaybackRoute
+    private class Route(
+        val name: String,
+        val token: String,
+        override val mediaTransport: String,
+        override val executor: String,
+        override val requireHttp11: Boolean = false,
+    ) : PlaybackRoute
 
     /**
      * Records opens and closes; answers each open from [answers] in turn, else
@@ -107,8 +114,11 @@ class PlaybackSessionManagerDirectRouteTest {
             dismissed += plan.planId
         }
 
+        /** The routes that open next say `require_http11`. */
+        var requireHttp11 = false
+
         private fun goLive(plan: PlaybackPlanV3, transport: String, executor: String): Route {
-            val route = Route(plan.planId, "T${++opens}", transport, executor)
+            val route = Route(plan.planId, "T${++opens}", transport, executor, requireHttp11)
             live[checkNotNull(plan.sessionId)] = route
             return route
         }
@@ -147,6 +157,9 @@ class PlaybackSessionManagerDirectRouteTest {
         val startBodies = Collections.synchronizedList(mutableListOf<JsonObject>())
         val replanBodies = Collections.synchronizedList(mutableListOf<JsonObject>())
         val stopped = Collections.synchronizedList(mutableListOf<String>())
+        val routeEvents = Collections.synchronizedList(mutableListOf<JsonObject>())
+        /** The stored regular probe reading the next start may send. */
+        var probeEstimate: Int? = null
         private val identity = Identity()
         private val journal = object : PlaybackJournalStore {
             var entries = emptyList<PlaybackJournalEntry>()
@@ -168,8 +181,11 @@ class PlaybackSessionManagerDirectRouteTest {
                     path == "/api/v2/account/me" -> reply("""{"id":"account-1","username":"test","email":"","role":"user"}""")
                     path == "/api/v2/playback/start" -> { startBodies += body(); reply(wire(starts.removeFirst()), HttpStatusCode.Created) }
                     path.endsWith("/replan") -> { replanBodies += body(); reply(wire(replans.removeFirst())) }
-                    path == "/api/v2/playback/route-events" ->
-                        reply("""{"event_id":${body()["event_id"]},"outcome":"accepted"}""", HttpStatusCode.Accepted)
+                    path == "/api/v2/playback/route-events" -> {
+                        val event = body()
+                        routeEvents += event
+                        reply("""{"event_id":${event["event_id"]},"outcome":"accepted"}""", HttpStatusCode.Accepted)
+                    }
                     request.method == HttpMethod.Delete -> {
                         val stop = body()
                         stopped += path.substringAfterLast('/')
@@ -188,6 +204,9 @@ class PlaybackSessionManagerDirectRouteTest {
             tokenManager = identity,
             pendingPublicationSettleTimeoutMs = PlaybackSessionManager.NEVER_SELF_HEAL,
             passthroughSuppression = PassthroughSuppressionScope.None,
+            bandwidthEstimates = object : org.siloserver.silo.common.player.probe.PlaybackBandwidthEstimates {
+                override fun freshEstimateKbps(serverId: String?, allowsLocalRoute: Boolean): Int? = probeEstimate
+            },
             routes = opener,
         )
 
@@ -240,7 +259,10 @@ class PlaybackSessionManagerDirectRouteTest {
 
         fun decision(plan: PlaybackPlanV3, seek: Boolean = false) = PlaybackDecisionResponseV3(
             protocolVersion = 3,
-            serverFeatures = listOf(PLAYBACK_PLAN_V3_FEATURE, NEUTRAL_PLAYBACK_V3_CONTRACT_FEATURE, SEQUENCED_PROGRESS_FEATURE) +
+            serverFeatures = listOf(
+                PLAYBACK_PLAN_V3_FEATURE, NEUTRAL_PLAYBACK_V3_CONTRACT_FEATURE, SEQUENCED_PROGRESS_FEATURE,
+                org.siloserver.silo.model.playback.PLAYBACK_PLAN_SUMMARY_V1_FEATURE,
+            ) +
                 listOfNotNull(org.siloserver.silo.model.playback.SEEK_REANCHOR_V3_FEATURE.takeIf { seek }),
             outcome = PlaybackDecisionOutcome.PLAYABLE,
             sessionId = plan.sessionId,
@@ -248,6 +270,14 @@ class PlaybackSessionManagerDirectRouteTest {
         )
 
         fun decisions(vararg plans: PlaybackPlanV3) = ArrayDeque(plans.map(::decision))
+
+        /** A terminal decision that allocated no session. */
+        fun terminal(reason: String, retryable: Boolean) = PlaybackDecisionResponseV3(
+            protocolVersion = 3,
+            serverFeatures = listOf(PLAYBACK_PLAN_V3_FEATURE, NEUTRAL_PLAYBACK_V3_CONTRACT_FEATURE, SEQUENCED_PROGRESS_FEATURE),
+            outcome = PlaybackDecisionOutcome.ADAPTATION_UNAVAILABLE,
+            terminal = org.siloserver.silo.model.playback.PlaybackTerminalV3(reason, "diagnostic text", retryable),
+        )
 
         /** The server's wire form: file IDs as strings. */
         fun wire(response: PlaybackDecisionResponseV3): String {
@@ -545,5 +575,193 @@ class PlaybackSessionManagerDirectRouteTest {
         assertEquals(emptyList(), harness.replanBodies)
         assertEquals(listOf("plan-s1"), harness.opener.opened)
         assertEquals(emptyList(), harness.opener.closed)
+    }
+
+    // Silo Direct plan actions (contract v1 step 8)
+
+    /** The screen: its recovery is the ordinary network-failure replan, off the test's thread as the player's is. */
+    private class Screen(val manager: PlaybackSessionManager) : DirectRecoveryTarget {
+        val recoveries = Collections.synchronizedList(mutableListOf<String>())
+        val stops = Collections.synchronizedList(mutableListOf<String>())
+        /** False: the screen does not start one (a recovery already runs). */
+        var starts = true
+        var result: kotlinx.coroutines.Deferred<ApiResult<VideoSessionStartV3>>? = null
+
+        override suspend fun recoverForDirect(sessionId: String): Boolean {
+            recoveries += sessionId
+            if (!starts) return false
+            result = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).async {
+                manager.replanActiveVideoSession(
+                    classification = "transport_stall",
+                    positionSeconds = 10.0,
+                    audioTrackIndex = null,
+                    subtitleTrackIndex = null,
+                )
+            }
+            return true
+        }
+
+        override suspend fun stopForDirect(sessionId: String): Boolean {
+            stops += sessionId
+            return true
+        }
+
+        override suspend fun remountForDirect(sessionId: String, reopened: VideoRouteReturn.Reopened) = false
+    }
+
+    private suspend fun <T> onDefault(block: suspend () -> T): T =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { block() }
+
+    @Test
+    fun `a replan action sends a failure recovery with the action's transport and the player remounts on its plan`() = runTest {
+        val harness = Harness(decisions(plan("s1")), replans = decisions(plan("s1", planId = "plan-r1", transport = MEDIA_TRANSPORT_REGULAR)))
+        harness.ready()
+        val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+        val route = harness.opener.live.getValue("s1")
+
+        assertEquals(DirectReplanOutcome.OPENED, onDefault { harness.manager.replanForDirect(route, MEDIA_TRANSPORT_REGULAR, requireHttp11 = false) })
+
+        val body = harness.replanBodies.single()
+        assertEquals("failure_recovery", body["operation"]?.jsonPrimitive?.content)
+        // The action's transport, though the plan on screen is direct.
+        assertEquals(MEDIA_TRANSPORT_REGULAR, body["media_transport"]?.jsonPrimitive?.content)
+        assertEquals("transport_stall", body["failure"]?.jsonObject?.get("classification")?.jsonPrimitive?.content)
+        val remounted = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(screen.result!!.await()).data)
+        assertEquals("http://127.0.0.1:41234/d/T2/api/v2/playback/transcode/s1/master.m3u8", remounted.plan.stream.url)
+        assertEquals(listOf("plan-s1", "plan-r1"), harness.opener.opened)
+        // An ordinary recovery after it sends the plan on screen's transport again.
+        assertEquals(listOf("s1"), screen.recoveries)
+    }
+
+    @Test
+    fun `a second replan action while one runs starts no second replan`() = runTest {
+        val harness = Harness(decisions(plan("s1")))
+        harness.ready()
+        val screen = Screen(harness.manager).apply { starts = true }
+        // A screen that took the recovery and has not sent it yet.
+        val holding = object : DirectRecoveryTarget by screen {
+            override suspend fun recoverForDirect(sessionId: String): Boolean {
+                screen.recoveries += sessionId
+                return true
+            }
+        }
+        harness.manager.attachDirectRecoveryTarget(holding)
+        val route = harness.opener.live.getValue("s1")
+        val first = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).async {
+            harness.manager.replanForDirect(route, MEDIA_TRANSPORT_REGULAR, requireHttp11 = false)
+        }
+        onDefault { while (screen.recoveries.isEmpty()) kotlinx.coroutines.delay(5) }
+
+        assertEquals(DirectReplanOutcome.BUSY, harness.manager.replanForDirect(route, MEDIA_TRANSPORT_REGULAR, requireHttp11 = false))
+        assertEquals(listOf("s1"), screen.recoveries)
+        assertEquals(emptyList(), harness.replanBodies)
+        first.cancel()
+    }
+
+    @Test
+    fun `a replan action for a route no session plays, or with no screen, sends nothing`() = runTest {
+        val harness = Harness(decisions(plan("s1")))
+        harness.ready()
+        val stranger = Route("plan-x", "T9", MEDIA_TRANSPORT_DIRECT, "gateway")
+        assertEquals(DirectReplanOutcome.NOT_PLAYING, harness.manager.replanForDirect(stranger, MEDIA_TRANSPORT_REGULAR, false))
+        assertEquals(DirectReplanOutcome.DECLINED, harness.manager.replanForDirect(harness.opener.live.getValue("s1"), MEDIA_TRANSPORT_REGULAR, false))
+        val declining = Screen(harness.manager).apply { starts = false }
+        harness.manager.attachDirectRecoveryTarget(declining)
+        assertEquals(DirectReplanOutcome.DECLINED, harness.manager.replanForDirect(harness.opener.live.getValue("s1"), MEDIA_TRANSPORT_REGULAR, false))
+        assertEquals(emptyList(), harness.replanBodies)
+    }
+
+    @Test
+    fun `require_http11 from the action or the route pins the session's media to HTTP 1_1`() = runTest {
+        // From the action.
+        Harness(decisions(plan("s1")), replans = decisions(plan("s1", planId = "plan-r1", transport = MEDIA_TRANSPORT_REGULAR))).run {
+            val ready = ready()
+            assertEquals(false, manager.requiresHttp11(ready.plan.stream.url))
+            val screen = Screen(manager).also(manager::attachDirectRecoveryTarget)
+            onDefault { manager.replanForDirect(opener.live.getValue("s1"), MEDIA_TRANSPORT_REGULAR, requireHttp11 = true) }
+            val remounted = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(screen.result!!.await()).data)
+            assertEquals(true, manager.requiresHttp11(remounted.plan.stream.url))
+            // Only the session's own stream.
+            assertEquals(false, manager.requiresHttp11("/api/v2/stream/another"))
+        }
+        // From the opened route.
+        Harness(decisions(plan("s1"))).run {
+            opener.requireHttp11 = true
+            val ready = ready()
+            assertEquals(true, manager.requiresHttp11(ready.plan.stream.url))
+        }
+    }
+
+    @Test
+    fun `stop_direct_only with no screen still stops the session and closes its route`() = runTest {
+        val harness = Harness(decisions(plan("s1")))
+        harness.ready()
+        assertEquals(true, harness.manager.stopForDirect(harness.opener.live.getValue("s1")))
+        assertEquals(listOf("s1"), harness.stopped)
+        assertEquals(listOf("plan-s1"), harness.opener.closed)
+
+        val other = Harness(decisions(plan("s2")))
+        other.ready()
+        val screen = Screen(other.manager).also(other.manager::attachDirectRecoveryTarget)
+        assertEquals(true, other.manager.stopForDirect(other.opener.live.getValue("s2")))
+        assertEquals(listOf("s2"), screen.stops)
+    }
+
+    // The server's Direct answers
+
+    @Test
+    fun `a start answered replacement_required starts a new attempt once`() = runTest {
+        val harness = Harness(ArrayDeque(listOf(terminal("replacement_required", retryable = true), decision(plan("s1")))))
+        harness.ready()
+        assertEquals(2, harness.startBodies.size)
+        val attempts = harness.startBodies.map { it["playback_attempt_id"]?.jsonPrimitive?.content }
+        assertEquals(2, attempts.toSet().size)
+
+        // Answered again: no third start, the terminal goes to the screen.
+        val again = Harness(ArrayDeque(listOf(terminal("replacement_required", true), terminal("replacement_required", true))))
+        val result = assertIs<VideoSessionStartV3.Terminal>(assertIs<ApiResult.Success<VideoSessionStartV3>>(again.start()).data)
+        assertEquals("replacement_required", result.reason)
+        assertEquals(2, again.startBodies.size)
+    }
+
+    @Test
+    fun `a start answered the final routing_policy_unsatisfied ends with no retry`() = runTest {
+        val harness = Harness(ArrayDeque(listOf(terminal("routing_policy_unsatisfied", retryable = false))))
+        val result = assertIs<VideoSessionStartV3.Terminal>(assertIs<ApiResult.Success<VideoSessionStartV3>>(harness.start()).data)
+        assertEquals("routing_policy_unsatisfied", result.reason)
+        assertEquals(false, result.retryable)
+        assertEquals(1, harness.startBodies.size)
+    }
+
+    // Contract v1 step 6: a Direct session's reports carry no stored regular probe reading.
+
+    @Test
+    fun `a Direct session's plan summary carries no stored probe reading and a regular one's does`() = runTest {
+        suspend fun Harness.summaryEstimate(planId: String): String? {
+            manager.emitPlanSummary(
+                org.siloserver.silo.domain.player.BufferingPlanSummary(
+                    planId = planId, playedMs = 60_000, stallCount = 0, stallTotalMs = 0, stallLongestMs = 0, deliveredKbps = null,
+                    mode = org.siloserver.silo.domain.player.BufferingQualityMode.ALWAYS,
+                    action = org.siloserver.silo.domain.player.BufferingAction.NONE,
+                ),
+            )
+            val event = onDefault {
+                kotlinx.coroutines.withTimeout(5_000) {
+                    while (routeEvents.none { it["event"]?.jsonPrimitive?.content == "plan_summary" }) kotlinx.coroutines.delay(10)
+                    routeEvents.first { it["event"]?.jsonPrimitive?.content == "plan_summary" }
+                }
+            }
+            return event["diagnostics"]?.jsonObject?.get("bandwidth_estimate_kbps")?.jsonPrimitive?.content
+        }
+
+        val direct = Harness(decisions(plan("s1"))).apply { probeEstimate = 25_000 }
+        direct.ready()
+        assertEquals(null, direct.startBodies.single()["bandwidth_estimate_kbps"])
+        assertEquals(null, direct.summaryEstimate("plan-s1"))
+
+        val regular = Harness(decisions(plan("s2", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.NotEligible)
+            .apply { probeEstimate = 25_000 }
+        regular.ready()
+        assertEquals("25000", regular.summaryEstimate("plan-s2"))
     }
 }

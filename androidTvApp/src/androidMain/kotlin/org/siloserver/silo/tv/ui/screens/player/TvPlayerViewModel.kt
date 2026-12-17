@@ -1030,6 +1030,12 @@ class TvPlayerViewModel(
 
     companion object {
         private const val TAG = "TvPlayerViewModel"
+
+        /** The app's ordinary network-failure classification, which a Silo Direct `replan` sends. */
+        private const val DIRECT_PATH_FAILURE_CLASSIFICATION = "transport_stall"
+
+        /** The failure's message to the server; never the action's reason, and never shown. */
+        private const val DIRECT_PATH_FAILURE_NOTICE = "The media path stopped responding."
         const val SERVER_UNREACHABLE_MESSAGE = TvPlayerErrors.SERVER_UNREACHABLE
         // A transient network blip retries the same route this many times before
         // demoting to a server transcode (resets once playback progresses).
@@ -1559,7 +1565,79 @@ class TvPlayerViewModel(
         ),
     )
 
+    /** Silo Direct's plan actions for the session this screen plays (contract v1 step 8). */
+    private val directRecovery = object : org.siloserver.silo.common.player.DirectRecoveryTarget {
+        override suspend fun recoverForDirect(sessionId: String): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+            val state = _uiState.value
+            if (state.sessionId != sessionId || state.error != null || recoveryJob?.isActive == true) return@withContext false
+            val before = recoveryJob
+            // The ordinary network-failure recovery; the manager sends the action's transport.
+            startProtocolV3Replan(
+                classification = DIRECT_PATH_FAILURE_CLASSIFICATION,
+                notice = DIRECT_PATH_FAILURE_NOTICE,
+                state = state,
+            )
+            recoveryJob !== before && recoveryJob?.isActive == true
+        }
+
+        override suspend fun stopForDirect(sessionId: String): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+            stopDirectUnavailable(sessionId)
+        }
+
+        override suspend fun remountForDirect(
+            sessionId: String,
+            reopened: org.siloserver.silo.common.player.VideoRouteReturn.Reopened,
+        ): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+            val state = _uiState.value
+            if (state.sessionId != sessionId) return@withContext false
+            _uiState.value = state.onReopenedRoute(reopened).copy(
+                transportMountNonce = nextTypedSubtitleMountNonce(state.committedSubtitleIdentity),
+            )
+            true
+        }
+    }
+
+    /**
+     * Stops [sessionId] for a direct-only device that lost its path and leaves
+     * the screen on the error a start that cannot run shows ("Playback is
+     * unavailable right now."), with no new text.
+     */
+    private fun stopDirectUnavailable(sessionId: String): Boolean {
+        if (_uiState.value.sessionId != sessionId) return false
+        recoveryJob?.cancel()
+        outageRecoveryJob?.cancel()
+        val generation = contentLoadGeneration
+        viewModelScope.launch {
+            cancelPendingCatalogSubtitle()
+            val current = sessionLifecycle.stopTerminalSessionIfCurrent(
+                expectedSessionId = sessionId,
+                isCurrent = { generation == contentLoadGeneration && _uiState.value.sessionId == sessionId },
+            )
+            if (!current) return@launch
+            lastAdoptedSessionId = null
+            _uiState.update {
+                it.copy(
+                    error = SERVER_TERMINAL_FALLBACK_MESSAGE,
+                    isLoading = false,
+                    isBuffering = false,
+                    isPlaying = false,
+                    isPaused = true,
+                    sessionId = null,
+                    playMethod = null,
+                    playbackPlan = null,
+                    delivery = null,
+                    streamUrl = null,
+                )
+            }
+        }
+        return true
+    }
+
+    /** The content whose replan answered `replacement_required` and was started again: once per content. */
+    private var replacementStartedFor: String? = null
+
     init {
+        playbackSessionManager.attachDirectRecoveryTarget(directRecovery)
         viewModelScope.launch {
             _uiState.collect { state ->
                 sendStagedSubtitleIfCommitted(
@@ -3960,6 +4038,15 @@ class TvPlayerViewModel(
                             return@launch
                         }
                         val failedSessionId = state.sessionId ?: return@launch
+                        if (decision.reason == PlaybackSessionManager.REPLACEMENT_REQUIRED_REASON && decision.retryable &&
+                            replacementStartedFor != state.contentId && roomContext == null
+                        ) {
+                            // A replayed replan the device may no longer use: Retry stops the
+                            // session and starts a new attempt where it was, with no error.
+                            replacementStartedFor = state.contentId
+                            retry()
+                            return@launch
+                        }
                         val terminalMessage = serverTerminalUserMessage(decision.message)
                         val terminalMessageRes = terminalUserMessageRes(decision)
                         cancelPendingCatalogSubtitle()
@@ -8677,6 +8764,7 @@ class TvPlayerViewModel(
     }
 
     override fun onCleared() {
+        playbackSessionManager.detachDirectRecoveryTarget(directRecovery)
         episodeSelectionHandoffSlot.invalidate()
         val subtitlePersistenceReservation =
             subtitleTransactions.reserveDurableFinalPersistence()

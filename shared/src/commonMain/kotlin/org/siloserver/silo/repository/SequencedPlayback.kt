@@ -101,6 +101,9 @@ class SequencedPlayback(
         /** Settled attempts retained as tombstones. Bounds the journal's size. */
         const val SETTLED_TOMBSTONE_LIMIT = 8
 
+        /** A 503 `Retry-After` longer than this is not waited out under the playback lock; the server sends 5. */
+        const val MAX_DEPENDENCY_RETRY_AFTER_SECONDS = 10L
+
         /** Pending route events one attempt may hold. */
         const val ROUTE_EVENT_LIMIT = 128
 
@@ -496,8 +499,9 @@ class SequencedPlayback(
             guard()
             // The server rejects fields it does not know, so the journaled body is the gated one.
             val features = capability.features.toSet()
-            val negotiated = request.gatedForBufferingQuality(features).gatedForHlsSubtitleRenditions(features)
+            fun PlaybackStartRequestV3.negotiated() = gatedForBufferingQuality(features).gatedForHlsSubtitleRenditions(features)
                 .gatedForHeaderAuthenticatedMedia(features)
+            val negotiated = request.negotiated()
             // Contract v1 step 6: Silo Direct chooses the transport here, as the body is encoded.
             var binding: MediaTransportBinding? = null
             val gated = if (!canUseDirect(negotiated, current)) negotiated else {
@@ -506,7 +510,10 @@ class SequencedPlayback(
                     MediaTransportAdvice.Stop -> return@withStableIdentity directUnavailable()
                     is MediaTransportAdvice.Send -> {
                         binding = advice.binding
-                        negotiated.withMediaTransport(if (regularTransport) MEDIA_TRANSPORT_REGULAR else advice.transport)
+                        // The transport first: the gates drop the estimate's source on a server without
+                        // buffering_quality_v1, and the source is how a direct start knows the stored probe
+                        // reading, which it never sends.
+                        request.withMediaTransport(if (regularTransport) MEDIA_TRANSPORT_REGULAR else advice.transport).negotiated()
                     }
                 }
             }
@@ -541,7 +548,10 @@ class SequencedPlayback(
         expectedMetadataOwner: AuthScopeSnapshot?, allowsLocalRoute: Boolean): ApiResult<PlaybackDecisionResponseV3> =
         withStableIdentity(entry, expectedMetadataOwner, entry.profileId) { guard ->
             var sentHeaders: Map<String, String> = emptyMap()
-            when (val result = api.start(captured, entry.start, allowsLocalRoute) { sentHeaders = it }) {
+            val sent = afterDependencyWait({ guard(); true }) { retryAfter ->
+                api.start(captured, entry.start, allowsLocalRoute, captureHeaders = { sentHeaders = it }, captureRetryAfter = retryAfter)
+            }
+            when (val result = sent) {
                 is ApiResult.Success -> {
                     // Persist the session before decoding a renderer plan, so invalid plans can still be stopped.
                     val session = result.data["session_id"]?.jsonPrimitive?.contentOrNull
@@ -584,6 +594,27 @@ class SequencedPlayback(
                 is ApiResult.NetworkError -> result
             }
         }
+
+    /**
+     * Sends [send] and, when the server answers `503` with a `Retry-After` of
+     * at most [MAX_DEPENDENCY_RETRY_AFTER_SECONDS] (the device's enrollment
+     * could not be read, and no decision was stored), waits that long and
+     * sends the same body once more. [mayResend] runs before the second
+     * send: false, or a throw, when the identity moved meanwhile.
+     */
+    private suspend fun afterDependencyWait(
+        mayResend: suspend () -> Boolean,
+        send: suspend (captureRetryAfter: (Long?) -> Unit) -> ApiResult<JsonObject>,
+    ): ApiResult<JsonObject> {
+        var retryAfter: Long? = null
+        val first = send { retryAfter = it }
+        val wait = retryAfter
+        if (first !is ApiResult.Error || first.code != 503 || wait == null || wait > MAX_DEPENDENCY_RETRY_AFTER_SECONDS) return first
+        log("playback_request answered 503 retry_after=$wait; sending it once more")
+        delay(wait * 1_000)
+        if (!mayResend()) return first
+        return send { }
+    }
 
     /** The `client_features` this attempt's start sent, which the server holds for its whole life. */
     private val PlaybackJournalEntry.startClientFeatures: List<String>
@@ -700,13 +731,15 @@ class SequencedPlayback(
         val known = transports[entry.attemptId]
         // The `media_transport` this replan sends (contract v1 step 6): none for an attempt whose
         // start did not ask Silo Direct (a Watch Party start among them), the first send's for a
-        // request sent again, a fresh answer for a user-intent replan (track, quality or output
+        // request sent again, the action's for a replan that answers a `replan` action, a fresh answer for a user-intent replan (track, quality or output
         // change the user made) and for any replan whose client is gone, and otherwise, for a
         // replan the app starts itself, the transport of the plan the player is on.
         val userIntent = context?.userIntent ?: (request.operation in INTENT_V3_OPERATIONS)
         val transport = when {
             known == null -> null
             previous != null -> (previous.body["media_transport"] as? JsonPrimitive)?.contentOrNull
+            // A Silo Direct `replan` action names the transport its recovery sends.
+            context?.actionTransport != null -> context.actionTransport
             !userIntent && known.binding.isLive -> context?.renderedTransport ?: known.started
             else -> {
                 val chosen = when (val advice = mediaTransport.advise(captured)) {
@@ -783,7 +816,10 @@ class SequencedPlayback(
         captured: AuthScopeSnapshot,
     ): ApiResult<PlaybackDecisionResponseV3> {
         var sentHeaders: Map<String, String> = emptyMap()
-        return when (val result = api.replan(captured, sessionId, intent.body) { sentHeaders = it }) {
+        val sent = afterDependencyWait({ scope(entry) != null }) { retryAfter ->
+            api.replan(captured, sessionId, intent.body, captureHeaders = { sentHeaders = it }, captureRetryAfter = retryAfter)
+        }
+        return when (val result = sent) {
             is ApiResult.Success -> {
                 val decision = decodePlaybackDecisionV2(result.data)
                 // A terminal decision names no session; only one that names another is foreign.

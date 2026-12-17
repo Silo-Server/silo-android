@@ -482,6 +482,12 @@ class PlayerViewModel(
 
     companion object {
         private const val TAG = "PlayerViewModel"
+
+        /** The app's ordinary network-failure classification, which a Silo Direct `replan` sends. */
+        private const val DIRECT_PATH_FAILURE_CLASSIFICATION = "transport_stall"
+
+        /** The failure's message to the server; never the action's reason, and never shown. */
+        private const val DIRECT_PATH_FAILURE_NOTICE = "The media path stopped responding."
         val SERVER_UNREACHABLE_MESSAGE = PlayerMessage.Res(CommonR.string.player_error_serverUnreachable)
         // Error screens say what happened in plain words; the request URL and
         // the library's exception text go to the log only.
@@ -998,7 +1004,74 @@ class PlayerViewModel(
     /** A Restore quality waiting for the replan in flight. */
     private var bufferingRestoreJob: Job? = null
 
+    /** Silo Direct's plan actions for the session this screen plays (contract v1 step 8). */
+    private val directRecovery = object : org.siloserver.silo.common.player.DirectRecoveryTarget {
+        override suspend fun recoverForDirect(sessionId: String): Boolean = withContext(Dispatchers.Main.immediate) {
+            val state = _uiState.value
+            if (state.sessionId != sessionId || state.error != null) return@withContext false
+            // The ordinary network-failure recovery; the manager sends the action's transport.
+            startProtocolV3Replan(
+                classification = DIRECT_PATH_FAILURE_CLASSIFICATION,
+                notice = DIRECT_PATH_FAILURE_NOTICE,
+                state = state,
+            ) != null
+        }
+
+        override suspend fun stopForDirect(sessionId: String): Boolean = withContext(Dispatchers.Main.immediate) {
+            stopDirectUnavailable(sessionId)
+        }
+
+        // Android keeps its listener in the background, so `reopen_plans` should not
+        // come; if it does, the network-failure recovery mounts a fresh plan.
+        override suspend fun remountForDirect(
+            sessionId: String,
+            reopened: org.siloserver.silo.common.player.VideoRouteReturn.Reopened,
+        ): Boolean = recoverForDirect(sessionId)
+    }
+
+    /**
+     * Stops [sessionId] for a direct-only device that lost its path and leaves
+     * the screen on the error a start that cannot run shows ("Playback is
+     * unavailable right now."), with no new text.
+     */
+    private fun stopDirectUnavailable(sessionId: String): Boolean {
+        if (_uiState.value.sessionId != sessionId) return false
+        recoveryJob?.cancel()
+        outageRecoveryJob?.cancel()
+        val generation = playbackRecoveryGeneration
+        viewModelScope.launch {
+            val current = sessionLifecycle.stopTerminalSessionIfCurrent(
+                expectedSessionId = sessionId,
+                isCurrent = { generation == playbackRecoveryGeneration && _uiState.value.sessionId == sessionId },
+            )
+            if (!current) return@launch
+            retainedOwnedSessionId = null
+            nextUpTransitionGate.cancel()
+            _uiState.update {
+                it.copy(
+                    error = PlayerMessage.Res(CommonR.string.player_error_playbackUnavailable),
+                    showUpNext = false,
+                    isNextUpTransitioning = false,
+                    isLoading = false,
+                    isBuffering = false,
+                    isPlaying = false,
+                    isPaused = true,
+                    sessionId = null,
+                    playMethod = null,
+                    playbackPlan = null,
+                    delivery = null,
+                    streamUrl = null,
+                )
+            }
+        }
+        return true
+    }
+
+    /** The content whose replan answered `replacement_required` and was started again: once per content. */
+    private var replacementStartedFor: String? = null
+
     init {
+        playbackSessionManager.attachDirectRecoveryTarget(directRecovery)
         // The session manager reads the stored mode itself; the controller
         // follows it here.
         viewModelScope.launch {
@@ -3323,6 +3396,22 @@ class PlayerViewModel(
                     }
                     is VideoSessionStartV3.Terminal -> {
                         val failedSessionId = state.sessionId ?: return@launch
+                        val replacementArgs = lastLoadArgs?.takeIf {
+                            decision.reason == PlaybackSessionManager.REPLACEMENT_REQUIRED_REASON &&
+                                decision.retryable && replacementStartedFor != it.contentId
+                        }
+                        if (replacementArgs != null) {
+                            // A replayed replan the device may no longer use: the session
+                            // stops and a new attempt starts where it was, with no error.
+                            replacementStartedFor = replacementArgs.contentId
+                            sessionLifecycle.stopTerminalSessionIfCurrent(
+                                expectedSessionId = failedSessionId,
+                                isCurrent = { recoveryGeneration == playbackRecoveryGeneration },
+                            )
+                            if (recoveryGeneration != playbackRecoveryGeneration) return@launch
+                            replayLoad(replacementArgs.copy(resumePositionOverride = state.position), force = false)
+                            return@launch
+                        }
                         val terminalMessage = terminalUserMessageRes(decision)?.let { PlayerMessage.Res(it) }
                             ?: PlayerMessage.Raw(serverTerminalUserMessage(decision.message))
                         val terminalStillCurrent = sessionLifecycle.stopTerminalSessionIfCurrent(
@@ -7787,6 +7876,7 @@ class PlayerViewModel(
         // current. That is precisely the session a replacement screen may have
         // just adopted.
         val clearedSessionId = retainedOwnedSessionId ?: _uiState.value.sessionId
+        playbackSessionManager.detachDirectRecoveryTarget(directRecovery)
         org.siloserver.silo.common.player.debug.PlaybackDebugState.screenError = null
         org.siloserver.silo.common.player.ActivePlaybackFile.clear(_uiState.value.mediaFileId)
         loadOwners.invalidate()

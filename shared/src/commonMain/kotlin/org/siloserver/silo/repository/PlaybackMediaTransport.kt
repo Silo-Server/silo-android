@@ -36,11 +36,17 @@ sealed interface MediaTransportAdvice {
 /**
  * What the app knows about a replan it sends, for its `media_transport`
  * (contract v1 step 6): whether the user asked for it (a track, quality or
- * output change the user made, which asks Silo Direct again), and the
+ * output change the user made, which asks Silo Direct again), the
  * `media_transport` of the plan the player is on, which every replan the app
- * starts itself sends.
+ * starts itself sends, and [actionTransport], the `media_transport` of a
+ * Silo Direct `replan` action this replan answers, which it sends instead of
+ * either.
  */
-data class ReplanTransportContext(val userIntent: Boolean, val renderedTransport: String?)
+data class ReplanTransportContext(
+    val userIntent: Boolean,
+    val renderedTransport: String?,
+    val actionTransport: String? = null,
+)
 
 /**
  * The error code a start or replan answers when Silo Direct held it back: a

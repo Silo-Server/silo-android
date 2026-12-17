@@ -128,6 +128,15 @@ class SiloPlayerFactory(
      * session's current `Authorization` header.
      */
     rangeFactory: ((sessionAuthorization: (String) -> String?) -> HttpDataSource.Factory)? = null,
+    /**
+     * HTTP/1.1-only twins of [httpDataSourceFactory] and
+     * [sidecarSubtitleHttpDataSourceFactory], for a stream [requiresHttp11]
+     * names: Silo Direct moved its session to the regular path with
+     * `require_http11`. Without them every stream keeps the default transport.
+     */
+    http11DataSourceFactory: HttpDataSource.Factory? = null,
+    sidecarSubtitleHttp11DataSourceFactory: HttpDataSource.Factory? = null,
+    private val requiresHttp11: (streamUrl: String) -> Boolean = { false },
 ) {
     val isTv: Boolean = TvModeDetector.isTv(context)
 
@@ -146,6 +155,13 @@ class SiloPlayerFactory(
      * cleared, by the next.
      */
     @Volatile private var authorizedMediaOrigin: AuthorizedMediaOrigin? = null
+
+    /**
+     * The stream on screen, its playlists, segments and sidecar subtitles go
+     * over HTTP/1.1 only. Decided as each stream is mounted, like
+     * [authorizedMediaOrigin].
+     */
+    @Volatile private var http11Only: Boolean = false
 
     /**
      * Whether the stream on screen travels over the active server's local
@@ -204,7 +220,7 @@ class SiloPlayerFactory(
     /** Sidecar subtitles: always the address their URL names. */
     private val dataSourceFactory = AuthenticatedDataSourceFactory(
         context = context,
-        httpDataSourceFactory = sidecarSubtitleHttpDataSourceFactory,
+        httpDataSourceFactory = Http11SwitchingDataSourceFactory(sidecarSubtitleHttpDataSourceFactory, sidecarSubtitleHttp11DataSourceFactory) { http11Only },
         authSession = mediaAuthSession,
         serverUrlProvider = { serverUrl },
         requestHeadersProvider = ::requestHeadersFor,
@@ -218,7 +234,7 @@ class SiloPlayerFactory(
     /** The video itself (manifest, segments, progressive bytes): may take the local route. */
     internal val contentDataSourceFactory = AuthenticatedDataSourceFactory(
         context = context,
-        httpDataSourceFactory = httpDataSourceFactory,
+        httpDataSourceFactory = Http11SwitchingDataSourceFactory(httpDataSourceFactory, http11DataSourceFactory) { http11Only },
         authSession = mediaAuthSession,
         serverUrlProvider = { serverUrl },
         requestHeadersProvider = { uri -> requestHeadersFor(uri).withLocalRoute(localRouteHeadersFor(uri)) },
@@ -731,6 +747,7 @@ class SiloPlayerFactory(
             RequestHeaderScope(streamUri, it)
         }
         authorizedMediaOrigin = AuthorizedMediaOrigin.of(absoluteUrl, authorizedMediaOriginSessionId, serverUrl)
+        http11Only = requiresHttp11(streamUrl)
         val mimeType = mediaItemMimeType(playMethod, container, delivery)
         mediaRouteScope = mediaRouteScopeFor(
             streamUri = streamUri,

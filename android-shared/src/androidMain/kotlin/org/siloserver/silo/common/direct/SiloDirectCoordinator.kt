@@ -20,6 +20,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.direct.ConnectionPath
 import org.siloserver.direct.ErrorCode
 import org.siloserver.direct.Intent
+import org.siloserver.direct.Reading
 import org.siloserver.direct.SiloDirectException
 import org.siloserver.silo.model.playback.MediaTransportBinding
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -282,6 +283,31 @@ class SiloDirectCoordinator(
                     guarded("dismiss ${action.type}") { bound.client.dismissAction(action.id) }
                 }
         }
+    }
+
+    // Answers to plan actions (contract v1 step 8), each on the client that raised its action.
+
+    /** Retires [actionId], or only its [planId] entry, on [from]'s client. False once that client is gone or the bundle refused. */
+    suspend fun dismissAction(from: DirectBinding, actionId: String, planId: String? = null): Boolean =
+        answer(from, "dismiss") { it.dismissAction(actionId, planId) }
+
+    /** Says the regular sample [sampleId] could not be taken. False once [from]'s client is gone or the bundle refused. */
+    suspend fun sampleFailed(from: DirectBinding, sampleId: String): Boolean =
+        answer(from, "sample failed") { it.sampleFailed(sampleId) }
+
+    /** Records [reading] on [from]'s client. False once that client is gone or the bundle refused. */
+    suspend fun recordReading(from: DirectBinding, reading: Reading): Boolean =
+        answer(from, "reading") { it.recordReading(reading) }
+
+    /** One answer to an action, made only while [from]'s client is the one served, so it never reaches a newer client. */
+    private suspend fun answer(from: DirectBinding, what: String, call: (DirectClient) -> Unit): Boolean = withContext(confined) {
+        if (!isServed(from)) return@withContext false
+        var answered = false
+        guarded(what) {
+            call(from.client)
+            answered = true
+        }
+        answered
     }
 
     private fun isServed(binding: DirectBinding): Boolean = binding.client === client && binding.generation == generation
@@ -642,7 +668,8 @@ class SiloDirectCoordinator(
                     // The handler's own work from here on. A `replan` leaves the
                     // status as soon as its successor plan is opened, with the
                     // handler still swapping the player: nothing here cancels it.
-                    scope.launch(handlers) { deliver(handler, action) }
+                    val origin = DirectBinding(from, acting, ::isServed)
+                    scope.launch(handlers) { deliver(handler, action, origin) }
                 }
                 else -> {
                     started += action.id
@@ -653,9 +680,9 @@ class SiloDirectCoordinator(
     }
 
     /** One delivery: a handler that fails ends only its own, and has taken the action all the same. */
-    private suspend fun deliver(handler: DirectPlanActionHandler, action: DirectPlanAction) {
+    private suspend fun deliver(handler: DirectPlanActionHandler, action: DirectPlanAction, from: DirectBinding) {
         try {
-            handler.handle(action)
+            handler.handle(action, from)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {

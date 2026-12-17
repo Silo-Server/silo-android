@@ -81,6 +81,9 @@ class SequencedPlaybackDirectTransportTest {
         var startDecision = ""
         var replanDecision = ""
         var dropReplan = false
+        /** Answered first, in turn, before [startDecision] and [replanDecision]: a status and its `Retry-After`, or null for none. */
+        val startRefusals = ArrayDeque<Pair<HttpStatusCode, String?>>()
+        val replanRefusals = ArrayDeque<Pair<HttpStatusCode, String?>>()
         val starts = mutableListOf<JsonObject>()
         val replans = mutableListOf<JsonObject>()
     }
@@ -93,15 +96,27 @@ class SequencedPlaybackDirectTransportTest {
         return when (req.url.encodedPath) {
             "/api/v2/playback/capabilities" -> reply(caps)
             "/api/v2/account/me" -> reply(account)
-            "/api/v2/playback/start" -> { server.starts += body(); reply(server.startDecision, HttpStatusCode.Created) }
+            "/api/v2/playback/start" -> {
+                server.starts += body()
+                server.startRefusals.removeFirstOrNull()?.let { (status, after) -> return refuse(status, after) }
+                reply(server.startDecision, HttpStatusCode.Created)
+            }
             "/api/v2/playback/session-1/replan" -> {
                 server.replans += body()
+                server.replanRefusals.removeFirstOrNull()?.let { (status, after) -> return refuse(status, after) }
                 if (server.dropReplan) throw IllegalStateException("lost replan reply")
                 reply(server.replanDecision)
             }
             else -> error("Unexpected request ${req.url}")
         }
     }
+
+    /** The server's `503 dependency_unavailable` problem, with [retryAfter] when given. */
+    private fun MockRequestHandleScope.refuse(status: HttpStatusCode, retryAfter: String?) = respond(
+        """{"type":"https://siloserver.org/problems/dependency_unavailable","code":"dependency_unavailable","title":"Unavailable","status":${status.value},"detail":"The device's connection state is temporarily unavailable."}""",
+        status,
+        headersOf(*listOfNotNull(HttpHeaders.ContentType to listOf("application/problem+json"), retryAfter?.let { HttpHeaders.RetryAfter to listOf(it) }).toTypedArray()),
+    )
 
     private fun runtime(server: Server, advisor: Advisor, identity: Identity = Identity(), store: Store = Store()): Pair<SequencedPlayback, HttpClient> {
         val c = HttpClient(MockEngine { handle(server, it) }) { install(ContentNegotiation) { json(SiloJson) } }
@@ -416,6 +431,80 @@ class SequencedPlaybackDirectTransportTest {
             val sent = identity.scope
             val plan = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(runtime.start(request())).data.playbackPlan!!
             assertEquals(sent, plan.directSource!!.scope)
+        } finally { c.close() }
+    }
+
+    // A start or replan whose enrollment could not be read (503 with Retry-After) is sent once more, unchanged.
+
+    @Test fun aStartRefusedWithRetryAfterIsSentOnceMoreUnchangedAfterTheWait() = runTest {
+        val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding("a")))
+        val server = Server().apply {
+            startDecision = decision("direct")
+            startRefusals += HttpStatusCode.ServiceUnavailable to "5"
+        }
+        val (runtime, c) = runtime(server, advisor)
+        try {
+            val began = testScheduler.currentTime
+            assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(runtime.start(request()))
+            assertEquals(2, server.starts.size)
+            assertEquals(server.starts[0], server.starts[1])
+            assertEquals(5_000, testScheduler.currentTime - began)
+            // The transport was asked once: the second send is the same body.
+            assertEquals(1, advisor.asked.size)
+        } finally { c.close() }
+    }
+
+    @Test fun aSecondRefusalOrAWaitPastTheBoundEndsTheStartWithTheRefusal() = runTest {
+        // Refused again after the wait: two sends. A wait past the bound, or none named: one.
+        for ((refusals, sends) in listOf(listOf<String?>("5", "5") to 2, listOf<String?>("600") to 1, listOf<String?>(null) to 1)) {
+            val server = Server().apply {
+                startDecision = decision("direct")
+                refusals.forEach { startRefusals += HttpStatusCode.ServiceUnavailable to it }
+            }
+            val (runtime, c) = runtime(server, Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding("a"))))
+            try {
+                assertEquals(503, assertIs<ApiResult.Error>(runtime.start(request())).code, "$refusals")
+                assertEquals(sends, server.starts.size, "$refusals")
+            } finally { c.close() }
+        }
+    }
+
+    @Test fun aReplanRefusedWithRetryAfterIsSentOnceMoreUnchanged() = runTest {
+        val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding("a")))
+        val server = Server().apply {
+            startDecision = decision("direct")
+            replanDecision = decision("regular").replace("plan-0001", "plan-0002").replace("plan-key-0001", "plan-key-0002")
+            replanRefusals += HttpStatusCode.ServiceUnavailable to "5"
+        }
+        val (runtime, c) = runtime(server, advisor)
+        try {
+            runtime.start(request())
+            assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(
+                runtime.replan("session-1", replanRequest("replan-1", FAILURE_RECOVERY_V3_OPERATION)),
+            )
+            assertEquals(2, server.replans.size)
+            assertEquals(server.replans[0], server.replans[1])
+        } finally { c.close() }
+    }
+
+    @Test fun aReplanAnsweringAReplanActionSendsTheActionsTransportOverThePlanOnScreen() = runTest {
+        val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding("a")))
+        val server = Server().apply {
+            startDecision = decision("direct")
+            replanDecision = decision("regular").replace("plan-0001", "plan-0002").replace("plan-key-0001", "plan-key-0002")
+        }
+        val (runtime, c) = runtime(server, advisor)
+        try {
+            runtime.start(request())
+            runtime.replan(
+                "session-1", replanRequest("replan-1", FAILURE_RECOVERY_V3_OPERATION),
+                ReplanTransportContext(userIntent = false, renderedTransport = MEDIA_TRANSPORT_DIRECT, actionTransport = MEDIA_TRANSPORT_REGULAR),
+            )
+            val sent = server.replans.single()
+            assertEquals(MEDIA_TRANSPORT_REGULAR, sent.transport())
+            assertEquals(FAILURE_RECOVERY_V3_OPERATION, sent["operation"]?.jsonPrimitive?.content)
+            // Not a fresh answer: the action decided.
+            assertEquals(1, advisor.asked.size)
         } finally { c.close() }
     }
 }

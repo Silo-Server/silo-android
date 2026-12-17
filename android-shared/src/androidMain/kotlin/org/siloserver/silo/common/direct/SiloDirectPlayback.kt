@@ -1,7 +1,6 @@
 package org.siloserver.silo.common.direct
 
 import android.util.Log
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,19 +41,27 @@ class SiloDirectPlayback(
     private val log: (String) -> Unit = { Log.i(TAG, it) },
 ) : PlaybackMediaTransport, PlaybackRouteOpener {
 
-    /** One open: its handle, the identity whose bearer it carries, and the coordinator that opened it. */
-    private class Open(
+    /**
+     * One open: its handle, the identity whose bearer it carries, the
+     * coordinator that opened it, and the server's plan JSON it was opened
+     * from, kept while it is open (contract v1 step 7.1).
+     */
+    internal class Open(
         val handle: DirectPlanHandle,
         val identity: AuthScopeSnapshot,
         val owner: SiloDirectCoordinator,
+        val planJson: String,
     ) : PlaybackRoute {
         override val mediaTransport: String get() = handle.route.mediaTransport.wire
         override val executor: String get() = handle.route.executor.name.lowercase()
+        override val requireHttp11: Boolean get() = handle.route.requireHttp11
+        val planId: String get() = handle.route.planId
         val isGateway: Boolean get() = handle.route.executor == PlanRoute.Executor.GATEWAY
         override fun toString(): String = "Route($handle)"
     }
 
-    private val open = ConcurrentHashMap.newKeySet<Open>()
+    /** In the order they opened: the last of a plan ID is its newest open. */
+    private val open = java.util.concurrent.CopyOnWriteArraySet<Open>()
 
     init {
         scope.launch { tokenManager.tokensSaved.collect { reauthorize() } }
@@ -87,7 +94,7 @@ class SiloDirectPlayback(
         }
         // From here to the return nothing suspends: the caller registers the
         // route as soon as this returns, or it was closed (contract v1 step 7.8).
-        val route = Open(handle, identity, owner)
+        val route = Open(handle, identity, owner, source.json)
         val mounted = if (route.isGateway) {
             val routed = runCatching { plan.withRoutePlan(handle.route.plan) }.getOrNull()
             val listed = routed?.let { DirectGatewayRoutes.register(route, it.stream.url) { reauthorize(route) } }
@@ -121,6 +128,14 @@ class SiloDirectPlayback(
         coordinator()?.dismissPlanActions(source.binding, plan.planId)
     }
 
+    /**
+     * The newest open route of [planId] that [from]'s client opened, or null: a plan
+     * this process is not playing, or one a client other than the action's
+     * opened.
+     */
+    internal fun routeFor(planId: String, from: DirectBinding): Open? =
+        open.lastOrNull { it.planId == planId && it.handle.binding.client === from.client }
+
     /** Gives every open gateway route the bearer its identity holds now. */
     private suspend fun reauthorize() {
         for (route in open.toList()) {
@@ -134,7 +149,7 @@ class SiloDirectPlayback(
         return route.owner.updateAuthorization(route.handle, bearer)
     }
 
-    private suspend fun bearerFor(identity: AuthScopeSnapshot): String? = try {
+    internal suspend fun bearerFor(identity: AuthScopeSnapshot): String? = try {
         tokenManager.getAccessTokenForScope(identity)?.takeIf(String::isNotBlank)
     } catch (e: CancellationException) {
         throw e

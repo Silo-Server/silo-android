@@ -6,6 +6,7 @@ import org.siloserver.direct.FailureReason
 import org.siloserver.direct.Intent
 import org.siloserver.direct.MediaTransport
 import org.siloserver.direct.PlanRoute
+import org.siloserver.direct.Reading
 import org.siloserver.silo.model.playback.MediaTransportBinding
 
 /**
@@ -127,6 +128,8 @@ interface DirectClient {
     fun closePlan(route: DirectRoute)
     fun updateAuthorization(route: DirectRoute, bearer: String)
     fun dismissAction(actionId: String, planId: String? = null)
+    fun sampleFailed(sampleId: String)
+    fun recordReading(reading: Reading)
     /** The status now, read from the bundle rather than the last one delivered. */
     fun status(): DirectStatus
     suspend fun close()
@@ -232,14 +235,17 @@ interface DirectServer {
  * Handles the actions that belong to an open plan. The playback side
  * registers one once it opens plans; until then the coordinator keeps them.
  *
- * Each action is handed over once. The coordinator does not cancel a handler
- * at work, not when its action leaves the status and not when the client
- * closes, so the handler finds out from its own calls that the plan or the
- * client is gone. A handler that throws has taken its action: it is not
+ * Each action is handed over once, with [from], the client that raised it:
+ * the coordinator's answers taking it ([SiloDirectCoordinator.dismissAction],
+ * [SiloDirectCoordinator.sampleFailed], [SiloDirectCoordinator.recordReading])
+ * reach that client only, never a newer one. The coordinator does not cancel
+ * a handler at work, not when its action leaves the status and not when the
+ * client closes, so the handler finds out from its own calls that the plan or
+ * the client is gone. A handler that throws has taken its action: it is not
  * offered again.
  */
 fun interface DirectPlanActionHandler {
-    suspend fun handle(action: DirectPlanAction)
+    suspend fun handle(action: DirectPlanAction, from: DirectBinding)
 }
 
 /** What the coordinator holds now, for later slices and the debug broadcast. */

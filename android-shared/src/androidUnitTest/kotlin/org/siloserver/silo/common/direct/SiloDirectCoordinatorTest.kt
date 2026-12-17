@@ -523,14 +523,14 @@ class SiloDirectCoordinatorTest {
         assertEquals(listOf("replan", "teleport"), direct.state.value.status?.actions?.map { it.type })
 
         val handled = mutableListOf<DirectPlanAction>()
-        direct.planActionHandler = DirectPlanActionHandler { handled += it }
+        direct.planActionHandler = DirectPlanActionHandler { it, _ -> handled += it }
         runCurrent()
         assertEquals(listOf<DirectPlanAction>(replan), handled)
 
         // Neither a later status nor a second registration delivers it again.
         client.out.emit(status(replan, engine = "starting"))
         runCurrent()
-        direct.planActionHandler = DirectPlanActionHandler { handled += it }
+        direct.planActionHandler = DirectPlanActionHandler { it, _ -> handled += it }
         runCurrent()
         assertEquals(listOf<DirectPlanAction>(replan), handled)
     }
@@ -539,7 +539,7 @@ class SiloDirectCoordinatorTest {
     fun `a handler that throws does not stop later actions`() = runTest {
         val direct = started()
         val handled = mutableListOf<String>()
-        direct.planActionHandler = DirectPlanActionHandler {
+        direct.planActionHandler = DirectPlanActionHandler { it, _ ->
             handled += it.id
             if (it.id == "p1") throw IllegalStateException("player gone")
         }
@@ -560,7 +560,7 @@ class SiloDirectCoordinatorTest {
         val direct = started()
         val swapping = CompletableDeferred<Unit>()
         val finished = mutableListOf<String>()
-        direct.planActionHandler = DirectPlanActionHandler {
+        direct.planActionHandler = DirectPlanActionHandler { it, _ ->
             swapping.await()
             finished += it.id
         }
@@ -620,7 +620,7 @@ class SiloDirectCoordinatorTest {
         direct.invalidateCapability()
         runCurrent()
         val handled = mutableListOf<DirectPlanAction>()
-        direct.planActionHandler = DirectPlanActionHandler { handled += it }
+        direct.planActionHandler = DirectPlanActionHandler { it, _ -> handled += it }
 
         val withdrawing = CompletableDeferred<WithdrawAnswer>()
         server.withdrawGate = withdrawing
@@ -797,7 +797,18 @@ class SiloDirectCoordinatorTest {
             if (stale) throw SiloDirectException(ErrorCode.STALE)
             calls += "authorize ${route.plan} $bearer"
         }
-        override fun dismissAction(actionId: String, planId: String?) { calls += "dismiss $actionId" }
+        /** Answers that reached this client after it closed: the coordinator should send none. */
+        var answersAfterClose = 0
+        private fun answered(call: String) {
+            if (closed) {
+                answersAfterClose++
+                throw SiloDirectException(ErrorCode.CLOSED)
+            }
+            calls += call
+        }
+        override fun dismissAction(actionId: String, planId: String?) = answered("dismiss $actionId" + (planId?.let { " $it" } ?: ""))
+        override fun sampleFailed(sampleId: String) = answered("sampleFailed $sampleId")
+        override fun recordReading(reading: org.siloserver.direct.Reading) = answered("reading ${reading.sampleId} ${reading.kbps}")
         override fun status(): DirectStatus = current
         override suspend fun close() {
             closeFailure?.let { throw it }
@@ -952,6 +963,57 @@ class SiloDirectCoordinatorTest {
         )
         direct.dismissPlanActions(binding, "plan-1")
         assertEquals(listOf("dismiss p1", "dismiss s1"), client.calls.filter { it.startsWith("dismiss") })
+    }
+
+    @Test
+    fun `each plan action type is handed over once however many statuses list it`() = runTest {
+        val direct = started()
+        val client = clients.single()
+        val handled = mutableListOf<String>()
+        direct.planActionHandler = DirectPlanActionHandler { it, _ -> handled += it.id }
+        val actions = arrayOf<DirectAction>(
+            replan,
+            DirectPlanAction.StopDirectOnly("x1", "plan-1", FailureReason.NO_PATH),
+            DirectPlanAction.RegularSample("r1", "sample-1", "plan-1", 1_000, 2_000, false),
+            DirectPlanAction.ReopenPlans("o1", listOf("plan-1")),
+        )
+        client.out.emit(status(*actions))
+        runCurrent()
+        client.out.emit(status(*actions, engine = "active"))
+        runCurrent()
+        assertEquals(listOf("p1", "x1", "r1", "o1"), handled)
+    }
+
+    @Test
+    fun `answers to an action reach the client that raised it and never a newer one`() = runTest {
+        val direct = started()
+        val first = clients.single()
+        var origin: DirectBinding? = null
+        direct.planActionHandler = DirectPlanActionHandler { _, from -> origin = from }
+        first.out.emit(status(replan))
+        runCurrent()
+        val from = checkNotNull(origin)
+        val reading = org.siloserver.direct.Reading(
+            org.siloserver.direct.Reading.Transport.REGULAR, 8_000, 1_000_000, 1_000, 1L, 1,
+            org.siloserver.direct.Reading.Source.SAMPLE, org.siloserver.direct.Reading.HttpProtocol.H1, false, "sample-1",
+        )
+
+        assertTrue(direct.dismissAction(from, "p1"))
+        assertTrue(direct.sampleFailed(from, "sample-1"))
+        assertTrue(direct.recordReading(from, reading))
+        assertEquals(listOf("dismiss p1", "sampleFailed sample-1", "reading sample-1 8000"), first.calls.takeLast(3))
+
+        // A new client for a new address: the old action's answers go nowhere.
+        direct.update(account.copy(baseUrl = "https://other.example"))
+        runCurrent()
+        val second = clients.last()
+        assertFalse(direct.dismissAction(from, "p1", "plan-1"))
+        assertFalse(direct.sampleFailed(from, "sample-1"))
+        assertFalse(direct.recordReading(from, reading))
+        assertTrue(second.calls.none { it.startsWith("dismiss") || it.startsWith("sample") || it.startsWith("reading") })
+        assertEquals(3, first.calls.count { it.startsWith("dismiss") || it.startsWith("sample") || it.startsWith("reading") })
+        // Not even the closed client it came from is called.
+        assertEquals(0, first.answersAfterClose)
     }
 
     private inner class FakeServer : DirectServer {

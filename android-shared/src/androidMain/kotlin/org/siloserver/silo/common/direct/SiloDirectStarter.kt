@@ -63,9 +63,22 @@ object SiloDirect {
         if (playing === route) playing = null
     }
 
+    /**
+     * The process's plan action handler, which the playback side sets once its
+     * video session manager exists. It reaches the coordinator installed
+     * before or after it.
+     */
+    @Volatile
+    var planActionHandler: DirectPlanActionHandler? = null
+        set(value) {
+            field = value
+            coordinator?.planActionHandler = value
+        }
+
     /** The starter installs the process's coordinator; tests install their own and null after. */
     fun install(coordinator: SiloDirectCoordinator?) {
         this.coordinator = coordinator
+        planActionHandler?.let { coordinator?.planActionHandler = it }
     }
 
     /** The detail page of an item of [type] opened. Audio and reading items play nothing from here. */

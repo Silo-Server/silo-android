@@ -68,6 +68,8 @@ class SiloDirectPlaybackTest {
         override fun closePlan(route: DirectRoute) { calls += "close" }
         override fun updateAuthorization(route: DirectRoute, bearer: String) { calls += "authorize $bearer" }
         override fun dismissAction(actionId: String, planId: String?) = Unit
+        override fun sampleFailed(sampleId: String) = Unit
+        override fun recordReading(reading: org.siloserver.direct.Reading) = Unit
         override fun status() = DirectStatus("off", "regular", "regular", "", emptyList(), emptyList())
         override suspend fun close() = Unit
     }
