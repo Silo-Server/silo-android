@@ -1020,13 +1020,37 @@ class PlayerViewModel(
         override suspend fun stopForDirect(sessionId: String): Boolean = withContext(Dispatchers.Main.immediate) {
             stopDirectUnavailable(sessionId)
         }
+    }
 
-        // Android keeps its listener in the background, so `reopen_plans` should not
-        // come; if it does, the network-failure recovery mounts a fresh plan.
-        override suspend fun remountForDirect(
-            sessionId: String,
-            reopened: org.siloserver.silo.common.player.VideoRouteReturn.Reopened,
-        ): Boolean = recoverForDirect(sessionId)
+    /**
+     * Applies the manager's route change ([PlaybackSessionManager.routeChanges])
+     * for the session this screen plays, whatever caused it: the same plan on
+     * its new URLs, remounted where it plays, or the recovery of a failed plan
+     * when there are none.
+     */
+    private fun applyRouteChange(sessionId: String, change: org.siloserver.silo.common.player.VideoRouteReturn) {
+        val state = _uiState.value
+        if (state.sessionId != sessionId) return
+        when (change) {
+            is org.siloserver.silo.common.player.VideoRouteReturn.Reopened -> {
+                val urls = change.session.subtitleUrls.orEmpty().associate { it.index to it.url }
+                _uiState.update { current ->
+                    current.copy(
+                        playbackPlan = change.session.playbackPlan ?: current.playbackPlan,
+                        streamUrl = change.plan.stream.url,
+                        requestHeaders = change.plan.stream.effectiveRequestHeaders,
+                        subtitleTracks = current.subtitleTracks.map { track -> urls[track.index]?.let { track.copy(url = it) } ?: track },
+                    )
+                }
+                // A screen on an error stays there; its URLs are current for a retry.
+                if (_uiState.value.error == null) reopenSameRoute(_uiState.value, "client_retry=direct_route_changed")
+            }
+            org.siloserver.silo.common.player.VideoRouteReturn.Unavailable -> startProtocolV3Replan(
+                classification = "source_unavailable",
+                notice = "The playback route could not be opened again.",
+                state = state,
+            )
+        }
     }
 
     /**
@@ -1072,6 +1096,13 @@ class PlayerViewModel(
 
     init {
         playbackSessionManager.attachDirectRecoveryTarget(directRecovery)
+        viewModelScope.launch {
+            combine(playbackSessionManager.routeChanges, _uiState.map { it.sessionId }.distinctUntilChanged()) { changes, sessionId ->
+                sessionId?.takeIf { it in changes }
+            }.collect { sessionId ->
+                sessionId?.let { playbackSessionManager.takeRouteChange(it) }?.let { applyRouteChange(sessionId, it) }
+            }
+        }
         // The session manager reads the stored mode itself; the controller
         // follows it here.
         viewModelScope.launch {
@@ -4558,9 +4589,14 @@ class PlayerViewModel(
             )
             return
         }
-        val sourcePosition = decision.plan.timeline.sourceStartSeconds
+        val plannedPosition = decision.plan.timeline.sourceStartSeconds
             .takeIf { it.isFinite() && it >= 0.0 }
             ?: request.targetSourceSec
+        // A forced mount of a superseded seek lands where the viewer asked last,
+        // when the plan reaches it, not on the superseded seek's target.
+        val latestAsked = (queuedServerSeek?.targetSourceSec ?: activeSeekTargetSec).takeIf { force }
+        val latestPlayerStart = latestAsked?.let { decision.session.playbackPlan?.timeline?.playerPositionForSource(it) }
+        val sourcePosition = if (latestPlayerStart != null) checkNotNull(latestAsked) else plannedPosition
         val catalogVersion = before.versions.getOrNull(before.selectedVersionIndex)
         val authoritativeSubtitles = enrichAuthoritativePlaybackSubtitleChoices(
             catalogTracks = catalogVersion?.subtitleTracks.orEmpty(),
@@ -4625,7 +4661,7 @@ class PlayerViewModel(
                 requestHeaders = decision.plan.stream.effectiveRequestHeaders,
                 authorizedMediaOriginSessionId = decision.plan.authorizedMediaOriginSessionId,
                 container = decision.plan.stream.container ?: current.container,
-                startPosition = decision.plan.timeline.playerStartSeconds,
+                startPosition = latestPlayerStart ?: decision.plan.timeline.playerStartSeconds,
                 mediaMountGeneration = mountGeneration,
                 position = sourcePosition,
                 bufferedPosition = sourcePosition,

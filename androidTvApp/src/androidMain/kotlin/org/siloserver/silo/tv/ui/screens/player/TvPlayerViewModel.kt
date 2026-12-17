@@ -1583,17 +1583,38 @@ class TvPlayerViewModel(
         override suspend fun stopForDirect(sessionId: String): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
             stopDirectUnavailable(sessionId)
         }
+    }
 
-        override suspend fun remountForDirect(
-            sessionId: String,
-            reopened: org.siloserver.silo.common.player.VideoRouteReturn.Reopened,
-        ): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-            val state = _uiState.value
-            if (state.sessionId != sessionId) return@withContext false
-            _uiState.value = state.onReopenedRoute(reopened).copy(
-                transportMountNonce = nextTypedSubtitleMountNonce(state.committedSubtitleIdentity),
+    /**
+     * The route changes this screen applied, by session, for a subtitle
+     * rollback that restores an older snapshot afterwards: it lays them over
+     * that snapshot instead of its dead URLs. Cleared as a new transaction
+     * records its snapshot.
+     */
+    private val appliedRouteChanges = mutableMapOf<String, VideoRouteReturn.Reopened>()
+
+    /**
+     * Applies the manager's route change ([PlaybackSessionManager.routeChanges])
+     * for the session this screen plays, whatever caused it: a mount of the
+     * new URLs, or the recovery of a failed plan when there are none.
+     */
+    private fun applyRouteChange(sessionId: String, change: VideoRouteReturn) {
+        val state = _uiState.value
+        if (state.sessionId != sessionId) return
+        when (change) {
+            is VideoRouteReturn.Reopened -> {
+                appliedRouteChanges[sessionId] = change
+                val reopened = state.onReopenedRoute(change)
+                // A damaged video stays stopped; its URLs are current for a retry.
+                _uiState.value = if (state.error == TvPlayerErrors.DAMAGED_VIDEO) reopened else reopened.copy(
+                    transportMountNonce = nextTypedSubtitleMountNonce(state.committedSubtitleIdentity),
+                )
+            }
+            VideoRouteReturn.Unavailable -> startProtocolV3Replan(
+                classification = "source_unavailable",
+                notice = "The playback route could not be opened again.",
+                state = state,
             )
-            true
         }
     }
 
@@ -1638,6 +1659,13 @@ class TvPlayerViewModel(
 
     init {
         playbackSessionManager.attachDirectRecoveryTarget(directRecovery)
+        viewModelScope.launch {
+            combine(playbackSessionManager.routeChanges, _uiState.map { it.sessionId }.distinctUntilChanged()) { changes, sessionId ->
+                sessionId?.takeIf { it in changes }
+            }.collect { sessionId ->
+                sessionId?.let { playbackSessionManager.takeRouteChange(it) }?.let { applyRouteChange(sessionId, it) }
+            }
+        }
         viewModelScope.launch {
             _uiState.collect { state ->
                 sendStagedSubtitleIfCommitted(
@@ -2669,6 +2697,7 @@ class TvPlayerViewModel(
         lastAdoptedSessionId = ready.session.sessionId
         if (!adoption.isCurrent()) return TvSubtitleAdoptionResult.Superseded
         unpublishedSubtitleUi[ready.session.sessionId] = before
+        appliedRouteChanges.clear()
         if (fileId != before.mediaFileId &&
             adoption.committed.identity == SubtitleIdentity.Off &&
             adoption.requestedIdentity != SubtitleIdentity.Off
@@ -2784,7 +2813,8 @@ class TvPlayerViewModel(
         // The manager already went back to the predecessor's plan. When a newer
         // open of its session had replaced its Silo Direct route, it opened that
         // plan again: its kept URLs are dead and the new ones are mounted here.
-        val returnedRoute = predecessor?.sessionId?.let(playbackSessionManager::takeReturnedRoute)
+        // Taken here when this runs first; else the route-change consumer applied it already.
+        val returnedRoute = predecessor?.sessionId?.let { playbackSessionManager.takeRouteChange(it) ?: appliedRouteChanges.remove(it) }
         unpublishedForcedSubtitleOff.remove(playback.sessionId)
         val inPlace = unpublishedInPlaceSubtitles.remove(playback.sessionId)
         // A replacement the controller adopted sends its summary when the
@@ -2802,6 +2832,14 @@ class TvPlayerViewModel(
         if (lastAdoptedSessionId == playback.sessionId) {
             lastAdoptedSessionId = predecessor?.sessionId
         }
+        // A route change taken here that no branch below mounts still reaches the player.
+        val mountsHere = rollbackMountsRouteChange(
+            restoreUi = restoreUi,
+            hasSnapshot = predecessor != null,
+            inPlace = inPlace,
+            damagedVideo = _uiState.value.error == TvPlayerErrors.DAMAGED_VIDEO,
+        )
+        if (returnedRoute != null && !mountsHere) predecessor?.sessionId?.let { applyRouteChange(it, returnedRoute) }
         // Settle ownership even after a damaged sample, but never remount the predecessor.
         if (_uiState.value.error == TvPlayerErrors.DAMAGED_VIDEO) return true
         if (restoreUi && predecessor != null && inPlace) {
@@ -2823,22 +2861,9 @@ class TvPlayerViewModel(
             }
             reselectMountedSubtitle(predecessor.committedSubtitleIdentity)
         } else if (restoreUi && predecessor != null && returnedRoute == VideoRouteReturn.Unavailable) {
-            // Its route could not be opened again: keep what is mounted rather
-            // than the dead URLs, and recover as a failed plan would.
-            _uiState.update { current ->
-                predecessor.copy(
-                    playbackPlan = current.playbackPlan,
-                    streamUrl = current.streamUrl,
-                    requestHeaders = current.requestHeaders,
-                    subtitleUrls = current.subtitleUrls,
-                    transportMountNonce = current.transportMountNonce,
-                )
-            }
-            startProtocolV3Replan(
-                classification = "source_unavailable",
-                notice = "The restored playback route could not be opened.",
-                state = _uiState.value,
-            )
+            // No route could be opened: keep what is mounted rather than dead
+            // URLs, and recover as a failed plan would.
+            applyRouteChange(predecessor.sessionId ?: return true, returnedRoute)
         } else if (restoreUi && predecessor != null) {
             val identity = predecessor.committedSubtitleIdentity
             val restored = (returnedRoute as? VideoRouteReturn.Reopened)?.let { predecessor.onReopenedRoute(it) }
@@ -8876,3 +8901,12 @@ internal fun TvPlayerViewModel.UiState.withoutPlaybackClock(): TvPlayerViewModel
 
 internal fun TvPlayerViewModel.UiState.toPlaybackClock(): PlaybackClock =
     PlaybackClock(position = position, duration = duration)
+
+/**
+ * Whether a subtitle rollback mounts the route change it took itself, by
+ * restoring its snapshot on the new URLs. Otherwise (no UI restore, an
+ * adoption that left no snapshot, an in-place rollback, a damaged video)
+ * the change goes to the route-change consumer, so none is taken and lost.
+ */
+internal fun rollbackMountsRouteChange(restoreUi: Boolean, hasSnapshot: Boolean, inPlace: Boolean, damagedVideo: Boolean): Boolean =
+    restoreUi && hasSnapshot && !inPlace && !damagedVideo

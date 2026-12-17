@@ -174,3 +174,10 @@ value class PlaybackDiagnosticsCode private constructor(val wireValue: String) {
         )
     }
 }
+
+/**
+ * Whether a video start is a Watch Party start, member or host: it has the
+ * room's playback context, or names a room. Such a start, and its replans,
+ * never ask Silo Direct.
+ */
+fun isWatchPartyStart(hasRoomContext: Boolean, roomId: String?): Boolean = hasRoomContext || !roomId.isNullOrBlank()

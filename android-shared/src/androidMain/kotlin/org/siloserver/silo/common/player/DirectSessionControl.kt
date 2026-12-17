@@ -20,7 +20,11 @@ interface DirectSessionControl {
     /** Stops [route]'s session, closing the route, and leaves its screen on the `direct_unavailable` error. False when it is not playing. */
     suspend fun stopForDirect(route: PlaybackRoute): Boolean
 
-    /** Opens [route]'s plan again and has its screen mount the new URLs. False when it is not playing or could not be opened. */
+    /**
+     * Opens [route]'s plan again and signals its screen to mount the new URLs
+     * ([PlaybackSessionManager.routeChanges]), or to recover when it could
+     * not be opened. False when it is not playing or could not be opened.
+     */
     suspend fun reopenForDirect(route: PlaybackRoute): Boolean
 }
 
@@ -53,7 +57,4 @@ interface DirectRecoveryTarget {
 
     /** Stops [sessionId] and shows the `direct_unavailable` error the start path uses. */
     suspend fun stopForDirect(sessionId: String): Boolean
-
-    /** Mounts [reopened], [sessionId]'s plan on its new URLs. */
-    suspend fun remountForDirect(sessionId: String, reopened: VideoRouteReturn.Reopened): Boolean
 }

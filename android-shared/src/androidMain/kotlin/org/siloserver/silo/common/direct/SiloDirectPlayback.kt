@@ -86,7 +86,8 @@ class SiloDirectPlayback(
             return RouteOpening.Failed(
                 notRunnable = e.code == ErrorCode.PLAN_NOT_RUNNABLE,
                 reason = e.code.wire,
-                directOnly = owner.isDirectOnly,
+                // The client closed or was replaced: every route it held is gone.
+                routeLost = e.code == ErrorCode.CLOSED,
             )
         } catch (e: Throwable) {
             log("plan not opened: ${e::class.simpleName}")
@@ -97,7 +98,9 @@ class SiloDirectPlayback(
         val route = Open(handle, identity, owner, source.json)
         val mounted = if (route.isGateway) {
             val routed = runCatching { plan.withRoutePlan(handle.route.plan) }.getOrNull()
-            val listed = routed?.let { DirectGatewayRoutes.register(route, it.stream.url) { reauthorize(route) } }
+            val listed = routed?.let {
+                DirectGatewayRoutes.register(route, it.stream.url, reauthorize = { reauthorize(route) }, isLive = { handle.binding.isLive })
+            }
             if (routed == null || listed == null) {
                 owner.closePlan(handle)
                 log("plan not opened: unreadable gateway route")
@@ -109,7 +112,7 @@ class SiloDirectPlayback(
             plan
         }
         open += route
-        SiloDirect.playing = route
+        SiloDirect.opened(route)
         log("plan opened executor=${route.executor} transport=${route.mediaTransport}")
         return RouteOpening.Opened(route, mounted)
     }
@@ -118,10 +121,20 @@ class SiloDirectPlayback(
         val closing = route as? Open ?: return
         if (!open.remove(closing)) return
         DirectGatewayRoutes.unregister(closing, replaced)
-        SiloDirect.clearPlaying(closing)
+        SiloDirect.closed(closing)
         closing.owner.closePlan(closing.handle)
         log("plan closed executor=${closing.executor} transport=${closing.mediaTransport}")
     }
+
+    override fun replacing(route: PlaybackRoute) {
+        (route as? Open)?.let(DirectGatewayRoutes::replacing)
+    }
+
+    override fun notReplacing(route: PlaybackRoute) {
+        (route as? Open)?.let(DirectGatewayRoutes::notReplacing)
+    }
+
+    override val isDirectOnly: Boolean get() = coordinator()?.isDirectOnly == true
 
     override suspend fun dismissPlanActions(plan: PlaybackPlanV3) {
         val source = plan.directSource ?: return

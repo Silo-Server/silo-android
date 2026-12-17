@@ -54,14 +54,26 @@ object SiloDirect {
     var coordinator: SiloDirectCoordinator? = null
         private set
 
-    /** The route of the plan opened last that is still open, for the debug broadcast. */
-    @Volatile
-    var playing: org.siloserver.silo.common.player.PlaybackRoute? = null
-        internal set
+    /** The open routes, oldest first. */
+    private val openRoutes = java.util.concurrent.CopyOnWriteArrayList<org.siloserver.silo.common.player.PlaybackRoute>()
 
-    internal fun clearPlaying(route: org.siloserver.silo.common.player.PlaybackRoute) {
-        if (playing === route) playing = null
+    /**
+     * The route the debug broadcast describes: the newest that is still open,
+     * which is the playing session's. A next-up session's route that closes
+     * while another plays leaves the playing one in place.
+     */
+    val playing: org.siloserver.silo.common.player.PlaybackRoute? get() = openRoutes.lastOrNull()
+
+    internal fun opened(route: org.siloserver.silo.common.player.PlaybackRoute) {
+        openRoutes.remove(route)
+        openRoutes.add(route)
     }
+
+    internal fun closed(route: org.siloserver.silo.common.player.PlaybackRoute) {
+        openRoutes.remove(route)
+    }
+
+    internal fun clearForTest() = openRoutes.clear()
 
     /**
      * The process's plan action handler, which the playback side sets once its

@@ -143,7 +143,10 @@ class SiloDirectPlanActionsTest {
     private lateinit var actions: SiloDirectPlanActions
 
     @AfterTest
-    fun tearDown() = DirectGatewayRoutes.clearForTest()
+    fun tearDown() {
+        DirectGatewayRoutes.clearForTest()
+        SiloDirect.clearForTest()
+    }
 
     private val server = object : DirectServer {
         override suspend fun capability(account: DirectAccount) = CapabilityAnswer.Document("""{"state":"available","allowed":true}""")

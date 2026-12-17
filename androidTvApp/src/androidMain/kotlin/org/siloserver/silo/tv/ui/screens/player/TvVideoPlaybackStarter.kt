@@ -330,7 +330,7 @@ class TvVideoPlaybackStarter(
                     watchPartyPreparation = room?.preparation,
                     // A room member's start has no preparation without an up-next
                     // transition; it is a Watch Party start all the same.
-                    watchParty = room != null || !request.roomId.isNullOrBlank(),
+                    watchParty = org.siloserver.silo.common.player.video.isWatchPartyStart(room != null, request.roomId),
                 )
             ) {
                 is ApiResult.Success -> r.data
@@ -347,7 +347,13 @@ class TvVideoPlaybackStarter(
                 )
                 is ApiResult.NetworkError -> return failure(
                     request.contentId,
-                    TvPlayerErrors.NETWORK_PREFIX + r.exception.message,
+                    // A Direct plan that could not be opened carries no message: the catalog's
+                    // "Playback is unavailable right now." stands in, translated, never "null".
+                    if (r.exception is org.siloserver.silo.common.player.DirectPlanNotOpenedException) {
+                        SERVER_TERMINAL_FALLBACK_MESSAGE
+                    } else {
+                        TvPlayerErrors.NETWORK_PREFIX + r.exception.message
+                    },
                     r.exception,
                     PlaybackDiagnosticsCode.NETWORK,
                 )

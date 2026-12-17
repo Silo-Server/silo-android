@@ -83,7 +83,10 @@ class SiloDirectPlaybackTest {
     }
 
     @AfterTest
-    fun tearDown() = DirectGatewayRoutes.clearForTest()
+    fun tearDown() {
+        DirectGatewayRoutes.clearForTest()
+        SiloDirect.clearForTest()
+    }
 
     private val logs = mutableListOf<String>()
     private var coordinator: SiloDirectCoordinator? = null
@@ -139,7 +142,7 @@ class SiloDirectPlaybackTest {
     fun `the bundle's refusal reaches the player as a failure, plan_not_runnable marked`() = runTest {
         val (playback, client, _) = setUp()
         client.openFailure = SiloDirectException(ErrorCode.PLAN_NOT_RUNNABLE)
-        assertEquals(RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable", directOnly = false), playback.open(playback.plan()))
+        assertEquals(RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable"), playback.open(playback.plan()))
         client.openFailure = IllegalStateException("bundle bug")
         assertEquals(RouteOpening.Failed(notRunnable = false, reason = "IllegalStateException"), playback.open(playback.plan()))
         assertEquals(RouteOpening.NotOpened, playback.open(playback.plan().copy(directSource = null)))
@@ -199,11 +202,34 @@ class SiloDirectPlaybackTest {
     }
 
     @Test
-    fun `a Direct-only device's refused open is marked so the start does not fall back`() = runTest {
-        val (playback, client, _) = setUp()
+    fun `the opener answers whether the device is direct-only from its connection path`() = runTest {
+        val (playback, _, _) = setUp()
+        assertFalse(playback.isDirectOnly)
         coordinator!!.connectionPath(ConnectionPath.DIRECT_ONLY)
         runCurrent()
-        client.openFailure = SiloDirectException(ErrorCode.PLAN_NOT_RUNNABLE)
-        assertEquals(RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable", directOnly = true), playback.open(playback.plan()))
+        assertTrue(playback.isDirectOnly)
+    }
+
+    @Test
+    fun `the debug status describes the route still playing when a newer one closes`() = runTest {
+        val (playback, _, _) = setUp()
+        val playing = assertIs<RouteOpening.Opened>(playback.open(playback.plan()))
+        val nextUp = assertIs<RouteOpening.Opened>(playback.open(playback.plan()))
+        assertEquals(nextUp.route, SiloDirect.playing)
+        playback.close(nextUp.route)
+        assertEquals(playing.route, SiloDirect.playing)
+    }
+
+    @Test
+    fun `a route whose client is gone leaves the cleartext allowlist`() = runTest {
+        val (playback, _, _) = setUp()
+        val opened = assertIs<RouteOpening.Opened>(playback.open(playback.plan()))
+        assertTrue(DirectGatewayRoutes.approves(opened.plan.stream.url))
+        coordinator!!.update(account.copy(baseUrl = "https://other.example"))
+        runCurrent()
+        assertFalse(DirectGatewayRoutes.approves(opened.plan.stream.url))
+        assertNull(DirectGatewayRoutes.routeFor(opened.plan.stream.url))
+        // Gone, not replaced: nothing about it is ignored.
+        assertFalse(DirectGatewayRoutes.isRetired(opened.plan.stream.url))
     }
 }

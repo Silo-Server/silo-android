@@ -748,6 +748,8 @@ class SiloPlayerFactory(
         }
         authorizedMediaOrigin = AuthorizedMediaOrigin.of(absoluteUrl, authorizedMediaOriginSessionId, serverUrl)
         http11Only = requiresHttp11(streamUrl)
+        // The mount a replaced Silo Direct route waited for has come: errors from it count again.
+        DirectGatewayRoutes.mounted()
         val mimeType = mediaItemMimeType(playMethod, container, delivery)
         mediaRouteScope = mediaRouteScopeFor(
             streamUri = streamUri,

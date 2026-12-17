@@ -116,6 +116,13 @@ class PlaybackSessionManagerDirectRouteTest {
 
         /** The routes that open next say `require_http11`. */
         var requireHttp11 = false
+        /** The device's connection path is `direct_only`. */
+        var directOnly = false
+        override val isDirectOnly: Boolean get() = directOnly
+        val replacing = Collections.synchronizedList(mutableListOf<String>())
+        val notReplacing = Collections.synchronizedList(mutableListOf<String>())
+        override fun replacing(route: PlaybackRoute) { replacing += (route as Route).name }
+        override fun notReplacing(route: PlaybackRoute) { notReplacing += (route as Route).name }
 
         private fun goLive(plan: PlaybackPlanV3, transport: String, executor: String): Route {
             val route = Route(plan.planId, "T${++opens}", transport, executor, requireHttp11)
@@ -431,7 +438,7 @@ class PlaybackSessionManagerDirectRouteTest {
         assertTrue(harness.manager.rollbackUnpublishedVideoSession("s1"))
 
         assertEquals(listOf("plan-s1", "plan-r1", "plan-s1"), harness.opener.opened)
-        val reopened = assertIs<VideoRouteReturn.Reopened>(harness.manager.takeReturnedRoute("s1"))
+        val reopened = assertIs<VideoRouteReturn.Reopened>(harness.manager.takeRouteChange("s1"))
         val url = harness.opener.liveUrl("s1", path("s1"))
         assertEquals("http://127.0.0.1:41234/d/T3${path("s1")}", url)
         assertEquals(url, reopened.plan.stream.url)
@@ -445,17 +452,25 @@ class PlaybackSessionManagerDirectRouteTest {
     }
 
     @Test
-    fun `a rollback whose plan cannot be opened again says so and hands out no dead URLs`() = runTest {
+    fun `a rollback whose plan cannot be opened again lets the commit stand and publishes it as what plays`() = runTest {
         val harness = Harness(decisions(plan("s1")), replans = decisions(plan("s1", planId = "plan-r1")))
         harness.ready()
-        assertIs<ApiResult.Success<VideoSessionStartV3.Ready>>(harness.manager.commitStagedVideoReplan(harness.stage(), deferPublication = true))
-        harness.opener.answers += { RouteOpening.Failed(notRunnable = false, reason = "closed") }
+        val committed = assertIs<ApiResult.Success<VideoSessionStartV3.Ready>>(
+            harness.manager.commitStagedVideoReplan(harness.stage(), deferPublication = true),
+        ).data
+        harness.opener.answers += { RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable") }
 
-        assertTrue(harness.manager.rollbackUnpublishedVideoSession("s1"))
+        harness.manager.rollbackUnpublishedVideoSession("s1")
 
-        assertEquals(VideoRouteReturn.Unavailable, harness.manager.takeReturnedRoute("s1"))
-        // Nothing changed in the bundle: plan-r1's route still serves the session.
+        // plan-r1's route still serves the session and the player is on it: the manager says so.
         assertEquals("plan-r1", harness.opener.live.getValue("s1").name)
+        assertEquals("plan-r1", harness.manager.activePlanForTest()!!.planId)
+        val playing = assertIs<VideoRouteReturn.Reopened>(harness.manager.takeRouteChange("s1"))
+        assertEquals(committed.plan.stream.url, playing.plan.stream.url)
+        // No recovery replan, and the replacement is not retired or stopped.
+        assertEquals(emptyList(), harness.replanBodies.drop(1))
+        assertEquals(listOf("plan-s1"), harness.opener.retired)
+        assertEquals(emptyList(), harness.stopped)
     }
 
     @Test
@@ -492,7 +507,8 @@ class PlaybackSessionManagerDirectRouteTest {
     @Test
     fun `a Direct-only device never falls back to regular and answers with no new text`() = runTest {
         val harness = Harness(decisions(plan("s1"), plan("s2", transport = MEDIA_TRANSPORT_REGULAR)))
-        harness.opener.answers += { RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable", directOnly = true) }
+        harness.opener.directOnly = true
+        harness.opener.answers += { RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable") }
         val refused = assertIs<ApiResult.Error>(harness.start())
         assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, refused.error)
         // The text the screens already show, translated, for an unavailable playback.
@@ -605,8 +621,6 @@ class PlaybackSessionManagerDirectRouteTest {
             stops += sessionId
             return true
         }
-
-        override suspend fun remountForDirect(sessionId: String, reopened: VideoRouteReturn.Reopened) = false
     }
 
     private suspend fun <T> onDefault(block: suspend () -> T): T =
@@ -763,5 +777,130 @@ class PlaybackSessionManagerDirectRouteTest {
             .apply { probeEstimate = 25_000 }
         regular.ready()
         assertEquals("25000", regular.summaryEstimate("plan-s2"))
+    }
+
+    // Review fixes to the route table and the open (D, E, G, I)
+
+    @Test
+    fun `a Direct-only device answers direct_unavailable for every kind of open failure, and never regular`() = runTest {
+        val failures = listOf(
+            RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable"),
+            RouteOpening.Failed(notRunnable = false, reason = "no_coordinator"),
+            RouteOpening.Failed(notRunnable = false, reason = "no_bearer"),
+            RouteOpening.Failed(notRunnable = false, reason = "unreadable_route"),
+        )
+        for (failure in failures) {
+            val harness = Harness(decisions(plan("s1"), plan("s2", transport = MEDIA_TRANSPORT_REGULAR)))
+            harness.opener.directOnly = true
+            harness.opener.answers += { failure }
+            val refused = assertIs<ApiResult.Error>(harness.start(), failure.reason)
+            assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, refused.error, failure.reason)
+            assertEquals(1, harness.startBodies.size, failure.reason)
+            assertEquals(listOf("plan-s1"), harness.opener.dismissed, failure.reason)
+        }
+        // The same failure on an automatic device goes once more over regular.
+        val automatic = Harness(decisions(plan("s1"), plan("s2", transport = MEDIA_TRANSPORT_REGULAR)))
+        automatic.opener.answers += { failures[2] }
+        automatic.ready()
+        assertEquals(2, automatic.startBodies.size)
+        assertEquals(listOf("plan-s1"), automatic.opener.dismissed)
+    }
+
+    @Test
+    fun `a start whose first plan needs a replan follows the same rule when that replan's plan cannot open`() = runTest {
+        fun needsReplan() = plan("s1").copy(runtimeCorrections = listOf("future_runtime_fix"))
+        // Automatic: the replan goes once more over regular.
+        val automatic = Harness(
+            ArrayDeque(listOf(decision(needsReplan()))),
+            replans = decisions(plan("s1", planId = "plan-r1"), plan("s1", planId = "plan-r2", transport = MEDIA_TRANSPORT_REGULAR)),
+        )
+        automatic.opener.answers += { RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable") }
+        val ready = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(automatic.start()).data)
+        assertEquals("plan-r2", ready.plan.planId)
+        assertEquals(listOf(MEDIA_TRANSPORT_DIRECT, MEDIA_TRANSPORT_REGULAR), automatic.replanBodies.map { it["media_transport"]?.jsonPrimitive?.content })
+
+        // Direct-only: direct_unavailable, and the translated text, never a null network message.
+        val directOnly = Harness(ArrayDeque(listOf(decision(needsReplan()))), replans = decisions(plan("s1", planId = "plan-r1")))
+        directOnly.opener.directOnly = true
+        directOnly.opener.answers += { RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable") }
+        val refused = assertIs<ApiResult.Error>(directOnly.start())
+        assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, refused.error)
+        assertEquals(org.siloserver.silo.common.player.video.SERVER_TERMINAL_FALLBACK_MESSAGE, refused.message)
+        assertEquals(1, directOnly.replanBodies.size)
+    }
+
+    @Test
+    fun `an open marks the route it replaces first, and one that lost it leaves the session no live route`() = runTest {
+        // A refusal before going live: the old route serves on, and counts again.
+        Harness(decisions(plan("s1")), replans = decisions(plan("s1", planId = "plan-r1"))).run {
+            ready()
+            opener.answers += { RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable") }
+            manager.commitStagedVideoReplan(stage())
+            assertEquals(listOf("plan-s1"), opener.replacing)
+            assertEquals(listOf("plan-s1"), opener.notReplacing)
+            assertEquals("plan-s1", opener.live.getValue("s1").name)
+        }
+        // Its client closed during the open: the old route is gone, closed unreplaced.
+        Harness(decisions(plan("s1")), replans = decisions(plan("s1", planId = "plan-r1"))).run {
+            ready()
+            opener.answers += { RouteOpening.Failed(notRunnable = false, reason = "closed", routeLost = true) }
+            manager.commitStagedVideoReplan(stage())
+            assertEquals(listOf("plan-s1"), opener.replacing)
+            assertEquals(listOf("plan-s1"), opener.closed)
+            assertEquals(emptyList(), opener.retired)
+            assertEquals(emptyMap(), opener.live)
+            // A later stop has no route left to close.
+            manager.stopSession("s1")
+            assertEquals(listOf("plan-s1"), opener.closed)
+        }
+    }
+
+    @Test
+    fun `a seek recovery whose plan cannot open keeps the playing session and its route`() = runTest {
+        val harness = Harness(
+            ArrayDeque(listOf(decision(plan("s1"), seek = true))),
+            replans = ArrayDeque(listOf(decision(plan("s1", planId = "plan-r1"), seek = true))),
+        )
+        harness.ready()
+        harness.opener.answers += { RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable") }
+        val failed = harness.manager.recoverActiveVideoSessionAfterSeek(positionSeconds = 30.0, classification = "seek_reanchor_failed")
+        // As a lost network on an automatic device, with its action answered.
+        assertIs<DirectPlanNotOpenedException>(assertIs<ApiResult.NetworkError>(failed).exception)
+        assertEquals(listOf("plan-r1"), harness.opener.dismissed)
+        assertEquals(emptyList(), harness.stopped)
+        assertEquals("s1", harness.manager.activeSessionIdForTest())
+        assertEquals("plan-s1", harness.opener.live.getValue("s1").name)
+    }
+
+    @Test
+    fun `a subtitle inventory change is not the user's and sends the plan on screen's transport`() {
+        assertEquals(false, PlaybackSessionManager.isUserIntentReplan("subtitle_inventory_changed", null))
+        assertEquals(true, PlaybackSessionManager.isUserIntentReplan("subtitle_track_changed", null))
+    }
+
+    @Test
+    fun `a subtitle pick the server answers on the same URL is never adopted in place once its plan goes through the gateway`() = runTest {
+        fun original(planId: String, transport: String) = plan("s1", planId = planId, transport = transport).copy(
+            delivery = PlaybackDelivery.ORIGINAL_HTTP,
+            stream = PlaybackStreamV3(url = "/api/v2/stream/s1", protocol = PlaybackStreamProtocol.HTTP_PROGRESSIVE, container = "mkv"),
+        )
+        val harness = Harness(
+            decisions(original("plan-s1", MEDIA_TRANSPORT_REGULAR)),
+            replans = decisions(original("plan-r1", MEDIA_TRANSPORT_DIRECT), original("plan-r2", MEDIA_TRANSPORT_DIRECT)),
+        )
+        // The first plan plays on the app's own stack, as the server sent it.
+        harness.opener.answers += { app(it) }
+        harness.ready()
+        // A fix the player made to the plan that plays; one adopted in place would carry it on.
+        harness.manager.trySingleLocalPcmRetry("audio/eac3", 6)
+        val staged = harness.stage(classification = "subtitle_track_changed")
+        assertEquals(true, staged.candidate.inPlace, "the candidate matches what plays")
+        val committed = assertIs<ApiResult.Success<VideoSessionStartV3.Ready>>(harness.manager.commitStagedVideoReplan(staged)).data
+        // Its open gave it new URLs: it remounts.
+        assertEquals(false, committed.inPlace)
+        assertEquals("http://127.0.0.1:41234/d/T2/api/v2/stream/s1", committed.plan.stream.url)
+        // Remounted, so the old plan's fixes went with it.
+        harness.stage()
+        assertEquals(JsonArray(emptyList()), harness.replanBodies.last()["local_mutations"] ?: JsonArray(emptyList()))
     }
 }

@@ -168,6 +168,43 @@ class DirectGatewayTransportTest {
         assertFalse(isRetiredDirectRouteError(notFound(gatewayStream), gatewayStream))
     }
 
+    @Test
+    fun `a replaced route's errors are ignored only while its successor's mount is on its way`() {
+        fun notFound(url: String) = HttpDataSource.InvalidResponseCodeException(
+            404, "Not Found", null, emptyMap(), DataSpec(Uri.parse(url)), byteArrayOf(),
+        )
+        var now = 0L
+        DirectGatewayRoutes.clock = { now }
+        // Marked before the open that replaces it, while it is still live.
+        assertNotNull(register())
+        DirectGatewayRoutes.replacing("route")
+        assertTrue(isRetiredDirectRouteError(notFound(gatewayStream), null))
+        // The open did not replace it after all.
+        DirectGatewayRoutes.notReplacing("route")
+        assertFalse(isRetiredDirectRouteError(notFound(gatewayStream), null))
+
+        // Replaced: ignored until the successor mounts.
+        DirectGatewayRoutes.replacing("route")
+        DirectGatewayRoutes.unregister("route", replaced = true)
+        assertTrue(isRetiredDirectRouteError(notFound(gatewayStream), null))
+        DirectGatewayRoutes.mounted()
+        assertFalse(isRetiredDirectRouteError(notFound(gatewayStream), null))
+
+        // Or until no mount came in time.
+        assertNotNull(register())
+        DirectGatewayRoutes.unregister("route", replaced = true)
+        now += DirectGatewayRoutes.RETIRED_GRACE_MS - 1
+        assertTrue(isRetiredDirectRouteError(notFound(gatewayStream), null))
+        now += 1
+        assertFalse(isRetiredDirectRouteError(notFound(gatewayStream), null))
+
+        // A close with no successor clears a mark the open had made.
+        assertNotNull(register())
+        DirectGatewayRoutes.replacing("route")
+        DirectGatewayRoutes.unregister("route")
+        assertFalse(isRetiredDirectRouteError(notFound(gatewayStream), null))
+    }
+
     private fun refreshingGateway(
         consent: CleartextOriginConsent? = refusesEveryOrigin,
     ): Triple<TokenManagerImpl, RefreshingHttpDataSource, List<FakeHttpDataSource>> {
