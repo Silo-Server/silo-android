@@ -198,6 +198,7 @@ import org.siloserver.silo.tv.cast.SiloCastVolumeState
 import org.siloserver.silo.tv.cast.TvSiloCastPlayerAdapter
 import org.siloserver.silo.tv.cast.TvSiloCastReceiver
 import org.siloserver.silo.tv.data.preferences.PlaybackQuality
+import org.siloserver.silo.tv.ui.screens.cast.TvRemotePlaybackTransition
 import org.siloserver.silo.tv.ui.components.TvErrorScreen
 import org.siloserver.silo.tv.ui.components.TvMediaCard
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
@@ -628,6 +629,9 @@ fun TvPlayerScreen(
         }
     }
     var staleCastLaunch by remember(castLaunchId) { mutableStateOf(false) }
+    val remoteStart = remember(siloCastReceiver, castLaunchId) {
+        siloCastReceiver.preparingForLaunch(castLaunchId)
+    }
     TvSiloCastPlayerRegistration(
         siloCastReceiver = siloCastReceiver,
         viewModel = viewModel,
@@ -3004,6 +3008,25 @@ fun TvPlayerScreen(
             state.isLoading -> Unit
         }
 
+        val showRemoteStart = remoteStart != null && state.awaitingFirstFrame &&
+            state.error == null && !staleCastLaunch && !isInPictureInPictureMode
+        if (showRemoteStart && remoteStart != null) {
+            // A later episode in this player must never reuse the initial launch title.
+            val initial = state.contentId == contentId
+            TvRemotePlaybackTransition(
+                remoteStart.copy(
+                    title = remoteStart.title?.takeIf { initial }
+                        ?: state.title.takeIf { !state.isLoading && it.isNotBlank() },
+                    isSwitching = !initial || remoteStart.isSwitching,
+                ),
+            )
+        }
+        LaunchedEffect(castLaunchId, state.contentId, state.awaitingFirstFrame, state.error) {
+            if (!state.awaitingFirstFrame || state.error != null) {
+                siloCastReceiver.playerStateChanged(castLaunchId)
+            }
+        }
+
         val bufferingPlayerNotice = when (bufferingNoticeKind) {
             BufferingQualityNotice.LOWERED ->
                 PlayerNotice(stringResource(CommonR.string.bufferingQuality_lowered), NoticeTone.Info)
@@ -3059,7 +3082,7 @@ fun TvPlayerScreen(
             // The session request, the player's own buffering, and an outage
             // the player can't see all wait the same way. An error screen
             // owns the surface, and `fail()` leaves `isBuffering` set.
-            loading = state.error == null &&
+            loading = !showRemoteStart && state.error == null &&
                 (state.isLoading || state.isBuffering || sessionState is SessionState.Reconnecting),
             sleepTimerState = sleepTimerState,
             onPlayNextNow = viewModel::playNextEpisodeNow,
@@ -3280,7 +3303,7 @@ private fun TvSiloCastPlayerRegistration(
     val latestSiloCastHdrEnabled by rememberUpdatedState(hdrEnabled)
     val latestSiloCastSubtitleAppearance by rememberUpdatedState(subtitleAppearance)
     val latestSiloCastMediaController by rememberUpdatedState(mediaController)
-    DisposableEffect(siloCastReceiver, viewModel, contentId) {
+    DisposableEffect(siloCastReceiver, viewModel, contentId, castLaunchId) {
         // In a Watch Party a phone's transport is one more input: the TV
         // membership's permissions decide, so a host's phone controls the
         // room and a guest's is refused with a notice. Stop ends only this
@@ -4465,8 +4488,8 @@ private fun TvPlayerViewModel.UiState.toSiloCastPlaybackState(
         title = title,
         subtitle = (listOfNotNull(seriesTitle?.takeIf { it.isNotBlank() }) + code).joinToString(" · ").ifBlank { null },
         isPlaying = isPlaying && !isPaused,
-        isLoading = isLoading,
-        isBuffering = isBuffering,
+        isLoading = isLoading || (awaitingFirstFrame && error == null),
+        isBuffering = isBuffering || (awaitingFirstFrame && error == null),
         currentTime = position,
         duration = duration,
         audioTracks = audioTracks.map { it.toSiloCastTrack(kind = "audio") },

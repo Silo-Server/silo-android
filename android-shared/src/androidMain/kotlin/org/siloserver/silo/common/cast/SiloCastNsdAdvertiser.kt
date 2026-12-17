@@ -76,10 +76,6 @@ class SiloCastNsdAdvertiser(
     }
 
     private fun register(registration: Registration) {
-        registrationListener?.let { listener ->
-            runCatching { nsdManager.unregisterService(listener) }
-        }
-        registrationListener = null
         val name = nameProvider()
         val deviceId = deviceIdProvider()
         val record = buildMap {
@@ -92,6 +88,14 @@ class SiloCastNsdAdvertiser(
             registration.serverIdentity?.let { put("serverIdentity", it) }
             put("playing", if (registration.playing) "1" else "0")
         }
+        // Reusing the same phone profile for another title often leaves
+        // the entire advertisement unchanged. Keep the confirmed service
+        // discoverable. A failed registration still needs a retry.
+        if (registeredName != null && lastRegistration == registration && lastRecord == record) return
+        registrationListener?.let { listener ->
+            runCatching { nsdManager.unregisterService(listener) }
+        }
+        registrationListener = null
         val serviceInfo = NsdServiceInfo().apply {
             // Android 14's initial Java mDNS backend checks names across service types and
             // silently drops a second service sharing the TV's device name with Google's
