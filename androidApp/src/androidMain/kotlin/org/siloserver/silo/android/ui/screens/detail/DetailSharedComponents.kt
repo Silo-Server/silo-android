@@ -114,10 +114,10 @@ import org.siloserver.silo.android.ui.theme.SiloSurfaceElevated
 import org.siloserver.silo.android.ui.theme.PillShape
 import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.common.ui.components.SpoilerImage
-import org.siloserver.silo.common.settings.titleLogoUrl
 import org.siloserver.silo.common.ui.RatingEntry
 import org.siloserver.silo.common.ui.WholeTokenRow
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
+import org.siloserver.silo.common.ui.components.DetailTitleLogo
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.model.catalog.DisplayRating
 import org.siloserver.silo.model.catalog.ExternalRatings
@@ -603,22 +603,18 @@ private fun ExpandedHeroTitle(detail: ItemDetail, displayTitle: String) {
         return
     }
 
-    val logoUrl = titleLogoUrl(detail.logoUrl)
-    if (!logoUrl.isNullOrBlank()) {
-        ThumbhashImage(
-            url = logoUrl,
-            thumbhash = null,
-            contentDescription = detail.title,
-            contentScale = ContentScale.Fit,
-            transparent = true,
-            holdPreviousImage = true,
-            modifier = Modifier
-                .fillMaxWidth(0.72f)
-                .height(112.dp),
-        )
-        return
+    DetailTitleLogo(
+        logoUrl = detail.logoUrl,
+        title = displayTitle,
+        logoHeight = 112.dp,
+        logoModifier = Modifier.fillMaxWidth(0.72f),
+    ) {
+        ExpandedHeroTextTitle(displayTitle)
     }
+}
 
+@Composable
+private fun ExpandedHeroTextTitle(displayTitle: String) {
     val (primary, subtitle) = splitHeroTitle(displayTitle)
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1122,23 +1118,18 @@ private fun HeroTitle(detail: ItemDetail, displayTitle: String) {
         return
     }
 
-    val logoUrl = titleLogoUrl(detail.logoUrl)
-    if (!logoUrl.isNullOrBlank()) {
-        // iOS hero logo height — 160pt on compact phones, full width.
-        ThumbhashImage(
-            url = logoUrl,
-            thumbhash = null,
-            contentDescription = detail.title,
-            contentScale = ContentScale.Fit,
-            transparent = true,
-            holdPreviousImage = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(160.dp),
-        )
-        return
+    DetailTitleLogo(
+        logoUrl = detail.logoUrl,
+        title = displayTitle,
+        logoHeight = 160.dp,
+        logoModifier = Modifier.fillMaxWidth(),
+    ) {
+        HeroTextTitle(displayTitle)
     }
+}
 
+@Composable
+private fun HeroTextTitle(displayTitle: String) {
     // iOS PhoneHeroTitle: primary 30pt heavy, optional subtitle 13pt heavy
     // tracked, spacing 4.
     val (primary, subtitle) = splitHeroTitle(displayTitle)
