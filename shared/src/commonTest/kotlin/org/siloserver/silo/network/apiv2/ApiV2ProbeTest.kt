@@ -36,15 +36,81 @@ class ApiV2ProbeTest {
         status: HttpStatusCode,
         body: String,
         contentType: String,
+        brandingStatus: HttpStatusCode = HttpStatusCode.NotFound,
+        brandingBody: String = "404 page not found\n",
+        brandingContentType: String = "text/plain; charset=utf-8",
     ): ApiV2ProbeResult {
         val recorded = mutableListOf<String>()
         val client = client { request ->
             recorded += request.url.toString()
-            respond(body, status, headersOf(HttpHeaders.ContentType, contentType))
+            if (request.url.toString().endsWith(ApiV2Probe.BRANDING_CONFIGURATION_PATH)) {
+                respond(brandingBody, brandingStatus, headersOf(HttpHeaders.ContentType, brandingContentType))
+            } else {
+                respond(body, status, headersOf(HttpHeaders.ContentType, contentType))
+            }
         }
         val result = ApiV2Probe(client).probe("https://silo.example/")
-        assertEquals(listOf("https://silo.example/api/v2/system/info"), recorded)
+        val expected = if (status == HttpStatusCode.NotFound && !ApiV2Probe.isJellyfinCompatProblem(body)) {
+            listOf(
+                "https://silo.example/api/v2/system/info",
+                "https://silo.example/Branding/Configuration",
+            )
+        } else {
+            listOf("https://silo.example/api/v2/system/info")
+        }
+        assertEquals(expected, recorded)
         return result
+    }
+
+    @Test
+    fun jellyfinCompatProblem404IsDetectedInOneRequest() = runTest {
+        val problem = """{"type":"https://siloserver.org/docs/api/v2/problems/jellyfin_compat_endpoint","title":"Jellyfin compatibility address","status":404,"detail":"This address is for Jellyfin-compatible apps. Use your main Silo server address instead."}"""
+        val result = probe(HttpStatusCode.NotFound, problem, "application/problem+json")
+        assertEquals(ApiV2ProbeResult.JellyfinCompatEndpoint, result)
+    }
+
+    @Test
+    fun legacy404WithSiloJellyfinBrandingIsJellyfinCompatEndpoint() = runTest {
+        val branding = """{"LoginDisclaimer":"Silo provides Jellyfin-compatible app support. Silo is not affiliated with or endorsed by the Jellyfin project.","SplashscreenEnabled":false}"""
+        val result = probe(
+            status = HttpStatusCode.NotFound,
+            body = "404 page not found\n",
+            contentType = "text/plain; charset=utf-8",
+            brandingStatus = HttpStatusCode.OK,
+            brandingBody = branding,
+            brandingContentType = "application/json",
+        )
+        assertEquals(ApiV2ProbeResult.JellyfinCompatEndpoint, result)
+    }
+
+    @Test
+    fun proxyHtml404WithSiloJellyfinBrandingIsJellyfinCompatEndpoint() = runTest {
+        val branding = """{"LoginDisclaimer":"Silo provides Jellyfin-compatible app support. Silo is not affiliated with or endorsed by the Jellyfin project.","SplashscreenEnabled":false}"""
+        val result = probe(
+            status = HttpStatusCode.NotFound,
+            body = "<html><body>Not Found</body></html>",
+            contentType = "text/html",
+            brandingStatus = HttpStatusCode.OK,
+            brandingBody = branding,
+            brandingContentType = "application/json",
+        )
+        assertEquals(ApiV2ProbeResult.JellyfinCompatEndpoint, result)
+    }
+
+    @Test
+    fun stockJellyfinBrandingWithoutSiloDisclaimerIsNotJellyfinCompatEndpoint() = runTest {
+        val stockBranding = """{"LoginDisclaimer":"","SplashscreenEnabled":false}"""
+        val result = probe(
+            status = HttpStatusCode.NotFound,
+            body = "",
+            contentType = "text/plain",
+            brandingStatus = HttpStatusCode.OK,
+            brandingBody = stockBranding,
+            brandingContentType = "application/json",
+        )
+        val failure = assertIs<ApiV2ProbeResult.Failure>(result)
+        assertEquals(ApiV2ProbeResult.Kind.UNEXPECTED_STATUS, failure.kind)
+        assertEquals(404, failure.status)
     }
 
     @Test

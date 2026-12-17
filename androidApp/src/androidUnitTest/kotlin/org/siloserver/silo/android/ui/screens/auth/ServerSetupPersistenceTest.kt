@@ -251,6 +251,54 @@ class ServerSetupPersistenceTest {
     }
 
     @Test
+    fun jellyfinCompatProbeShowsDedicatedErrorWithoutPersisting() = runTest(dispatcher) {
+        val tokenManager = RecordingTokenManager()
+        var setupCalls = 0
+        val viewModel = ServerSetupViewModel(
+            authRepository = repositoryFor(tokenManager),
+            cleartextConsentStore = FakeCleartextConsentStore(),
+            getSetupStatus = { setupCalls += 1; ApiResult.Success(SetupStatusResponse(needsSetup = false)) },
+            getSignupStatus = { ApiResult.Success(SignupStatusResponse(enabled = false)) },
+            probeContract = { ApiV2ProbeResult.JellyfinCompatEndpoint },
+        )
+
+        viewModel.onServerUrlChanged("https://jellyfin.silo.example")
+        viewModel.onConnectClick()
+        awaitSettled(viewModel)
+
+        assertEquals(
+            "This address is for Jellyfin-compatible apps. Use your main Silo server address instead.",
+            viewModel.uiState.value.error?.inEnglish(),
+        )
+        assertEquals(0, setupCalls)
+        assertEquals(emptyList(), tokenManager.serverUrlWrites)
+        assertNull(viewModel.uiState.value.navigateTo)
+    }
+
+    @Test
+    fun jellyfinCompatSetupErrorShowsDedicatedErrorWithoutPersisting() = runTest(dispatcher) {
+        val tokenManager = RecordingTokenManager()
+        val viewModel = ServerSetupViewModel(
+            authRepository = repositoryFor(tokenManager),
+            cleartextConsentStore = FakeCleartextConsentStore(),
+            getSetupStatus = { ApiResult.Error(404, "jellyfin_compat_endpoint", "server detail") },
+            getSignupStatus = { ApiResult.Success(SignupStatusResponse(enabled = false)) },
+            probeContract = { null },
+        )
+
+        viewModel.onServerUrlChanged("https://jellyfin.silo.example")
+        viewModel.onConnectClick()
+        awaitSettled(viewModel)
+
+        assertEquals(
+            "This address is for Jellyfin-compatible apps. Use your main Silo server address instead.",
+            viewModel.uiState.value.error?.inEnglish(),
+        )
+        assertEquals(emptyList(), tokenManager.serverUrlWrites)
+        assertNull(viewModel.uiState.value.navigateTo)
+    }
+
+    @Test
     fun foundHttpServerAsksForConsentBeforeSavingLikeATypedAddress() = runTest(dispatcher) {
         val tokenManager = RecordingTokenManager()
         val viewModel = viewModelFor(tokenManager)

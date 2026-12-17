@@ -12,6 +12,8 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.skipSiloAuth
 
@@ -22,6 +24,13 @@ sealed class ApiV2ProbeResult {
 
     /** A v1-only alpha server: the v2 prefix fell through to the legacy listener's plain 404. */
     data object UpdateServer : ApiV2ProbeResult()
+
+    /**
+     * Silo's Jellyfin compatibility listener answered instead of the main Silo
+     * server API (either via the explicit `jellyfin_compat_endpoint` problem or
+     * via `/Branding/Configuration` on servers that predate it).
+     */
+    data object JellyfinCompatEndpoint : ApiV2ProbeResult()
 
     /** Anything else; never treated as a contract verdict. */
     data class Failure(val kind: Kind, val status: Int? = null, val cause: Throwable? = null) : ApiV2ProbeResult()
@@ -106,7 +115,12 @@ class ApiV2Probe(private val client: HttpClient) {
         val status = response.status.value
         return when {
             response.status == HttpStatusCode.NotFound -> {
-                if (isLegacyNotFound(response.bodyAsText())) {
+                val body = response.bodyAsText()
+                if (isJellyfinCompatProblem(body)) {
+                    ApiV2ProbeResult.JellyfinCompatEndpoint
+                } else if (isSiloJellyfinCompatBranding(serverUrl, fresh)) {
+                    ApiV2ProbeResult.JellyfinCompatEndpoint
+                } else if (isLegacyNotFound(body)) {
                     ApiV2ProbeResult.UpdateServer
                 } else {
                     ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.UNEXPECTED_STATUS, status)
@@ -117,6 +131,46 @@ class ApiV2Probe(private val client: HttpClient) {
             status >= 500 -> ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.SERVER_ERROR, status)
             status != 200 -> ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.UNEXPECTED_STATUS, status)
             else -> decodeInfo(response.bodyAsText(), status)
+        }
+    }
+
+    /**
+     * Checks unauthenticated `GET /Branding/Configuration` after a 404 on
+     * `/api/v2/system/info`, so Silo servers that predate the explicit
+     * `jellyfin_compat_endpoint` problem (or sit behind a proxy rewriting 404
+     * pages) are still recognized as Silo's Jellyfin compatibility API rather
+     * than a v1-only Silo server.
+     */
+    private suspend fun isSiloJellyfinCompatBranding(serverUrl: String?, fresh: Boolean): Boolean {
+        val url = if (serverUrl == null) {
+            BRANDING_CONFIGURATION_PATH
+        } else {
+            "${serverUrl.trimEnd('/')}$BRANDING_CONFIGURATION_PATH"
+        }
+        val response = try {
+            client.get(url) {
+                skipSiloAuth()
+                if (fresh) {
+                    header(HttpHeaders.CacheControl, "no-cache, no-store")
+                    timeout {
+                        connectTimeoutMillis = 6_000L
+                        requestTimeoutMillis = 6_000L
+                        socketTimeoutMillis = 6_000L
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return false
+        }
+        if (response.status != HttpStatusCode.OK) return false
+        return try {
+            isJellyfinCompatBranding(response.bodyAsText())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
         }
     }
 
@@ -132,8 +186,22 @@ class ApiV2Probe(private val client: HttpClient) {
         return ApiV2ProbeResult.V2(info)
     }
 
+    @Serializable
+    private data class BrandingConfiguration(
+        @SerialName("LoginDisclaimer") val loginDisclaimer: String? = null,
+    )
+
     companion object {
         const val PATH = "/api/v2/system/info"
+
+        /** Unauthenticated Jellyfin branding endpoint served by Silo's compatibility listener. */
+        const val BRANDING_CONFIGURATION_PATH = "/Branding/Configuration"
+
+        /** Problem identifier returned by Silo's Jellyfin compatibility listener for native v2 paths. */
+        const val JELLYFIN_COMPAT_ENDPOINT_PROBLEM = "jellyfin_compat_endpoint"
+
+        /** Fixed disclaimer prefix emitted by Silo's Jellyfin compatibility listener. */
+        const val JELLYFIN_COMPAT_DISCLAIMER = "Silo provides Jellyfin-compatible app support"
 
         /** What Go's `http.NotFound` writes, before its trailing newline. */
         const val LEGACY_NOT_FOUND_BODY = "404 page not found"
@@ -145,5 +213,23 @@ class ApiV2Probe(private val client: HttpClient) {
          */
         fun isLegacyNotFound(body: String): Boolean =
             body == LEGACY_NOT_FOUND_BODY || body == LEGACY_NOT_FOUND_BODY + "\n"
+
+        fun isJellyfinCompatProblem(body: String): Boolean {
+            val problem = try {
+                SiloJson.decodeFromString(Problem.serializer(), body)
+            } catch (_: Throwable) {
+                return false
+            }
+            return problem.code == JELLYFIN_COMPAT_ENDPOINT_PROBLEM
+        }
+
+        fun isJellyfinCompatBranding(body: String): Boolean {
+            val branding = try {
+                SiloJson.decodeFromString(BrandingConfiguration.serializer(), body)
+            } catch (_: Throwable) {
+                return false
+            }
+            return branding.loginDisclaimer?.contains(JELLYFIN_COMPAT_DISCLAIMER) == true
+        }
     }
 }
