@@ -36,6 +36,7 @@ import org.siloserver.silo.common.player.PlaybackServerEnd
 import org.siloserver.silo.common.player.playbackServerEnd
 import org.siloserver.silo.common.player.PlaybackSessionManager
 import org.siloserver.silo.common.player.PlaybackNetworkTier
+import org.siloserver.silo.common.player.PickedQuality
 import org.siloserver.silo.common.player.inPlayerQualityPair
 import org.siloserver.silo.common.player.PlaybackTeardownGate
 import org.siloserver.silo.common.player.video.MountedAudioTrack
@@ -1088,6 +1089,10 @@ class TvPlayerViewModel(
     // Quality menu: a plan entry's label, or "auto". Null uses
     // [preferredQuality] as the default output ceiling.
     private var qualityOverride: String? = null
+
+    /** Last committed menu pick, retained while a reload has no active attempt. */
+    private var qualityOverridePicked: PickedQuality? = null
+
     // Blank means solo, exactly as the screen treats it.
     private val roomId: String? = launchArgs.roomId?.takeIf { it.isNotBlank() }
     private val resumePositionOverride: Double? = launchArgs.resumePositionOverride
@@ -1643,13 +1648,17 @@ class TvPlayerViewModel(
 
     private val subtitleTransactions = TvSubtitleTransactionAdapter(
         scope = viewModelScope,
-        // An Auto picked in the player takes the saved cap. The TV has no
-        // cellular pair.
+        // An Auto picked in the player takes the saved cap; a picked rung
+        // takes its own bitrate. The TV has no cellular pair.
         stagedPort = PlaybackSessionManagerTvSubtitleStagedReplanPort(
             playbackSessionManager,
             sessionLifecycle,
             inPlayerQuality = { preference ->
-                playerSettingsStore.inPlayerQualityPair(preference, tier = PlaybackNetworkTier.UNMETERED)
+                playerSettingsStore.inPlayerQualityPair(
+                    preference,
+                    tier = PlaybackNetworkTier.UNMETERED,
+                    available = playbackSessionManager.activeVideoAvailableQualities(),
+                )
             },
             onPausedTimeout = { sessionId ->
                 // A late answer about a session this player moved on from
@@ -1740,9 +1749,15 @@ class TvPlayerViewModel(
             ) {
                 autoSubtitleSelectionInFlight = false
             }
-            val committedQuality = snapshot.transition.committed.qualityPreference
-            if (!snapshot.subtitleApplying && committedQuality != null) {
-                qualityOverride = committedQuality
+            val committed = snapshot.transition.committed
+            val quality = committed.qualityPreference
+            if (!snapshot.subtitleApplying && quality != null && quality != qualityOverride) {
+                qualityOverride = quality
+                qualityOverridePicked = if (committed.qualityFromMenu) {
+                    playbackSessionManager.activeVideoPickedQuality(quality)
+                } else {
+                    null
+                }
             }
             _uiState.update { state ->
                 state.copy(
@@ -2059,6 +2074,10 @@ class TvPlayerViewModel(
     fun showTrickplay(seconds: Double?) {
         trickplay?.show(seconds)
     }
+
+    /** A chapter card's still, from the same sheets as the scrub; null without previews. */
+    suspend fun chapterThumbnail(seconds: Double): androidx.compose.ui.graphics.ImageBitmap? =
+        trickplay?.thumbnailAt(seconds)
 
     fun resetSubtitleTiming(key: String) = subtitleSync.resetTiming(key)
 
@@ -2891,6 +2910,7 @@ class TvPlayerViewModel(
         // True for retry: re-load at the current position without nudging back
         // (a normal first resume keeps the default false so it gets the rewind).
         suppressResumeRewind: Boolean = false,
+        retry: Boolean = false,
         // Try Anyway escape hatch (issue #33): bypass the pre-play reachability
         // gate and attempt the server even while it reports unreachable.
         force: Boolean = false,
@@ -2913,6 +2933,8 @@ class TvPlayerViewModel(
             preparedRevision = roomPreparedRevision,
         )
         if (roomId != null && requestRoom == null) return
+        val retryPick = qualityOverridePicked?.takeIf { retry && requestRoom == null }?.forRetry()
+        val loadFileId = preferredFileIdOverride ?: retryPick?.fileId ?: preferredFileId
         // Capture this pipeline's generation; a later loadContent bump makes
         // this one inert before it can touch _uiState.
         val generation = ++contentLoadGeneration
@@ -2934,7 +2956,7 @@ class TvPlayerViewModel(
         }
         val loadOwner = playbackMutationFence.beginLoad(
             contentId = contentId,
-            preferredFileId = preferredFileIdOverride ?: preferredFileId,
+            preferredFileId = loadFileId,
             preferredQuality = recoveryStartParams?.qualityPreference
                 ?: qualityOverride
                 ?: preferredQuality,
@@ -2996,7 +3018,7 @@ class TvPlayerViewModel(
                 val request = VideoPlaybackStartRequest(
                         libraryId = requestRoom?.libraryId ?: launchArgs.libraryId,
                         contentId = contentId,
-                        preferredFileId = requestRoom?.fileId ?: preferredFileIdOverride ?: preferredFileId,
+                        preferredFileId = requestRoom?.fileId ?: loadFileId,
                         roomId = requestRoom?.roomId ?: roomId,
                         resumePositionOverride = requestRoom?.positionSeconds ?: startPositionOverride,
                         audioTrackIndex = if (recoveryStartParams != null) {
@@ -3014,6 +3036,7 @@ class TvPlayerViewModel(
                         preferredQualityOverride = recoveryStartParams?.qualityPreference
                             ?: preferredQuality,
                         playbackQualityIntent = qualityOverride,
+                        pickedQuality = retryPick ?: qualityOverridePicked.takeIf { qualityOverride != null },
                         suppressResumeRewind = suppressResumeRewind,
                         force = force,
                         episodeSelectionHandoff = episodeSelectionHandoff,
@@ -3379,6 +3402,15 @@ class TvPlayerViewModel(
                                             .transferConfirmed(publishedSessionId),
                                     )
                                     unpublishedTvLoadUi.confirm(publishedSessionId)
+                                    // A failed version switch keeps the previous file playing.
+                                    val playingFile = result.fileId ?: result.mediaFileId
+                                    qualityOverridePicked = if (retryPick != null) {
+                                        // The same request can now play a different version.
+                                        playbackSessionManager.activeVideoPickedQuality(retryPick.pair.qualityPreference)
+                                            ?.takeIf { it.requestedFileId == retryPick.requestedFileId && it.fileId == playingFile }
+                                    } else {
+                                        qualityOverridePicked?.takeIf { it.fileId == playingFile }
+                                    }
                                 }
                             }
                         }
@@ -5253,6 +5285,7 @@ class TvPlayerViewModel(
         contentId = newContentId
         preferredQuality = null
         qualityOverride = null
+        qualityOverridePicked = null
         initialAudioTrackIndex = null
         pendingInitialSubtitleIndex = null
         pendingInitialSubtitleAutoResolved = false
@@ -6042,6 +6075,7 @@ class TvPlayerViewModel(
             versionChosen = false
             preferredQuality = null
             qualityOverride = null
+            qualityOverridePicked = null
             initialAudioTrackIndex = null
             pendingInitialSubtitleIndex = null
             pendingInitialSubtitleAutoResolved = false
@@ -6960,11 +6994,11 @@ class TvPlayerViewModel(
     /**
      * Whether the transport overlay was on screen when the HUD opened.
      *
-     * [openHUD] forces `showControls` true, which is invisible while the HUD is
-     * up — the overlay is gated on `!hudOpen` — but closing has to put the
-     * chrome back the way it found it. Without this, a HUD opened from clean
-     * playback closed onto a transport overlay nobody asked for, and Back had
-     * to be pressed twice to get back to the picture.
+     * [openHUD] forces `showControls` true so the timeline stays under a menu,
+     * but closing has to put the chrome back the way it found it. Without
+     * this, Info opened from clean playback closed onto a transport overlay
+     * nobody asked for, and Back had to be pressed twice to get back to the
+     * picture. A paused frame keeps its controls, as on Apple TV.
      */
     private var controlsVisibleBeforeHud = false
 
@@ -6981,7 +7015,7 @@ class TvPlayerViewModel(
     fun closeHUD() {
         Log.d(TAG, "hud close (restoreControls=$controlsVisibleBeforeHud, wasOpen=${_uiState.value.hudOpen})")
         _uiState.update {
-            it.copy(hudOpen = false, showControls = controlsVisibleBeforeHud)
+            it.copy(hudOpen = false, showControls = controlsVisibleBeforeHud || it.isPaused)
         }
     }
 
@@ -7004,7 +7038,7 @@ class TvPlayerViewModel(
      * Auto, which plays the source when it can). [wireValue] is a plan entry's
      * label or "auto".
      */
-    fun switchQuality(wireValue: String): Boolean {
+    fun switchQuality(wireValue: String, roomOffer: Boolean = false): Boolean {
         val current = sessionQualityPreference() ?: PlaybackQuality.Auto.wireValue
         if (wireValue == current) return false
         // The viewer's own pick (the HUD menu or a phone remote) replaces a
@@ -7021,7 +7055,7 @@ class TvPlayerViewModel(
                 matches = { it.quality == wanted },
                 outstanding = { subtitleTransactions.hasActiveTransaction },
             )
-            subtitleTransactions.selectQuality(wireValue)
+            subtitleTransactions.selectQuality(wireValue, fromMenu = !roomOffer)
         }
         return true
     }
@@ -7340,21 +7374,39 @@ class TvPlayerViewModel(
     // ---- Subtitle suite: AI status probe + dialog visibility --------------------
 
     /**
-     * Lazy once-per-player-session AI status probe, fired by the HUD the
-     * first time the Subtitles pane is shown. On any failure both flags stay
-     * false → the "Translate with AI" row is simply hidden (web parity; no
-     * error surfaced).
+     * Whether the server can search for or make subtitles, read before the
+     * Subtitles menu opens: for a title without tracks, that is what puts the
+     * Subtitles button on the transport row. Provider status is read again
+     * each time; the AI status once per player session.
      */
+    fun probeSubtitleCapabilities() {
+        refreshSubtitleProviderStatus()
+        requestAiStatus()
+    }
+
+    /** Re-reads sync state and capabilities each time the Subtitles menu shows. */
     fun onSubtitlesPaneShown() {
         // Opening re-reads sync state so a job that finished meanwhile shows.
         subtitleSync.reload()
-        refreshSubtitleProviderStatus()
+        probeSubtitleCapabilities()
+    }
+
+    /**
+     * AI status probe, answered once per player session. A request in flight
+     * is not repeated. On a failure both flags stay false → the "Translate
+     * with AI" row is simply hidden (web parity; no error surfaced), and the
+     * next probe asks again.
+     */
+    private fun requestAiStatus() {
         if (aiStatusRequested) return
         aiStatusRequested = true
         viewModelScope.launch {
             val status = when (val r = subtitlesRepository.aiStatus()) {
                 is ApiResult.Success -> r.data
-                else -> SubtitleAiStatus(enabled = false, transcribeEnabled = false)
+                else -> {
+                    aiStatusRequested = false
+                    SubtitleAiStatus(enabled = false, transcribeEnabled = false)
+                }
             }
             _aiTranslate.update { it.copy(statusLoaded = true, status = status) }
         }
@@ -8559,13 +8611,13 @@ class TvPlayerViewModel(
     fun retryServerReachability() {
         viewModelScope.launch {
             runCatching { serverReachabilityMonitor.retryNow() }
-            loadContent()
+            loadContent(retry = true)
         }
     }
 
     /** "Try Anyway" escape hatch: reload bypassing the reachability gate. */
     fun playIgnoringServerReachability() {
-        loadContent(force = true)
+        loadContent(retry = true, force = true)
     }
 
     fun retry() {
@@ -8587,7 +8639,7 @@ class TvPlayerViewModel(
             // eats the cancellation, so check the flag before loading.
             coroutineContext.ensureActive()
             // Retry resumes exactly where it failed — no skip-back nudge.
-            loadContent(startPositionOverride = resumeAt, suppressResumeRewind = true)
+            loadContent(startPositionOverride = resumeAt, suppressResumeRewind = true, retry = true)
         }
     }
 

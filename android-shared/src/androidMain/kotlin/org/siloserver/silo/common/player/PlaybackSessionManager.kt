@@ -18,6 +18,7 @@ import org.siloserver.silo.model.playback.CONNECTION_RECOVERY_V1_FEATURE
 import org.siloserver.silo.model.playback.LEARNED_LIMIT_CLEAR
 import org.siloserver.silo.model.playback.LEARNED_LIMIT_IGNORE
 import org.siloserver.silo.model.playback.PLAYBACK_PLAN_SUMMARY_V1_FEATURE
+import org.siloserver.silo.model.playback.PlaybackAvailableQualityV3
 import org.siloserver.silo.model.playback.PlaybackDecisionResponseV3
 import org.siloserver.silo.model.playback.gatedForBufferingQuality
 import org.siloserver.silo.model.playback.inPlaceMismatch
@@ -1343,6 +1344,19 @@ open class PlaybackSessionManager(
         PlaybackQualityPair(it.qualityPreference, it.bandwidthCapKbps)
     }
 
+    /** Read the file and cap from the same attempt. A replan can select another version. */
+    fun activeVideoPickedQuality(quality: String): PickedQuality? = activeVideoAttempt.get()?.let {
+        pickedQuality(
+            picked = quality,
+            fileId = it.plan.effectiveMediaFileId ?: it.fileId,
+            active = PlaybackQualityPair(it.qualityPreference, it.bandwidthCapKbps),
+        )?.copy(requestedFileId = it.plan.requestedMediaFileId ?: it.fileId)
+    }
+
+    /** The Quality menu entries of the active video attempt's plan; empty with none active. */
+    fun activeVideoAvailableQualities(): List<PlaybackAvailableQualityV3> =
+        activeVideoAttempt.get()?.plan?.availableQualities.orEmpty()
+
     /**
      * Whether the settled active video attempt for [sessionId] (or any active
      * attempt when [sessionId] is null) already matches [output]'s
@@ -1377,8 +1391,9 @@ open class PlaybackSessionManager(
         /**
          * Replaces both the quality preference and the bandwidth cap, for this
          * request and every later one in the session: the phone moving between
-         * its main and cellular pair, or an Auto picked in the player taking
-         * the saved cap for the connection. Null keeps the session's.
+         * its main and cellular pair, or a quality picked in the player (Auto
+         * takes the saved cap for the connection, a rung its own bitrate).
+         * Null keeps the session's.
          */
         qualityPair: PlaybackQualityPair? = null,
         /** See [prepareActiveVideoSessionReplanLocked]. */
@@ -1429,7 +1444,7 @@ open class PlaybackSessionManager(
         qualityPreference: String? = null,
         capabilities: ClientCodecCapabilities? = null,
         clientPlaybackContext: ClientPlaybackContext? = null,
-        /** Replaces quality and cap as on [replanActiveVideoSession]: an in-player Auto. */
+        /** Replaces quality and cap as on [replanActiveVideoSession]: a quality picked in the player. */
         qualityPair: PlaybackQualityPair? = null,
         /** See [prepareActiveVideoSessionReplanLocked]. */
         bufferingQuality: BufferingQualityReplan? = null,

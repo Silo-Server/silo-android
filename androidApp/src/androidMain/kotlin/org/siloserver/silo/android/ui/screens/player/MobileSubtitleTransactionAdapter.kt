@@ -71,6 +71,7 @@ internal data class MobileSubtitleStageRequest(
     val subtitleTrackIndex: Int,
     /** Picks a quality other than the committed one. */
     val qualityChanged: Boolean = false,
+    val qualityFromMenu: Boolean = false,
     /** Picks an audio track other than the committed one. */
     val audioChanged: Boolean = false,
 )
@@ -447,13 +448,17 @@ internal class MobileSubtitleTransactionAdapter(
      * choice — the replan names it as an audio change too, or the server
      * plans the new quality with the track the viewer moved away from.
      */
-    fun selectQuality(qualityPreference: String?, chosenAudioTrackIndex: Int? = null) {
+    fun selectQuality(
+        qualityPreference: String?,
+        chosenAudioTrackIndex: Int? = null,
+        fromMenu: Boolean = true,
+    ) {
         val pending = transition.pending
         val sentAudio = if (pending != null) pending.audioTrackIndex else transition.committed.audioTrackIndex
         if (chosenAudioTrackIndex != null && chosenAudioTrackIndex != sentAudio) {
             mutate(UpdateAudioPreference(chosenAudioTrackIndex), explicit = true)
         }
-        mutate(UpdateQualityPreference(qualityPreference), explicit = true)
+        mutate(UpdateQualityPreference(qualityPreference, fromMenu), explicit = true)
     }
 
     /**
@@ -775,6 +780,7 @@ internal class MobileSubtitleTransactionAdapter(
             positionSeconds = requestContext.positionSeconds,
             audioTrackIndex = requested.audioTrackIndex,
             qualityPreference = requested.qualityPreference,
+            qualityFromMenu = requested.qualityFromMenu,
             subtitleTrackIndex = requested.identity.serverTrackIndex(),
             qualityChanged = changesQuality(requested),
             audioChanged = requested.audioTrackIndex != transition.committed.audioTrackIndex,
@@ -1368,7 +1374,7 @@ internal class MobileSubtitleTransactionAdapter(
 internal class PlaybackSessionManagerMobileSubtitleStagedReplanPort(
     private val manager: PlaybackSessionManager,
     /**
-     * The pair an Auto picked in the player sends; null for other picks.
+     * The pair a quality picked in the player sends; null keeps the session's cap.
      * Asked only when the request changes the quality: a track change keeps
      * the session's quality and cap.
      */
@@ -1390,7 +1396,11 @@ internal class PlaybackSessionManagerMobileSubtitleStagedReplanPort(
             audioTrackIndex = request.audioTrackIndex,
             subtitleTrackIndex = request.subtitleTrackIndex,
             qualityPreference = request.qualityPreference,
-            qualityPair = if (request.qualityChanged) inPlayerQuality(request.qualityPreference) else null,
+            qualityPair = if (request.qualityChanged && request.qualityFromMenu) {
+                inPlayerQuality(request.qualityPreference)
+            } else {
+                null
+            },
         )
     ) {
         is ApiResult.Success -> {
