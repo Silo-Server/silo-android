@@ -374,7 +374,9 @@ private fun TvPersonDetailContent(
                 onViewChipsFocused = { viewChipsHadFocus = it },
             )
             if (showsMissing) {
-                TvPersonMissingStatus(state = missing, onRetry = retryMissingList, onRetryRequests = retryMissingRequests)
+                if (missing.showsTvStatus()) {
+                    TvPersonMissingStatus(state = missing, onRetry = retryMissingList, onRetryRequests = retryMissingRequests)
+                }
             } else {
                 state.pagingError?.let { error ->
                     Text(

@@ -153,6 +153,14 @@ internal fun TvPersonMissingGrid(
     }
 }
 
+/**
+ * Whether [TvPersonMissingStatus] has anything to show. With cards on screen
+ * and no note, the header leaves it out, so its empty slot adds no gap
+ * above the posters.
+ */
+internal fun PersonMissingTitlesState.showsTvStatus(): Boolean =
+    isLoading || failed || tmdbLinked != true || items.isEmpty() || requestsCheckFailed || requestsOff
+
 /** What stands in for the cards, under the chips: loading, the error with retry, empty or unlinked, and the notes. */
 @Composable
 internal fun TvPersonMissingStatus(state: PersonMissingTitlesState, onRetry: () -> Unit, onRetryRequests: () -> Unit) {
