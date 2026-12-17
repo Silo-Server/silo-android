@@ -108,6 +108,7 @@ class ServerReachabilityMonitor(
             val next = when (result) {
                 is ApiV2ProbeResult.V2 -> ServerReachabilityState(ServerReachabilityStatus.Reachable, nowMs())
                 ApiV2ProbeResult.UpdateServer -> ServerReachabilityState(ServerReachabilityStatus.Unreachable, nowMs(), "Server update required")
+                ApiV2ProbeResult.JellyfinCompatEndpoint -> ServerReachabilityState(ServerReachabilityStatus.Unreachable, nowMs(), "Jellyfin compatibility address")
                 is ApiV2ProbeResult.Failure -> ServerReachabilityState(ServerReachabilityStatus.Unreachable, nowMs(), "Server discovery unavailable: "+result.kind.name.lowercase())
             }
             _state.value = next

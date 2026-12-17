@@ -757,7 +757,9 @@ val CONTRACT_PROVEN_BY_V2_RESPONSE: ServerContract = ServerContract.V2
 fun ApiV2ProbeResult.toServerContract(): ServerContract = when (this) {
     is ApiV2ProbeResult.V2 -> ServerContract.V2
     ApiV2ProbeResult.UpdateServer -> ServerContract.UPDATE_REQUIRED
-    is ApiV2ProbeResult.Failure -> ServerContract.UNKNOWN
+    ApiV2ProbeResult.JellyfinCompatEndpoint,
+    is ApiV2ProbeResult.Failure,
+    -> ServerContract.UNKNOWN
 }
 
 /** See [AuthRepository.captureSignOutTarget]. */
