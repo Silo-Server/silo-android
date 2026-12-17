@@ -231,6 +231,10 @@ class SiloDirectStarter private constructor(
         coordinator.foreground()
     }
 
+    override fun onStop(owner: LifecycleOwner) {
+        coordinator.background()
+    }
+
     private val updates = Mutex()
 
     /** Tells the coordinator about the active account as it is now, one at a time. */

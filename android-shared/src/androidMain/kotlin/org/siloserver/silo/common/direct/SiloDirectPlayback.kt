@@ -73,6 +73,9 @@ class SiloDirectPlayback(
     override suspend fun advise(scope: AuthScopeSnapshot): MediaTransportAdvice =
         coordinator()?.mediaTransport(scope) ?: MediaTransportAdvice.NotEligible
 
+    override suspend fun adviseWithoutWait(scope: AuthScopeSnapshot): MediaTransportAdvice =
+        coordinator()?.mediaTransport(scope, waitForDirect = false) ?: MediaTransportAdvice.NotEligible
+
     override suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot): MediaTransportAdvice =
         coordinator()?.mediaTransportWithoutDirect(scope) ?: MediaTransportAdvice.NotEligible
 

@@ -18,6 +18,13 @@ fun interface PlaybackMediaTransport {
     suspend fun advise(scope: AuthScopeSnapshot): MediaTransportAdvice
 
     /**
+     * [advise] for a request that must not wait for Silo Direct: a retry the
+     * app makes itself or a replan it starts on its own. The answer is the
+     * one the client gives now.
+     */
+    suspend fun adviseWithoutWait(scope: AuthScopeSnapshot): MediaTransportAdvice = advise(scope)
+
+    /**
      * The advice for a start that [scope] sends to a server that cannot
      * serve Silo Direct to it (no header-authenticated media), so never
      * [MediaTransportAdvice.Send]. A Direct-only device follows Silo rule 5

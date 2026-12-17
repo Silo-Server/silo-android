@@ -526,7 +526,9 @@ class SequencedPlayback(
                 }
                 negotiated
             } else {
-                when (val advice = mediaTransport.advise(current)) {
+                // A forced regular retry follows a Direct plan the bundle could not run: it does not wait for Direct.
+                val advice = if (regularTransport) mediaTransport.adviseWithoutWait(current) else mediaTransport.advise(current)
+                when (advice) {
                     MediaTransportAdvice.NotEligible -> negotiated
                     // The same bytes as NotEligible; only its plans are marked.
                     MediaTransportAdvice.LocalOnly -> negotiated.also { localOnlyStart = true }
@@ -775,7 +777,8 @@ class SequencedPlayback(
             context?.actionTransport != null -> context.actionTransport
             !userIntent && known.binding.isLive -> context?.renderedTransport ?: known.started
             else -> {
-                val chosen = when (val advice = mediaTransport.advise(captured)) {
+                // No replan waits for Direct: it takes Direct when the path is up and never holds a playing stream.
+                val chosen = when (val advice = mediaTransport.adviseWithoutWait(captured)) {
                     // No client for this identity: this attempt still names its transport, and regular needs none.
                     MediaTransportAdvice.NotEligible, MediaTransportAdvice.LocalOnly -> MEDIA_TRANSPORT_REGULAR
                     MediaTransportAdvice.Stop -> return@withLock directUnavailable()
