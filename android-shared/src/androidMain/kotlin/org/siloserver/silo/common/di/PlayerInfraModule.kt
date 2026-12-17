@@ -159,7 +159,9 @@ val playerInfraModule = module {
             throughputMeter = get(),
             sidecarSubtitleHttpDataSourceFactory = get(PLAYER_SIDECAR_SUBTITLE_HTTP_DATA_SOURCE_FACTORY_QUALIFIER),
             appPackedPassthrough = get(),
-            rangeFactory = parallelRangeFactory(get(PLAYER_TRANSPORT_OKHTTP_QUALIFIER)),
+            rangeFactory = { sessionAuthorization ->
+                parallelRangeFactory(get(PLAYER_TRANSPORT_OKHTTP_QUALIFIER), sessionAuthorization)
+            },
         )
     }
     // Video starts send the bandwidth probe's estimate, and plan summaries the

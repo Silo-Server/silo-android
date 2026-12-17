@@ -167,6 +167,62 @@ including on a seek. Parallel reads signal playback activity without raising
 the single connection estimate used by Auto. Automatic speed tests still use one
 connection. Manual tests can also measure four connections.
 
+A range request copies the headers of the request that opened the stream. When
+that request carried the session's own `Authorization` header, each later range
+takes the session's current one instead, so an access token refreshed during a
+long read does not fail the next range. A credential the plan supplied is copied
+unchanged.
+
+#### Media request authorization
+
+Phone and TV video starts list `header_authenticated_media_v1` and
+`authorized_media_origins_v1` in `client_features`. `SequencedPlayback` sends
+the first only to a server whose playback capabilities advertise it, and the
+second only when the server advertises both. The plan's media URLs then carry
+no credential:
+
+| Served by | Progressive | HLS |
+| --- | --- | --- |
+| The server | `/api/v2/stream/{session_id}` | `/api/v2/playback/transcode/{session_id}/master.m3u8` |
+| A proxy origin the plan names, under `authorized_media_origins_v1` | `{proxy}/stream/v3/{session_id}` | `{proxy}/stream/v3/{session_id}/master.m3u8`, with `segment/{name}` children |
+
+The start's choice holds for the attempt. Every replan lists each of the two
+features exactly when the journaled start did, whatever the replan request
+itself lists. A server that advertises neither is not asked, and the attempt
+plays signed URLs.
+
+Cast and audiobook starts list neither feature and stay on signed URLs. A Cast
+receiver gets a URL and can send no header. The audiobook player builds its own
+media items, without the per-stream scope described below.
+
+The video data source decides the session headers of each request by its origin:
+
+- **The server's origin:** `Authorization`, `X-Profile-Id` and
+  `X-Profile-Token` from the current session, on every open, HLS playlists and
+  segments included.
+- **The proxy origin of the stream on screen:** `Authorization` alone. This
+  applies when the attempt negotiated `authorized_media_origins_v1`, the
+  request is on the issued origin, and its path is `/stream/v3/{session_id}`,
+  `/stream/v3/{session_id}/master.m3u8` or
+  `/stream/v3/{session_id}/segment/{name}` for the plan's own session
+  (`AuthorizedMediaOrigin`). The origin must be `https` unless the server
+  itself is `http`. The scope is replaced or cleared by the next mounted
+  stream. It stops applying when the signed-in server changes, and when the
+  identity changes from the one that first read the stream: another account or
+  profile, or the TV's own login once a phone's borrowed identity ends.
+- **Any other origin:** no session header.
+
+A `401` from the first two refreshes the access token once and retries with the
+new one. A proxy that answers `401` to the token the server just issued is not
+refreshed for again while its stream is mounted, so a proxy that rejects valid
+tokens costs one refresh, not one per request. A proxy's `403`, `404`, `410` and
+`503` answers are load errors like any other. Plan-supplied request headers keep
+precedence over session headers. Per-origin cleartext consent and the removal of
+credentials on a cross-origin redirect apply to proxy requests as to every
+other. A redirect from a `/stream/v3/` route also drops them when it stays on
+the proxy, because no plan issued the URL it names. Sidecar subtitle requests
+do not use the proxy scope.
+
 ### 3.4 Direct eligibility
 
 Original HTTP is allowed only when all of these pass:

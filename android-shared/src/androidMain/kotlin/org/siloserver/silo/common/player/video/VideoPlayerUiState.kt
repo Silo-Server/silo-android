@@ -60,6 +60,12 @@ sealed interface VideoPlayerUiState {
         val playbackPlan: PlaybackExecutionPlan? = null,
         val playbackPlanV3: PlaybackPlanV3? = null,
         val requestHeaders: Map<String, String> = emptyMap(),
+        /**
+         * The plan's session when its attempt may send the account header to a
+         * proxy origin ([org.siloserver.silo.model.playback.authorizedMediaOriginSessionId]).
+         * Travels with [requestHeaders] to every mount of the stream.
+         */
+        val authorizedMediaOriginSessionId: String? = null,
         val delivery: PlaybackDelivery? = null,
         val container: String? = null,
         val title: String,

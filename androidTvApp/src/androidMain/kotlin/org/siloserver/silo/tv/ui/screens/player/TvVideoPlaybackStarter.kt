@@ -34,6 +34,7 @@ import org.siloserver.silo.common.settings.dolbyVisionPolicySnapshot
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.applyResumeRewind
+import org.siloserver.silo.model.playback.authorizedMediaOriginSessionId
 import org.siloserver.silo.model.playback.buildPlaybackSubtitleChoices
 import org.siloserver.silo.model.playback.enrichAuthoritativePlaybackSubtitleChoices
 import org.siloserver.silo.model.playback.isExplicitStartOver
@@ -322,6 +323,7 @@ class TvVideoPlaybackStarter(
                     // Watch Party playback stays on the saved address, admission included.
                     allowsLocalRoute = request.roomId.isNullOrBlank() && room == null,
                     pausedTimeout = true,
+                    headerAuthenticatedMedia = true,
                     watchPartyPreparation = room?.preparation,
                 )
             ) {
@@ -464,6 +466,7 @@ class TvVideoPlaybackStarter(
                 playbackPlan = resolved.playbackPlan,
                 playbackPlanV3 = readyV3.plan,
                 requestHeaders = readyV3.plan.stream.effectiveRequestHeaders,
+                authorizedMediaOriginSessionId = readyV3.plan.authorizedMediaOriginSessionId,
                 delivery = resolvedDelivery,
                 container = readyV3.plan.stream.container ?: effectiveVersion?.container,
                 title = watchDetail.title,

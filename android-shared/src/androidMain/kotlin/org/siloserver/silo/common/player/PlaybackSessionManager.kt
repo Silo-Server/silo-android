@@ -896,6 +896,17 @@ open class PlaybackSessionManager(
          * phone and TV video players do; Cast and audiobook starts keep false.
          */
         pausedTimeout: Boolean = false,
+        /**
+         * Ask for credential-free media URLs
+         * ([org.siloserver.silo.model.playback.HEADER_AUTHENTICATED_MEDIA_V1_FEATURE]
+         * and [org.siloserver.silo.model.playback.AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE]):
+         * the caller mounts the plan through [SiloPlayerFactory.buildMediaItem],
+         * which sends the account header with every media request. Only the
+         * phone and TV video players do. Cast and audiobook starts keep false
+         * and stay on signed URLs. The start's choice holds for the attempt;
+         * replans repeat it without being told.
+         */
+        headerAuthenticatedMedia: Boolean = false,
         watchPartyPreparation: WatchPartyPreparation? = null,
     ): ApiResult<VideoSessionStartV3> = contentStartMutex.withLock {
         if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
@@ -980,7 +991,7 @@ open class PlaybackSessionManager(
                 // identical without tripping the validator. The replan path and
                 // the track id above already filter negatives the same way.
                 subtitleTrackIndex = subtitleTrackIndex?.takeIf { it >= 0 },
-                clientFeatures = playbackClientFeaturesV3(clientPlaybackContext, pausedTimeout),
+                clientFeatures = playbackClientFeaturesV3(clientPlaybackContext, pausedTimeout, headerAuthenticatedMedia),
                 bandwidthCapKbps = maxBitrateKbps?.takeIf { it > 0 },
                 bandwidthEstimateKbps = probeEstimateKbps,
                 // SequencedPlayback strips the source and learned_limit for a

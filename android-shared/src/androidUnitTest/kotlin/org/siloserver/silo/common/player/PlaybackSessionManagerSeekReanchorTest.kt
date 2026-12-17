@@ -27,9 +27,11 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.siloserver.silo.model.playback.AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.DELIVERY_CLASS_ORIGINAL_HTTP
+import org.siloserver.silo.model.playback.HEADER_AUTHENTICATED_MEDIA_V1_FEATURE
 import org.siloserver.silo.model.playback.PAUSED_TIMEOUT_V1_FEATURE
 import org.siloserver.silo.model.playback.DeliveryCapability
 import org.siloserver.silo.model.playback.DeliverySubtitleCapabilities
@@ -53,6 +55,7 @@ import org.siloserver.silo.model.playback.SEEK_FAILURE_RECOVERY_V3_OPERATION
 import org.siloserver.silo.model.playback.SEEK_REANCHOR_V3_FEATURE
 import org.siloserver.silo.model.playback.SelectedPlaybackTracksV3
 import org.siloserver.silo.model.playback.SubtitleFidelityPreference
+import org.siloserver.silo.model.playback.authorizedMediaOriginSessionId
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.SiloJson
@@ -151,6 +154,51 @@ class PlaybackSessionManagerSeekReanchorTest {
             PAUSED_TIMEOUT_V1_FEATURE in other.startBodies.single().getValue("client_features").jsonArray
                 .map { it.jsonPrimitive.content },
         )
+    }
+
+    @Test
+    fun credentialFreeMediaIsRequestedOnlyByAStartThatAsksAndRepeatedByEveryReplanOfTheAttempt() = runTest {
+        val mediaAuthentication = listOf(HEADER_AUTHENTICATED_MEDIA_V1_FEATURE, AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE)
+        // 501 settles a replan in the journal, so the next one reaches the server too.
+        val unsupported = MockResponse(
+            HttpStatusCode.NotImplemented,
+            """{"type":"https://siloserver.org/docs/api/v2/problems/capability_unsupported","title":"x","status":501}""",
+        )
+        suspend fun Harness.startAndReplan(headerAuthenticatedMedia: Boolean): Pair<VideoSessionStartV3.Ready, List<List<String>>> {
+            val started = assertIs<VideoSessionStartV3.Ready>(manager.start(headerAuthenticatedMedia = headerAuthenticatedMedia).data)
+            manager.recoverActiveVideoSessionAfterSeek(positionSeconds = 30.0, classification = "seek_failure")
+            manager.replanActiveVideoSession(
+                classification = "transport_stall",
+                positionSeconds = 30.0,
+                audioTrackIndex = 1,
+                subtitleTrackIndex = null,
+            )
+            manager.reanchorActiveVideoSession(positionSeconds = 90.0)
+            val sent = (startBodies + replanBodies).map { body ->
+                body.getValue("client_features").jsonArray.map { it.jsonPrimitive.content }
+            }
+            assertEquals(4, sent.size)
+            return started to sent
+        }
+
+        // The phone and TV video players ask. The manager's replans never name the
+        // features; each one still repeats what the start negotiated.
+        val (asked, askedFeatures) = Harness(startResponse = response(plan()), capabilityFeatures = mediaAuthentication) { _, _ -> unsupported }
+            .startAndReplan(headerAuthenticatedMedia = true)
+        askedFeatures.forEach { assertTrue(it.containsAll(mediaAuthentication), "$it") }
+        assertEquals("session-1", asked.plan.authorizedMediaOriginSessionId)
+
+        // Cast and audiobook starts take the default and stay on signed URLs.
+        val (signed, signedFeatures) = Harness(startResponse = response(plan()), capabilityFeatures = mediaAuthentication) { _, _ -> unsupported }
+            .startAndReplan(headerAuthenticatedMedia = false)
+        signedFeatures.forEach { features -> assertTrue(mediaAuthentication.none { it in features }, "$features") }
+        assertNull(signed.plan.authorizedMediaOriginSessionId)
+
+        // A server that advertises neither is never asked.
+        val (older, olderFeatures) = Harness(startResponse = response(plan())) { _, _ -> unsupported }
+            .startAndReplan(headerAuthenticatedMedia = true)
+        olderFeatures.forEach { features -> assertTrue(mediaAuthentication.none { it in features }, "$features") }
+        assertNull(older.plan.authorizedMediaOriginSessionId)
     }
 
     @Test
@@ -705,6 +753,8 @@ class PlaybackSessionManagerSeekReanchorTest {
     private class Harness(
         startResponse: PlaybackDecisionResponseV3,
         networkEvidenceProvider: PlaybackNetworkEvidenceProvider = PlaybackNetworkEvidenceProvider.None,
+        /** What the server's playback capabilities advertise beyond sequenced progress. */
+        capabilityFeatures: List<String> = emptyList(),
         private val replanResponse: suspend (Int, JsonObject) -> MockResponse,
     ) {
         val startBodies: MutableList<JsonObject> = Collections.synchronizedList(mutableListOf())
@@ -717,7 +767,7 @@ class PlaybackSessionManagerSeekReanchorTest {
             MockEngine { request ->
                 val path = request.url.encodedPath
                 val response = when {
-                    path == "/api/v2/playback/capabilities" -> MockResponse(HttpStatusCode.OK, """{"installation_id":"11111111-1111-4111-8111-111111111111","revision":"1","state":"available","allowed":true,"protocol_versions":[3],"features":["sequenced_progress_v1"],"deliveries":["server_remux_hls"]}""")
+                    path == "/api/v2/playback/capabilities" -> MockResponse(HttpStatusCode.OK, """{"installation_id":"11111111-1111-4111-8111-111111111111","revision":"1","state":"available","allowed":true,"protocol_versions":[3],"features":[${(listOf("sequenced_progress_v1") + capabilityFeatures).joinToString(",") { "\"$it\"" }}],"deliveries":["server_remux_hls"]}""")
                     path == "/api/v2/account/me" -> MockResponse(HttpStatusCode.OK, """{"id":"account-1","username":"test","email":"","role":"user"}""")
                     path == "/api/v2/playback/start" -> {
                         startBodies += SiloJson.parseToJsonElement(
@@ -762,10 +812,15 @@ class PlaybackSessionManagerSeekReanchorTest {
         )
     }
 
-    private suspend fun PlaybackSessionManager.start(pausedTimeout: Boolean = false): ApiResult.Success<VideoSessionStartV3> =
-        assertIs(startResult(pausedTimeout))
+    private suspend fun PlaybackSessionManager.start(
+        pausedTimeout: Boolean = false,
+        headerAuthenticatedMedia: Boolean = false,
+    ): ApiResult.Success<VideoSessionStartV3> = assertIs(startResult(pausedTimeout, headerAuthenticatedMedia))
 
-    private suspend fun PlaybackSessionManager.startResult(pausedTimeout: Boolean = false): ApiResult<VideoSessionStartV3> =
+    private suspend fun PlaybackSessionManager.startResult(
+        pausedTimeout: Boolean = false,
+        headerAuthenticatedMedia: Boolean = false,
+    ): ApiResult<VideoSessionStartV3> =
         startVideoSessionV3(
                 fileId = 42,
                 profileId = "profile-1",
@@ -785,6 +840,7 @@ class PlaybackSessionManagerSeekReanchorTest {
                 startPosition = 0.0,
                 subtitleFidelityPreference = SubtitleFidelityPreference.PRESERVE,
                 pausedTimeout = pausedTimeout,
+                headerAuthenticatedMedia = headerAuthenticatedMedia,
         )
 
     private fun plan(): PlaybackPlanV3 = PlaybackPlanV3(

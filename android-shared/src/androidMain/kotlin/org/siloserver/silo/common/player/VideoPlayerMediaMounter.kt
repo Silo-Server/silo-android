@@ -35,6 +35,7 @@ fun mountVideoMedia(
         activeClaims = spec.activeClaims,
         allowsLocalRoute = spec.allowsLocalRoute,
         plannedBitrateBps = spec.plannedBitrateBps,
+        authorizedMediaOriginSessionId = spec.authorizedMediaOriginSessionId,
     )
     val mountInstanceId = mediaItem.siloMountInstanceId()
     player.setMediaItem(mediaItem, startPositionMs.coerceAtLeast(0L))
@@ -73,6 +74,7 @@ fun refreshMountedVideoMedia(
         activeClaims = spec.activeClaims,
         allowsLocalRoute = spec.allowsLocalRoute,
         plannedBitrateBps = spec.plannedBitrateBps,
+        authorizedMediaOriginSessionId = spec.authorizedMediaOriginSessionId,
     )
     val mountInstanceId = mediaItem.siloMountInstanceId()
     player.setMediaItem(mediaItem, resumePositionMs)

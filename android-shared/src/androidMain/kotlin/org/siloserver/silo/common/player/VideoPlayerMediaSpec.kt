@@ -148,6 +148,12 @@ data class VideoPlayerMediaSpec(
     val durationSeconds: Double = 0.0,
     val audioPassthroughCodecs: List<String> = emptyList(),
     val requestHeaders: Map<String, String> = emptyMap(),
+    /**
+     * The plan's session when its attempt may send the account header to a
+     * proxy origin ([org.siloserver.silo.model.playback.authorizedMediaOriginSessionId]),
+     * else null. Belongs to the same plan as [streamUrl].
+     */
+    val authorizedMediaOriginSessionId: String? = null,
     val expectedDynamicRange: String? = null,
     val expectedColorRange: String? = null,
     val transformations: List<String> = emptyList(),
