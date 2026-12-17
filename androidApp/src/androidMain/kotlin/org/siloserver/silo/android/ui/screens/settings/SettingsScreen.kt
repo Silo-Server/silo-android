@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.settings
 
+import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.common.i18n.text
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -74,7 +75,7 @@ internal const val SILO_PRIVACY_POLICY_URL = "https://siloserver.org/privacy"
 /**
  * The Settings overview, laid out like the Apple apps' (silo-apple
  * `IOSSettingsOverview`): a large title, the account card, a search field,
- * then grouped one-line rows with graphite icon tiles that open the sub-pages.
+ * then groups of destinations with tinted icons and the current values.
  *
  * Android adds what the Apple apps keep elsewhere: Notifications, the Library
  * shortcuts (Watchlist, Favorites, History, Collections — reachable only from
@@ -189,7 +190,7 @@ fun SettingsScreen(
                         style = SettingsTextStyles.largeTitle,
                         color = SiloOnSurface,
                     )
-                    Spacer(modifier = Modifier.height(SettingsDimens.headerBottomGap))
+                    Spacer(modifier = Modifier.height(16.dp))
                     SettingsAccountCard(
                         profile = state.activeProfile,
                         user = state.user,
@@ -224,6 +225,7 @@ fun SettingsScreen(
                             SettingsNavigationRow(
                                 label = stringResource(CommonR.string.settings_interface_title),
                                 icon = Icons.Filled.Dashboard,
+                                iconTint = SiloAccent.Violet,
                                 value = state.cardPresentation.takeIf {
                                     it.support != CardPresentationSupport.Unsupported
                                 }?.presentation?.posterSize?.displayName?.text(),
@@ -234,6 +236,7 @@ fun SettingsScreen(
                             SettingsNavigationRow(
                                 label = stringResource(CommonR.string.settings_notifications_title),
                                 icon = Icons.Filled.Notifications,
+                                iconTint = SiloAccent.Amber,
                                 value = stringResource(if (state.notificationsEnabled) CommonR.string.settings_on else CommonR.string.settings_off),
                                 onClick = onOpenNotifications,
                             )
@@ -265,6 +268,7 @@ fun SettingsScreen(
                             SettingsNavigationRow(
                                 label = stringResource(CommonR.string.settings_subtitles),
                                 icon = Icons.Filled.Subtitles,
+                                iconTint = SiloAccent.Rose,
                                 value = LanguageOptions.label(state.subtitleLanguage, SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE).text(),
                                 onClick = onOpenSubtitles,
                             )
@@ -273,6 +277,7 @@ fun SettingsScreen(
                             SettingsNavigationRow(
                                 label = stringResource(CommonR.string.settings_downloads_title),
                                 icon = Icons.Filled.ArrowCircleDown,
+                                iconTint = SiloAccent.Mint,
                                 onClick = onOpenDownloads,
                             )
                         }
@@ -294,6 +299,7 @@ fun SettingsScreen(
                             SettingsNavigationRow(
                                 label = stringResource(CommonR.string.menu_favorites),
                                 icon = Icons.Filled.Favorite,
+                                iconTint = SiloAccent.Rose,
                                 onClick = onNavigateToFavorites,
                             )
                         }
@@ -301,6 +307,7 @@ fun SettingsScreen(
                             SettingsNavigationRow(
                                 label = stringResource(CommonR.string.settings_overview_watchHistory),
                                 icon = Icons.Filled.History,
+                                iconTint = SiloAccent.Amber,
                                 onClick = onNavigateToHistory,
                             )
                         }
@@ -308,6 +315,7 @@ fun SettingsScreen(
                             SettingsNavigationRow(
                                 label = stringResource(CommonR.string.library_collections),
                                 icon = Icons.Filled.CollectionsBookmark,
+                                iconTint = SiloAccent.Violet,
                                 onClick = onNavigateToCollections,
                             )
                         }
@@ -321,6 +329,7 @@ fun SettingsScreen(
                         SettingsNavigationRow(
                             label = stringResource(CommonR.string.settings_diagnostics),
                             icon = Icons.Filled.MonitorHeart,
+                            iconTint = SiloAccent.Amber,
                             value = diagnosticsAvailabilityLabel(diagnosticsState.availability),
                             onClick = onNavigateToDiagnostics,
                         )
@@ -336,6 +345,7 @@ fun SettingsScreen(
                             SettingsNavigationRow(
                                 label = stringResource(CommonR.string.accounts_title),
                                 icon = Icons.Filled.Dns,
+                                iconTint = SiloAccent.Mint,
                                 value = serverLabel,
                                 onClick = onNavigateToServers,
                             )
@@ -393,6 +403,7 @@ fun SettingsScreen(
                         SettingsNavigationRow(
                             label = stringResource(CommonR.string.settings_about_privacyPolicy),
                             icon = Icons.Filled.PanTool,
+                            iconTint = SiloAccent.Mint,
                             onClick = { uriHandler.openUri(SILO_PRIVACY_POLICY_URL) },
                         )
                     }
