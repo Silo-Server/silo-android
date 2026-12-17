@@ -5,6 +5,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.siloserver.silo.model.playback.MEDIA_TRANSPORT_DIRECT
 import org.siloserver.silo.model.playback.MEDIA_TRANSPORT_REGULAR
 import org.siloserver.silo.model.playback.PlaybackPlanV3
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.canonicalHttpOrigin
 import org.siloserver.silo.network.httpOrigin
 import org.siloserver.silo.network.localroute.LocalRoute
@@ -115,11 +116,26 @@ sealed interface RouteOpening {
  * device with no client) is not refused.
  */
 fun directOnlyRefuses(directOnly: Boolean, plan: PlaybackPlanV3, localRoute: LocalRoute?): Boolean {
-    val identity = plan.directSource?.scope ?: plan.localOnlyScope ?: return false
-    if (!directOnly || plan.mediaTransport == MEDIA_TRANSPORT_DIRECT) return false
+    val identity = directOnlyIdentity(directOnly, plan) ?: return false
     // A relative stream URL is on the saved address of the identity that sent the attempt.
     return !localRouteCarries(localRoute, resolvePlaybackStreamUrl(identity.serverUrl, plan.stream.url))
 }
+
+/**
+ * Whether [plan]'s mounted stream has left the Local route on a Direct-only
+ * device ([directOnly]), for a plan [directOnlyRefuses] lets play on
+ * [localRoute]. The player keeps a mount on the route generation it started
+ * on ([mountedGeneration], null when it started on none) and sends the
+ * stream's requests to the saved address once another generation is the
+ * active one, so a route that fails and comes back under the same address
+ * still carries the plan's URL and no longer carries its stream.
+ */
+fun directOnlyStreamLeftLocalRoute(directOnly: Boolean, plan: PlaybackPlanV3, mountedGeneration: Long?, localRoute: LocalRoute?): Boolean =
+    directOnlyIdentity(directOnly, plan) != null && (mountedGeneration == null || mountedGeneration != localRoute?.generation)
+
+/** The identity that sent [plan]'s attempt when Silo rule 5 judges the plan on this device, else null. */
+private fun directOnlyIdentity(directOnly: Boolean, plan: PlaybackPlanV3): AuthScopeSnapshot? =
+    (plan.directSource?.scope ?: plan.localOnlyScope)?.takeIf { directOnly && plan.mediaTransport != MEDIA_TRANSPORT_DIRECT }
 
 /**
  * Whether the player sends a stream at [streamUrl] over [route], as

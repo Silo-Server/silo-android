@@ -784,32 +784,53 @@ open class PlaybackSessionManager(
     private val localRouteWatched = AtomicBoolean(false)
 
     /** The last session [stopIfOffLocalRoute] stopped, so it is stopped once. */
+    private val stoppedOffLocalRoute = AtomicReference<String?>()
+
+    /** The stream the player mounted last, and the Local route generation it started on (null: none). */
+    private class StreamMount(val streamUrl: String, val routeGeneration: Long?)
+
     @Volatile
-    private var stoppedOffLocalRoute: String? = null
+    private var lastMount: StreamMount? = null
 
     /**
-     * Contract v1 step 7 item 5 after adoption: from the first start on, each
-     * change of the active Local route checks the plan the active attempt
-     * plays again. The bundle raises nothing for a regular plan, and the
-     * player by itself sends its stream on to the saved address once the
-     * route fails, so a Direct-only device's session is stopped here.
+     * Contract v1 step 7 item 5 after adoption: from the first start on, the
+     * plan the active attempt plays is checked again at each change of the
+     * active Local route, at each mount, and when a rollback puts an earlier
+     * plan back. The bundle raises nothing for a regular plan, and the player
+     * by itself sends its stream on to the saved address once the route
+     * fails, so a Direct-only device's session is stopped here.
      */
     private fun watchLocalRoute() {
         if (routes === PlaybackRouteOpener.None || !localRouteWatched.compareAndSet(false, true)) return
         directRecoveryScope.launch { localRouteUpdates.collect { stopIfOffLocalRoute() } }
     }
 
+    /** [stopIfOffLocalRoute] off the caller's path, once the route is watched. */
+    private fun checkLocalRoute() {
+        if (localRouteWatched.get()) directRecoveryScope.launch { stopIfOffLocalRoute() }
+    }
+
+    /**
+     * Stops the active attempt's session, once, when its plan may no longer
+     * play on a Direct-only device: its URL is off the active Local route, or
+     * its mounted stream has left it ([directOnlyStreamLeftLocalRoute]).
+     *
+     * Takes no lock: a start or a replan holds them across its network calls,
+     * and the session playing meanwhile must not go on over the regular path
+     * until those end. A plan adopted after a check is checked again when the
+     * player mounts it. While a staged replacement is the active attempt, the
+     * plan still mounted is not judged until the commit or the rollback.
+     */
     private suspend fun stopIfOffLocalRoute() {
-        // Under the locks every adoption holds: a plan checked before the route changed is judged
-        // again once it is adopted.
-        val sessionId = contentStartMutex.withLock {
-            videoAttemptMutex.withLock {
-                activeVideoAttempt.get()
-                    ?.takeIf { it.sessionId != stoppedOffLocalRoute && directOnlyRefuses(routes.isDirectOnly, it.plan, localRoute()) }
-                    ?.sessionId
-                    ?.also { stoppedOffLocalRoute = it }
-            }
-        } ?: return
+        val active = activeVideoAttempt.get() ?: return
+        val route = localRoute()
+        val directOnly = routes.isDirectOnly
+        val mount = lastMount?.takeIf { active.mounts(it.streamUrl) }
+        val off = directOnlyRefuses(directOnly, active.plan, route) ||
+            // Not mounted yet: its mount starts on the active route, and is checked then.
+            (mount != null && directOnlyStreamLeftLocalRoute(directOnly, active.plan, mount.routeGeneration, route))
+        if (!off || stoppedOffLocalRoute.getAndSet(active.sessionId) == active.sessionId) return
+        val sessionId = active.sessionId
         Log.w(TAG, "direct_only_local_route_lost")
         try {
             stopDirectOnly(sessionId)
@@ -864,10 +885,15 @@ open class PlaybackSessionManager(
      * routes its session's newer opens replaced have their successor's mount
      * now, and their errors count again ([DirectGatewayRoutes.mounted]).
      * Another session's replaced routes keep their grace.
+     * [localRouteGeneration] is the Local route the mount started on, or
+     * null: a Direct-only device's plan is checked against it
+     * ([stopIfOffLocalRoute]), now and at every later route change.
      */
-    fun streamMounted(streamUrl: String) {
+    fun streamMounted(streamUrl: String, localRouteGeneration: Long? = null) {
+        lastMount = StreamMount(streamUrl, localRouteGeneration)
         val active = activeVideoAttempt.get()?.takeIf { it.mounts(streamUrl) } ?: return
         DirectGatewayRoutes.mounted(active.sessionId)
+        checkLocalRoute()
     }
 
     /**
@@ -2945,6 +2971,9 @@ open class PlaybackSessionManager(
                 }
             }
         } ?: return false
+        // The predecessor plays again with no adoption of its own: a route that went while the
+        // replacement was the active attempt was not checked against its plan.
+        checkLocalRoute()
         return try {
             try {
                 if (rollback.replacementSessionId == rollback.predecessorSessionId) {

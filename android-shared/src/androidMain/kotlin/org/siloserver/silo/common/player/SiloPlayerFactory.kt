@@ -142,7 +142,7 @@ class SiloPlayerFactory(
      * A stream is being mounted: the session it belongs to ends the grace
      * of its replaced Silo Direct routes ([PlaybackSessionManager.streamMounted]).
      */
-    private val streamMounted: (streamUrl: String) -> Unit = {},
+    private val streamMounted: (streamUrl: String, localRouteGeneration: Long?) -> Unit = { _, _ -> },
 ) {
     val isTv: Boolean = TvModeDetector.isTv(context)
 
@@ -761,8 +761,6 @@ class SiloPlayerFactory(
         }
         authorizedMediaOrigin = AuthorizedMediaOrigin.of(absoluteUrl, authorizedMediaOriginSessionId, serverUrl)
         http11Only = requiresHttp11(streamUrl)
-        // The mount a replaced Silo Direct route of this stream's session waited for has come.
-        streamMounted(streamUrl)
         val mimeType = mediaItemMimeType(playMethod, container, delivery)
         mediaRouteScope = mediaRouteScopeFor(
             streamUri = streamUri,
@@ -770,6 +768,9 @@ class SiloPlayerFactory(
             allowsLocalRoute = allowsLocalRoute,
             isPlaylist = mimeType == MimeTypes.APPLICATION_M3U8,
         )
+        // The mount a replaced Silo Direct route of this stream's session waited for has come,
+        // on the Local route generation it starts on, if any.
+        streamMounted(streamUrl, mediaRouteScope?.generation)
         mountedPath.value = MountedStreamPath(mountInstanceId, isLoopbackMediaUrl(absoluteUrl), mediaRouteScope?.generation)
         val subtitleConfigurations =
             subtitleManager.buildSubtitleConfigurations(subtitles, serverUrl)
