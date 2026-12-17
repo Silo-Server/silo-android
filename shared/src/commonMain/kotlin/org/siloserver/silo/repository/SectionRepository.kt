@@ -89,7 +89,11 @@ class SectionRepository(
     }
 
     /** Fetches a library's resolved sections (offline: last cached sections). */
-    suspend fun getLibrarySections(libraryId: Int, owner: org.siloserver.silo.network.AuthScopeSnapshot): ApiResult<SectionsResponse> {
+    suspend fun getLibrarySections(
+        libraryId: Int,
+        owner: org.siloserver.silo.network.AuthScopeSnapshot,
+        onCached: () -> Unit = {},
+    ): ApiResult<SectionsResponse> {
         // getLibrarySections guards the owner before and after the exchange.
         val sized = artwork.sizedRead(ArtworkSurface.HOME)
         val artworkFingerprint = artwork.cacheFingerprint(ArtworkSurface.HOME)
@@ -102,7 +106,10 @@ class SectionRepository(
         if (result.canServeCache()) {
             val cached = catalogCache.getCachedLibrarySectionsV2(libraryId, owner)
             if (!isLibrarySectionAuthorityCurrent(owner)) return identityChanged()
-            if (cached != null) return ApiResult.Success(SectionsResponse(cached))
+            if (cached != null) {
+                onCached()
+                return ApiResult.Success(SectionsResponse(cached))
+            }
         }
         return result
     }

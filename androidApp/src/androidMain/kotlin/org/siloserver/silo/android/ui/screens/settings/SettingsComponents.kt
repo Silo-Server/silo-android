@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.settings
 
+import org.siloserver.silo.android.ui.theme.SiloAccent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -10,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,6 +29,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -47,14 +49,20 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import org.siloserver.silo.android.ui.components.LabelValueLine
 import org.siloserver.silo.android.ui.components.SiloDropdownMenu
 import org.siloserver.silo.android.ui.theme.MenuDimens
@@ -62,38 +70,24 @@ import org.siloserver.silo.android.ui.theme.SettingsDimens
 import org.siloserver.silo.android.ui.theme.SettingsTextStyles
 import org.siloserver.silo.android.ui.theme.SiloDestructive
 import org.siloserver.silo.android.ui.theme.SiloForeground
-import org.siloserver.silo.android.ui.theme.SiloGroupedCell
-import org.siloserver.silo.android.ui.theme.SiloGroupedSeparator
-import org.siloserver.silo.android.ui.theme.SiloIconTile
-import org.siloserver.silo.android.ui.theme.SiloOnSurface
-import org.siloserver.silo.android.ui.theme.SiloSecondaryText
 import org.siloserver.silo.android.ui.theme.SiloSwitchOff
 import org.siloserver.silo.android.ui.theme.SiloSwitchOn
 import kotlin.math.ceil
 import org.siloserver.silo.common.R as CommonR
 
-// --- Shared Settings UI Components ---
-//
-// The Apple apps' Settings in Compose (silo-apple #546): an inset-grouped list
-// on a black ground, one-line rows with the current value trailing, a
-// title-case header above each group and an optional footer below it. Overview
-// rows carry a graphite icon tile; sub-page rows are text only, and anything a
-// row would once have explained in a description line belongs in its group's
-// footer. Metrics live in `ui.theme.SettingsDimens` / `SettingsTextStyles`.
+internal val SettingsGroupShape = RoundedCornerShape(22.dp)
+private val IconDiameter = 38.dp
 
-/** Opacity of the disclosure chevron. */
-private const val ChevronAlpha = 0.35f
-
-/** Opacity of a menu row's up/down indicator, a little stronger than a chevron. */
-private const val MenuIndicatorAlpha = 0.55f
+private const val IndicatorAlpha = 0.55f
 
 /**
  * Draws the grouped-list hairline along this element's top edge, inset from
  * the leading edge to where the row's label starts (past the icon tile on an
  * overview row) and from the trailing edge by the row padding.
  */
-fun Modifier.settingsRowDivider(
+private fun Modifier.settingsRowDivider(
     show: Boolean,
+    color: Color,
     startInset: Dp = SettingsDimens.dividerStartInset,
 ): Modifier =
     if (!show) {
@@ -103,8 +97,8 @@ fun Modifier.settingsRowDivider(
             val start = startInset.toPx()
             val end = SettingsDimens.dividerEndInset.toPx()
             drawRect(
-                color = SiloGroupedSeparator,
-                topLeft = Offset(start, 0f),
+                color = color,
+                topLeft = Offset(if (layoutDirection == LayoutDirection.Rtl) end else start, 0f),
                 size = Size(size.width - start - end, SettingsDimens.separatorThickness.toPx()),
             )
         }
@@ -119,7 +113,7 @@ fun SettingsSection(
     title: String?,
     modifier: Modifier = Modifier,
     footer: String? = null,
-    footerColor: Color = SiloSecondaryText,
+    footerColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
@@ -146,15 +140,16 @@ fun SettingsSectionCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val container = MaterialTheme.colorScheme.surfaceContainer
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(SettingsDimens.groupRadius))
-            .background(SiloGroupedCell)
+            .clip(SettingsGroupShape)
+            .background(container)
             .drawWithContent {
                 drawContent()
                 drawRect(
-                    color = SiloGroupedCell,
+                    color = container,
                     size = Size(size.width, ceil(SettingsDimens.separatorThickness.toPx())),
                 )
             },
@@ -162,24 +157,23 @@ fun SettingsSectionCard(
     )
 }
 
-/** Section header: title case, semibold, secondary, aligned with the row text. */
+/** Keep the localized casing and expose section boundaries to screen readers. */
 @Composable
 fun SettingsSectionHeader(title: String) {
     Text(
         text = title,
-        style = SettingsTextStyles.sectionHeader,
-        color = SiloSecondaryText,
-        modifier = Modifier.padding(
-            start = SettingsDimens.headerStartInset,
-            end = SettingsDimens.headerStartInset,
-            bottom = SettingsDimens.headerBottomGap,
-        ),
+        style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 0.5.sp),
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+        modifier = Modifier
+            .semantics { heading() }
+            .padding(horizontal = SettingsDimens.headerStartInset)
+            .padding(bottom = SettingsDimens.headerBottomGap),
     )
 }
 
 /** Section footer: the explanation that would otherwise ride on each row. */
 @Composable
-fun SettingsSectionFooter(text: String, color: Color = SiloSecondaryText) {
+fun SettingsSectionFooter(text: String, color: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
     Text(
         text = text,
         style = SettingsTextStyles.rowDescription,
@@ -192,21 +186,19 @@ fun SettingsSectionFooter(text: String, color: Color = SiloSecondaryText) {
     )
 }
 
-/** The graphite tile behind an overview row's glyph (Apple `siloIconTile`). */
 @Composable
-fun SettingsIconTile(icon: ImageVector, modifier: Modifier = Modifier) {
+private fun SettingsIconTile(icon: ImageVector, tint: Color, enabled: Boolean) {
     Box(
-        modifier = modifier
-            .size(SettingsDimens.iconTileSize)
-            .clip(RoundedCornerShape(SettingsDimens.iconTileRadius))
-            .background(SiloIconTile),
+        modifier = Modifier
+            .size(IconDiameter)
+            .background(tint.copy(alpha = if (enabled) 0.14f else 0.06f), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size(SettingsDimens.iconGlyphSize),
+            tint = if (enabled) tint else tint.copy(alpha = SettingsDimens.disabledAlpha),
+            modifier = Modifier.size(21.dp),
         )
     }
 }
@@ -217,7 +209,7 @@ fun SettingsRowChevron(enabled: Boolean = true) {
     Icon(
         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
         contentDescription = null,
-        tint = SiloOnSurface.copy(alpha = ChevronAlpha * if (enabled) 1f else SettingsDimens.disabledAlpha),
+        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = IndicatorAlpha * if (enabled) 1f else SettingsDimens.disabledAlpha),
         modifier = Modifier.size(SettingsDimens.chevronSize),
     )
 }
@@ -244,23 +236,25 @@ fun SettingsRow(
     description: String? = null,
     value: String? = null,
     icon: ImageVector? = null,
-    labelColor: Color = SiloOnSurface,
+    labelColor: Color = MaterialTheme.colorScheme.onSurface,
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null,
     showDivider: Boolean = true,
+    iconTint: Color = SiloAccent.Blue,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
     val contentAlpha = if (enabled) 1f else SettingsDimens.disabledAlpha
     val dividerStart = if (icon != null) {
-        SettingsDimens.rowHorizontalPadding + SettingsDimens.iconTileSize + SettingsDimens.iconTileGap
+        SettingsDimens.rowHorizontalPadding + IconDiameter + SettingsDimens.iconTileGap
     } else {
         SettingsDimens.dividerStartInset
     }
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = if (icon != null) SettingsDimens.overviewRowMinHeight else SettingsDimens.rowMinHeight)
-            .settingsRowDivider(showDivider, startInset = dividerStart)
+            .heightIn(min = if (icon != null) 64.dp else SettingsDimens.rowMinHeight)
+            .settingsRowDivider(showDivider, MaterialTheme.colorScheme.outlineVariant, dividerStart)
             .then(
                 if (onClick != null) {
                     Modifier.clickable(enabled = enabled, onClick = onClick)
@@ -275,7 +269,7 @@ fun SettingsRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            SettingsIconTile(icon)
+            SettingsIconTile(icon, iconTint, enabled)
             Spacer(modifier = Modifier.width(SettingsDimens.iconTileGap))
         }
         Column(
@@ -285,13 +279,13 @@ fun SettingsRow(
             val labelText: @Composable () -> Unit = {
                 Text(
                     text = label,
-                    style = SettingsTextStyles.rowLabel,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
                     color = labelColor.copy(alpha = labelColor.alpha * contentAlpha),
                 )
             }
-            if (value != null) {
-                // The label yields by wrapping when a capped value needs room,
-                // but keeps its longest word whole.
+            // Give larger type the full line for both the label and its value.
+            if (value != null && LocalDensity.current.fontScale <= 1.3f) {
                 LabelValueLine(
                     label = labelText,
                     value = { SettingsRowValue(value = value, enabled = enabled) },
@@ -301,12 +295,15 @@ fun SettingsRow(
                 )
             } else {
                 labelText()
+                if (value != null) {
+                    SettingsRowValue(value = value, enabled = enabled, stacked = true)
+                }
             }
             if (!description.isNullOrBlank()) {
                 Text(
                     text = description,
                     style = SettingsTextStyles.rowDescription,
-                    color = SiloSecondaryText.copy(alpha = SiloSecondaryText.alpha * contentAlpha),
+                    color = secondary.copy(alpha = secondary.alpha * contentAlpha),
                 )
             }
         }
@@ -325,7 +322,8 @@ fun SettingsNavigationRow(
     onClick: (() -> Unit)? = null,
     showChevron: Boolean = onClick != null,
     enabled: Boolean = true,
-    labelColor: Color = SiloOnSurface,
+    labelColor: Color = MaterialTheme.colorScheme.onSurface,
+    iconTint: Color = SiloAccent.Blue,
 ) {
     SettingsRow(
         label = label,
@@ -333,6 +331,7 @@ fun SettingsNavigationRow(
         description = description,
         value = value,
         icon = icon,
+        iconTint = iconTint,
         labelColor = labelColor,
         enabled = enabled,
         onClick = onClick,
@@ -384,40 +383,30 @@ fun SettingsButtonRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = SettingsDimens.rowMinHeight)
-            .settingsRowDivider(show = true)
+            .settingsRowDivider(show = true, color = MaterialTheme.colorScheme.outlineVariant)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = SettingsDimens.rowHorizontalPadding),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            style = SettingsTextStyles.rowLabel,
+            style = MaterialTheme.typography.titleMedium,
             color = labelColor.copy(alpha = if (enabled) 1f else SettingsDimens.disabledAlpha),
             textAlign = TextAlign.Center,
         )
     }
 }
 
-/**
- * Trailing value text in the secondary colour, so a picker's current choice
- * does not read as a second label.
- *
- * [SettingsRow]'s [LabelValueLine] measures it first: it gets the width it
- * asks for up to [SettingsDimens.rowValueMaxWidth], less any room the label's
- * longest word needs, and the label takes what is left.
- */
 @Composable
-private fun SettingsRowValue(value: String, enabled: Boolean) {
+private fun SettingsRowValue(value: String, enabled: Boolean, stacked: Boolean = false) {
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
     Text(
         text = value,
-        style = SettingsTextStyles.rowValue,
-        color = SiloSecondaryText.copy(
-            alpha = SiloSecondaryText.alpha * if (enabled) 1f else SettingsDimens.disabledAlpha,
-        ),
-        maxLines = 1,
+        style = MaterialTheme.typography.bodyMedium,
+        color = if (enabled) secondary else secondary.copy(alpha = secondary.alpha * SettingsDimens.disabledAlpha),
+        maxLines = if (stacked) 2 else 1,
         overflow = TextOverflow.Ellipsis,
-        textAlign = TextAlign.End,
-        modifier = Modifier.widthIn(max = SettingsDimens.rowValueMaxWidth),
+        textAlign = if (stacked) TextAlign.Start else TextAlign.End,
     )
 }
 
@@ -506,7 +495,7 @@ fun SettingsChoiceRow(
         Icon(
             imageVector = Icons.Filled.Check,
             contentDescription = null,
-            tint = SiloOnSurface.copy(alpha = if (selected) 1f else 0f),
+            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (selected) 1f else 0f),
             modifier = Modifier.size(SettingsDimens.chevronSize),
         )
     }
@@ -580,8 +569,8 @@ fun SettingsIndexedDropdownRow(
             Icon(
                 imageVector = Icons.Filled.UnfoldMore,
                 contentDescription = null,
-                tint = SiloOnSurface.copy(
-                    alpha = MenuIndicatorAlpha * if (enabled) 1f else SettingsDimens.disabledAlpha,
+                tint = MaterialTheme.colorScheme.onSurface.copy(
+                    alpha = IndicatorAlpha * if (enabled) 1f else SettingsDimens.disabledAlpha,
                 ),
                 modifier = Modifier.size(SettingsDimens.menuIndicatorSize),
             )
@@ -653,7 +642,7 @@ fun SettingsProse(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .settingsRowDivider(show = true)
+            .settingsRowDivider(show = true, color = MaterialTheme.colorScheme.outlineVariant)
             .padding(
                 horizontal = SettingsDimens.proseHorizontalPadding,
                 vertical = SettingsDimens.proseVerticalPadding,
@@ -664,13 +653,13 @@ fun SettingsProse(
             Text(
                 text = title,
                 style = SettingsTextStyles.rowLabel,
-                color = SiloOnSurface,
+                color = MaterialTheme.colorScheme.onSurface,
             )
         }
         Text(
             text = body,
             style = SettingsTextStyles.rowDescription,
-            color = SiloSecondaryText,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -688,30 +677,33 @@ fun SettingsSearchField(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(SettingsDimens.searchFieldHeight)
+            .heightIn(min = 52.dp)
             .clip(CircleShape)
-            .background(SiloGroupedCell)
-            // Apple's search capsule insets its glyph 14pt.
-            .padding(horizontal = 14.dp),
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(start = SettingsDimens.rowHorizontalPadding, end = if (query.isEmpty()) 16.dp else 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             imageVector = Icons.Filled.Search,
             contentDescription = null,
-            tint = SiloSecondaryText,
-            modifier = Modifier.size(SettingsDimens.menuIndicatorSize),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp),
         )
-        Spacer(modifier = Modifier.width(SettingsDimens.rowTrailingGap))
+        Spacer(modifier = Modifier.width(12.dp))
         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (query.isEmpty()) {
-                Text(text = stringResource(CommonR.string.settings_search_placeholder), style = SettingsTextStyles.rowLabel, color = SiloSecondaryText)
+                Text(
+                    text = stringResource(CommonR.string.settings_search_placeholder),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             BasicTextField(
                 value = query,
                 onValueChange = onQueryChange,
                 singleLine = true,
-                textStyle = SettingsTextStyles.rowLabel.copy(color = SiloOnSurface),
-                cursorBrush = SolidColor(SiloOnSurface),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.None,
                     autoCorrectEnabled = false,
@@ -721,15 +713,14 @@ fun SettingsSearchField(
             )
         }
         if (query.isNotEmpty()) {
-            Icon(
-                imageVector = Icons.Filled.Cancel,
-                contentDescription = stringResource(CommonR.string.settings_search_clear),
-                tint = SiloSecondaryText,
-                modifier = Modifier
-                    .size(SettingsDimens.menuIndicatorSize + 4.dp)
-                    .clip(CircleShape)
-                    .clickable { onQueryChange("") },
-            )
+            IconButton(onClick = { onQueryChange("") }) {
+                Icon(
+                    imageVector = Icons.Filled.Cancel,
+                    contentDescription = stringResource(CommonR.string.settings_search_clear),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
         }
     }
 }

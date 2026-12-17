@@ -36,6 +36,17 @@ class SiloCastPlaybackClockTest {
         assertTrue(clock.isPlaying(nowMs = 1_500))
     }
 
+    @Test
+    fun newSessionDropsPendingControlsFromThePreviousPlayer() {
+        val clock = SiloCastPlaybackClock()
+        clock.ingest(state(), 0L)
+        clock.setOptimisticPlaying(true, 10L)
+        clock.setOptimisticTime(70.0, 10L)
+        clock.ingest(state().copy(sessionId = "restart"), 20L)
+        assertEquals(0.0, clock.displayTime(20L))
+        assertEquals(false, clock.isPlaying(20L))
+    }
+
     private fun state(
         isPlaying: Boolean = false,
         currentTime: Double = 0.0,

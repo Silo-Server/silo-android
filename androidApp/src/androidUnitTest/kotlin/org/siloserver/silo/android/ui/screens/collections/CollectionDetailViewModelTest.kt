@@ -20,7 +20,10 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.SiloJson
+import org.siloserver.silo.network.TokenManager
+import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.network.api.CollectionApi
 import org.siloserver.silo.network.api.SectionApi
@@ -33,6 +36,47 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CollectionDetailViewModelTest {
+    @Test
+    fun removingACardReloadsOnlyItsOpenCollectionAndReplacesTheCursor() = runCollectionTest { requests ->
+        var removed = false
+        val fixture = fixture(requests) { path, parameters ->
+            when (path) {
+                "/api/v2/collections/capabilities" -> """{"allowed":true,"contains_item":true}"""
+                "/api/v2/collections" -> """{"items":[{"id":"mine","name":"Films","contains":true}]}"""
+                "/api/v2/collections/mine/items/movie1" -> {
+                    removed = true
+                    ""
+                }
+                "/api/v2/catalog" -> when {
+                    !removed -> catalogBody(3, true, "old", "movie1")
+                    parameters["cursor"] == null -> catalogBody(2, true, "new", "movie2")
+                    else -> catalogBody(2, false, item = "movie3")
+                }
+                else -> error("Unexpected path $path")
+            }
+        }
+        val viewModel = fixture.viewModel(SavedStateHandle())
+        fixture.store.put("detail", viewModel)
+        try {
+            viewModel.initialize("mine")
+            awaitState(viewModel) { it.items.isNotEmpty() }
+            viewModel.onMembershipChanged("other")
+            val picker = AddToCollectionState(fixture.collections, "movie1", viewModel::onMembershipChanged)
+            picker.load()
+            picker.toggle(picker.rows.single())
+            awaitState(viewModel) { !it.isRefreshing && it.total == 2 }
+            assertEquals(listOf("movie2"), viewModel.uiState.value.items.map { it.contentId })
+
+            viewModel.loadMore()
+            awaitState(viewModel) { !it.isLoadingMore && !it.hasMore }
+            assertEquals(listOf("movie2", "movie3"), viewModel.uiState.value.items.map { it.contentId })
+            assertEquals(listOf(null, null, "new"), requests.filter { it.path == "/api/v2/catalog" }.map { it.parameters["cursor"] })
+        } finally {
+            fixture.store.clear()
+            fixture.client.close()
+        }
+    }
+
     @Test
     fun libraryUserCollectionUsesUserSourceAndCursor() = runCollectionTest { requests ->
         var userPages = 0
@@ -87,7 +131,7 @@ class CollectionDetailViewModelTest {
             it.parameters["source"] == "user_collection" && it.parameters["type"] == "series"
         })
 
-        viewModel.refresh()
+        viewModel.onMembershipChanged("user-1")
         awaitState(viewModel) {
             !it.isLoading && requests.count { request -> request.path == "/api/v2/catalog" } == 3
         }
@@ -228,9 +272,10 @@ class CollectionDetailViewModelTest {
         total: Int,
         hasMore: Boolean,
         nextCursor: String? = null,
+        item: String? = null,
     ): String = """
         {
-          "items":[],
+          "items":[${item?.let { """{"content_id":"$it","type":"movie","title":"Film"}""" }.orEmpty()}],
           "page":{"has_more":$hasMore,"next_cursor":${nextCursor?.let { "\"$it\"" } ?: "null"}},
           "total":$total,"total_exact":true,"window_cursor":"window"
         }
@@ -250,10 +295,13 @@ class CollectionDetailViewModelTest {
     private class Fixture(val client: HttpClient) {
         val store = ViewModelStore()
 
+        private val tokens = object : TokenManager by TokenManagerImpl() {
+            override suspend fun snapshotCurrentScope() = AuthScopeSnapshot("server", "viewer", "https://example.invalid", "proof")
+        }
+        val collections = CollectionRepository(CollectionApi(client, ApiV2Gate.Unrestricted, tokens))
+
         fun viewModel(savedStateHandle: SavedStateHandle) = CollectionDetailViewModel(
-            collectionRepository = CollectionRepository(
-                CollectionApi(client, ApiV2Gate.Unrestricted),
-            ),
+            collectionRepository = collections,
             sectionRepository = SectionRepository(SectionApi(client)),
             savedStateHandle = savedStateHandle,
         )

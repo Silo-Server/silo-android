@@ -384,9 +384,9 @@ class AuthRepositoryContractTest {
     @Test
     fun `switchToServer does not re-probe when the bounded probe answered UPDATE_REQUIRED`() = runTest {
         val registry = ContractRegistry()
-        var requests = 0
-        val client = client {
-            requests++
+        var infoRequests = 0
+        val client = client { request ->
+            if (request.url.encodedPath.endsWith(ApiV2Probe.PATH)) infoRequests++
             respond("404 page not found\n", HttpStatusCode.NotFound, headersOf(HttpHeaders.ContentType, "text/plain"))
         }
         // Real clock on both sides: the probe runs on the background scope.
@@ -398,7 +398,7 @@ class AuthRepositoryContractTest {
 
         // A real verdict, even a negative one, is settled: no replacement probe.
         assertEquals(mapOf("b" to ServerContract.UPDATE_REQUIRED), registry.contracts)
-        assertEquals(1, requests)
+        assertEquals(1, infoRequests)
     }
 
     @Test

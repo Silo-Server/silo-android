@@ -106,7 +106,6 @@ class TvVideoPlaybackStarter(
             currentCoroutineContext().ensureActive()
             return valid
         }
-        val ownershipEpoch = sessionLifecycle.acquireOwnershipEpoch()
         var unpublishedSessionId: String? = null
         var lifecycleAdopted = false
         return try {
@@ -121,8 +120,13 @@ class TvVideoPlaybackStarter(
             val cachedProfile = activeProfileIdHint?.let { id ->
                 activeProfileStore?.activeProfile?.value?.takeIf { it.id == id }
             }
-            val (watchResult, activeProfile, dolbyVision, precomputedCapabilities) = coroutineScope {
+            // A different title can load its metadata while the old session saves progress.
+            // Admission still waits for teardown. A restart needs the freshly saved position.
+            val (ownershipEpoch, inputs) = coroutineScope {
+                val restarting = sessionLifecycle.isCurrentTitle(request.contentId)
+                val ownership = async { sessionLifecycle.acquireOwnershipEpoch() }
                 val watchDeferred = async {
+                    if (restarting) ownership.await()
                     catalogRepository.getWatchDetail(request.contentId, expectedMetadataOwner, request.libraryId)
                 }
                 // Fresh every start: the profile's language and subtitle
@@ -139,8 +143,9 @@ class TvVideoPlaybackStarter(
                     dv to caps
                 }
                 val (dv, caps) = capsDeferred.await()
-                TvStartQuad(watchDeferred.await(), profileDeferred.await(), dv, caps)
+                ownership.await() to TvStartQuad(watchDeferred.await(), profileDeferred.await(), dv, caps)
             }
+            val (watchResult, activeProfile, dolbyVision, precomputedCapabilities) = inputs
             val watchDetail = when (val r = watchResult) {
                 is ApiResult.Success -> {
                     // An Auto set here and not landed: checked before and after
@@ -189,6 +194,17 @@ class TvVideoPlaybackStarter(
                 return failure(
                     request.contentId,
                     TvPlayerErrors.WATCH_PARTY_VERSION_UNAVAILABLE,
+                    diagnosticsCode = PlaybackDiagnosticsCode.NO_VERSIONS,
+                )
+            }
+            // A file selected on the phone can disappear while the TV picker is open.
+            // Its resume point and track indices cannot be applied to a substitute.
+            if (room == null && request.versionChosen && request.preferredFileId != null &&
+                watchDetail.versions.none { it.fileId == request.preferredFileId }
+            ) {
+                return failure(
+                    request.contentId,
+                    TvPlayerErrors.NO_VERSIONS,
                     diagnosticsCode = PlaybackDiagnosticsCode.NO_VERSIONS,
                 )
             }

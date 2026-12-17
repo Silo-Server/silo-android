@@ -1,28 +1,32 @@
 package org.siloserver.silo.android.ui.screens.cast
 
-import org.siloserver.silo.android.ui.screens.player.mobileVideoGravityLabel
-import org.siloserver.silo.common.i18n.stringResourceWithNames
-import org.siloserver.silo.android.ui.components.LeftToRight
-import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
-import org.siloserver.silo.android.ui.components.SiloDropdownMenu
-import org.siloserver.silo.android.ui.components.SiloConfirmDialog
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -30,11 +34,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Pause
@@ -50,9 +52,9 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material.icons.outlined.TvOff
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -64,45 +66,75 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import org.koin.compose.koinInject
-import org.siloserver.silo.android.ui.components.SeekIntervalIcon
-import org.siloserver.silo.android.ui.components.rememberVideoSeekIntervals
-import org.siloserver.silo.common.R as CommonR
-import org.siloserver.silo.model.settings.SeekIntervalPair
 import org.siloserver.silo.android.cast.RemoteControlBatteryOptimization
+import org.siloserver.silo.android.cast.SiloCastArtwork
 import org.siloserver.silo.android.cast.SiloCastController
+import org.siloserver.silo.android.cast.SiloCastControllerState
 import org.siloserver.silo.android.cast.SiloCastResourceReplaceText
 import org.siloserver.silo.android.cast.resolve
+import org.siloserver.silo.android.ui.components.LeftToRight
+import org.siloserver.silo.android.ui.components.SeekIntervalIcon
+import org.siloserver.silo.android.ui.components.SiloConfirmDialog
+import org.siloserver.silo.android.ui.components.SiloDropdownMenu
+import org.siloserver.silo.android.ui.components.SiloMenuItem
+import org.siloserver.silo.android.ui.components.rememberVideoSeekIntervals
+import org.siloserver.silo.android.ui.screens.detail.DetailPageSurface
+import org.siloserver.silo.android.ui.screens.player.formatPlaybackSpeed
+import org.siloserver.silo.android.ui.screens.player.mobileVideoGravityLabel
+import org.siloserver.silo.android.ui.theme.SiloAccent
+import org.siloserver.silo.android.ui.theme.SiloNavPillBorder
+import org.siloserver.silo.android.ui.theme.SiloNavPillSurface
+import org.siloserver.silo.android.ui.theme.SiloOverlayPillSurface
+import org.siloserver.silo.android.ui.util.formatClockTime
 import org.siloserver.silo.cast.SiloCastPlaybackState
+import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.ui.components.ThumbhashImage
+import org.siloserver.silo.common.ui.marquee.rememberReduceMotion
+import org.siloserver.silo.model.settings.SeekIntervalPair
 
 // Fixed dark palette: the remote renders over OLED black + blurred artwork
 // regardless of the app theme, matching silo-apple's forced-dark remote.
@@ -110,7 +142,6 @@ private val RemoteOnSurface = Color(0xFFF2F2F5)
 private val RemoteSecondary = Color(0xFFB9BAC3)
 private val RemoteChipFill = Color(0x33FFFFFF)
 private val RemoteSurfaceElevated = Color(0xFF23252E)
-private val RemoteError = Color(0xFFB3261E)
 
 /**
  * Native "now-playing" remote for controlling Silo playback on a TV.
@@ -127,11 +158,18 @@ fun SiloCastRemoteScreen(
     val state by controller.state.collectAsState()
     val playback = state.playbackState
     val launch = state.launch
-    // A title on its way to the TV shows its own artwork, not the outgoing one.
+    val targetName = launch?.targetName?.takeIf { it.isNotBlank() }
+        ?: state.targets.firstOrNull { it.deviceId == state.connectingDeviceId }?.pickerTitle
+        ?: state.connectedTarget?.pickerTitle?.takeIf { it.isNotBlank() }
+        ?: SILO_TV_NAME
+    val transitioning = launch != null ||
+        (playback != null && playback.isLoading && !playback.isPlaying && playback.duration <= 0)
+    // A pending Next has a blank id until the TV supplies it. Never borrow
+    // the outgoing episode's title or artwork during that gap.
     val artwork = rememberSiloCastArtwork(launch?.contentId ?: playback?.contentId)
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var showTargetPicker by remember { mutableStateOf(false) }
+    var showTargetPicker by rememberSaveable { mutableStateOf(false) }
     var showBatteryPrompt by remember { mutableStateOf(false) }
     var batteryExempt by remember {
         mutableStateOf(RemoteControlBatteryOptimization.isExempt(context))
@@ -168,67 +206,62 @@ fun SiloCastRemoteScreen(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black),
-    ) {
-        RemoteArtworkBackground(artwork.backdropUrl ?: artwork.posterUrl)
-
-        Column(modifier = Modifier.fillMaxSize()) {
-            RemoteTopBar(
-                playback = playback,
-                onMinimize = onBack,
-                onChooseTv = { showTargetPicker = true },
-                onStopPlayback = { controller.stopPlayback() },
-                onSetVideoGravity = controller::setVideoGravity,
-                onDisconnect = {
-                    controller.disconnect()
-                    onBack()
+    val disconnect = {
+        controller.disconnect()
+        onBack()
+    }
+    RemoteSurface(artwork, onBack) {
+        RemoteTopBar(
+            playback = playback?.takeUnless { transitioning || state.isReconnecting },
+            onMinimize = onBack,
+            onChooseTv = { showTargetPicker = true },
+            onStopPlayback = controller::stopPlayback,
+            onSetVideoGravity = controller::setVideoGravity,
+            onDisconnect = disconnect,
+            showBatterySettings = !batteryExempt,
+            onBatterySettings = { RemoteControlBatteryOptimization.openSettings(context) },
+        )
+        val error = playback?.error?.takeIf { launch == null && it.isNotBlank() } ?: state.error?.resolve()
+        when {
+            state.isReconnecting -> RemoteStatus(
+                title = stringResource(CommonR.string.cast_reconnecting),
+                detail = if (state.connectedTarget?.isRoku == true) {
+                    stringResourceWithNames(CommonR.string.cast_picker_rokuMissing, targetName)
+                } else {
+                    targetName
                 },
-                showBatterySettings = !batteryExempt,
-                onBatterySettings = {
-                    RemoteControlBatteryOptimization.openSettings(context)
-                },
+                busy = true,
+                action = stringResource(CommonR.string.cast_remote_disconnect),
+                onClick = disconnect,
             )
-
-            Box(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                contentAlignment = Alignment.Center,
-            ) {
-                when {
-                    state.isReconnecting -> RemoteStatus(title = stringResource(CommonR.string.cast_reconnecting), showSpinner = true)
-                    // From the tap until the TV reports the title, including
-                    // over an idle TV or the title being replaced.
-                    launch != null -> RemoteLaunching(
-                        title = artwork.title,
-                        targetName = state.connectedTarget?.name,
-                        posterUrl = artwork.posterUrl ?: artwork.backdropUrl,
-                        posterThumbhash = artwork.posterThumbhash ?: artwork.backdropThumbhash,
-                    )
-                    playback == null -> RemoteConnecting(
-                        targetName = state.connectedTarget?.name,
-                        // A fully torn-down session (TV disconnected, reconnect
-                        // exhausted) must not spin forever — offer a way out.
-                        error = state.error?.resolve()
-                            ?: stringResource(CommonR.string.cast_remote_notConnected)
-                                .takeIf { state.connectedTarget == null && !state.isConnecting },
-                        onChooseTv = { showTargetPicker = true },
-                    )
-                    playback.contentId == null -> RemoteIdleConnected(
-                        targetName = state.connectedTarget?.name,
-                    )
-                    else -> RemoteNowPlaying(
-                        playback = playback,
-                        targetName = state.connectedTarget?.name,
-                        posterUrl = artwork.posterUrl ?: artwork.backdropUrl,
-                        posterThumbhash = artwork.posterThumbhash ?: artwork.backdropThumbhash,
-                        error = state.error?.resolve(),
-                        volumeMuteOnly = state.volumeMuteOnly,
-                        showSpeed = !state.noPlaybackSpeed,
-                        controller = controller,
-                    )
-                }
+            launch != null || !playback?.contentId.isNullOrBlank() -> RemoteNowPlaying(
+                state = state,
+                artwork = artwork,
+                targetName = targetName,
+                transitioning = transitioning,
+                error = error,
+                controller = controller,
+            )
+            playback != null -> RemoteStatus(
+                title = stringResourceWithNames(CommonR.string.cast_remote_connectedTo, targetName),
+                detail = stringResource(CommonR.string.cast_remote_idleHint),
+                error = error,
+                action = stringResource(CommonR.string.cast_remote_minimize),
+                onClick = onBack,
+            )
+            else -> {
+                val connecting = error == null && (state.isConnecting || state.connectedTarget != null)
+                RemoteStatus(
+                    title = if (connecting) {
+                        stringResourceWithNames(CommonR.string.cast_remote_connectingTo, targetName)
+                    } else {
+                        stringResource(CommonR.string.cast_remote_notConnected)
+                    },
+                    error = error,
+                    busy = connecting,
+                    action = if (connecting) null else stringResource(CommonR.string.cast_remote_chooseTv),
+                    onClick = { showTargetPicker = true },
+                )
             }
         }
     }
@@ -253,7 +286,7 @@ fun SiloCastRemoteScreen(
         )
     }
 
-    if (showBatteryPrompt) {
+    if (showBatteryPrompt && !batteryExempt && state.isConnected && !showTargetPicker && state.pendingReplace == null && launch == null) {
         val dismissBatteryPrompt = {
             RemoteControlBatteryOptimization.markPromptShown(context)
             showBatteryPrompt = false
@@ -273,25 +306,30 @@ fun SiloCastRemoteScreen(
     }
 }
 
-/** Full-bleed blurred-artwork backdrop, falling back to flat OLED black. */
+/** Pull at the top of a scrollable pane or swipe toward the trailing edge to minimize. */
 @Composable
-private fun RemoteArtworkBackground(urlString: String?) {
-    if (!urlString.isNullOrBlank()) {
-        ThumbhashImage(
-            url = urlString,
-            thumbhash = null,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            decodeSizePx = 480,
-            modifier = Modifier
-                .fillMaxSize()
-                .blur(40.dp),
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.62f)),
-        )
+private fun RemoteSurface(
+    artwork: SiloCastArtwork,
+    onMinimize: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        DetailPageSurface(
+            backdropUrl = artwork.backdropUrl ?: artwork.posterUrl,
+            backdropThumbhash = if (artwork.backdropUrl != null) artwork.backdropThumbhash else artwork.posterThumbhash,
+            tint = SiloNavPillSurface,
+            modifier = Modifier.remoteDismissGestures(constraints.maxWidth, constraints.maxHeight, onMinimize),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.42f), Color.Black.copy(alpha = 0.82f))))
+                    .safeDrawingPadding(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                content()
+            }
+        }
     }
 }
 
@@ -307,15 +345,14 @@ private fun RemoteTopBar(
     onBatterySettings: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    var aspectMenuExpanded by remember { mutableStateOf(false) }
+    var aspectMenuExpanded by remember(playback?.contentId) { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onMinimize) {
+        IconButton(onClick = onMinimize, modifier = Modifier.background(SiloOverlayPillSurface, CircleShape)) {
             Icon(
                 Icons.Filled.KeyboardArrowDown,
                 contentDescription = stringResource(CommonR.string.cast_remote_minimize),
@@ -324,7 +361,7 @@ private fun RemoteTopBar(
         }
         Spacer(modifier = Modifier.weight(1f))
         Box {
-            IconButton(onClick = { menuExpanded = true }) {
+            IconButton(onClick = { menuExpanded = true }, modifier = Modifier.background(SiloOverlayPillSurface, CircleShape)) {
                 Icon(
                     Icons.Filled.MoreHoriz,
                     contentDescription = stringResource(CommonR.string.cast_remote_moreOptions),
@@ -332,31 +369,30 @@ private fun RemoteTopBar(
                 )
             }
             SiloDropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                SiloDropdownMenuItem(
-                    text = { Text(stringResource(CommonR.string.cast_remote_chooseDifferentTv)) },
-                    leadingIcon = { Icon(Icons.Outlined.Tv, contentDescription = null) },
+                SiloMenuItem(
+                    label = stringResource(CommonR.string.cast_remote_chooseDifferentTv),
+                    icon = Icons.Outlined.Tv,
                     onClick = {
                         menuExpanded = false
                         onChooseTv()
                     },
                 )
-                SiloDropdownMenuItem(
-                    text = { Text(stringResource(CommonR.string.cast_remote_stopPlayback)) },
-                    leadingIcon = { Icon(Icons.Filled.Stop, contentDescription = null) },
-                    onClick = {
-                        menuExpanded = false
-                        onStopPlayback()
-                    },
-                )
+                if (!playback?.contentId.isNullOrBlank()) {
+                    SiloMenuItem(
+                        label = stringResource(CommonR.string.cast_remote_stopPlayback),
+                        icon = Icons.Filled.Stop,
+                        iconTint = SiloAccent.Rose,
+                        onClick = {
+                            menuExpanded = false
+                            onStopPlayback()
+                        },
+                    )
+                }
                 if (playback?.supportsVideoGravity == true) {
-                    SiloDropdownMenuItem(
-                        text = { Text(stringResource(CommonR.string.cast_remote_aspectRatio)) },
-                        leadingIcon = {
-                            Icon(Icons.Outlined.AspectRatio, contentDescription = null)
-                        },
-                        trailingIcon = {
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
-                        },
+                    SiloMenuItem(
+                        label = stringResource(CommonR.string.cast_remote_aspectRatio),
+                        icon = Icons.Outlined.AspectRatio,
+                        iconTint = SiloAccent.Violet,
                         onClick = {
                             menuExpanded = false
                             aspectMenuExpanded = true
@@ -364,27 +400,21 @@ private fun RemoteTopBar(
                     )
                 }
                 if (showBatterySettings) {
-                    SiloDropdownMenuItem(
-                        text = { Text(stringResource(CommonR.string.remote_battery_settings)) },
-                        leadingIcon = {
-                            Icon(Icons.Outlined.SettingsRemote, contentDescription = null)
-                        },
+                    SiloMenuItem(
+                        label = stringResource(CommonR.string.remote_battery_settings),
+                        icon = Icons.Outlined.SettingsRemote,
+                        iconTint = SiloAccent.Mint,
                         onClick = {
                             menuExpanded = false
                             onBatterySettings()
                         },
                     )
                 }
-                HorizontalDivider()
-                SiloDropdownMenuItem(
-                    text = { Text(stringResource(CommonR.string.cast_remote_disconnect), color = MaterialTheme.colorScheme.error) },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Outlined.TvOff,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                        )
-                    },
+                SiloMenuItem(
+                    label = stringResource(CommonR.string.cast_remote_disconnect),
+                    icon = Icons.Outlined.TvOff,
+                    destructive = true,
+                    showDivider = true,
                     onClick = {
                         menuExpanded = false
                         onDisconnect()
@@ -406,19 +436,9 @@ private fun RemoteTopBar(
                         val label = stringResource(mobileVideoGravityLabel(id))
                         val selected = playback?.videoGravity == id ||
                             (id == "fill" && playback?.videoGravity in listOf("zoom", "crop"))
-                        SiloDropdownMenuItem(
-                            text = { Text(label) },
-                            leadingIcon = {
-                                if (selected) {
-                                    Icon(
-                                        Icons.Filled.Check,
-                                        contentDescription = stringResource(CommonR.string.player_menu_selected),
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                } else {
-                                    Spacer(modifier = Modifier.size(18.dp))
-                                }
-                            },
+                        SiloMenuItem(
+                            label = label,
+                            checked = selected,
                             onClick = {
                                 aspectMenuExpanded = false
                                 onSetVideoGravity(id)
@@ -431,442 +451,463 @@ private fun RemoteTopBar(
 }
 
 @Composable
-private fun RemoteStatus(title: String, showSpinner: Boolean) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.padding(32.dp),
-    ) {
-        if (showSpinner) CircularProgressIndicator(color = RemoteOnSurface)
-        Text(title, style = MaterialTheme.typography.titleMedium, color = RemoteSecondary)
-    }
-}
-
-/** A Play on its way to the TV: the title's poster and "Starting on <TV>…". */
-@Composable
-private fun RemoteLaunching(
-    title: String?,
-    targetName: String?,
-    posterUrl: String?,
-    posterThumbhash: String?,
+private fun RemoteStatus(
+    title: String,
+    detail: String? = null,
+    error: String? = null,
+    busy: Boolean = false,
+    action: String?,
+    onClick: () -> Unit,
 ) {
     Column(
+        modifier = Modifier.widthIn(max = 440.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-        modifier = Modifier.padding(24.dp),
-    ) {
-        RemotePoster(posterUrl = posterUrl, posterThumbhash = posterThumbhash)
-        if (!title.isNullOrEmpty()) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = RemoteOnSurface,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            CircularProgressIndicator(
-                color = RemoteOnSurface,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(18.dp),
-            )
-            Text(
-                stringResourceWithNames(CommonR.string.cast_startingOn, targetName ?: SILO_TV_NAME),
-                style = MaterialTheme.typography.titleMedium,
-                color = RemoteSecondary,
-                textAlign = TextAlign.Center,
-            )
-        }
-    }
-}
-
-/** Connected with nothing playing — mirrors Apple's idle remote. */
-@Composable
-private fun RemoteIdleConnected(targetName: String?) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-        modifier = Modifier.padding(32.dp),
-    ) {
-        Icon(
-            Icons.Outlined.SettingsRemote,
-            contentDescription = null,
-            tint = RemoteOnSurface,
-            modifier = Modifier.size(48.dp),
-        )
-        Text(
-            stringResourceWithNames(CommonR.string.cast_remote_connectedTo, targetName ?: SILO_TV_NAME),
-            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = RemoteOnSurface,
-            textAlign = TextAlign.Center,
-        )
-        Text(
-            stringResource(CommonR.string.cast_remote_idleHint),
-            style = MaterialTheme.typography.bodyMedium,
-            color = RemoteSecondary,
-            textAlign = TextAlign.Center,
-        )
-    }
-}
-
-@Composable
-private fun RemoteConnecting(
-    targetName: String?,
-    error: String?,
-    onChooseTv: () -> Unit,
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-        modifier = Modifier.padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
     ) {
         Box(
-            modifier = Modifier
-                .size(width = 150.dp, height = 216.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(RemoteSurfaceElevated),
-        )
-        if (!error.isNullOrEmpty()) {
-            Text(
-                error,
-                style = MaterialTheme.typography.bodyMedium,
-                color = RemoteOnSurface,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(RemoteError.copy(alpha = 0.9f))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-            )
-            OutlinedButton(onClick = onChooseTv) {
-                Icon(Icons.Outlined.Tv, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(CommonR.string.cast_remote_chooseTv))
-            }
-        } else {
-            CircularProgressIndicator(color = RemoteOnSurface)
-            Text(
-                stringResourceWithNames(CommonR.string.cast_remote_connectingTo, targetName ?: SILO_TV_NAME),
-                style = MaterialTheme.typography.titleMedium,
-                color = RemoteSecondary,
-                textAlign = TextAlign.Center,
+            modifier = Modifier.size(88.dp).background(SiloOverlayPillSurface, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (busy) CircularProgressIndicator(color = SiloAccent.Blue, strokeWidth = 3.dp)
+            else Icon(
+                if (error == null) Icons.Outlined.SettingsRemote else Icons.Outlined.TvOff,
+                contentDescription = null,
+                tint = if (error == null) SiloAccent.Blue else SiloAccent.Red,
+                modifier = Modifier.size(40.dp),
             )
         }
+        Text(
+            title,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            color = RemoteOnSurface,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+        if (!detail.isNullOrBlank()) {
+            Text(detail, style = MaterialTheme.typography.bodyLarge, color = RemoteSecondary, textAlign = TextAlign.Center)
+        }
+        if (!error.isNullOrBlank()) RemoteErrorBanner(error)
+        if (action != null) {
+            OutlinedButton(onClick = onClick) { Text(action, color = RemoteOnSurface) }
+        }
     }
+}
+
+@Composable
+private fun RemoteErrorBanner(message: String) {
+    Text(
+        message,
+        style = MaterialTheme.typography.bodyMedium,
+        color = SiloAccent.Red,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .background(SiloAccent.Red.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    )
 }
 
 @Composable
 private fun RemoteNowPlaying(
-    playback: SiloCastPlaybackState,
-    targetName: String?,
-    posterUrl: String?,
-    posterThumbhash: String?,
+    state: SiloCastControllerState,
+    artwork: SiloCastArtwork,
+    targetName: String,
+    transitioning: Boolean,
     error: String?,
-    volumeMuteOnly: Boolean,
-    showSpeed: Boolean,
     controller: SiloCastController,
 ) {
-    // 4 Hz tick drives the interpolated playhead between the TV's state
-    // pushes (the clock itself extrapolates; this just recomposes the label).
-    var clockTick by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(playback.contentId) {
-        while (isActive) {
-            clockTick += 1
-            delay(250)
-        }
+    val launch = state.launch
+    val playback = state.playbackState
+    val title = if (launch != null) {
+        launch.title?.takeIf { it.isNotBlank() } ?: artwork.title
+            ?: stringResource(if (launch.isNextEpisode) CommonR.string.cast_remote_nextEpisode else CommonR.string.common_loading)
+    } else {
+        playback?.title?.takeUnless { it.isBlank() || (transitioning && it == "Loading") }
+            ?: artwork.title ?: stringResource(CommonR.string.common_loading)
+    }
+    val subtitle = playback?.subtitle?.takeIf { launch == null && it.isNotBlank() }
+    val status = when {
+        state.isConnecting || !state.isConnected -> stringResourceWithNames(CommonR.string.cast_remote_connectingTo, targetName)
+        transitioning && (launch == null || launch.sawLoading) ->
+            listOf(stringResource(CommonR.string.common_loading), targetName).joinToString(" · ")
+        transitioning -> stringResourceWithNames(CommonR.string.cast_startingOn, targetName)
+        else -> stringResourceWithNames(CommonR.string.cast_playingOn, targetName)
     }
 
     BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .navigationBarsPadding(),
+        modifier = Modifier.widthIn(max = 940.dp).fillMaxSize(),
+        contentAlignment = Alignment.Center,
     ) {
-        // Portrait phones use Apple's flexible artwork region. Very short
-        // windows and enlarged text retain a vertical-scroll fallback instead
-        // of clipping transport or accessibility-sized labels.
-        val useScrollableLayout = maxHeight < 520.dp || LocalDensity.current.fontScale > 1.2f
-        val contentModifier = if (useScrollableLayout) {
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-        } else {
-            Modifier.fillMaxSize()
-        }
-
-        Column(
-            modifier = contentModifier
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = if (useScrollableLayout) {
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp)
-                } else {
-                    Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(vertical = 12.dp)
-                },
+        // Measure the actual window so changing a fold or split-screen divider
+        // keeps one remote and the same transport session.
+        val paneHeight = maxHeight
+        val paneWidth = maxWidth
+        val split = paneWidth >= 600.dp || (paneWidth >= 480.dp && paneWidth > paneHeight)
+        val compact = maxHeight < 540.dp
+        val gap = if (compact) 6.dp else 14.dp
+        val scroll = rememberScrollState()
+        val controlsHeight = if (subtitle == null) 420.dp else 448.dp
+        val panel: @Composable () -> Unit = {
+            Column(
+                modifier = Modifier.widthIn(max = 460.dp).fillMaxSize().verticalScroll(scroll)
+                    .padding(vertical = gap),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(gap, Alignment.CenterVertically),
             ) {
-                RemotePoster(posterUrl = posterUrl, posterThumbhash = posterThumbhash)
-            }
-
-            Text(
-                playback.title.ifEmpty { stringResource(CommonR.string.common_loading) },
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = RemoteOnSurface,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            playback.subtitle?.takeIf { it.isNotEmpty() }?.let {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = RemoteSecondary,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            if (!targetName.isNullOrEmpty()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(RemoteChipFill)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    Icon(
-                        Icons.Outlined.SettingsRemote,
-                        contentDescription = null,
-                        tint = RemoteSecondary,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        stringResourceWithNames(CommonR.string.cast_playingOn, targetName),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = RemoteSecondary,
+                if (!split) {
+                    RemotePoster(
+                        artwork,
+                        transitioning,
+                        maxHeight = (paneHeight - controlsHeight).coerceIn(120.dp, 340.dp),
                     )
                 }
+                if (!split || !compact) {
+                    RemoteHeading(title, subtitle, status, transitioning, launch?.isSwitching == true, split)
+                }
+                // Remove the old sliders and menus immediately on a launch.
+                // This also cancels a queued scrub for a previous episode.
+                key(state.connectedTarget?.deviceId, playback?.contentId, playback?.sessionId, transitioning) {
+                    val active = playback?.takeUnless { transitioning }
+                    RemoteScrubber(active, state.connectedTarget?.deviceId, controller)
+                    RemoteTransport(active, state.isPlaying, controller)
+                    if (state.volumeMuteOnly) {
+                        RemoteMuteToggle(active, controller)
+                    } else {
+                        RemoteVolumeRow(active, split, controller)
+                    }
+                    if (active == null) {
+                        Spacer(Modifier.height(60.dp))
+                    } else {
+                        RemoteSecondaryControls(active, !state.noPlaybackSpeed, controller)
+                    }
+                }
+                if (!error.isNullOrBlank()) RemoteErrorBanner(error)
             }
-
-            Spacer(modifier = Modifier.height(24.dp))
-            RemoteScrubber(playback = playback, clockTick = clockTick, controller = controller)
-
-            Spacer(modifier = Modifier.height(20.dp))
-            RemoteTransport(playback = playback, clockTick = clockTick, controller = controller)
-
-            Spacer(modifier = Modifier.height(20.dp))
-            if (volumeMuteOnly) {
-                RemoteMuteToggle(playback = playback, controller = controller)
-            } else {
-                RemoteVolumeRow(playback = playback, controller = controller)
+        }
+        if (split) {
+            val artHeight = when {
+                // Leave room for the heading below the artwork on short screens.
+                compact -> (paneHeight - 128.dp).coerceIn(88.dp, if (artwork.wideForeground) 180.dp else 260.dp)
+                artwork.wideForeground -> 300.dp
+                else -> minOf(460.dp, paneHeight * 0.8f)
             }
-
-            Spacer(modifier = Modifier.height(20.dp))
-            RemoteSecondaryControls(playback = playback, showSpeed = showSpeed, controller = controller)
-
-            if (!error.isNullOrEmpty()) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    error,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = RemoteOnSurface,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(RemoteError.copy(alpha = 0.9f))
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                )
+            Row(
+                modifier = Modifier.fillMaxSize().padding(horizontal = if (paneWidth < 660.dp) 12.dp else 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 20.dp else 36.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(if (paneWidth < 660.dp) 0.64f else 0.9f)
+                        .fillMaxHeight().verticalScroll(rememberScrollState()).padding(vertical = gap),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(gap, Alignment.CenterVertically),
+                ) {
+                    RemotePoster(artwork, transitioning, maxHeight = artHeight)
+                    if (compact) {
+                        RemoteHeading(title, subtitle, status, transitioning, launch?.isSwitching == true, split = false)
+                    }
+                }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { panel() }
             }
+        } else {
+            Box(Modifier.padding(horizontal = if (paneWidth < 360.dp) 12.dp else 24.dp)) { panel() }
         }
     }
 }
 
 @Composable
-private fun RemotePoster(posterUrl: String?, posterThumbhash: String?) {
-    val shape = RoundedCornerShape(16.dp)
-    Box(
-        modifier = Modifier
-            .heightIn(max = 300.dp)
-            .aspectRatio(2f / 3f)
-            .shadow(elevation = 18.dp, shape = shape, clip = false)
-            .clip(shape)
-            .background(RemoteSurfaceElevated),
+private fun RemoteHeading(
+    title: String,
+    subtitle: String?,
+    status: String,
+    transitioning: Boolean,
+    switching: Boolean,
+    split: Boolean,
+) {
+    val align = if (split) TextAlign.Start else TextAlign.Center
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = if (split) Alignment.Start else Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (!posterUrl.isNullOrBlank()) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = RemoteOnSurface,
+            textAlign = align,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (subtitle != null) {
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = RemoteSecondary,
+                textAlign = align,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        val color = if (transitioning) SiloAccent.Blue else RemoteOnSurface
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .padding(top = 4.dp)
+                .background(color.copy(alpha = 0.10f), CircleShape)
+                .border(1.dp, color.copy(alpha = 0.13f), CircleShape)
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        ) {
+            Icon(
+                if (switching) Icons.Filled.SkipNext else Icons.Outlined.Tv,
+                contentDescription = null,
+                tint = if (transitioning) color else SiloAccent.Mint,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                status,
+                style = MaterialTheme.typography.labelMedium,
+                color = color,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RemotePoster(artwork: SiloCastArtwork, transitioning: Boolean, maxHeight: Dp) {
+    val shape = RoundedCornerShape(18.dp)
+    val wide = artwork.wideForeground
+    val url = if (wide) artwork.backdropUrl else artwork.posterUrl
+    val scale by animateFloatAsState(if (transitioning) 0.96f else 1f, label = "remotePoster")
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .heightIn(max = maxHeight)
+            .aspectRatio(if (wide) 16f / 9f else 2f / 3f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .shadow(elevation = 18.dp, shape = shape)
+            .background(RemoteSurfaceElevated)
+            .border(1.dp, SiloNavPillBorder, shape),
+    ) {
+        if (url != null) {
             ThumbhashImage(
-                url = posterUrl,
-                thumbhash = posterThumbhash,
+                url = url,
+                thumbhash = if (wide) artwork.backdropThumbhash else artwork.posterThumbhash,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
             Icon(
-                Icons.Outlined.Tv,
+                if (transitioning) Icons.Outlined.SettingsRemote else Icons.Outlined.Tv,
                 contentDescription = null,
-                tint = RemoteSecondary,
-                modifier = Modifier
-                    .size(40.dp)
-                    .align(Alignment.Center),
+                tint = if (transitioning) SiloAccent.Blue else RemoteSecondary,
+                modifier = Modifier.size(40.dp),
             )
         }
     }
 }
 
 @Composable
-private fun RemoteScrubber(
-    playback: SiloCastPlaybackState,
-    clockTick: Long,
-    controller: SiloCastController,
-) {
-    val duration = playback.duration.coerceAtLeast(0.0)
-    var scrubPreview by remember { mutableStateOf<Float?>(null) }
-    // clockTick is the recomposition trigger for the interpolated playhead.
-    @Suppress("UNUSED_EXPRESSION") clockTick
-    val live = scrubPreview?.toDouble() ?: controller.displayTime().coerceIn(0.0, duration)
-
+private fun RemoteScrubber(playback: SiloCastPlaybackState?, deviceId: String?, controller: SiloCastController) {
+    val interactions = remember { MutableInteractionSource() }
+    val dragging by interactions.collectIsDraggedAsState()
+    val duration = playback?.duration?.coerceAtLeast(0.0) ?: 0.0
+    var preview by remember { mutableStateOf<Float?>(null) }
+    // Read the clock here so a tick only redraws the timeline. Paused skips
+    // still change the optimistic time without a new TV state.
+    var time by remember { mutableDoubleStateOf(controller.displayTime()) }
+    LaunchedEffect(controller, playback != null) {
+        if (playback == null) return@LaunchedEffect
+        while (isActive) {
+            time = controller.displayTime()
+            delay(250)
+        }
+    }
+    fun commit() {
+        val value = preview ?: return
+        preview = null
+        val current = controller.state.value
+        if (playback != null && current.launch == null && current.isConnected &&
+            current.connectedTarget?.deviceId == deviceId &&
+            current.playbackState?.contentId == playback.contentId &&
+            current.playbackState?.sessionId == playback.sessionId
+        ) {
+            time = value.toDouble()
+            controller.seek(time)
+        }
+    }
+    // An interrupted drag can lose its finish callback. Clear the preview
+    // before seeking so release and the quiet period can only commit once.
+    LaunchedEffect(preview, dragging) {
+        if (!dragging && preview != null) {
+            delay(250)
+            commit()
+        }
+    }
+    val live = (preview?.toDouble() ?: time).coerceIn(0.0, duration)
+    val position = stringResource(CommonR.string.player_progress_position)
+    val elapsed = formatClockTime(live)
+    val total = formatClockTime(duration)
+    val positionState = stringResource(CommonR.string.player_progress_positionState, elapsed, total)
+    val timestamp = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace)
     LeftToRight {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Slider(
-                value = live.toFloat(),
-                onValueChange = { scrubPreview = it },
-                onValueChangeFinished = {
-                    scrubPreview?.let { controller.seek(it.toDouble()) }
-                    scrubPreview = null
-                },
-                valueRange = 0f..duration.coerceAtLeast(1.0).toFloat(),
-                enabled = duration > 0.0,
-                colors = remoteSliderColors(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    formatHMS(live),
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                    color = RemoteSecondary,
+        Column(Modifier.fillMaxWidth()) {
+            if (playback == null) {
+                Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
+                    LinearProgressIndicator(
+                        color = SiloAccent.Blue,
+                        trackColor = RemoteChipFill,
+                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                    )
+                }
+            } else {
+                Slider(
+                    value = live.toFloat(),
+                    interactionSource = interactions,
+                    onValueChange = { preview = it },
+                    onValueChangeFinished = { commit() },
+                    valueRange = 0f..duration.coerceAtLeast(1.0).toFloat(),
+                    enabled = duration > 0.0,
+                    colors = remoteSliderColors(),
+                    modifier = Modifier.fillMaxWidth().semantics {
+                        contentDescription = position
+                        stateDescription = positionState
+                    },
                 )
-                Spacer(modifier = Modifier.weight(1f))
+            }
+            Row(Modifier.fillMaxWidth().clearAndSetSemantics {}, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(if (playback == null) "--:--" else elapsed, style = timestamp, color = RemoteSecondary)
                 Text(
-                    if (duration > 0.0) "-" + formatHMS((duration - live).coerceAtLeast(0.0)) else formatHMS(duration),
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    when {
+                        playback == null -> "--:--"
+                        duration > 0.0 -> "-" + formatClockTime(duration - live)
+                        else -> total
+                    },
+                    style = timestamp,
                     color = RemoteSecondary,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun Modifier.launchHalo(starting: Boolean): Modifier {
+    if (!starting || rememberReduceMotion()) return this
+    val pulse = rememberInfiniteTransition(label = "remoteLaunch")
+    val progress by pulse.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1200)),
+        label = "launchHalo",
+    )
+    return drawBehind {
+        drawCircle(
+            color = RemoteOnSurface.copy(alpha = 0.24f * (1f - progress)),
+            radius = size.minDimension / 2 + 12.dp.toPx() * progress,
+        )
     }
 }
 
 @Composable
 private fun RemoteTransport(
-    playback: SiloCastPlaybackState,
-    clockTick: Long,
+    playback: SiloCastPlaybackState?,
+    isPlaying: Boolean,
     controller: SiloCastController,
 ) {
-    @Suppress("UNUSED_EXPRESSION") clockTick
-    // Profile-wide video intervals; 10s back / 30s forward on older servers.
     val intervals = rememberVideoSeekIntervals(SeekIntervalPair(10, 30))
+    val seekTint = if (playback == null) RemoteOnSurface.copy(alpha = 0.32f) else RemoteOnSurface
+    val loading = playback == null || playback.isLoading || playback.isBuffering
+    val action = stringResource(if (isPlaying) CommonR.string.player_controls_pause else CommonR.string.common_play)
+    val loadingLabel = stringResource(CommonR.string.common_loading)
     LeftToRight {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = if (playback.hasNextEpisode) {
-                Arrangement.SpaceBetween
-            } else {
-                Arrangement.spacedBy(28.dp)
-            },
-            modifier = if (playback.hasNextEpisode) Modifier.fillMaxWidth() else Modifier,
-        ) {
-            if (playback.hasNextEpisode) {
-                // Balance the trailing Next button so the core transport remains
-                // centered instead of shifting left whenever an episode follows.
-                Spacer(modifier = Modifier.size(48.dp))
-            }
-
-            IconButton(onClick = {
-                controller.seek((controller.displayTime() - intervals.backSeconds).coerceAtLeast(0.0))
-            }) {
-                SeekIntervalIcon(
-                    forward = false,
-                    seconds = intervals.backSeconds,
-                    contentDescription = pluralStringResource(
-                        CommonR.plurals.player_skip_back,
-                        intervals.backSeconds,
-                        intervals.backSeconds,
-                    ),
-                    tint = RemoteOnSurface,
-                    modifier = Modifier.size(34.dp),
-                )
-            }
-
-            Surface(
-                onClick = { controller.playPause() },
-                shape = CircleShape,
-                color = RemoteOnSurface,
-                modifier = Modifier.size(64.dp),
+        BoxWithConstraints(Modifier.widthIn(max = 370.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            val hasNext = playback?.hasNextEpisode == true
+            val balanceNext = hasNext && maxWidth >= 260.dp
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.widthIn(max = if (hasNext) 370.dp else 240.dp).fillMaxWidth(),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (playback.isLoading || playback.isBuffering) {
-                        CircularProgressIndicator(
-                            color = Color.Black,
-                            strokeWidth = 2.5.dp,
-                            modifier = Modifier.size(26.dp),
-                        )
-                    } else {
-                        Icon(
-                            if (controller.isPlaying()) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = stringResource(
-                                if (controller.isPlaying()) CommonR.string.player_controls_pause else CommonR.string.common_play,
-                            ),
-                            tint = Color.Black,
-                            modifier = Modifier.size(32.dp),
-                        )
+                if (balanceNext) Spacer(Modifier.size(48.dp))
+                IconButton(
+                    enabled = playback != null,
+                    onClick = { controller.seek((controller.displayTime() - intervals.backSeconds).coerceAtLeast(0.0)) },
+                ) {
+                    SeekIntervalIcon(
+                        forward = false,
+                        seconds = intervals.backSeconds,
+                        contentDescription = pluralStringResource(
+                            CommonR.plurals.player_skip_back, intervals.backSeconds, intervals.backSeconds,
+                        ),
+                        tint = seekTint,
+                        modifier = Modifier.size(34.dp),
+                    )
+                }
+
+                Surface(
+                    onClick = { controller.setPlaying(!isPlaying) },
+                    enabled = playback != null,
+                    shape = CircleShape,
+                    color = RemoteOnSurface,
+                    modifier = Modifier.size(68.dp).launchHalo(playback == null).semantics {
+                        contentDescription = if (playback == null) loadingLabel else action
+                        if (loading && playback != null) stateDescription = loadingLabel
+                        role = Role.Button
+                    },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (loading) {
+                            CircularProgressIndicator(color = Color.Black, strokeWidth = 3.dp, modifier = Modifier.size(28.dp))
+                        } else {
+                            Icon(
+                                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.Black,
+                                modifier = Modifier.size(36.dp),
+                            )
+                        }
                     }
                 }
-            }
 
-            IconButton(onClick = {
-                val base = controller.displayTime()
-                val step = intervals.forwardSeconds.toDouble()
-                val target = if (playback.duration > 0.0) (base + step).coerceAtMost(playback.duration) else base + step
-                controller.seek(target)
-            }) {
-                SeekIntervalIcon(
-                    forward = true,
-                    seconds = intervals.forwardSeconds,
-                    contentDescription = pluralStringResource(
-                        CommonR.plurals.player_skip_forward,
-                        intervals.forwardSeconds,
-                        intervals.forwardSeconds,
-                    ),
-                    tint = RemoteOnSurface,
-                    modifier = Modifier.size(34.dp),
-                )
-            }
-
-            if (playback.hasNextEpisode) {
-                IconButton(onClick = { controller.playNext() }) {
-                    Icon(
-                        Icons.Filled.SkipNext,
-                        contentDescription = playback.nextEpisodeTitle?.let { stringResourceWithNames(CommonR.string.cast_remote_nextNamed, it) }
-                            ?: stringResource(CommonR.string.cast_remote_nextEpisode),
-                        tint = RemoteOnSurface,
-                        modifier = Modifier.size(30.dp),
+                IconButton(
+                    enabled = playback != null,
+                    onClick = {
+                        val requested = controller.displayTime() + intervals.forwardSeconds
+                        val duration = playback?.duration ?: 0.0
+                        controller.seek(if (duration > 0) minOf(requested, duration) else requested)
+                    },
+                ) {
+                    SeekIntervalIcon(
+                        forward = true,
+                        seconds = intervals.forwardSeconds,
+                        contentDescription = pluralStringResource(
+                            CommonR.plurals.player_skip_forward, intervals.forwardSeconds, intervals.forwardSeconds,
+                        ),
+                        tint = seekTint,
+                        modifier = Modifier.size(34.dp),
                     )
+                }
+                if (hasNext) {
+                    IconButton(onClick = controller::playNext) {
+                        Icon(
+                            Icons.Filled.SkipNext,
+                            contentDescription = playback.nextEpisodeTitle?.takeIf { it.isNotBlank() }?.let {
+                                stringResourceWithNames(CommonR.string.cast_remote_nextNamed, it)
+                            } ?: stringResource(CommonR.string.cast_remote_nextEpisode),
+                            tint = RemoteOnSurface,
+                            modifier = Modifier.size(30.dp),
+                        )
+                    }
                 }
             }
         }
@@ -875,72 +916,72 @@ private fun RemoteTransport(
 
 @Composable
 private fun RemoteVolumeRow(
-    playback: SiloCastPlaybackState,
+    playback: SiloCastPlaybackState?,
+    split: Boolean,
     controller: SiloCastController,
 ) {
-    var volumePreview by remember { mutableStateOf<Float?>(null) }
-    val shown = volumePreview ?: (if (playback.isMuted) 0f else playback.volume.toFloat())
-
+    val muted = playback?.isMuted == true
+    var preview by remember(playback?.sessionId, playback?.contentId) { mutableStateOf<Float?>(null) }
+    val shown = preview ?: if (muted || playback == null) 0f else playback.volume.toFloat().coerceIn(0f, 1f)
+    val volumeLabel = stringResource(CommonR.string.player_controls_volume)
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
-            .widthIn(max = 280.dp)
-            .fillMaxWidth(),
+            .widthIn(max = if (split) 440.dp else 320.dp)
+            .fillMaxWidth()
+            .alpha(if (playback == null) 0.35f else 1f),
     ) {
-        IconButton(onClick = { controller.setMuted(!playback.isMuted) }) {
+        IconButton(enabled = playback != null, onClick = { controller.setMuted(!muted) }) {
             Icon(
-                if (playback.isMuted || playback.volume <= 0.001) {
-                    Icons.AutoMirrored.Filled.VolumeOff
-                } else {
-                    Icons.AutoMirrored.Filled.VolumeDown
-                },
+                if (shown <= 0.001f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeDown,
                 contentDescription = stringResource(
-                    if (playback.isMuted) CommonR.string.cast_remote_unmute else CommonR.string.cast_remote_mute,
+                    if (muted) CommonR.string.cast_remote_unmute else CommonR.string.cast_remote_mute,
                 ),
                 tint = RemoteOnSurface,
             )
         }
         Slider(
-            value = shown.coerceIn(0f, 1f),
-            onValueChange = { volumePreview = it },
+            value = shown,
+            enabled = playback != null,
+            // Keep the thumb responsive without exhausting the receiver's
+            // command budget or losing the final value of a long drag.
+            onValueChange = { preview = it },
             onValueChangeFinished = {
-                volumePreview?.let { controller.setVolume(it.toDouble()) }
-                volumePreview = null
+                val current = controller.state.value
+                if (playback != null && current.isConnected && current.launch == null &&
+                    current.playbackState?.sessionId == playback.sessionId &&
+                    current.playbackState?.contentId == playback.contentId
+                ) {
+                    preview?.let { controller.setVolume(it.toDouble()) }
+                }
+                preview = null
             },
             colors = remoteSliderColors(),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).semantics { contentDescription = volumeLabel },
         )
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.size(width = 28.dp, height = 48.dp),
-        ) {
-            Icon(
-                Icons.AutoMirrored.Filled.VolumeUp,
-                contentDescription = null,
-                tint = RemoteOnSurface.copy(alpha = 0.55f),
-                modifier = Modifier.size(20.dp),
-            )
-        }
+        Icon(
+            Icons.AutoMirrored.Filled.VolumeUp,
+            contentDescription = null,
+            tint = RemoteSecondary,
+            modifier = Modifier.padding(horizontal = 12.dp).size(22.dp),
+        )
     }
 }
 
-/** A TV that can only mute (Roku, `volume_mute_only`) gets a toggle instead of a level slider. */
 @Composable
-private fun RemoteMuteToggle(
-    playback: SiloCastPlaybackState,
-    controller: SiloCastController,
-) {
-    OutlinedButton(onClick = { controller.setMuted(!playback.isMuted) }) {
+private fun RemoteMuteToggle(playback: SiloCastPlaybackState?, controller: SiloCastController) {
+    val muted = playback?.isMuted == true
+    OutlinedButton(enabled = playback != null, onClick = { controller.setMuted(!muted) }) {
         Icon(
-            if (playback.isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+            if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
             contentDescription = null,
             tint = RemoteOnSurface,
             modifier = Modifier.size(18.dp),
         )
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(Modifier.width(8.dp))
         Text(
-            stringResource(if (playback.isMuted) CommonR.string.cast_remote_unmute else CommonR.string.cast_remote_mute),
+            stringResource(if (muted) CommonR.string.cast_remote_unmute else CommonR.string.cast_remote_mute),
             color = RemoteOnSurface,
         )
     }
@@ -959,33 +1000,48 @@ private fun remoteSliderColors() = SliderDefaults.colors(
 private data class MenuEntry(
     val label: String,
     val selected: Boolean,
-    val enabled: Boolean = true,
-    val onClick: () -> Unit = {},
+    val onClick: () -> Unit,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RemoteSecondaryControls(
     playback: SiloCastPlaybackState,
     showSpeed: Boolean,
     controller: SiloCastController,
 ) {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.Top,
-        modifier = Modifier.fillMaxWidth(),
+    if (playback.qualityOptions.isEmpty() && playback.audioTracks.isEmpty() &&
+        playback.subtitleTracks.isEmpty() && !showSpeed
+    ) return
+    // Keep an open menu stable across position and volume updates.
+    val quality = remember(controller, playback.qualityOptions, playback.activeQualityId) {
+        playback.qualityOptions.map { option ->
+            MenuEntry(option.label, playback.activeQualityId == option.id) { controller.selectQuality(option.id) }
+        }
+    }
+    val audio = remember(controller, playback.audioTracks, playback.selectedAudioTrackId) {
+        playback.audioTracks.map { track ->
+            MenuEntry(track.title, playback.selectedAudioTrackId == track.trackId) { controller.selectAudioTrack(track.trackId) }
+        }
+    }
+    val off = stringResource(CommonR.string.cast_subtitles_off)
+    val subtitles = remember(controller, playback.subtitleTracks, playback.selectedSubtitleTrackId, off) {
+        subtitleMenuEntries(playback, controller, off)
+    }
+    val shape = RoundedCornerShape(22.dp)
+    FlowRow(
+        maxItemsInEachRow = if (LocalDensity.current.fontScale > 1.25f) 2 else 4,
+        modifier = Modifier.fillMaxWidth()
+            .background(SiloOverlayPillSurface, shape)
+            .border(1.dp, SiloNavPillBorder, shape)
+            .padding(4.dp),
     ) {
         if (playback.qualityOptions.isNotEmpty()) {
             RemoteChipMenu(
                 icon = Icons.Outlined.Tune,
                 caption = stringResource(CommonR.string.cast_remote_quality),
                 enabled = !playback.isQualitySwitching,
-                entries = playback.qualityOptions.map { option ->
-                    MenuEntry(
-                        label = option.label,
-                        selected = playback.activeQualityId == option.id,
-                        onClick = { controller.selectQuality(option.id) },
-                    )
-                },
+                entries = quality,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -994,13 +1050,7 @@ private fun RemoteSecondaryControls(
             RemoteChipMenu(
                 icon = Icons.Outlined.GraphicEq,
                 caption = stringResource(CommonR.string.cast_remote_audio),
-                entries = playback.audioTracks.map { track ->
-                    MenuEntry(
-                        label = track.title,
-                        selected = playback.selectedAudioTrackId == track.trackId,
-                        onClick = { controller.selectAudioTrack(track.trackId) },
-                    )
-                },
+                entries = audio,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -1011,7 +1061,7 @@ private fun RemoteSecondaryControls(
             RemoteChipMenu(
                 icon = Icons.Outlined.ClosedCaption,
                 caption = stringResource(CommonR.string.cast_subtitles_title),
-                entries = subtitleMenuEntries(playback, controller, offLabel = stringResource(CommonR.string.cast_subtitles_off)),
+                entries = subtitles,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -1023,7 +1073,7 @@ private fun RemoteSecondaryControls(
                 caption = stringResource(CommonR.string.player_settings_speed),
                 entries = listOf(0.75, 1.0, 1.25, 1.5, 2.0).map { speed ->
                     MenuEntry(
-                        label = "${speed}×",
+                        label = "${formatPlaybackSpeed(speed)}×",
                         selected = kotlin.math.abs(playback.playbackSpeed - speed) < 0.01,
                         onClick = { controller.setPlaybackSpeed(speed) },
                     )
@@ -1065,7 +1115,7 @@ private fun RemoteChipMenu(
     enabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(enabled) { mutableStateOf(false) }
     Box(modifier = modifier) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1073,37 +1123,32 @@ private fun RemoteChipMenu(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .then(if (enabled) Modifier.clickable { expanded = true } else Modifier)
+                .semantics {
+                    entries.firstOrNull { it.selected }?.let { stateDescription = it.label }
+                }
+                .clickable(enabled = enabled, role = Role.Button) { expanded = true }
                 .padding(vertical = 8.dp, horizontal = 4.dp),
         ) {
             Icon(
                 icon,
-                contentDescription = caption,
+                contentDescription = null,
                 tint = if (enabled) RemoteOnSurface.copy(alpha = 0.9f) else RemoteSecondary.copy(alpha = 0.5f),
                 modifier = Modifier.size(22.dp),
             )
             Text(
                 caption,
                 style = MaterialTheme.typography.labelSmall,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 color = if (enabled) RemoteOnSurface.copy(alpha = 0.9f) else RemoteSecondary.copy(alpha = 0.5f),
             )
         }
         SiloDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             entries.forEach { entry ->
-                SiloDropdownMenuItem(
-                    text = { Text(entry.label) },
-                    enabled = entry.enabled,
-                    leadingIcon = {
-                        if (entry.selected) {
-                            Icon(
-                                Icons.Filled.Check,
-                                contentDescription = stringResource(CommonR.string.player_menu_selected),
-                                modifier = Modifier.size(18.dp),
-                            )
-                        } else {
-                            Spacer(modifier = Modifier.size(18.dp))
-                        }
-                    },
+                SiloMenuItem(
+                    label = entry.label,
+                    checked = entry.selected,
                     onClick = {
                         expanded = false
                         entry.onClick()
@@ -1111,17 +1156,5 @@ private fun RemoteChipMenu(
                 )
             }
         }
-    }
-}
-
-private fun formatHMS(seconds: Double): String {
-    val total = seconds.toInt().coerceAtLeast(0)
-    val h = total / 3600
-    val m = (total % 3600) / 60
-    val s = total % 60
-    return if (h > 0) {
-        "$h:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}"
-    } else {
-        "$m:${s.toString().padStart(2, '0')}"
     }
 }

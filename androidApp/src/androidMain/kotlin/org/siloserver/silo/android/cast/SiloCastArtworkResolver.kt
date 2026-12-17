@@ -1,8 +1,12 @@
 package org.siloserver.silo.android.cast
 
+import org.siloserver.silo.model.catalog.ArtworkRef
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.ItemDetail
+import org.siloserver.silo.model.catalog.seriesHeroBackdrop
+import org.siloserver.silo.model.settings.EpisodeSpoilerPrefs
+import org.siloserver.silo.model.settings.EpisodeSpoilers
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.CatalogRepository
 
@@ -14,28 +18,49 @@ data class SiloCastArtwork(
     val backdropThumbhash: String? = null,
     /** The item's display title (see [castDisplayTitle]), for one the TV has not reported yet. */
     val title: String? = null,
+    val isEpisode: Boolean = false,
 ) {
-    val isEmpty: Boolean get() = posterUrl == null && backdropUrl == null
+    // Keep the wide placeholder when the profile hides the only episode still.
+    val wideForeground: Boolean get() = isEpisode || (posterUrl == null && backdropUrl != null)
 }
 
-/**
- * Episodes use their series' portrait poster while retaining the episode
- * still/backdrop for wide and blurred surfaces.
- */
+private fun artworkRef(url: String?, thumbhash: String?): ArtworkRef? =
+    url?.trim()?.takeIf { it.isNotEmpty() }?.let { ArtworkRef(it, thumbhash) }
+
+/** Resolve the mini card poster and the full remote's wide artwork independently. */
 internal suspend fun resolveCastArtwork(
     repository: CatalogRepository,
     contentId: String,
+    prefs: EpisodeSpoilerPrefs,
 ): SiloCastArtwork {
+    val owner = repository.captureWatchAuthority() ?: return SiloCastArtwork()
     val detail = repository.detailOrNull(contentId) ?: return SiloCastArtwork()
-    val series = detail.seriesId
-        ?.takeIf { detail.type == "episode" }
-        ?.let { repository.detailOrNull(it) }
+    val episode = detail.type.equals("episode", ignoreCase = true)
+    val unwatched = episode && EpisodeSpoilers.isUnwatched(detail.userData)
+    // Filter each still together with its placeholder before considering fallbacks.
+    val itemPoster = artworkRef(detail.posterUrl, detail.posterThumbhash)
+        ?.takeUnless { prefs.hidesImage(unwatched, detail.posterIsEpisodeStill) }
+    val itemBackdrop = artworkRef(detail.backdropUrl, detail.backdropThumbhash)
+        ?.takeUnless { prefs.hidesImage(unwatched, detail.backdropIsEpisodeStill) }
+    val seriesPoster = if (episode) artworkRef(detail.seriesPosterUrl, detail.seriesPosterThumbhash) else null
+    // A backdrop explicitly marked as parent art can already carry the show's image.
+    val preferredBackdrop = itemBackdrop?.takeIf { !episode || detail.backdropIsEpisodeStill == false }
+        ?: detail.seriesHeroBackdrop()
+    val series = if (episode && (seriesPoster == null || preferredBackdrop == null)) {
+        detail.seriesId?.takeIf { it.isNotBlank() }?.let { repository.detailOrNull(it) }
+    } else null
+    if (!repository.isWatchAuthorityCurrent(owner)) return SiloCastArtwork()
+
+    val poster = seriesPoster ?: series?.let { artworkRef(it.posterUrl, it.posterThumbhash) } ?: itemPoster
+    val backdrop = preferredBackdrop ?: series?.let { artworkRef(it.backdropUrl, it.backdropThumbhash) }
+        ?: itemBackdrop ?: itemPoster?.takeIf { episode }
     return SiloCastArtwork(
-        posterUrl = series?.posterUrl ?: detail.posterUrl,
-        posterThumbhash = if (series?.posterUrl != null) series.posterThumbhash else detail.posterThumbhash,
-        backdropUrl = detail.backdropUrl ?: series?.backdropUrl,
-        backdropThumbhash = if (detail.backdropUrl != null) detail.backdropThumbhash else series?.backdropThumbhash,
+        posterUrl = poster?.url,
+        posterThumbhash = poster?.thumbhash,
+        backdropUrl = backdrop?.url,
+        backdropThumbhash = backdrop?.thumbhash,
         title = castDisplayTitle(detail),
+        isEpisode = episode,
     )
 }
 

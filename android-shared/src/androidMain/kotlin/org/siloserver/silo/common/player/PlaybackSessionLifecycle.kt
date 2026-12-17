@@ -98,6 +98,9 @@ class PlaybackSessionLifecycle(
 
     @Volatile private var lastStartParams: StartParams? = null
 
+    /** A restart must read resume data after this title's final progress flush. */
+    fun isCurrentTitle(contentId: String): Boolean = lastStartParams?.contentId == contentId
+
     /** The playing session's start pinned its file (`allow_alternate_versions: false`). */
     val sessionPinsVersion: Boolean get() = lastStartParams?.allowAlternateVersions == false
     @Volatile private var lastReportedPosition: Double? = null

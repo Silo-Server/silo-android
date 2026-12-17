@@ -155,16 +155,23 @@ class RemotePlaybackServerAddressTest {
         assertEquals(PUBLIC_URL, api.serverUrls.single())
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test fun staleSavedAddressesCostOneProbeTimeoutInTotal() = runTest {
         // Android phones give up on the challenge after 15 s.
         savedUrls = listOf("https://old-1.example.test", "https://old-2.example.test")
         stalled += savedUrls
         answers[PUBLIC_URL] = ServerIdentityProbe.Identity(IDENTITY)
 
-        prepare(offer())
+        // Measure the deadline the phone enforces, before waiting for its approval.
+        var challengeAt: Long? = null
+        manager.prepare(offer(), "phone-1", null, 1L, allowReuse = true) {
+            challengeAt = currentTime
+        }
 
         assertEquals(PUBLIC_URL, api.serverUrls.single())
-        assertTrue(currentTime <= PROBE_TIMEOUT_MS, "took ${currentTime} ms")
+        val elapsed = assertNotNull(challengeAt)
+        assertTrue(elapsed <= PROBE_TIMEOUT_MS, "challenge took $elapsed ms")
+        assertEquals(350L, currentTime - elapsed, "legacy phone approval head start")
     }
 
     @Test fun anOfferProbesABoundedNumberOfAddresses() = runTest {

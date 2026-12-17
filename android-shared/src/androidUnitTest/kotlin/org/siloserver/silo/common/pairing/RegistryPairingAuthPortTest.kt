@@ -281,9 +281,16 @@ class RegistryPairingAuthPortTest {
         var probes = 0
         val client = HttpClient(
             MockEngine { request ->
-                check(request.url.encodedPath == ApiV2Probe.PATH) { "unexpected request ${request.url}" }
-                probes += 1
-                respond("404 page not found\n", HttpStatusCode.NotFound, headersOf(HttpHeaders.ContentType, "text/plain"))
+                when (request.url.encodedPath) {
+                    ApiV2Probe.PATH -> {
+                        probes += 1
+                        respond("404 page not found\n", HttpStatusCode.NotFound, headersOf(HttpHeaders.ContentType, "text/plain"))
+                    }
+                    ApiV2Probe.BRANDING_CONFIGURATION_PATH -> {
+                        respond("404 page not found\n", HttpStatusCode.NotFound, headersOf(HttpHeaders.ContentType, "text/plain"))
+                    }
+                    else -> error("unexpected request ${request.url}")
+                }
             },
         )
         val authRepository = AuthRepository(
@@ -328,9 +335,16 @@ class RegistryPairingAuthPortTest {
         var probes = 0
         val client = HttpClient(
             MockEngine { request ->
-                check(request.url.encodedPath == ApiV2Probe.PATH) { "unexpected request ${request.url}" }
-                probes += 1
-                respond("404 page not found\n", HttpStatusCode.NotFound, headersOf(HttpHeaders.ContentType, "text/plain"))
+                when (request.url.encodedPath) {
+                    ApiV2Probe.PATH -> {
+                        probes += 1
+                        respond("404 page not found\n", HttpStatusCode.NotFound, headersOf(HttpHeaders.ContentType, "text/plain"))
+                    }
+                    ApiV2Probe.BRANDING_CONFIGURATION_PATH -> {
+                        respond("404 page not found\n", HttpStatusCode.NotFound, headersOf(HttpHeaders.ContentType, "text/plain"))
+                    }
+                    else -> error("unexpected request ${request.url}")
+                }
             },
         )
         val authRepository = AuthRepository(

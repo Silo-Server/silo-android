@@ -4,13 +4,13 @@ import org.siloserver.silo.common.i18n.localizedResources
 import org.siloserver.silo.android.ui.metadata.*
 import android.content.res.Resources
 import androidx.compose.ui.res.stringResource
-import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
-import org.siloserver.silo.android.ui.components.SiloDropdownMenu
+import org.siloserver.silo.android.ui.components.WatchedActionRow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.ExperimentalFoundationApi
+import org.siloserver.silo.android.ui.components.CardMenuState
+import org.siloserver.silo.android.ui.components.cardMenuClickable
+import org.siloserver.silo.android.ui.components.CardActionMenu
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -198,7 +198,6 @@ private fun centeredItemIndex(state: LazyListState): Int? {
 /** The shown series' `episode_labels`, provided by [SeasonEpisodePager]; "air_date" labels its episodes by date. */
 internal val LocalEpisodeLabels = staticCompositionLocalOf<String?> { null }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EpisodeRailCard(
     episode: EpisodeListItem,
@@ -210,7 +209,7 @@ private fun EpisodeRailCard(
     reservesNowViewing: Boolean,
     cardWidth: Dp,
 ) {
-    var menuExpanded by remember { mutableStateOf(false) }
+    val menu = remember { CardMenuState() }
     val isWatched = episode.userData?.played == true
     val stillShape = RoundedCornerShape(8.dp)
     val spoilers = LocalEpisodeSpoilerPrefs.current
@@ -225,9 +224,10 @@ private fun EpisodeRailCard(
     Column(
         modifier = Modifier
             .width(cardWidth)
-            .combinedClickable(
+            .cardMenuClickable(
+                menu = menu,
+                hasMenu = LocalManagement.current != null || onWatchedChange != null,
                 onClick = onSelect,
-                onLongClick = if (LocalManagement.current != null || onWatchedChange != null) ({ menuExpanded = true }) else null,
             ),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -386,27 +386,21 @@ private fun EpisodeRailCard(
                 )
             }
         }
-        SiloDropdownMenu(
-            expanded = menuExpanded,
-            onDismissRequest = { menuExpanded = false },
-        ) {
+        CardActionMenu(menu) {
             val part = LocalPart.current?.takeIf { isCurrent }
             val code = episodeCode(localizedResources(), episode.seasonNumber, part?.episodeNumber ?: episode.episodeNumber)
             val title = listOfNotNull(code, part?.title ?: episode.title).joinToString(" · ")
-            ManageRow(MetadataTarget(part?.contentId ?: episode.contentId, "episode", title, series = LocalSeries.current)) { menuExpanded = false }
-            if (onWatchedChange != null) SiloDropdownMenuItem(
-                text = {
-                    Text(
-                        stringResource(
-                            if (isWatched) CommonR.string.detail_more_markUnwatched else CommonR.string.detail_more_markWatched,
-                        ),
-                    )
-                },
+            if (onWatchedChange != null) WatchedActionRow(
+                text = stringResource(
+                    if (isWatched) CommonR.string.detail_more_markUnwatched else CommonR.string.detail_more_markWatched,
+                ),
+                isWatched = isWatched,
                 onClick = {
-                    menuExpanded = false
+                    menu.dismiss()
                     onWatchedChange?.invoke(!isWatched)
                 },
             )
+            ManageRow(MetadataTarget(part?.contentId ?: episode.contentId, "episode", title, series = LocalSeries.current)) { menu.dismiss() }
         }
     }
 }

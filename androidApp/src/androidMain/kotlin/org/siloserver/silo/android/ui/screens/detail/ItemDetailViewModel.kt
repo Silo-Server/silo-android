@@ -1,5 +1,8 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.repository.port.MembershipPort
+import org.siloserver.silo.repository.withMembership
+import org.siloserver.silo.model.catalog.withoutNotInterested
 import org.siloserver.silo.playback.hasResumePoint
 import org.siloserver.silo.playback.selectDetailPlaybackVersion
 import org.siloserver.silo.common.R as CommonR
@@ -76,6 +79,7 @@ data class ItemDetailUiState(
      * detail (play, download, watched, remote playback) wait for the fetch.
      */
     val isProvisional: Boolean = false,
+    val trailerFetch: TrailerFetchState = TrailerFetchState.Hidden,
     val similarItems: List<org.siloserver.silo.model.catalog.BrowseItem> = emptyList(),
     /** The box set this movie belongs to, for the box set row after the extras; null for none. */
     val boxSet: org.siloserver.silo.model.catalog.CatalogBoxSetDetail? = null,
@@ -145,7 +149,16 @@ data class ItemDetailUiState(
     val hasExplicitSubtitleSelection: Boolean = false,
     /** Server converts Kindle (mobi/azw/azw3) to EPUB, so they read in-app. */
     val kindleConversionAvailable: Boolean = false,
-)
+) {
+    // A season refresh can replace progress without replacing the loaded detail.
+    // Episodes sharing a file also share the first episode's watch state.
+    internal fun displayUserData(item: ItemDetail): LeafItemUserData? {
+        if (item.contentId == selectedEpisodeContentId) {
+            EpisodeRange.rowFor(episodes, item.contentId)?.let { return it.userData }
+        }
+        return item.userData
+    }
+}
 
 internal class EpisodeRollupAccumulator(
     val seriesId: String,
@@ -205,6 +218,7 @@ class ItemDetailViewModel(
     private var collectionsJob: Job? = null
     private var detailLoadJob: Job? = null
     private var quietDetailJob: Job? = null
+    private var notInterestedJob: Job? = null
     /** Whether [quietDetailJob] clears the page on a refusal (an access-change refresh). */
     private var quietDetailShowsRefusal = false
     private val libraryId: Int? = savedStateHandle.get<String>("libraryId")?.toIntOrNull()
@@ -231,11 +245,23 @@ class ItemDetailViewModel(
     val uiState: StateFlow<ItemDetailUiState> = kotlinx.coroutines.flow.combine(_uiState, personalDataRepository.memberships.actions) { state, actions ->
         var projected = state
         actions.values.filter { it.baseline != null && it.intent.key.itemId == contentId && personalDataRepository.memberships.current(it.intent) }.forEach {
-            projected = if (it.intent.key.kind == org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE)
-                projected.copy(isFavorite = it.baseline!!.present) else projected.copy(isInWatchlist = it.baseline!!.present)
+            val present = it.baseline!!.present
+            projected = when (val kind = it.intent.key.kind) {
+                MembershipPort.Kind.FAVORITE -> projected.copy(isFavorite = present)
+                MembershipPort.Kind.WATCHLIST -> projected.copy(isInWatchlist = present)
+                MembershipPort.Kind.NOT_INTERESTED -> projected.copy(
+                    detail = projected.detail?.let { detail ->
+                        detail.copy(userState = detail.userState?.withMembership(kind, present))
+                    },
+                )
+            }
         }
         projected
     }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, _uiState.value)
+    /** A delayed track pick or trailer request must stay with the viewer who opened this detail. */
+    private var detailOwner: org.siloserver.silo.network.AuthScopeSnapshot? = null
+    private val trailers = TrailerFetchController(viewModelScope, catalogRepository, libraryId, _uiState)
+
     private var episodeLoadJob: Job? = null
     private var selectedEpisodeLoadJob: Job? = null
     private var allEpisodeFileIdsJob: Job? = null
@@ -294,7 +320,7 @@ class ItemDetailViewModel(
             personalDataRepository.memberships.generation.collect { generation ->
                 if (generation != previous) {
                     previous = generation
-                    _uiState.update { it.copy(isFavorite = false, isInWatchlist = false) }
+                    _uiState.update { it.copy(isFavorite = false, isInWatchlist = false, detail = it.detail?.withoutNotInterested()) }
                     loadUserState()
                 }
             }
@@ -331,6 +357,7 @@ class ItemDetailViewModel(
         forceRedownloadMissingLocal: Boolean = false,
         downloadQuality: DownloadQuality? = null,
         episode: ItemDetail? = null,
+        startOnly: Boolean = false,
     ) {
         val existing = downloadRecordFor(version)
         when (
@@ -340,6 +367,8 @@ class ItemDetailViewModel(
             )
         ) {
             DetailDownloadTapAction.Cancel -> {
+                // A download may have started while the options sheet or permission prompt was open.
+                if (startOnly) return
                 existing?.let { record ->
                     val cancelScope = downloadEnqueuer.captureCancelScope()
                     viewModelScope.launch {
@@ -480,20 +509,20 @@ class ItemDetailViewModel(
         }
     }
 
-    fun loadDetail() = loadDetail(afterAccessChange = false)
+    fun refreshCollections() {
+        _uiState.value.detail?.let(::loadCollections)
+    }
 
-    /**
-     * The profile this page was loaded for. A series track pick is saved for
-     * it, so a pick still being saved when the profile changes is dropped
-     * rather than filed under the next profile.
-     */
-    private var trackChoiceOwner: org.siloserver.silo.network.AuthScopeSnapshot? = null
+    fun findTrailers() = trailers.start(detailOwner)
+
+    fun loadDetail() = loadDetail(afterAccessChange = false)
 
     /**
      * [afterAccessChange] skips joining a Home warm-up still in flight, whose
      * answer may predate the change.
      */
     private fun loadDetail(afterAccessChange: Boolean) {
+        trailers.reset()
         val similarRun = ++similarGeneration
         similarJob?.cancel()
         // A newer load replaces an unfinished one, so a response the server
@@ -508,7 +537,7 @@ class ItemDetailViewModel(
         _uiState.update { it.copy(similarItems = emptyList(), boxSet = null, collectionsRow = null) }
         detailLoadJob = viewModelScope.launch {
             val similarOwner = recommendationRepository.captureSimilarAuthority()
-            trackChoiceOwner = catalogRepository.captureWatchAuthority()
+            detailOwner = catalogRepository.captureWatchAuthority()
             _uiState.update { it.copy(isLoading = true, error = null) }
             // Start the live request immediately. The durable cache read can
             // still paint an instant first frame, but it no longer delays the
@@ -542,6 +571,7 @@ class ItemDetailViewModel(
                             error = null,
                         )
                     }
+                    trailers.checkAvailability(detail, detailOwner)
                     // Restore a persisted audio/subtitle override for this item.
                     seedPersistedTrackSelection()
                     // Lets Silo Direct get ready before a Play.
@@ -651,7 +681,10 @@ class ItemDetailViewModel(
      * Deliberately NOT [loadDetail] — no loading flashes, and the user's
      * season selection is preserved.
      */
-    fun refreshOnReturn() = quietRefresh()
+    fun refreshOnReturn() {
+        refreshNotInterested()
+        quietRefresh()
+    }
 
     fun refreshAfterMetadataChange() {
         val state = _uiState.value
@@ -677,6 +710,7 @@ class ItemDetailViewModel(
      * the same way, because its answer may predate the change.
      */
     fun refreshAfterAccessChange() {
+        trailers.reset()
         val state = _uiState.value
         // A load still in flight may have been answered under the old policy:
         // replace it rather than letting the change pass unapplied.
@@ -716,11 +750,12 @@ class ItemDetailViewModel(
         quietDetailJob?.cancel()
         quietDetailShowsRefusal = showRefusal
         quietDetailJob = viewModelScope.launch {
+            val railRevision = trailers.revision
             // Local overlay first: the player's final position write is already
             // on disk, so the label corrects before the server round-trip.
             val overlaid = withLocalProgress(current)
             if (overlaid != current) {
-                _uiState.update { it.copy(detail = overlaid) }
+                _uiState.update { it.copy(detail = trailers.keepNewerRail(overlaid, railRevision)) }
             }
             when (val result = catalogRepository.getItemDetail(
                 contentId,
@@ -733,12 +768,14 @@ class ItemDetailViewModel(
                     val detail = withLocalProgress(result.data)
                     _uiState.update {
                         it.copy(
-                            detail = detail,
+                            detail = trailers.keepNewerRail(detail, railRevision),
                             userRating = detail.userRating,
                         )
                     }
+                    trailers.checkAvailability(detail, detailOwner)
                 }
                 is ApiResult.Error -> if (showRefusal && dropsDetailOn(result)) {
+                    trailers.reset()
                     _uiState.update {
                         it.copy(
                             isLoading = false,
@@ -787,7 +824,19 @@ class ItemDetailViewModel(
         }
     }
 
+    // A paused page may still have a read in flight. Only the latest read
+    // should reconcile its retained mark against this profile's membership.
+    private fun refreshNotInterested() {
+        val previous = notInterestedJob
+        previous?.cancel()
+        notInterestedJob = viewModelScope.launch {
+            previous?.join()
+            personalDataRepository.refreshNotInterested(contentId)
+        }
+    }
+
     private fun loadUserState() {
+        refreshNotInterested()
         viewModelScope.launch {
             val favResult = personalDataRepository.isFavorite(contentId)
             if (favResult is ApiResult.Success) {
@@ -912,11 +961,13 @@ class ItemDetailViewModel(
     }
 
     fun onRoutePaused() {
+        trailers.pause()
         routeActive = false
         allEpisodeFileIdsJob?.cancel()
     }
 
     fun onRouteResumed() {
+        trailers.resume()
         val wasPaused = !routeActive
         routeActive = true
         if (wasPaused) {
@@ -1520,14 +1571,15 @@ class ItemDetailViewModel(
         if (state.hasExplicitVersionSelection) {
             detail.versions.getOrNull(state.selectedVersionIndex)
         } else {
+            val progress = state.displayUserData(detail)
             selectDetailPlaybackVersion(
                 versions = detail.versions,
                 variants = detail.playbackVariants,
                 pinnedFileId = null,
                 editionId = state.selectedEditionId,
-                lastFileId = detail.userData?.lastFileId,
-                lastEditionKey = detail.userData?.lastEditionKey,
-                inProgress = detail.userData.hasResumePoint,
+                lastFileId = progress?.lastFileId,
+                lastEditionKey = progress?.lastEditionKey,
+                inProgress = progress.hasResumePoint,
                 preferredQuality = preferredQuality,
             )
         }
@@ -1539,7 +1591,7 @@ class ItemDetailViewModel(
      */
     private fun rememberSeriesSubtitleChoice(ordinal: Int?, version: FileVersion?) {
         val writer = seriesTrackChoiceWriter ?: return
-        val owner = trackChoiceOwner ?: return
+        val owner = detailOwner ?: return
         val state = _uiState.value
         val (detail, key) = trackChoiceTarget(state) ?: return
         val choice = when (ordinal) {
@@ -1567,7 +1619,7 @@ class ItemDetailViewModel(
     /** [rememberSeriesSubtitleChoice] for audio: a track is saved, Auto (null) deletes it. */
     private fun rememberSeriesAudioChoice(ordinal: Int?, version: FileVersion?) {
         val writer = seriesTrackChoiceWriter ?: return
-        val owner = trackChoiceOwner ?: return
+        val owner = detailOwner ?: return
         val state = _uiState.value
         val (detail, key) = trackChoiceTarget(state) ?: return
         val choice = ordinal?.let {
@@ -1703,11 +1755,12 @@ class ItemDetailViewModel(
                 contentId = detail.contentId,
                 targetLanguage = target,
                 refetchPendingLanguage = { owner ->
+                    val railRevision = trailers.revision
                     when (val result = metadataAiRepository.refreshDetail(detail.contentId, owner)) {
                         is ApiResult.Success -> {
                             val refreshed = withLocalProgress(result.data)
                             if (metadataAiRepository.isCurrent(owner) && _uiState.value.detail?.contentId == detail.contentId) {
-                                _uiState.update { it.copy(detail = refreshed) }
+                                _uiState.update { it.copy(detail = trailers.keepNewerRail(refreshed, railRevision)) }
                                 refreshed.pendingTranslationLanguage
                             } else target
                         }

@@ -84,14 +84,14 @@ val TopBarRowTopInset = 0.dp
 /** Height of the row that holds the page title and the trailing actions. */
 val TabHeaderRowHeight = 48.dp
 
-/** Gap between the header row and the pill row. */
+/** Gap above the optional Movies / Series switch in Libraries. */
 val TabHeaderPillGap = 8.dp
 
-/** Height of the pill row under the header. */
-val TabPillRowHeight = 40.dp
+/** Gap between the last header control and the first content row. */
+val TabContentGap = 12.dp
 
-/** Gap between the pill row and the first content row. */
-val TabContentGap = 24.dp
+/** Space below the status bar for tabs with a single header row. */
+val TabContentTop = TopBarRowTopInset + TabHeaderRowHeight + TabContentGap
 
 /** Scroll distance over which a tab header's glass fades in. */
 val TopBarGlassFadeDistance = 80.dp
@@ -134,9 +134,6 @@ private fun ReportTabHeaderScrim(key: Any, position: () -> Pair<Int, Int>) {
         onDispose { sink.floatValue = 0f }
     }
 }
-
-/** Top of the first content row, below the status bar. */
-val TabContentTop = TabHeaderRowHeight + TabHeaderPillGap + TabPillRowHeight + TabContentGap
 
 /**
  * A plain 40dp hit target: the glyph only, no disc, no border, no shadow.

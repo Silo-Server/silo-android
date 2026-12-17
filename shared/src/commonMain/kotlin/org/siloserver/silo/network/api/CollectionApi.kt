@@ -5,6 +5,8 @@ import io.ktor.client.request.*
 import io.ktor.http.*
 import io.ktor.client.statement.HttpResponse
 import org.siloserver.silo.network.apiv2.ApiV2Gate
+import org.siloserver.silo.network.apiv2.captureProfileScope
+import org.siloserver.silo.network.apiv2.decodeItemCollectionsV2
 import org.siloserver.silo.network.apiv2.OwnerPolicy
 import org.siloserver.silo.network.apiv2.PageInfo
 import org.siloserver.silo.network.apiv2.identityChanged
@@ -14,6 +16,9 @@ import org.siloserver.silo.network.apiv2.stillOwns
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.authScope
+import org.siloserver.silo.network.freshSiloAuth
+import org.siloserver.silo.network.requireSiloAuth
+import org.siloserver.silo.network.singleAttempt
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CatalogEffectiveSort
 import kotlinx.serialization.Serializable
@@ -29,6 +34,7 @@ import org.siloserver.silo.model.personal.ReorderCollectionsRequest
 import org.siloserver.silo.model.personal.UpdateCollectionGroupRequest
 import org.siloserver.silo.model.personal.UpdateCollectionRequest
 import org.siloserver.silo.network.ApiResult
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -38,10 +44,21 @@ data class CollectionEditor<T>(val value: T, val etag: String, val scope: AuthSc
 
 @Serializable
 data class CollectionCapabilities(
-    val groups: Boolean,
-    val imports: Boolean,
-    val artwork: Boolean,
-    @SerialName("item_reorder") val itemReorder: Boolean,
+    val groups: Boolean = false,
+    val imports: Boolean = false,
+    val artwork: Boolean = false,
+    @SerialName("item_reorder") val itemReorder: Boolean = false,
+    @SerialName("contains_item") val containsItem: Boolean = false,
+    val state: String = "available",
+    val allowed: Boolean = true,
+)
+
+// Only the fields needed for the optional membership lookup on older servers.
+@Serializable
+private data class CatalogMembershipCapabilities(
+    @SerialName("item_collections") val itemCollections: Boolean = false,
+    val state: String = "available",
+    val allowed: Boolean = true,
 )
 
 @Serializable
@@ -74,6 +91,7 @@ class CollectionApi(
     private val client: HttpClient,
     private val gate: ApiV2Gate,
     private val tokenManager: TokenManager? = null,
+    private val nonReplayingClient: HttpClient = client,
 ) {
     private suspend inline fun <reified T> readEditor(path: String): ApiResult<CollectionEditor<T>> {
         val scope = tokenManager?.snapshotCurrentScope()
@@ -105,7 +123,36 @@ class CollectionApi(
         editor.scope?.let { authScope(it) }
     }
 
-    suspend fun capabilities(): ApiResult<CollectionCapabilities> = safeApiV2Call(gate) { client.get("/api/v2/collections/capabilities") }
+    internal suspend fun captureProfile() = tokenManager?.captureProfileScope()
+        ?.takeIf { it.credentialGenerationId == null }
+
+    private suspend inline fun <reified T> scoped(
+        owner: AuthScopeSnapshot?,
+        crossinline request: suspend () -> HttpResponse,
+    ): ApiResult<T> {
+        if (owner == null) return safeApiV2Call(gate) { request() }
+        return ownedV2Call<T, T>(gate, tokenManager, owner, OwnerPolicy.FULL, block = { request() }) { it }
+    }
+
+    suspend fun capabilities(owner: AuthScopeSnapshot? = null): ApiResult<CollectionCapabilities> = scoped(owner) {
+        client.get("/api/v2/collections/capabilities") { owner?.let { authScope(it) } }
+    }
+
+    /** Older servers can report membership through the catalog. Keep both reads on the picker's profile. */
+    internal suspend fun catalogMembership(owner: AuthScopeSnapshot, itemId: String): Set<String>? {
+        val features = scoped<CatalogMembershipCapabilities>(owner) {
+            client.get("/api/v2/catalog/search/capabilities") { authScope(owner) }
+        }
+        if (features !is ApiResult.Success || !features.data.allowed ||
+            features.data.state != "available" || !features.data.itemCollections
+        ) return null
+        val result = ownedV2Call<JsonObject, Set<String>>(gate, tokenManager, owner, OwnerPolicy.FULL, block = {
+            client.get("/api/v2/catalog/items/${itemId.encodeURLPathPart()}/collections") { authScope(owner) }
+        }) { body ->
+            decodeItemCollectionsV2(body).cards.filter { it.isUserCollection }.mapTo(mutableSetOf()) { it.id }
+        }
+        return (result as? ApiResult.Success)?.data
+    }
 
     suspend fun getCollection(id: String): ApiResult<CollectionEditor<Collection>> = readEditor("/api/v2/collections/$id")
     suspend fun getGroup(id: String): ApiResult<CollectionEditor<CollectionGroup>> = readEditor("/api/v2/collections/groups/$id")
@@ -115,12 +162,25 @@ class CollectionApi(
     suspend fun getItemsOrder(id: String): ApiResult<CollectionEditor<CollectionOrder>> = readEditor("/api/v2/collections/$id/items/order")
 
 
-    suspend fun listCollections(): ApiResult<CollectionsResponse> = safeApiV2Call(gate) {
-        client.get("/api/v2/collections")
+    suspend fun listCollections(
+        owner: AuthScopeSnapshot? = null,
+        containsItem: String? = null,
+    ): ApiResult<CollectionsResponse> = scoped(owner) {
+        client.get("/api/v2/collections") {
+            owner?.let { authScope(it) }
+            containsItem?.let { parameter("contains_item", it) }
+        }
     }
 
-    suspend fun createCollection(request: CreateCollectionRequest): ApiResult<Collection> = safeApiV2Call(gate) {
-        client.post("/api/v2/collections") {
+    suspend fun createCollection(
+        request: CreateCollectionRequest,
+        owner: AuthScopeSnapshot? = null,
+    ): ApiResult<Collection> = scoped(owner) {
+        nonReplayingClient.post("/api/v2/collections") {
+            owner?.let { authScope(it) }
+            requireSiloAuth()
+            freshSiloAuth()
+            singleAttempt()
             contentType(ContentType.Application.Json)
             setBody(request)
         }
@@ -212,9 +272,11 @@ class CollectionApi(
 
     suspend fun addItem(
         collectionId: String,
-        itemId: String
-    ): ApiResult<Unit> = safeApiV2Call(gate) {
-        client.put("/api/v2/collections/$collectionId/items/$itemId") {
+        itemId: String,
+        owner: AuthScopeSnapshot? = null,
+    ): ApiResult<Unit> = scoped(owner) {
+        client.put("/api/v2/collections/${collectionId.encodeURLPathPart()}/items/${itemId.encodeURLPathPart()}") {
+            owner?.let { authScope(it) }
             contentType(ContentType.Application.Json)
             setBody(buildJsonObject { put("position", JsonPrimitive(0)) })
         }
@@ -222,9 +284,12 @@ class CollectionApi(
 
     suspend fun removeItem(
         collectionId: String,
-        itemId: String
-    ): ApiResult<Unit> = safeApiV2Call(gate) {
-        client.delete("/api/v2/collections/$collectionId/items/$itemId")
+        itemId: String,
+        owner: AuthScopeSnapshot? = null,
+    ): ApiResult<Unit> = scoped(owner) {
+        client.delete("/api/v2/collections/${collectionId.encodeURLPathPart()}/items/${itemId.encodeURLPathPart()}") {
+            owner?.let { authScope(it) }
+        }
     }
 
     // --- Collection groups ---

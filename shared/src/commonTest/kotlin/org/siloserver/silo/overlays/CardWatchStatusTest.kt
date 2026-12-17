@@ -47,7 +47,7 @@ class CardWatchStatusTest {
             SectionItem.serializer(),
             """{"content_id":"s1","type":"series","title":"Show","user_state":$userStateJson}""",
         )
-        val expected = MediaItemUserState(inWatchlist = true, watchedCount = 2, unplayedCount = 73)
+        val expected = MediaItemUserState(inWatchlist = true, notInterested = false, watchedCount = 2, unplayedCount = 73)
         assertEquals(expected, browse.userState)
         assertEquals(expected, section.userState)
         assertEquals(CardWatchStatus.EpisodesLeft(73), CardWatchStatus.of(section.userState))
@@ -56,7 +56,7 @@ class CardWatchStatusTest {
             BrowseItem.serializer(),
             """{"content_id":"m1","type":"movie","title":"Film","user_state":{"played":true,"is_favorite":false,"in_watchlist":false,"not_interested":false}}""",
         )
-        assertEquals(MediaItemUserState(played = true), movie.userState)
+        assertEquals(MediaItemUserState(played = true, notInterested = false), movie.userState)
     }
 
     @Test

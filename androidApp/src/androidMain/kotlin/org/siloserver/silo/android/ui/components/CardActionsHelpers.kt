@@ -13,6 +13,7 @@ import org.siloserver.silo.domain.MediaActionsCoordinator
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.withWatched
 import org.siloserver.silo.model.catalog.MediaItemUserState
+import org.siloserver.silo.repository.withMembership
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -92,8 +93,7 @@ fun rememberBrowseItemCardActions(
     val membershipActions by coordinator.memberships.actions.collectAsState()
     var displayed = state.userState ?: MediaItemUserState()
     membershipActions.values.filter { it.intent.key.itemId == item.contentId && it.baseline != null && coordinator.memberships.current(it.intent) }.forEach {
-        displayed = if (it.intent.key.kind == org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE)
-            displayed.copy(isFavorite = it.baseline!!.present) else displayed.copy(inWatchlist = it.baseline!!.present)
+        displayed = displayed.withMembership(it.intent.key.kind, it.baseline!!.present)
     }
     return Triple(actions, displayed, state.positionSeconds)
 }

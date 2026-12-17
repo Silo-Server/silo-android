@@ -38,22 +38,26 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.PopupProperties
 import org.siloserver.silo.android.ui.theme.MenuDimens
 import org.siloserver.silo.android.ui.theme.SettingsTextStyles
-import org.siloserver.silo.android.ui.theme.SiloDestructive
+import org.siloserver.silo.android.ui.theme.SiloAccent
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.text.font.FontWeight
 import org.siloserver.silo.android.ui.theme.SiloForeground
 
-// Menus share one surface with the dialogs: the raised card colour, a faint
-// hairline, a 20dp radius and a real shadow, because a popup floats over
-// artwork. Rows are 48dp with an optional leading icon — the Apple clients
-// label menu items with symbols, and an icon is how a viewer finds "Sign out"
-// in a list without reading it. Destructive rows are red, icon and all.
-
 internal object SiloMenuColors {
-    val Surface = Color(0xFF1C1C1F)
-    val Stroke = Color.White.copy(alpha = 0.07f)
-    val Icon = SiloForeground.copy(alpha = 0.78f)
-    val Detail = SiloForeground.copy(alpha = 0.58f)
-    val Separator = Color.White.copy(alpha = 0.07f)
-    val Selected = Color.White.copy(alpha = 0.07f)
+    val Icon = SiloForeground.copy(alpha = 0.82f)
+    val Detail = SiloForeground.copy(alpha = 0.72f)
+    val Separator = Color.White.copy(alpha = 0.1f)
+    val Selected = SiloAccent.Blue.copy(alpha = 0.12f)
+}
+
+@Composable
+internal fun MenuActionIcon(icon: ImageVector, tint: Color) {
+    Box(
+        Modifier.size(34.dp).background(tint.copy(alpha = 0.12f), RoundedCornerShape(11.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, null, Modifier.size(20.dp), tint = tint)
+    }
 }
 
 /**
@@ -70,6 +74,18 @@ fun SiloDropdownMenu(
     properties: PopupProperties = PopupProperties(focusable = true),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val press = if (expanded) rememberMenuPress() else null
+    if (press != null && offset == DpOffset.Zero) {
+        TouchActionMenu(
+            press = press,
+            onDismissRequest = onDismissRequest,
+            modifier = modifier.widthIn(min = MenuDimens.minWidth),
+            scrollState = scrollState,
+            properties = properties,
+            content = content,
+        )
+        return
+    }
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
@@ -78,10 +94,10 @@ fun SiloDropdownMenu(
         scrollState = scrollState,
         properties = properties,
         shape = RoundedCornerShape(MenuDimens.cornerRadius),
-        containerColor = SiloMenuColors.Surface,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 0.dp,
         shadowElevation = 12.dp,
-        border = BorderStroke(MenuDimens.borderThickness, SiloMenuColors.Stroke),
+        border = BorderStroke(MenuDimens.borderThickness, MaterialTheme.colorScheme.outlineVariant),
         content = content,
     )
 }
@@ -100,7 +116,7 @@ fun SiloDropdownMenuItem(
     enabled: Boolean = true,
     destructive: Boolean = false,
 ) {
-    val labelColor = if (destructive) SiloDestructive else SiloForeground
+    val labelColor = if (destructive) SiloAccent.Red else SiloForeground
     DropdownMenuItem(
         // No color in the style: the label takes the row's content color, so a
         // disabled row dims with disabledTextColor.
@@ -112,7 +128,7 @@ fun SiloDropdownMenuItem(
         enabled = enabled,
         colors = MenuDefaults.itemColors(
             textColor = labelColor,
-            leadingIconColor = if (destructive) SiloDestructive else SiloMenuColors.Icon,
+            leadingIconColor = if (destructive) SiloAccent.Red else SiloMenuColors.Icon,
             trailingIconColor = SiloMenuColors.Detail,
             disabledTextColor = labelColor.copy(alpha = 0.38f),
             disabledLeadingIconColor = SiloMenuColors.Icon.copy(alpha = 0.38f),
@@ -137,8 +153,9 @@ fun SiloMenuItem(
     detail: String? = null,
     checked: Boolean = false,
     destructive: Boolean = false,
-    labelColor: Color = if (destructive) SiloDestructive else SiloForeground,
+    labelColor: Color = if (destructive) SiloAccent.Red else SiloForeground,
     showDivider: Boolean = false,
+    iconTint: Color = if (destructive) SiloAccent.Red else SiloAccent.Blue,
 ) {
     if (showDivider) SiloMenuDivider()
     SiloDropdownMenuItem(
@@ -147,7 +164,9 @@ fun SiloMenuItem(
                 Text(
                     text = label,
                     color = labelColor,
-                    maxLines = 1,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (!detail.isNullOrBlank()) {
@@ -165,12 +184,13 @@ fun SiloMenuItem(
         onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 54.dp)
             .then(if (checked) Modifier.background(SiloMenuColors.Selected) else Modifier),
         leadingIcon = icon?.let { vector ->
-            { Icon(imageVector = vector, contentDescription = null, modifier = Modifier.size(22.dp)) }
+            { MenuActionIcon(vector, iconTint) }
         },
         trailingIcon = if (checked) {
-            { Icon(Icons.Rounded.Check, contentDescription = stringResource(CommonR.string.menu_item_selected), tint = SiloForeground, modifier = Modifier.size(20.dp)) }
+            { Icon(Icons.Rounded.Check, contentDescription = stringResource(CommonR.string.menu_item_selected), tint = SiloAccent.Blue, modifier = Modifier.size(20.dp)) }
         } else {
             null
         },
@@ -183,7 +203,7 @@ fun SiloMenuItem(
 fun SiloMenuDivider() {
     Box(
         modifier = Modifier
-            .padding(vertical = 4.dp)
+            .padding(horizontal = MenuDimens.rowHorizontalPadding, vertical = 4.dp)
             .fillMaxWidth()
             .height(1.dp)
             .background(SiloMenuColors.Separator),
