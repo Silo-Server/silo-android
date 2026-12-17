@@ -3,9 +3,11 @@ package org.siloserver.silo.tv.ui.screens.settings
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.common.settings.CardPresentationSource
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.CardPresentationSupport
+import org.siloserver.silo.common.settings.ConnectionPathSettingsModel
 import org.siloserver.silo.common.settings.EpisodeSpoilerSetting
 import org.siloserver.silo.common.settings.EpisodeSpoilerState
 import org.siloserver.silo.common.settings.EpisodeSpoilerStore
@@ -13,6 +15,7 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.common.player.AudiobookSettingsStore
+import org.siloserver.silo.common.settings.activeAccountIds
 import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.CardPresentation
@@ -102,6 +105,18 @@ class TvSettingsViewModel(
     val connectionSpeed: ConnectionSpeedSettingsModel? = bandwidthProbe?.let { probe ->
         playbackConnection?.let { connection -> ConnectionSpeedSettingsModel(probe, connection, viewModelScope) }
     }
+
+    /**
+     * Playback → Connection path: Silo Direct's setting of the active saved
+     * account on this device. Hidden unless the server offers the account
+     * Direct or the stored value is Direct only.
+     */
+    val connectionPath = ConnectionPathSettingsModel(
+        playerSettingsStore,
+        serverRegistry.activeAccountIds(),
+        SiloDirect.states,
+        viewModelScope,
+    )
 
     enum class NavAction { SWITCH_PROFILE }
 

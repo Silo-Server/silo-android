@@ -2,6 +2,9 @@ package org.siloserver.silo.android.ui.screens.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import org.siloserver.silo.common.direct.SiloDirect
+import org.siloserver.silo.common.settings.ConnectionPathSettingsModel
+import org.siloserver.silo.common.settings.activeAccountIds
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.android.auth.SignOutTeardown
 import org.siloserver.silo.common.settings.CardPresentationSource
@@ -233,6 +236,15 @@ class SettingsViewModel(
         model?.settings?.onEach { settings ->
             _uiState.update { it.copy(learnedLimit = settings?.connection?.learnedLimit) }
         }?.launchIn(viewModelScope)
+    }
+
+    /**
+     * Playback → Connection path: Silo Direct's setting of the active saved
+     * account on this device. Null without the registry; hidden unless the
+     * server offers the account Direct or the stored value is Direct only.
+     */
+    val connectionPath: ConnectionPathSettingsModel? = serverRegistry?.let { registry ->
+        ConnectionPathSettingsModel(playerSettingsStore, registry.activeAccountIds(), SiloDirect.states, viewModelScope)
     }
 
     init {

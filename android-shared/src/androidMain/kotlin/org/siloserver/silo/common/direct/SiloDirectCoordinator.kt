@@ -133,6 +133,10 @@ class SiloDirectCoordinator(
     private var waitingForLogin = false
     /** The last capability fetch brought no document; a network that comes up fetches again. */
     private var capabilityFailed = false
+    /** The client identity whose last capability document allowed Direct ([DirectState.offered]). */
+    private var allowedFor: DirectClientKey? = null
+    /** The last refused enrollment's problem code, and the client identity it was refused for. */
+    private var enrollRefusal: Pair<DirectClientKey, String>? = null
 
     /** The active server and account, or null with none. A change of client identity closes the old client first. */
     fun update(account: DirectAccount?) {
@@ -160,6 +164,7 @@ class SiloDirectCoordinator(
             if (path == connectionPath) return@launch
             connectionPath = path
             client?.let { guarded("connection path") { it.setConnectionPath(path) } }
+            _state.value = _state.value.copy(directOnly = isDirectOnly)
         }
     }
 
@@ -442,6 +447,8 @@ class SiloDirectCoordinator(
                 }
                 return
             }
+            // Another account (or none): the last refusal was not its own.
+            if (key != enrollRefusal?.first) enrollRefusal = null
             val stopReason = reason.ifEmpty { "checking_capability" }
             stopActing(stopReason)?.let { closeQuietly(it, stopReason) }
             if (key == null || account == null) {
@@ -604,10 +611,12 @@ class SiloDirectCoordinator(
                         lifecycle.withLock {
                             if (fetching != generation) return@launch
                             val current = client
+                            val refusal = capabilityRefusal(answer.body)
+                            allowedFor = targetKey.takeIf { refusal == null }
                             if (current != null) {
                                 handOver(current, answer.body)
+                                publish(reason = null)
                             } else {
-                                val refusal = capabilityRefusal(answer.body)
                                 if (refusal == null) create(account, answer.body) else publish(refusal)
                             }
                         }
@@ -740,9 +749,19 @@ class SiloDirectCoordinator(
                 is EnrollAnswer.Ticket -> {
                     from.setTicket(action.enrollId, answer.ticket, answer.expiresAtUnixMs)
                     log("enrolled ${action.id}")
+                    if (enrollRefusal != null) {
+                        enrollRefusal = null
+                        publish(reason = null)
+                    }
                 }
                 is EnrollAnswer.Problem -> {
                     log("enroll ${action.id} failed: ${answer.code.ifEmpty { "unreadable" }}")
+                    // Kept before the answer, which may throw: the server refused whatever the bundle says.
+                    val refusedFor = targetKey
+                    if (answer.code.isNotEmpty() && refusedFor != null) {
+                        enrollRefusal = refusedFor to answer.code
+                        publish(reason = null)
+                    }
                     from.enrollFailed(action.enrollId, answer.code)
                 }
                 EnrollAnswer.NoResponse -> {
@@ -766,7 +785,18 @@ class SiloDirectCoordinator(
     }
 
     private fun publish(reason: String?) {
-        _state.value = DirectState(hasClient = client != null, reason = if (client != null) null else reason, status = latest)
+        val hasClient = client != null
+        // The latest account's identity: an offer and a refusal hold for it alone.
+        // An offer outlasts a stop for the same account (a failed creation): its document said yes.
+        val accountKey = clientKeyOf(account).first
+        _state.value = DirectState(
+            hasClient = hasClient,
+            reason = if (hasClient) null else reason,
+            status = latest,
+            offered = hasClient || (accountKey != null && accountKey == allowedFor),
+            enrollRefusal = enrollRefusal?.takeIf { it.first == accountKey }?.second,
+            directOnly = isDirectOnly,
+        )
     }
 
     companion object {

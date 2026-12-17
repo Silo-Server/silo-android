@@ -50,9 +50,13 @@ import org.siloserver.silo.repository.ServerIdentityRepository
  * sign-out goes on without it.
  */
 object SiloDirect {
-    @Volatile
-    var coordinator: SiloDirectCoordinator? = null
-        private set
+    private val installed = kotlinx.coroutines.flow.MutableStateFlow<SiloDirectCoordinator?>(null)
+
+    val coordinator: SiloDirectCoordinator? get() = installed.value
+
+    /** The installed coordinator's state, or null while none is installed. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val states: Flow<DirectState?> = installed.flatMapLatest { it?.state ?: flowOf(null) }
 
     /** The open routes, oldest first. */
     private val openRoutes = java.util.concurrent.CopyOnWriteArrayList<org.siloserver.silo.common.player.PlaybackRoute>()
@@ -89,7 +93,7 @@ object SiloDirect {
 
     /** The starter installs the process's coordinator; tests install their own and null after. */
     fun install(coordinator: SiloDirectCoordinator?) {
-        this.coordinator = coordinator
+        installed.value = coordinator
         planActionHandler?.let { coordinator?.planActionHandler = it }
     }
 

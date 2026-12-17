@@ -31,6 +31,7 @@ import org.siloserver.silo.common.i18n.AppLanguageStore
 import org.siloserver.silo.common.i18n.currentFormatLocale
 import org.siloserver.silo.common.profiles.ProfileLaunchBehavior
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
+import org.siloserver.silo.common.settings.ConnectionPathUiState
 import org.siloserver.silo.common.settings.profileLaunchDescription
 import org.siloserver.silo.common.settings.profileLaunchTitle
 import org.siloserver.silo.common.settings.PlayerSettingsStore
@@ -144,6 +145,7 @@ fun SettingsPlaybackScreen(viewModel: SettingsViewModel, onBackClick: () -> Unit
     val state by viewModel.uiState.collectAsState()
     val seekIntervals by viewModel.seekIntervals.state.collectAsState()
     val connectionSpeed = viewModel.connectionSpeed?.state?.collectAsState()?.value
+    val connectionPath = viewModel.connectionPath?.state?.collectAsState()?.value ?: ConnectionPathUiState()
     val context = LocalContext.current
     // Re-reads the learned limit and connection speed while the page shows, and
     // after a network change: a playback since the last visit can change them,
@@ -182,11 +184,14 @@ fun SettingsPlaybackScreen(viewModel: SettingsViewModel, onBackClick: () -> Unit
             )
         }
         // Under Streaming, whose buffering and learned-limit rows it explains.
-        if (connectionSpeed?.visible == true) {
+        val shownSpeed = connectionSpeed?.takeIf { it.visible }?.shownIn(state.bufferingQualityMode, state.learnedLimit)
+        if (shownSpeed != null || connectionPath.visible) {
             item(key = "connection") {
                 PlaybackConnectionSection(
-                    state = connectionSpeed.shownIn(state.bufferingQualityMode, state.learnedLimit),
+                    speed = shownSpeed,
+                    path = connectionPath,
                     onTestSpeed = { viewModel.connectionSpeed?.testSpeed() },
+                    onDirectOnlyChanged = { viewModel.connectionPath?.set(it) },
                 )
             }
         }

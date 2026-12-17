@@ -248,12 +248,25 @@ fun interface DirectPlanActionHandler {
     suspend fun handle(action: DirectPlanAction, from: DirectBinding)
 }
 
-/** What the coordinator holds now, for later slices and the debug broadcast. */
+/** What the coordinator holds now, for the settings screens and the debug broadcast. */
 data class DirectState(
     val hasClient: Boolean,
     /** Why there is no client (`not_https`, `capability_unavailable`, ...); null with one. */
     val reason: String?,
     val status: DirectStatus?,
+    /**
+     * Whether the active account's server offers it Direct: it has a client,
+     * or its last capability document said Direct is available and allowed.
+     */
+    val offered: Boolean = hasClient,
+    /**
+     * The problem code of the last enrollment the server refused for the
+     * account served (`direct_device_limit`, ...), until a ticket is accepted
+     * or the account changes. Null with none.
+     */
+    val enrollRefusal: String? = null,
+    /** The active account's connection path is `direct_only`, as the coordinator last took it. */
+    val directOnly: Boolean = false,
 )
 
 /**

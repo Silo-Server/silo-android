@@ -743,6 +743,79 @@ class SiloDirectCoordinatorTest {
         assertFalse(clients.single().closed)
     }
 
+    // The settings row and the Direct-unavailable stop
+
+    @Test
+    fun `an enrollment refusal is remembered for the account until a ticket is accepted`() = runTest {
+        val direct = started()
+        val client = clients.single()
+        server.enrollAnswer = EnrollAnswer.Problem("direct_device_limit")
+        client.out.emit(status(enroll))
+        runCurrent()
+        assertEquals("direct_device_limit", direct.state.value.enrollRefusal)
+        // A later failure with no answer keeps it: the server has not said otherwise.
+        server.enrollAnswer = EnrollAnswer.NoResponse
+        client.out.emit(status(enroll.copy(id = "a2", enrollId = "e2")))
+        runCurrent()
+        assertEquals("direct_device_limit", direct.state.value.enrollRefusal)
+        server.enrollAnswer = EnrollAnswer.Ticket("ticket-1", 1L)
+        client.out.emit(status(enroll.copy(id = "a3", enrollId = "e3")))
+        runCurrent()
+        assertEquals(null, direct.state.value.enrollRefusal)
+    }
+
+    @Test
+    fun `an enrollment refusal is cleared when the account changes and not shown for another`() = runTest {
+        val direct = started()
+        server.enrollAnswer = EnrollAnswer.Problem("direct_device_limit")
+        clients.single().out.emit(status(enroll))
+        runCurrent()
+        assertEquals("direct_device_limit", direct.state.value.enrollRefusal)
+
+        direct.update(account.copy(userId = "user-2"))
+        runCurrent()
+        assertEquals(null, direct.state.value.enrollRefusal)
+        // Back to the first account: the refusal was its own, and it went with the change.
+        direct.update(account)
+        runCurrent()
+        assertEquals(null, direct.state.value.enrollRefusal)
+    }
+
+    @Test
+    fun `Direct is offered with a client, or after a document that allowed it, and not after one that refused`() = runTest {
+        val direct = started()
+        assertTrue(direct.state.value.offered)
+
+        // A document that allowed it, with no client made (a failed creation): still offered.
+        clients.clear()
+        createFailures += IllegalStateException("bundle bug")
+        val failed = started(account.copy(deviceId = "device-2"))
+        assertFalse(failed.state.value.hasClient)
+        assertTrue(failed.state.value.offered)
+
+        // A document that refused it: not offered.
+        server.capabilityAnswers += CapabilityAnswer.Document("""{"state":"available","allowed":false,"hosts":[]}""")
+        val refused = started(account.copy(deviceId = "device-3"))
+        assertFalse(refused.state.value.offered)
+        // Another account at the same address: not offered on the first one's document.
+        server.capabilityAnswers += CapabilityAnswer.Document("""{"state":"unavailable","allowed":false,"hosts":[]}""")
+        direct.update(account.copy(userId = "user-2"))
+        runCurrent()
+        assertFalse(direct.state.value.offered)
+    }
+
+    @Test
+    fun `the state says whether the connection path is Direct only`() = runTest {
+        val direct = started()
+        assertFalse(direct.state.value.directOnly)
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY)
+        runCurrent()
+        assertTrue(direct.state.value.directOnly)
+        direct.connectionPath(ConnectionPath.AUTOMATIC)
+        runCurrent()
+        assertFalse(direct.state.value.directOnly)
+    }
+
     private inner class FakeClient(val key: DirectClientKey) : DirectClient {
         val out = MutableSharedFlow<DirectStatus>(replay = 1)
         val calls = mutableListOf<String>()
