@@ -1770,6 +1770,56 @@ class AndroidPlayerSettingsStoreTest {
     }
 
     @Test
+    fun `a Next Up time cleared elsewhere before the server stores Off is not sent once it does`() = runTest {
+        var keys: Set<String> = setOf(PlaybackSettingsKeys.PreferredQuality)
+        var contract = capabilitiesAt(31)
+        val api = FakeSettingsApi(
+            effective = mapOf(stored(PlaybackSettingsKeys.NextUpPromptSeconds, JsonPrimitive(10))),
+        )
+        val store = AndroidPlayerSettingsStore(
+            context = mockContextStub(),
+            legacyCache = fakeLegacyCache,
+            getActiveProfileId = { activeProfileId },
+            getServerUrl = { serverUrl },
+            serverSettingsFlusher = fakeFlusher,
+            settingsRepository = SettingsRepository(api),
+            getDeviceId = { null },
+            contractRevision = SettingsContractRevision({ contract }, { serverUrl }, { ApiResult.Success(keys) }),
+            dataStoreFactory = { _, id ->
+                PreferenceDataStoreFactory.create(produceFile = { File(tempFolder.root, "ds_nu_cleared_$id.preferences_pb") })
+            },
+        )
+        // A time chosen on this device against a server without the Off setting.
+        NextUpChoice.apply(store, 10)
+        store.refreshFromServer()
+        assertTrue(PlaybackSettingsKeys.NextUpPromptSeconds in store.deviceOverrideKeysFlow.first())
+
+        // The web admin clears this device's time, so the picker follows the profile again.
+        api.effective = mapOf(
+            stored(PlaybackSettingsKeys.NextUpPromptSeconds, JsonPrimitive(30), scope = SettingScope.PROFILE.wire),
+        )
+        store.refreshFromServer()
+        assertFalse(PlaybackSettingsKeys.NextUpPromptSeconds in store.deviceOverrideKeysFlow.first())
+
+        // The server upgrades, and the profile has turned Next Up off.
+        keys = keys + PlaybackSettingsKeys.NextUpEnabled
+        contract = capabilitiesAt(33)
+        api.effective = api.effective + stored(
+            PlaybackSettingsKeys.NextUpEnabled,
+            JsonPrimitive(false),
+            scope = SettingScope.PROFILE.wire,
+        )
+        fakeFlusher.calls.clear()
+        store.refreshFromServer()
+        assertTrue(
+            fakeFlusher.calls.none { it.key == PlaybackSettingsKeys.NextUpEnabled },
+            "the held On must not override the profile's Off: ${fakeFlusher.calls}",
+        )
+        assertFalse(store.nextUpEnabledFlow.first())
+        assertFalse(PlaybackSettingsKeys.NextUpEnabled in store.deviceOverrideKeysFlow.first())
+    }
+
+    @Test
     fun `cellular quality is left out of the batch while the server revision is unknown`() = runTest {
         val contractRevision = SettingsContractRevision(
             { ApiResult.NetworkError(IllegalStateException("offline")) },

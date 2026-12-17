@@ -1295,8 +1295,9 @@ class AndroidPlayerSettingsStore(
                     // holds no row for this device, so the marker a local
                     // write left (Show Next Up's time choice writes
                     // next_up_enabled too) would pin its picker to this
-                    // device. The unconfirmed mark stays, so the write is
-                    // still sent once the server stores the key.
+                    // device. The unconfirmed mark stays while the rest of
+                    // that choice does (see below), so the write is still
+                    // sent once the server stores the key.
                     if (key in PlaybackSettingsKeys.ManifestDetectedKeys &&
                         contractRevision?.stores(scope.serverUrl, key) == false
                     ) {
@@ -1321,6 +1322,17 @@ class AndroidPlayerSettingsStore(
                 // this device holds its own, including one set elsewhere (the
                 // web admin, a previous install) or cleared out-of-band.
                 if (entry.scope == SettingScope.PROFILE_DEVICE.wire) overrides += key else overrides -= key
+            }
+            // A held write to a key this server can't store yet belongs to a
+            // choice made with the rest of its group (Show Next Up's time
+            // writes next_up_enabled too). Once the rest no longer resolves
+            // from this device (the web admin cleared it, for example),
+            // sending the held half later would override the profile alone.
+            for (key in PlaybackSettingsKeys.ManifestDetectedKeys) {
+                if (key !in unconfirmed || key in unlandedKeys) continue
+                val partners = PlaybackSettingsKeys.deviceOverrideGroup(key) - key
+                if (partners.isEmpty() || contractRevision?.stores(scope.serverUrl, key) != false) continue
+                if (partners.none { it in overrides || it in unlandedKeys }) unconfirmed -= key
             }
             prefs[deviceOverridesKey(scope)] = overrides
             prefs[unconfirmedKeysKey(scope)] = unconfirmed
