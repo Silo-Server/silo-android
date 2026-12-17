@@ -62,6 +62,9 @@ object SiloDirect {
     @OptIn(ExperimentalCoroutinesApi::class)
     val states: Flow<DirectState?> = installed.flatMapLatest { it?.state ?: flowOf(null) }
 
+    /** Whether the active account has a client now: Settings shows its Direct connection speed only then. */
+    val hasClient: Flow<Boolean> = states.map { it?.hasClient == true }.distinctUntilChanged()
+
     /** The open routes, oldest first. */
     private val openRoutes = java.util.concurrent.CopyOnWriteArrayList<org.siloserver.silo.common.player.PlaybackRoute>()
 

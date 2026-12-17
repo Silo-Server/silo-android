@@ -109,6 +109,7 @@ val playerInfraModule = module {
     single {
         val registry = get<ServerRegistry>()
         val summaries = get<org.siloserver.silo.common.player.PlanSummaryWrites>()
+        val tokens = get<TokenManager>()
         // One coroutine at a time: the scheduler's state is confined to it.
         val probeScope = CoroutineScope(
             SupervisorJob() + Dispatchers.Default.limitedParallelism(1) +
@@ -135,6 +136,12 @@ val playerInfraModule = module {
                 .distinctUntilChanged()
                 .profileSwitches(),
             localRoute = org.siloserver.silo.network.localroute.LocalRoutes.state.active,
+            direct = org.siloserver.silo.common.direct.SiloDirectSpeedTests(
+                coordinator = { org.siloserver.silo.common.direct.SiloDirect.coordinator },
+                bearer = { scope -> tokens.getAccessTokenForScope(scope) },
+            ),
+            // A client of its own: the gateway sends the account's authorization, so nothing of the app's goes with it.
+            directDownload = org.siloserver.silo.common.player.probe.LoopbackProbeDownload(okhttp3.OkHttpClient()),
         )
     }
     single<PlaybackBandwidthEstimates> { get<BandwidthProbeScheduler>() }

@@ -9,6 +9,7 @@ import org.siloserver.silo.common.settings.ConnectionSpeedUiState
 import org.siloserver.silo.common.settings.connectionRateLabel
 import org.siloserver.silo.common.settings.connectionSpeedLabel
 import org.siloserver.silo.common.settings.connectionSpeedMessageLabel
+import org.siloserver.silo.common.settings.directSpeedLabel
 import org.siloserver.silo.common.settings.rememberMinuteClock
 
 /**
@@ -16,7 +17,8 @@ import org.siloserver.silo.common.settings.rememberMinuteClock
  * display*, phase 2): the Silo Direct **Connection path** row when [path]
  * shows it, which opens its picker, then, when [speed] is given (the server
  * measures speed), a focusable **Connection speed** row that runs Test speed,
- * the measured speed under it, then Auto's budget. A TV has no Cellular
+ * the measured speed under it, the Silo Direct connection speed while the
+ * account has a Direct client, then Auto's budget. A TV has no Cellular
  * quality settings; on a metered network the note that speed tests are
  * skipped replaces the speed, and Test speed and the budget line hide. The
  * copy is the spec's.
@@ -60,6 +62,13 @@ internal fun TvConnectionSettingsGroup(
                 onClick = onTestSpeed,
             )
             SettingsFooterText(text = connectionSpeedLabel(speed.reading, now))
+            speed.direct?.let { direct ->
+                SettingsInfoRow(
+                    label = stringResource(R.string.settings_connection_directSpeed),
+                    value = directSpeedLabel(direct, now),
+                    singleLine = false,
+                )
+            }
             speed.message?.let { SettingsFooterText(text = connectionSpeedMessageLabel(it)) }
             speed.autoBudgetKbps?.let {
                 SettingsFooterText(text = stringResource(R.string.settings_connection_budget, connectionRateLabel(it)))

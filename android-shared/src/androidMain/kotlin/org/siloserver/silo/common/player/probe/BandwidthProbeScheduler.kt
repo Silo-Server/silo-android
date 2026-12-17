@@ -29,11 +29,15 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.siloserver.direct.Reading
 import org.siloserver.silo.common.diagnostics.SiloLog
+import org.siloserver.silo.common.direct.DirectProbeOpening
+import org.siloserver.silo.common.direct.DirectSpeedComparison
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
 import org.siloserver.silo.common.player.PlaybackNetworkSnapshot
 import org.siloserver.silo.common.player.PlaybackThroughputMeter
 import org.siloserver.silo.common.player.usesCellularQuality
+import org.siloserver.silo.domain.player.SpeedTestLimits
 import org.siloserver.silo.domain.player.SpeedTestMeter
 import org.siloserver.silo.domain.player.SpeedTestMode
 import org.siloserver.silo.domain.player.SpeedTestResult
@@ -118,6 +122,15 @@ data class BandwidthEstimate(
 
 /** The rate this device's playback received data at, which the server kept. Always a lower bound. */
 data class PlaybackSample(val kbps: Int, val measuredAtEpochMs: Long)
+
+/** What the last Direct leg of a **Test speed** on this network came to, for Settings. */
+sealed interface DirectLegOutcome {
+    /** No direct path to measure, or the leg measured nothing. */
+    data object Unavailable : DirectLegOutcome
+
+    /** Measured: the bundle holds the reading that began at [startedUnixMs], taken on [transport]. */
+    data class Measured(val startedUnixMs: Long, val transport: String) : DirectLegOutcome
+}
 
 /** What a probe request came to. */
 sealed interface ProbeOutcome {
@@ -414,6 +427,13 @@ class PlaybackV2BandwidthProbeServer(
  *   of unknown type ([linkTypeUnknown]), where Test speed still runs. A check
  *   still reads the server's readings while media plays, since the next start
  *   needs them; media starting cancels a running test, not that read.
+ * - **Silo Direct** ([direct]): a Test speed whose identity has a Direct
+ *   client, off the Local route, measures the direct connection after the
+ *   regular one ([DIRECT_LEG_BYTES]), each leg for at most
+ *   [DIRECT_LEG_MAX_MS], and POSTs it with its receipt, only when it has one.
+ *   Every finished test goes to the bundle as a reading when a client serves
+ *   its identity and the stack named its HTTP version; an automatic test asks
+ *   the bundle nothing else.
  * - **Reporting**: only the single connection result is POSTed with its transport,
  *   and `lower_bound` when it is one. It is kept for starts once the server
  *   stored it, or when the POST got no answer; a result the server refused
@@ -437,8 +457,13 @@ class BandwidthProbeScheduler(
     private val profileSwitches: Flow<Unit> = emptyFlow(),
     private val localRoute: StateFlow<LocalRoute?> = MutableStateFlow(null),
     private val probe: BandwidthProbe = BandwidthProbe(),
+    private val direct: DirectSpeedTests = DirectSpeedTests.None,
+    private val directDownload: DirectProbeDownload = DirectProbeDownload { _, read ->
+        read(BandwidthProbeResponseV2.Unavailable(0))
+    },
     private val elapsedClock: () -> Long = { SystemClock.elapsedRealtime() },
     private val wallClock: () -> Long = { System.currentTimeMillis() },
+    private val log: (String) -> Unit = { SiloLog.i(DiagnosticsLogCategory.PLAYBACK, TAG, it) },
 ) : PlaybackBandwidthEstimates {
 
     /** The readings for one server, network and route, with the schedule they are judged by. */
@@ -507,6 +532,14 @@ class BandwidthProbeScheduler(
     // never enter Cached, the server report or the learned-limit logic.
     private val _parallelMeasurement = MutableStateFlow<BandwidthEstimate?>(null)
     val parallelMeasurement = _parallelMeasurement.asStateFlow()
+
+    private val _directLeg = MutableStateFlow<DirectLegOutcome?>(null)
+
+    /** The last Direct leg's outcome on the active server and network; null once either changes. */
+    val directLeg: StateFlow<DirectLegOutcome?> = _directLeg.asStateFlow()
+
+    /** The bundle's direct and regular readings, or null without a Direct client. Reads the bundle now. */
+    fun directComparison(): DirectSpeedComparison? = direct.comparison()
 
     /** The network as the probe sees it, for Settings. */
     val networkUpdates: Flow<PlaybackNetworkSnapshot> get() = network.updates
@@ -664,6 +697,7 @@ class BandwidthProbeScheduler(
     /** Another profile on the same server: its target and credentials apply now. */
     private fun onProfileSwitched() {
         _parallelMeasurement.value = null
+        _directLeg.value = null
         cancelInFlight(ProbeOutcome.Interrupted)
         if (activeServer.value != null) check()
     }
@@ -679,6 +713,7 @@ class BandwidthProbeScheduler(
         cancelRetestWakeup()
         _lastMeasurement.value = null
         _parallelMeasurement.value = null
+        _directLeg.value = null
     }
 
     private fun cancelInFlight(reason: ProbeOutcome) {
@@ -835,9 +870,7 @@ class BandwidthProbeScheduler(
             )
             if (provesTheLink(entry)) {
                 scheduleRetestWakeup(entry.retestAfterEpochMs, target.automatic)
-                SiloLog.i(
-                    DiagnosticsLogCategory.PLAYBACK,
-                    TAG,
+                log(
                     "bandwidth probe: current reading proves the link (probe ${entry.probe?.describe()}, " +
                         "sample ${entry.sample?.kbps} kbps, target ${target.targetKbps} kbps)",
                 )
@@ -875,8 +908,13 @@ class BandwidthProbeScheduler(
             target.parallel -> SpeedTestMode.BASELINE
             else -> SpeedTestMode.ACCURATE
         }
+        // Only Test speed asks: an automatic test never wakes the Direct engine.
+        val directLeg = manual && direct.runsDirectLeg(target.scope)
+        // With a Direct leg after it, the regular leg reads no longer than that one will.
+        val limits = SpeedTestLimits(mode.requestBytes, minOf(mode.maxMs, DIRECT_LEG_MAX_MS)).takeIf { directLeg }
+        val startedUnixMs = wallClock()
         val readings = when (
-            val result = probe.measure(mode, target.targetKbps) { read -> server.download(target, mode, read) }
+            val result = probe.measure(mode, target.targetKbps, limits) { read -> server.download(target, mode, read) }
         ) {
             // SpeedTestMeter keeps it within the bounds a start may carry.
             is BandwidthProbeResult.Measured -> result
@@ -935,9 +973,14 @@ class BandwidthProbeScheduler(
             reportBaseline(target, networkKey, manual, estimate, measured, readings.connectionReceipt)
         }
         run.reporting = false
-        SiloLog.i(
-            DiagnosticsLogCategory.PLAYBACK,
-            TAG,
+        recordReading(
+            target,
+            Reading.Transport.REGULAR,
+            if (manual) Reading.Source.MANUAL else Reading.Source.QUICK,
+            readings,
+            startedUnixMs,
+        )
+        log(
             "bandwidth probe: ${mode.name.lowercase()} test ${estimate.describe()} over ${measured.durationMs} ms " +
                 "on ${estimate.transport}$comparison" + when (report) {
                     ProbeReport.STORED -> ""
@@ -945,11 +988,113 @@ class BandwidthProbeScheduler(
                     ProbeReport.UNSENT -> " (report failed)"
                 },
         )
+        if (directLeg) {
+            // Like the comparison: media starting or Silo leaving the
+            // foreground stops this leg, not the result already measured.
+            run.reporting = true
+            coroutineScope { run.comparison = launch { measureDirect(target, networkKey, estimate.transport) } }
+            run.reporting = false
+        }
         val remainingMs = retryAt?.let { it - elapsedClock() }?.takeIf { it > 0 }
         return ProbeOutcome.Measured(
             estimate,
             saved = report == ProbeReport.STORED,
             retryAfterSeconds = remainingMs?.let { ((it + 999) / 1_000).toInt() },
+        )
+    }
+
+    /**
+     * The Direct leg of a Test speed, after the regular one: opens the
+     * bundle's probe, downloads it at once, POSTs the result with its
+     * receipt (nothing without one) and records the reading. Its outcome is
+     * [directLeg]'s; it does not touch the regular readings.
+     */
+    private suspend fun measureDirect(target: BandwidthProbeTarget, networkKey: String, transport: String) {
+        val probeUrl = when (val opening = direct.openProbe(target.scope, DIRECT_LEG_BYTES)) {
+            DirectProbeOpening.NoLeg -> return
+            DirectProbeOpening.Unavailable -> {
+                directLegEnded(null, "unavailable")
+                return
+            }
+            is DirectProbeOpening.Opened -> opening.probe
+        }
+        val startedUnixMs = wallClock()
+        val limits = SpeedTestLimits(DIRECT_LEG_BYTES, DIRECT_LEG_MAX_MS)
+        val result = probe.measure(SpeedTestMode.ACCURATE, null, limits) { read -> directDownload.download(probeUrl, read) }
+        if (networkKey(network.snapshot(), localRoute.value) != networkKey || activeServer.value != target.serverId) return
+        val readings = when (result) {
+            is BandwidthProbeResult.Measured -> result
+            is BandwidthProbeResult.RateLimited -> {
+                noteRateLimit(target.serverId, result.retryAfterSeconds)
+                return directLegEnded(null, "rate limited")
+            }
+            // The class alone: a failure's message can name the probe URL.
+            is BandwidthProbeResult.NetworkError -> return directLegEnded(null, "failed (${result.cause?.let { it::class.simpleName }})")
+            else -> return directLegEnded(null, "measured nothing (${result::class.simpleName})")
+        }
+        val measured = readings.measurement
+        val receipt = readings.connectionReceipt
+        // Without the receipt the server would file it under the regular connection.
+        val report = receipt?.let {
+            try {
+                server.report(
+                    target,
+                    PlaybackBandwidthProbeResultV2(
+                        kbps = measured.kbps,
+                        bytes = measured.bytes,
+                        durationMs = measured.durationMs,
+                        transport = transport,
+                        lowerBound = true.takeIf { measured.lowerBound },
+                        manual = true,
+                        connectionReceipt = it,
+                    ),
+                )
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                ProbeReport.UNSENT
+            }
+        }
+        recordReading(target, Reading.Transport.DIRECT, Reading.Source.MANUAL, readings, startedUnixMs)
+        directLegEnded(
+            DirectLegOutcome.Measured(startedUnixMs, transport),
+            "${measured.kbps} kbps" + (if (measured.lowerBound) " (lower bound)" else "") +
+                " over ${measured.durationMs} ms, report ${report?.name?.lowercase() ?: "not sent: no receipt"}",
+        )
+    }
+
+    private fun directLegEnded(outcome: DirectLegOutcome?, said: String) {
+        _directLeg.value = outcome ?: DirectLegOutcome.Unavailable
+        log("bandwidth probe: direct leg $said")
+    }
+
+    /**
+     * Hands a finished test to the bundle ([DirectSpeedTests.record]), which
+     * keeps it only for a client of [target]'s identity. A test whose HTTP
+     * version the stack did not name is not recorded.
+     */
+    private suspend fun recordReading(
+        target: BandwidthProbeTarget,
+        transport: Reading.Transport,
+        source: Reading.Source,
+        readings: BandwidthProbeResult.Measured,
+        startedUnixMs: Long,
+    ) {
+        val protocol = readings.protocol ?: return
+        val measured = readings.measurement
+        direct.record(
+            target.scope,
+            Reading(
+                transport = transport,
+                kbps = measured.kbps.toLong(),
+                bytes = measured.bytes,
+                ms = measured.durationMs.toLong(),
+                startedUnixMs = startedUnixMs,
+                lanes = 1,
+                source = source,
+                protocol = protocol.toReadingProtocol(),
+                lowerBound = measured.lowerBound,
+            ),
         )
     }
 

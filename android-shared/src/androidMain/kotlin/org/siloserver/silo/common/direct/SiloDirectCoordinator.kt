@@ -459,6 +459,79 @@ class SiloDirectCoordinator(
     suspend fun recordReading(from: DirectBinding, reading: Reading): Boolean =
         answer(from, "reading") { it.recordReading(reading) }
 
+    // Speed tests (contract v1 step 10)
+
+    /**
+     * Whether a **Test speed** made as [scope] runs a Direct leg: a client
+     * serves [scope], its account's own login, and the Local route is not
+     * active. Asks the bundle nothing.
+     */
+    suspend fun runsDirectSpeedLeg(scope: AuthScopeSnapshot): Boolean = withContext(confined) { speedClient(scope) != null }
+
+    /**
+     * Opens the Direct speed probe of [sizeBytes] for a **Test speed** made as
+     * [scope], with [bearer] as its media authorization. A cold engine can
+     * answer `not_ready` just before its path comes up: then it waits, at most
+     * [PROBE_PATH_WAIT_MS], for the status to show a direct path and asks once
+     * more. No path by then, a second `not_ready` or any other failure is
+     * [DirectProbeOpening.Unavailable].
+     */
+    suspend fun openSpeedProbe(scope: AuthScopeSnapshot, sizeBytes: Long, bearer: String): DirectProbeOpening {
+        val bound = withContext(confined) { speedClient(scope)?.let { DirectBinding(it, generation, ::isServed) } }
+            ?: return DirectProbeOpening.NoLeg
+        var retried = false
+        while (true) {
+            try {
+                val probe = bound.client.openProbe(sizeBytes, bearer)
+                return if (isServed(bound)) DirectProbeOpening.Opened(probe) else DirectProbeOpening.Unavailable
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                log("speed probe not opened: ${nameOf(e)}")
+                if (retried || (e as? SiloDirectException)?.code != ErrorCode.NOT_READY) return DirectProbeOpening.Unavailable
+            }
+            retried = true
+            val pathUp = withTimeoutOrNull(PROBE_PATH_WAIT_MS) {
+                _state.first { !isServed(bound) || it.status?.path == DIRECT_PATH }
+            }
+            if (pathUp == null || !isServed(bound)) return DirectProbeOpening.Unavailable
+        }
+    }
+
+    /**
+     * Records a finished speed test made as [scope] on the client that serves
+     * that identity, when one does. Only `recordReading`: it starts no engine.
+     */
+    suspend fun recordSpeedReading(scope: AuthScopeSnapshot, reading: Reading): Boolean = withContext(confined) {
+        val current = client ?: return@withContext false
+        val served = target ?: return@withContext false
+        if (!isAccountLogin(scope, served)) return@withContext false
+        var recorded = false
+        guarded("reading") {
+            current.recordReading(reading)
+            recorded = true
+        }
+        recorded
+    }
+
+    /** The served client's readings side by side, or null with no client or when the bundle refused. Safe from any thread. */
+    fun speedComparison(): DirectSpeedComparison? {
+        val current = client ?: return null
+        return try {
+            current.speedComparison()
+        } catch (e: Throwable) {
+            log("speed comparison not read: ${nameOf(e)}")
+            null
+        }
+    }
+
+    /** The client a Direct speed leg of [scope] uses, or null: none serves it, or the Local route is active. */
+    private fun speedClient(scope: AuthScopeSnapshot): DirectClient? {
+        val current = client ?: return null
+        val served = target ?: return null
+        return current.takeIf { isAccountLogin(scope, served) && !localRouteActive }
+    }
+
     /**
      * Returns once [binding]'s client is no longer the one served: closed, or
      * replaced by another. It waits on [stopped] and not on [state], whose
@@ -961,6 +1034,12 @@ class SiloDirectCoordinator(
 
         /** A Direct-only start with no usable client waits this long at most for its account's Local route. */
         const val LOCAL_ROUTE_WAIT_MS = 5_000L
+
+        /** After a first `not_ready`, a speed probe waits this long at most for a direct path before asking again. */
+        const val PROBE_PATH_WAIT_MS = 3_000L
+
+        /** `Status.path` while the bundle can reach the server directly. */
+        private const val DIRECT_PATH = "direct"
 
         /** Reasons published while a client may still be made for the account. */
         private val UNDECIDED = setOf("not_started", "checking_capability")

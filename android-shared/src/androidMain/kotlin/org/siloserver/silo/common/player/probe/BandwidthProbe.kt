@@ -14,11 +14,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import org.siloserver.silo.domain.player.SpeedTestLimits
 import org.siloserver.silo.domain.player.SpeedTestMeter
 import org.siloserver.silo.domain.player.SpeedTestMode
 import org.siloserver.silo.domain.player.SpeedTestResult
 import org.siloserver.silo.network.apiv2.BandwidthProbeResponseV2
 import org.siloserver.silo.network.apiv2.ParallelProbeDownload
+import org.siloserver.silo.network.apiv2.ProbeHttpProtocol
 
 /*
  * The connection speed test: *Connection speed test* in the server repo's
@@ -37,6 +39,8 @@ sealed interface BandwidthProbeResult {
         val comparison: ParallelProbeDownload? = null,
         /** The download's `Silo-Connection-Receipt`, which the report returns to the server. */
         val connectionReceipt: String? = null,
+        /** The HTTP version the download negotiated; null when the stack named none of these. */
+        val protocol: ProbeHttpProtocol? = null,
     ) : BandwidthProbeResult
 
     /** HTTP 429: the server allows another probe after [retryAfterSeconds]. */
@@ -86,17 +90,19 @@ class BandwidthProbe(private val clock: () -> Long = { SystemClock.elapsedRealti
      * Runs [download], which issues the request for [mode] and hands its answer
      * to the reader it is given, returning what that reader returns.
      * [targetKbps] is `bandwidth_probe_target_kbps`; the accurate test ignores it.
+     * [limits] replace [mode]'s size and time ([SpeedTestMeter]).
      */
     suspend fun measure(
         mode: SpeedTestMode,
         targetKbps: Int?,
+        limits: SpeedTestLimits? = null,
         download: suspend (read: suspend (BandwidthProbeResponseV2) -> BandwidthProbeResult) -> BandwidthProbeResult,
     ): BandwidthProbeResult = coroutineScope {
         val firstByte = AtomicBoolean(false)
         val missedFirstByte = AtomicBoolean(false)
         val transfer = async {
             try {
-                download { response -> read(response, SpeedTestMeter(mode, targetKbps), firstByte) }
+                download { response -> read(response, SpeedTestMeter(mode, targetKbps, limits), firstByte) }
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (failure: Exception) {
@@ -194,7 +200,9 @@ class BandwidthProbe(private val clock: () -> Long = { SystemClock.elapsedRealti
         is BandwidthProbeResponseV2.Unavailable -> BandwidthProbeResult.Unavailable(response.status)
         is BandwidthProbeResponseV2.Body -> {
             time(response.read, meter, firstByte)
-            meter.result()?.let { BandwidthProbeResult.Measured(it, response.parallel, response.connectionReceipt) }
+            meter.result()?.let {
+                BandwidthProbeResult.Measured(it, response.parallel, response.connectionReceipt, response.protocol)
+            }
                 ?: BandwidthProbeResult.TooLittleData
         }
     }
