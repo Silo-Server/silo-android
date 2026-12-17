@@ -232,7 +232,10 @@ class TvPersonDetailViewModel(
 
     /** A filter chip press: it filters the list in view and leaves the other alone. */
     fun applyFilter(filter: TvPersonMediaFilter) {
-        if (missing != null && missing.state.value.view == PersonFilmographyView.Missing) {
+        // The missing list takes the chip only while it shows: a person who
+        // lost the TMDB link falls back to the library, whatever view was picked.
+        val missingState = missing?.state?.value
+        if (missing != null && missingState?.view == PersonFilmographyView.Missing && missingState.showsToggle(_uiState.value.person)) {
             missing.select(PersonMissingTitlesController.mediaTypeFor(filter.key))
             return
         }
