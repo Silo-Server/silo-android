@@ -1688,6 +1688,34 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
+    fun `a Direct leg's reading goes only to the client that opened its probe`() = runTest {
+        val direct = started()
+        val speedTests = SiloDirectSpeedTests(coordinator = { direct }, bearer = { "bearer" })
+        val directReading = probeReading.copy(transport = org.siloserver.direct.Reading.Transport.DIRECT)
+        val first = assertIs<DirectProbeOpening.Opened>(speedTests.openProbe(own, 500))
+        speedTests.recordDirect(first.binding, directReading)
+        assertEquals(listOf("reading  80000"), clients.single().calls.filter { it.startsWith("reading") })
+
+        // The client is replaced during the leg: the new one serves the same account, and gets nothing.
+        val opened = assertIs<DirectProbeOpening.Opened>(speedTests.openProbe(own, 500))
+        direct.update(account.copy(deviceId = "device-2"))
+        runCurrent()
+        assertEquals(2, clients.size)
+        speedTests.recordDirect(opened.binding, directReading)
+        assertEquals(1, clients.first().calls.count { it.startsWith("reading") })
+        assertEquals(0, clients.first().answersAfterClose)
+        assertTrue(clients.last().calls.none { it.startsWith("reading") })
+
+        // Closed with no successor: nothing either.
+        val last = assertIs<DirectProbeOpening.Opened>(speedTests.openProbe(own, 500))
+        direct.update(account.copy(deviceId = "device-2", signedIn = false))
+        runCurrent()
+        speedTests.recordDirect(last.binding, directReading)
+        assertTrue(clients.last().calls.none { it.startsWith("reading") })
+        assertEquals(0, clients.last().answersAfterClose)
+    }
+
+    @Test
     fun `the speed comparison is the served client's`() = runTest {
         val direct = started()
         val held = DirectSpeedComparison(DirectSpeedReading(90_000, false, 5, 30), null)

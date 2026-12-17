@@ -39,10 +39,19 @@ import org.siloserver.silo.network.apiv2.BandwidthProbeResponseV2
 import org.siloserver.silo.network.apiv2.PlaybackBandwidthProbeResultV2
 import org.siloserver.silo.network.apiv2.PlaybackV2Api
 import org.siloserver.silo.repository.PlaybackConnectionRepository
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import org.siloserver.direct.Reading
+import org.siloserver.silo.common.direct.DirectBinding
+import org.siloserver.silo.common.direct.DirectProbeOpening
+import org.siloserver.silo.common.direct.DirectSpeedComparison
+import org.siloserver.silo.common.direct.DirectSpeedReading
+import org.siloserver.silo.common.player.probe.DirectSpeedTests
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ConnectionSpeedSettingsModelTest {
@@ -62,16 +71,34 @@ class ConnectionSpeedSettingsModelTest {
         override suspend fun storedReading(target: BandwidthProbeTarget) = StoredReadingLookup.Found(null, null)
     }
 
+    /** The bundle as the speed test sees it: a Direct client whose direct reading is [direct]. */
+    private class Bundle : DirectSpeedTests {
+        var direct: DirectSpeedReading? = null
+        override suspend fun runsDirectLeg(scope: AuthScopeSnapshot) = false
+        override suspend fun openProbe(scope: AuthScopeSnapshot, sizeBytes: Long) = DirectProbeOpening.NoLeg
+        override suspend fun record(scope: AuthScopeSnapshot, reading: Reading) = Unit
+        override suspend fun recordDirect(binding: DirectBinding, reading: Reading) = Unit
+        override fun comparison() = DirectSpeedComparison(direct, null)
+    }
+
     private class Harness(test: TestScope) {
         /** How each `GET /api/v2/playback/connection` answers, by its number from 1: the body. */
         var connection: suspend (read: Int) -> String = { "{\"connection\":\"local\"}" }
         private var reads = 0
+
+        /** Whether the capabilities read fails, which fails the connection read. */
+        var capabilitiesFail = false
+        val network = MutableStateFlow(WIFI)
+        val bundle = Bundle()
 
         private val client = HttpClient(
             MockEngine(
                 MockEngineConfig().apply {
                     dispatcher = StandardTestDispatcher(test.testScheduler)
                     addHandler { request ->
+                        if (capabilitiesFail && request.url.encodedPath == "/api/v2/playback/capabilities") {
+                            return@addHandler respond("", HttpStatusCode.InternalServerError)
+                        }
                         val body = when (request.url.encodedPath) {
                             "/api/v2/playback/capabilities" ->
                                 """{"state":"available","allowed":true,"protocol_versions":[3],""" +
@@ -92,15 +119,21 @@ class ConnectionSpeedSettingsModelTest {
         val model = ConnectionSpeedSettingsModel(
             probe = BandwidthProbeScheduler(
                 server = ProbeServer(),
-                network = PlaybackNetworkEvidenceProvider { WIFI },
+                network = object : PlaybackNetworkEvidenceProvider {
+                    override fun snapshot() = network.value
+                    override val updates: Flow<PlaybackNetworkSnapshot> get() = network
+                },
                 mediaActive = MutableStateFlow(false),
                 activeServer = MutableStateFlow(SCOPE.serverId),
                 scope = test.backgroundScope,
                 elapsedClock = { test.testScheduler.currentTime },
+                direct = bundle,
             ),
             connection = PlaybackConnectionRepository(PlaybackV2Api(client, ApiV2Gate.Unrestricted), tokens),
             scope = test.backgroundScope,
             timeSource = test.testTimeSource,
+            directClient = flowOf(true),
+            bundleDispatcher = StandardTestDispatcher(test.testScheduler),
         )
 
         val learnedLimitKbps: Int? get() = model.settings.value?.connection?.learnedLimit?.kbps
@@ -161,6 +194,45 @@ class ConnectionSpeedSettingsModelTest {
         runCurrent()
         assertFalse(harness.model.state.value.testing)
         assertNull(harness.message)
+    }
+
+    @Test
+    fun theDirectRowShowsTheReadingOfTheTestThatJustRanEvenWhenTheConnectionReadFails() = runTest {
+        val harness = Harness(this)
+        harness.bundle.direct = DirectSpeedReading(50_000, lowerBound = false, startedUnixMs = 1, ageSeconds = 600)
+        harness.model.read()
+        runCurrent()
+        assertEquals(50_000, harness.model.state.value.direct?.reading?.kbps)
+
+        // The test took a new reading; the connection read after it fails.
+        harness.bundle.direct = DirectSpeedReading(90_000, lowerBound = true, startedUnixMs = 2, ageSeconds = 0)
+        harness.capabilitiesFail = true
+        harness.model.testSpeed()
+        runCurrent()
+        assertFalse(harness.model.state.value.testing)
+        assertEquals(ConnectionSpeedMessage.TryAgainIn(RETRY_AFTER_SECONDS), harness.message, "the test ran")
+        val row = harness.model.state.value.direct?.reading
+        assertEquals(90_000, row?.kbps)
+        assertEquals(true, row?.lowerBound)
+    }
+
+    @Test
+    fun theDirectRowIsHiddenOnAMeteredOrCellularNetwork() = runTest {
+        val harness = Harness(this)
+        harness.bundle.direct = DirectSpeedReading(50_000, lowerBound = false, startedUnixMs = 1, ageSeconds = 0)
+        harness.model.read()
+        runCurrent()
+        assertEquals(50_000, harness.model.state.value.direct?.reading?.kbps)
+
+        for (network in listOf(WIFI.copy(metered = true), WIFI.copy(transport = "cellular", cellular = true, metered = true))) {
+            harness.network.value = network
+            runCurrent()
+            assertTrue(harness.model.state.value.skipped != null, "skipped on $network")
+            assertNull(harness.model.state.value.direct, "hidden on $network")
+        }
+        harness.network.value = WIFI
+        runCurrent()
+        assertEquals(50_000, harness.model.state.value.direct?.reading?.kbps)
     }
 
     private companion object {

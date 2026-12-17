@@ -1,7 +1,13 @@
 package org.siloserver.silo.common.player.probe
 
+import java.io.IOException
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
 import java.net.ServerSocket
+import java.net.SocketAddress
+import java.net.URI
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -107,6 +113,27 @@ class LoopbackProbeDownloadTest {
         val failure = runCatching { fetch(DirectProbeUrl("http://127.0.0.1:$closedPort/p/secret-token")) }.exceptionOrNull()
         assertIs<ProbeDownloadFailed>(failure)
         assertTrue("secret-token" !in failure.toString() && failure.cause == null)
+    }
+
+    @Test
+    fun `the probe goes to no proxy, whatever the device's selector would answer`() = runBlocking {
+        val probe = probeUrl()
+        val asked = mutableListOf<URI>()
+        // The device's proxy, which does not exclude loopback: it would get the URL and its token.
+        val proxied = appClient.newBuilder().proxySelector(
+            object : ProxySelector() {
+                override fun select(uri: URI): List<Proxy> {
+                    asked += uri
+                    return listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 9)))
+                }
+                override fun connectFailed(uri: URI, sa: SocketAddress, ioe: IOException) = Unit
+            },
+        ).build()
+        assertEquals(Proxy.NO_PROXY, LoopbackProbeDownload(proxied).clientFor(probe.url).proxy)
+        server.enqueue(MockResponse().setBody(Buffer().write(ByteArray(1_000))))
+        assertIs<BandwidthProbeResponseV2.Body>(fetch(probe, proxied)!!.response)
+        assertEquals("/p/secret-token", server.takeRequest().path, "straight to the gateway")
+        assertTrue(asked.isEmpty(), "the device's selector was asked for $asked")
     }
 
     @Test
