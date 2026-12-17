@@ -473,6 +473,14 @@ data class PlaybackPlanV3(
      * [org.siloserver.silo.repository.SequencedPlayback] sets it.
      */
     @Transient val directSource: DirectPlanSource? = null,
+    /**
+     * The identity that sent this plan's attempt, when a Direct-only device
+     * with no Silo Direct client sent it on its active Local route
+     * ([org.siloserver.silo.repository.MediaTransportAdvice.LocalOnly]): the
+     * plan plays only on a URL that route covers. Not on the wire:
+     * [org.siloserver.silo.repository.SequencedPlayback] sets it.
+     */
+    @Transient val localOnlyScope: org.siloserver.silo.network.AuthScopeSnapshot? = null,
 )
 
 /**
@@ -761,6 +769,11 @@ data class PlaybackSubtitleInventoryItemV3(
      */
     val unplayable: Boolean = false,
     val url: String? = null,
+    /**
+     * Not read on Android yet. A font bundle is media (Silo rule 4): whoever
+     * reads this fetches it as the player fetches [url], so on a Direct-only
+     * device only over Silo Direct or the Local route its stream is on (rule 5).
+     */
     @SerialName("font_bundle_url") val fontBundleUrl: String? = null,
     /**
      * Opaque name of this track for the subtitle sync operations, present on

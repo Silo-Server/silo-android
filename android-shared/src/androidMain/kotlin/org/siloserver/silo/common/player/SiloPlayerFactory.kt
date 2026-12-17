@@ -42,6 +42,7 @@ import androidx.media3.extractor.text.SubtitleExtractor
 import androidx.media3.extractor.text.SubtitleParser
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.extractor.ts.TsExtractor
+import kotlinx.coroutines.flow.Flow
 import org.siloserver.silo.network.apiv2.AuthorizedMediaOrigin
 import org.siloserver.silo.network.httpOrigin
 import org.siloserver.silo.network.localroute.LocalRouteHeaders
@@ -141,7 +142,9 @@ class SiloPlayerFactory(
      * A stream is being mounted: the session it belongs to ends the grace
      * of its replaced Silo Direct routes ([PlaybackSessionManager.streamMounted]).
      */
-    private val streamMounted: (streamUrl: String) -> Unit = {},
+    private val streamMounted: (streamUrl: String, localRouteGeneration: Long?) -> Unit = { _, _ -> },
+    /** This device's connection path is `direct_only` ([PlaybackSessionManager.isDirectOnly]). */
+    private val directOnly: () -> Boolean = { false },
 ) {
     val isTv: Boolean = TvModeDetector.isTv(context)
 
@@ -184,6 +187,11 @@ class SiloPlayerFactory(
 
     @Volatile private var mediaRouteScope: MediaRouteScope? = null
 
+    private val mountedPath = MutableStateFlow<MountedStreamPath?>(null)
+
+    /** The path the mounted video stream travels, for the stats (contract v1 step 11): see [connectionPathLabels]. */
+    val connectionPath: Flow<ConnectionPathLabel?> = connectionPathLabels(mountedPath, LocalRoutes.state.active)
+
     /** Set while solo video plays at a speed other than 1x; see [PlaybackSpeedAudioPolicy]. */
     @Volatile private var decodedAudioForSpeed: Boolean = false
 
@@ -222,13 +230,13 @@ class SiloPlayerFactory(
             playerDecodedDynamicRanges[player] ?: NO_DECODED_DYNAMIC_RANGE
         }
 
-    /** Sidecar subtitles: always the address their URL names. */
+    /** Sidecar subtitles: the address their URL names, or on a Direct-only device the Local route their stream started on. */
     private val dataSourceFactory = AuthenticatedDataSourceFactory(
         context = context,
         httpDataSourceFactory = Http11SwitchingDataSourceFactory(sidecarSubtitleHttpDataSourceFactory, sidecarSubtitleHttp11DataSourceFactory) { http11Only },
         authSession = mediaAuthSession,
         serverUrlProvider = { serverUrl },
-        requestHeadersProvider = ::requestHeadersFor,
+        requestHeadersProvider = ::sidecarRequestHeadersFor,
         isResumableDirectPlayUri = ::isResumableDirectPlayUri,
     )
 
@@ -577,6 +585,8 @@ class SiloPlayerFactory(
 
     /** Releases the player first so render/loader threads stop before native libass teardown. */
     fun releasePlayer(player: Player) {
+        // This factory outlives the screen: the next one must not start on this player's path.
+        mountedPath.value = null
         synchronized(playerMismatchLock) {
             playerBaseLayerMismatches.remove(player)?.value = null
             playerDecodedDynamicRanges.remove(player)?.value = DecodedVideoDynamicRangeSample.UNKNOWN
@@ -753,8 +763,6 @@ class SiloPlayerFactory(
         }
         authorizedMediaOrigin = AuthorizedMediaOrigin.of(absoluteUrl, authorizedMediaOriginSessionId, serverUrl)
         http11Only = requiresHttp11(streamUrl)
-        // The mount a replaced Silo Direct route of this stream's session waited for has come.
-        streamMounted(streamUrl)
         val mimeType = mediaItemMimeType(playMethod, container, delivery)
         mediaRouteScope = mediaRouteScopeFor(
             streamUri = streamUri,
@@ -762,6 +770,10 @@ class SiloPlayerFactory(
             allowsLocalRoute = allowsLocalRoute,
             isPlaylist = mimeType == MimeTypes.APPLICATION_M3U8,
         )
+        // The mount a replaced Silo Direct route of this stream's session waited for has come,
+        // on the Local route generation it starts on, if any.
+        streamMounted(streamUrl, mediaRouteScope?.generation)
+        mountedPath.value = MountedStreamPath(mountInstanceId, isLoopbackMediaUrl(absoluteUrl), mediaRouteScope?.generation)
         val subtitleConfigurations =
             subtitleManager.buildSubtitleConfigurations(subtitles, serverUrl)
 
@@ -846,9 +858,8 @@ class SiloPlayerFactory(
             ?.let { return it }
         val route = LocalRoutes.state.active.value?.takeIf { route ->
             allowsLocalRoute &&
-                streamUri.path.orEmpty().startsWith("/api/") &&
                 httpOrigin(serverUrl) == route.savedOrigin &&
-                httpOrigin(streamUri.toString()) == route.savedOrigin
+                localRouteCarries(route, streamUri.toString())
         }
         return MediaRouteScope(streamUri, route?.generation, isPlaylist)
     }
@@ -862,6 +873,25 @@ class SiloPlayerFactory(
         val generation = scope.generation ?: return emptyMap()
         if (!uri.isWithinIssued(scope.streamUri, includeDirectory = scope.isPlaylist)) return emptyMap()
         return mapOf(LocalRouteHeaders.MEDIA to generation.toString())
+    }
+
+    /**
+     * The headers of a sidecar subtitle request. A subtitle file is media as
+     * its stream is (Silo rule 4), and a Direct-only device fetches a regular
+     * plan's media only over its Local route (rule 5): there, a file on the
+     * stream's own address under `/api/` travels the route the stream started
+     * on, and leaves it when the stream does. On any other device it stays on
+     * the address its URL names, as before. Only the transport moves: the URL
+     * kept anywhere is the saved address's.
+     */
+    internal fun sidecarRequestHeadersFor(uri: android.net.Uri): Map<String, String> {
+        val headers = requestHeadersFor(uri)
+        if (!directOnly()) return headers
+        val scope = mediaRouteScope ?: return headers
+        val generation = scope.generation ?: return headers
+        val onStreamAddress = httpOrigin(uri.toString()) == httpOrigin(scope.streamUri.toString())
+        if (!onStreamAddress || uri.encodedPath?.startsWith("/api/") != true) return headers
+        return headers.withLocalRoute(mapOf(LocalRouteHeaders.MEDIA to generation.toString()))
     }
 
     private fun isResumableDirectPlayUri(uri: android.net.Uri): Boolean =

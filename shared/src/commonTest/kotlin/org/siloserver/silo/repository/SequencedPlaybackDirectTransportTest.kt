@@ -45,11 +45,16 @@ class SequencedPlaybackDirectTransportTest {
     /** A client's binding; [isLive] goes false once that client is replaced. */
     private class Binding(val name: String, override var isLive: Boolean = true) : MediaTransportBinding
 
-    private class Advisor(var answer: MediaTransportAdvice) : PlaybackMediaTransport {
+    private class Advisor(var answer: MediaTransportAdvice, var withoutDirect: MediaTransportAdvice = MediaTransportAdvice.NotEligible) : PlaybackMediaTransport {
         val asked = mutableListOf<AuthScopeSnapshot>()
+        val askedWithoutDirect = mutableListOf<AuthScopeSnapshot>()
         override suspend fun advise(scope: AuthScopeSnapshot): MediaTransportAdvice {
             asked += scope
             return answer
+        }
+        override suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot): MediaTransportAdvice {
+            askedWithoutDirect += scope
+            return withoutDirect
         }
     }
 
@@ -78,6 +83,8 @@ class SequencedPlaybackDirectTransportTest {
 
     /** What the server answers, and the bodies it received. */
     private class Server {
+        /** The capability document, when not the default one. */
+        var capabilities: String? = null
         var startDecision = ""
         var replanDecision = ""
         var dropReplan = false
@@ -94,7 +101,7 @@ class SequencedPlaybackDirectTransportTest {
     private suspend fun MockRequestHandleScope.handle(server: Server, req: HttpRequestData): HttpResponseData {
         suspend fun body() = SiloJson.parseToJsonElement(req.body.toByteArray().decodeToString()).jsonObject
         return when (req.url.encodedPath) {
-            "/api/v2/playback/capabilities" -> reply(caps)
+            "/api/v2/playback/capabilities" -> reply(server.capabilities ?: caps)
             "/api/v2/account/me" -> reply(account)
             "/api/v2/playback/start" -> {
                 server.starts += body()
@@ -505,6 +512,129 @@ class SequencedPlaybackDirectTransportTest {
             assertEquals(FAILURE_RECOVERY_V3_OPERATION, sent["operation"]?.jsonPrimitive?.content)
             // Not a fresh answer: the action decided.
             assertEquals(1, advisor.asked.size)
+        } finally { c.close() }
+    }
+
+    // Silo rule 5 with no client: a Direct-only device on its Local route (MediaTransportAdvice.LocalOnly).
+
+    @Test fun aLocalOnlyStartSendsTheNotEligibleBytesAndMarksEveryPlanOfItsAttempt() = runTest {
+        val plain = Server().apply { startDecision = decision("regular") }
+        val (before, c1) = runtime(plain, Advisor(MediaTransportAdvice.NotEligible))
+        try { assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(before.start(request())) } finally { c1.close() }
+
+        val identity = Identity()
+        val advisor = Advisor(MediaTransportAdvice.LocalOnly)
+        val server = Server().apply { startDecision = decision("regular"); replanDecision = decision("regular") }
+        val (runtime, c) = runtime(server, advisor, identity)
+        try {
+            val started = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(runtime.start(request())).data.playbackPlan!!
+            // On the wire it is the start an Automatic device with no client sends.
+            assertEquals(plain.starts.single().toString(), server.starts.single().toString())
+            assertEquals(identity.scope, started.localOnlyScope)
+            assertNull(started.directSource)
+
+            fun assertMarked(result: ApiResult<PlaybackDecisionResponseV3>, path: String) {
+                val plan = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(result, path).data.playbackPlan!!
+                assertEquals(identity.scope, plan.localOnlyScope, path)
+                assertNull(plan.directSource, path)
+            }
+            for ((index, operation) in listOf(
+                FAILURE_RECOVERY_V3_OPERATION, SEEK_REANCHOR_V3_OPERATION, SEEK_FAILURE_RECOVERY_V3_OPERATION, TRACK_CHANGE_V3_OPERATION,
+            ).withIndex()) {
+                assertMarked(runtime.replan("session-1", replanRequest("replan-$index", operation)), operation)
+                // The attempt sent no transport, so none of its replans does, and none asks again.
+                assertNull(server.replans.last().transport(), operation)
+            }
+            // A replayed answer, and a lost one sent again.
+            assertMarked(runtime.replan("session-1", replanRequest("replan-3", TRACK_CHANGE_V3_OPERATION)), "replayed")
+            server.dropReplan = true
+            assertIsNot<ApiResult.Success<*>>(runtime.replan("session-1", replanRequest("replan-lost", QUALITY_CHANGE_V3_OPERATION)))
+            server.dropReplan = false
+            assertMarked(runtime.replan("session-1", replanRequest("replan-lost", QUALITY_CHANGE_V3_OPERATION)), "resent")
+            assertEquals(1, advisor.asked.size)
+        } finally { c.close() }
+    }
+
+    @Test fun aStartOnAServerWithoutHeaderAuthenticatedMediaStillFollowsRuleFive() = runTest {
+        val without = caps.replace("\"header_authenticated_media_v1\",\"authorized_media_origins_v1\"", "\"playback_plan_summary_v1\"")
+        assertFalse(HEADER_AUTHENTICATED_MEDIA_V1_FEATURE in without)
+        fun server() = Server().apply { capabilities = without; startDecision = decision("regular"); replanDecision = decision("regular") }
+        // What goes out there with no Silo Direct at all.
+        val plain = server()
+        val (before, c0) = runtime(plain, Advisor(MediaTransportAdvice.NotEligible))
+        try { assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(before.start(request())) } finally { c0.close() }
+
+        // The client is never asked: it could say direct, which this server cannot serve.
+        val direct = MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding("a"))
+
+        // A Direct-only device off its Local route sends nothing.
+        val stopped = Advisor(direct, withoutDirect = MediaTransportAdvice.Stop)
+        val refusing = server()
+        val (r1, c1) = runtime(refusing, stopped)
+        try {
+            assertEquals(DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(r1.start(request())).error)
+            assertEquals(emptyList(), refusing.starts)
+            assertEquals(emptyList(), stopped.asked)
+        } finally { c1.close() }
+
+        // On its Local route it sends what went out before, and its plans are marked.
+        val identity = Identity()
+        val local = Advisor(direct, withoutDirect = MediaTransportAdvice.LocalOnly)
+        val marking = server()
+        val (r2, c2) = runtime(marking, local, identity)
+        try {
+            val plan = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(r2.start(request())).data.playbackPlan!!
+            assertEquals(plain.starts.single().toString(), marking.starts.single().toString())
+            assertEquals(identity.scope, plan.localOnlyScope)
+            val replanned = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(
+                r2.replan("session-1", replanRequest("replan-0", TRACK_CHANGE_V3_OPERATION)),
+            ).data.playbackPlan!!
+            assertEquals(identity.scope, replanned.localOnlyScope)
+            assertEquals(emptyList(), local.asked)
+        } finally { c2.close() }
+
+        // An Automatic device is not eligible: the same bytes, and no mark.
+        val automatic = Advisor(direct)
+        val unchanged = server()
+        val (r3, c3) = runtime(unchanged, automatic)
+        try {
+            val plan = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(r3.start(request())).data.playbackPlan!!
+            assertEquals(plain.starts.single().toString(), unchanged.starts.single().toString())
+            assertNull(plan.localOnlyScope)
+            assertNull(plan.directSource)
+            assertEquals(1, automatic.askedWithoutDirect.size)
+            assertEquals(emptyList(), automatic.asked)
+        } finally { c3.close() }
+
+        // Cast, an audiobook, a Watch Party start and a borrowed identity never ask, there as anywhere.
+        val shapes = listOf<(PlaybackStartRequestV3, Identity) -> PlaybackStartRequestV3>(
+            { r, _ -> r.copy(clientFeatures = PLAYBACK_START_CLIENT_FEATURES_V3) },
+            { r, _ -> r.copy(watchParty = true) },
+            { r, borrowed -> borrowed.scope = borrowed.scope.copy(credentialGenerationId = "phone-generation"); r },
+        )
+        for (shape in shapes) {
+            val never = Advisor(direct, withoutDirect = MediaTransportAdvice.Stop)
+            val other = Identity()
+            val (r4, c4) = runtime(server(), never, other)
+            try {
+                assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(r4.start(shape(request(), other)))
+                assertEquals(emptyList(), never.asked + never.askedWithoutDirect)
+            } finally { c4.close() }
+        }
+    }
+
+    @Test fun aUserIntentReplanOfAnAttemptThatAskedSendsRegularOnLocalOnly() = runTest {
+        val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding("a")))
+        val server = Server().apply { startDecision = decision("direct"); replanDecision = decision("regular") }
+        val (runtime, c) = runtime(server, advisor)
+        try {
+            assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(runtime.start(request()))
+            advisor.answer = MediaTransportAdvice.LocalOnly
+            val replanned = runtime.replan("session-1", replanRequest("replan-1", TRACK_CHANGE_V3_OPERATION),
+                ReplanTransportContext(userIntent = true, renderedTransport = MEDIA_TRANSPORT_DIRECT))
+            assertEquals("regular", server.replans.single().transport())
+            // Its plans keep the attempt's own source, which the Direct-only rule judges.
+            assertNotNull(assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(replanned).data.playbackPlan!!.directSource)
         } finally { c.close() }
     }
 }

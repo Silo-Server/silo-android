@@ -95,6 +95,8 @@ sealed interface VideoPlaybackStartResult {
         val terminalReason: String? = null,
         /** When set, the UI shows this catalog string instead of [message]. */
         @StringRes val messageRes: Int? = null,
+        /** The session manager answered `direct_unavailable`: the screen shows the Direct-unavailable stop. */
+        val directUnavailable: Boolean = false,
     ) : VideoPlaybackStartResult
 
     /**

@@ -1,6 +1,7 @@
 package org.siloserver.silo.tv.ui.screens.player
 
 import androidx.annotation.StringRes
+import org.siloserver.silo.common.player.isDirectUnavailable
 import org.siloserver.silo.common.settings.reconcileStart
 import org.siloserver.silo.common.settings.audioResetToAutoPending
 import android.util.Log
@@ -336,14 +337,11 @@ class TvVideoPlaybackStarter(
                 is ApiResult.Success -> r.data
                 is ApiResult.Error -> return failure(
                     request.contentId,
-                    // Until a screen renders direct_unavailable with its own string, the
-                    // catalog's "Playback is unavailable right now." stands in, translated.
-                    if (r.error == org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR) {
-                        SERVER_TERMINAL_FALLBACK_MESSAGE
-                    } else {
-                        TvPlayerErrors.START_FAILED_PREFIX + r.message
-                    },
+                    // direct_unavailable keeps the English it was answered with for the logs;
+                    // the screen shows the Direct-unavailable stop.
+                    if (r.isDirectUnavailable()) r.message else TvPlayerErrors.START_FAILED_PREFIX + r.message,
                     diagnosticsCode = PlaybackDiagnosticsCode.START_REQUEST,
+                    directUnavailable = r.isDirectUnavailable(),
                 )
                 is ApiResult.NetworkError -> return failure(
                     request.contentId,
@@ -571,6 +569,7 @@ class TvVideoPlaybackStarter(
         diagnosticsCode: PlaybackDiagnosticsCode? = null,
         terminalReason: String? = null,
         @StringRes messageRes: Int? = null,
+        directUnavailable: Boolean = false,
     ): VideoPlaybackStartResult.Error {
         // Log the throwable here instead of stashing it on the (unread) result —
         // the message already carries the human-facing detail.
@@ -581,6 +580,7 @@ class TvVideoPlaybackStarter(
             diagnosticsCode = diagnosticsCode,
             terminalReason = terminalReason,
             messageRes = messageRes,
+            directUnavailable = directUnavailable,
         )
     }
 

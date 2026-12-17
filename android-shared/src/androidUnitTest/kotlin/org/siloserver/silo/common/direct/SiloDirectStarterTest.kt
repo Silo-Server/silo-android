@@ -52,13 +52,13 @@ class SiloDirectStarterTest {
     fun `the connection path follows the account and ignores profile and address changes`() = runTest {
         val stored = mapOf("local-1" to MutableStateFlow("direct_only"), "local-2" to MutableStateFlow("automatic"))
         val active = MutableStateFlow<String?>("local-1")
-        val seen = mutableListOf<ConnectionPath>()
+        val seen = mutableListOf<AccountConnectionPath>()
         val reads = mutableListOf<String>()
         backgroundScope.launch {
             connectionPaths(active) { id -> reads += id; stored.getValue(id) }.collect { seen += it }
         }
         runCurrent()
-        assertEquals(listOf(ConnectionPath.DIRECT_ONLY), seen)
+        assertEquals(listOf(AccountConnectionPath("local-1", ConnectionPath.DIRECT_ONLY)), seen)
 
         // A profile switch or a new address republishes the same account.
         active.value = "local-1"
@@ -72,12 +72,63 @@ class SiloDirectStarterTest {
         stored.getValue("local-1").value = "automatic"
         active.value = "local-1"
         runCurrent()
-        assertEquals(listOf(ConnectionPath.DIRECT_ONLY, ConnectionPath.AUTOMATIC), seen)
+        // Each value names the account it was read for, so an equal value of another account is passed on too.
+        assertEquals(
+            listOf(
+                AccountConnectionPath("local-1", ConnectionPath.DIRECT_ONLY),
+                AccountConnectionPath("local-2", ConnectionPath.AUTOMATIC),
+                AccountConnectionPath(null, ConnectionPath.AUTOMATIC),
+                AccountConnectionPath("local-1", ConnectionPath.AUTOMATIC),
+            ),
+            seen,
+        )
         assertEquals(listOf("local-1", "local-2", "local-1"), reads)
     }
 
     @Test
+    fun `a failed read of the stored path is told and read again, with a wait that doubles`() = runTest {
+        var reads = 0
+        val failures = mutableListOf<String?>()
+        val waits = mutableListOf<Long>()
+        var last = testScheduler.currentTime
+        val paths = kotlinx.coroutines.flow.flow {
+            waits += testScheduler.currentTime - last
+            last = testScheduler.currentTime
+            if (++reads <= 2) throw IllegalStateException("read $reads")
+            emit(ConnectionPath.DIRECT_ONLY)
+        }.readAgainWhenUnreadable { failures += it.message }
+        assertEquals(listOf(ConnectionPath.DIRECT_ONLY), paths.toList())
+        assertEquals(listOf<String?>("read 1", "read 2"), failures)
+        assertEquals(listOf(0L, 1_000L, 2_000L), waits)
+        // The wait stops growing at its limit.
+        var attempts = 0
+        val slow = kotlinx.coroutines.flow.flow<ConnectionPath> { attempts++; throw IllegalStateException("never") }.readAgainWhenUnreadable { }
+        val start = testScheduler.currentTime
+        val job = backgroundScope.launch { slow.collect { } }
+        testScheduler.advanceTimeBy(1_000 + 2_000 + 4_000 + 8_000 + 16_000 + 30_000 + 30_000 + 1)
+        assertEquals(8, attempts)
+        assertEquals(91_001, testScheduler.currentTime - start)
+        job.cancel()
+
+        // A read that worked starts the wait over: the failure after it waits one second again.
+        var round = 0
+        val gaps = mutableListOf<Long>()
+        var at = testScheduler.currentTime
+        val recovering = kotlinx.coroutines.flow.flow {
+            gaps += testScheduler.currentTime - at
+            at = testScheduler.currentTime
+            when (++round) {
+                1, 2, 4 -> throw IllegalStateException("read $round")
+                3 -> { emit(ConnectionPath.AUTOMATIC); throw IllegalStateException("read 3 ended") }
+                else -> emit(ConnectionPath.DIRECT_ONLY)
+            }
+        }.readAgainWhenUnreadable { }
+        assertEquals(listOf(ConnectionPath.AUTOMATIC, ConnectionPath.DIRECT_ONLY), recovering.toList())
+        assertEquals(listOf(0L, 1_000L, 2_000L, 1_000L, 2_000L), gaps)
+    }
+
+    @Test
     fun `no account reads automatic`() = runTest {
-        assertEquals(listOf(ConnectionPath.AUTOMATIC), connectionPaths(flowOf(null)) { flowOf("direct_only") }.take(1).toList())
+        assertEquals(listOf(AccountConnectionPath(null, ConnectionPath.AUTOMATIC)), connectionPaths(flowOf(null)) { flowOf("direct_only") }.take(1).toList())
     }
 }

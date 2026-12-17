@@ -593,6 +593,10 @@ fun TvPlayerScreen(
             viewModel.onBackendCapabilities(backend.capabilities)
         }
     }
+    // The stats' Connection path row follows each mount and the Local route.
+    LaunchedEffect(videoBackend) {
+        videoBackend?.connectionPath?.collect(viewModel::onConnectionPath)
+    }
     // The decoder's output range, for subtitle brightness. A reading from a
     // mount other than the backend's current one counts as unknown. It is
     // keyed by the nonce actually mounted: between a new plan and its mount,
@@ -2578,9 +2582,17 @@ fun TvPlayerScreen(
                     if (state.serverUnreachable) viewModel.retryServerReachability()
                     else viewModel.retry()
                 },
-                secondaryActionLabel = stringResource(CommonR.string.player_tryAnyway).takeIf { state.serverUnreachable },
-                onSecondaryAction = { viewModel.playIgnoringServerReachability() }
-                    .takeIf { state.serverUnreachable },
+                // Silo rule 5: the Direct-unavailable stop offers the one-tap switch beside Retry.
+                secondaryActionLabel = when {
+                    state.serverUnreachable -> stringResource(CommonR.string.player_tryAnyway)
+                    state.error == state.directUnavailableStop -> stringResource(CommonR.string.player_error_switchToAutomatic)
+                    else -> null
+                },
+                onSecondaryAction = when {
+                    state.serverUnreachable -> viewModel::playIgnoringServerReachability
+                    state.error == state.directUnavailableStop -> viewModel::switchToAutomatic
+                    else -> null
+                },
             )
             state.streamUrl != null -> {
                 val controller = mediaController

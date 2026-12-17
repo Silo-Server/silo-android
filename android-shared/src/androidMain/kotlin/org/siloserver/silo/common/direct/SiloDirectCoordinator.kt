@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -55,6 +56,18 @@ class SiloDirectCoordinator(
     private val handlers: CoroutineContext = EmptyCoroutineContext,
     private val withdrawTimeoutMs: Long = WITHDRAW_TIMEOUT_MS,
     private val maxRetryAfterSeconds: Long = MAX_RETRY_AFTER_SECONDS,
+    /** How long [mediaTransport] waits on a Direct-only device for a client still being decided. */
+    private val decisionWaitMs: Long = DECISION_WAIT_MS,
+    /** How long a Direct-only start with no usable client waits for its account's Local route ([withoutClient]). */
+    private val localRouteWaitMs: Long = LOCAL_ROUTE_WAIT_MS,
+    /**
+     * Whether [mediaTransport] first waits (within [decisionWaitMs]) for the
+     * stored connection path of the account the start is made as: the
+     * starter's coordinator does, so a start at process start or right after
+     * an account switch does not take another account's value, or the
+     * default, for it.
+     */
+    private val awaitsConnectionPath: Boolean = false,
 ) {
     /** [scope]'s dispatcher, for suspending callers that must run confined to it. */
     private val confined = scope.coroutineContext.minusKey(Job)
@@ -76,7 +89,11 @@ class SiloDirectCoordinator(
         }
 
     // Inputs
-    private var account: DirectAccount? = null
+    /** The latest account; a start with no client follows it while it waits ([withoutClient]). */
+    private val accounts = MutableStateFlow<DirectAccount?>(null)
+    private var account: DirectAccount?
+        get() = accounts.value
+        set(value) { accounts.value = value }
     /**
      * The active account's setting. It arrives apart from the account, so a
      * client made in the moment between an account switch and its setting
@@ -86,9 +103,19 @@ class SiloDirectCoordinator(
     @Volatile
     private var connectionPath = ConnectionPath.AUTOMATIC
 
+    /**
+     * The saved account ([DirectAccount.localAccountId]) whose stored value
+     * [connectionPath] holds, wrapped so "none read yet" differs from "read
+     * for no account". Only a coordinator that `awaitsConnectionPath` reads it.
+     */
+    private val pathOwner = MutableStateFlow<PathOwner?>(null)
+
+    private data class PathOwner(val localAccountId: String?)
+
     /** Whether this device's connection path is `direct_only`, as last set. Read from any thread. */
     val isDirectOnly: Boolean get() = connectionPath == ConnectionPath.DIRECT_ONLY
-    private var localRouteEntryId: String? = null
+    /** The server entry ID of the published Local route; a start with no client waits on it ([withoutClient]). */
+    private val localRouteEntryId = MutableStateFlow<String?>(null)
     /**
      * The server entry and account signing out: no client for them until the
      * sign-out is over and a newer [update] has come in, so the account as the
@@ -133,6 +160,10 @@ class SiloDirectCoordinator(
     private var waitingForLogin = false
     /** The last capability fetch brought no document; a network that comes up fetches again. */
     private var capabilityFailed = false
+    /** The client identity whose last capability document allowed Direct ([DirectState.offered]). */
+    private var allowedFor: DirectClientKey? = null
+    /** The last refused enrollment's problem code, and the client identity it was refused for. */
+    private var enrollRefusal: Pair<DirectClientKey, String>? = null
 
     /** The active server and account, or null with none. A change of client identity closes the old client first. */
     fun update(account: DirectAccount?) {
@@ -154,19 +185,23 @@ class SiloDirectCoordinator(
         }
     }
 
-    /** The `playback.connection_path` setting of the active account on this device. */
-    fun connectionPath(path: ConnectionPath) {
+    /** The `playback.connection_path` setting on this device, as stored for the saved account [localAccountId] (null: none). */
+    fun connectionPath(path: ConnectionPath, localAccountId: String?) {
         scope.launch {
-            if (path == connectionPath) return@launch
-            connectionPath = path
-            client?.let { guarded("connection path") { it.setConnectionPath(path) } }
+            if (path != connectionPath) {
+                connectionPath = path
+                client?.let { guarded("connection path") { it.setConnectionPath(path) } }
+                _state.value = _state.value.copy(directOnly = isDirectOnly)
+            }
+            // Last: a start waiting for it reads the published state next.
+            pathOwner.value = PathOwner(localAccountId)
         }
     }
 
     /** The server entry ID of the published local route, or null with none. */
     fun localRoute(entryId: String?) {
         scope.launch {
-            localRouteEntryId = entryId
+            localRouteEntryId.value = entryId
             applyLocalRoute()
         }
     }
@@ -197,18 +232,41 @@ class SiloDirectCoordinator(
 
     /**
      * The `media_transport` for a start or user-intent replan that [scope]
-     * sends. Not eligible unless a client exists and [scope] is its account's
-     * own durable login; then the request goes out as it did before Silo
-     * Direct. The check and the call run with no suspension between them on
-     * the confined scope, so the client checked is the client asked, and the
-     * answer's binding names it. A bundle failure makes it not eligible.
+     * sends. With a client and [scope] its account's own durable login, the
+     * client's answer. The check and the call run with no suspension between
+     * them on the confined scope, so the client checked is the client asked,
+     * and the answer's binding names it.
+     *
+     * Without a usable client (none, or one whose call failed), a Direct-only
+     * device never plays as before Silo Direct (Silo rule 5): for the latest
+     * account's own login the answer is [MediaTransportAdvice.LocalOnly] on
+     * that account's active Local route, else [MediaTransportAdvice.Stop].
+     * While its client is still being decided it first waits for that, at
+     * most [decisionWaitMs], then, off the Local route, for the route, at
+     * most [localRouteWaitMs]. Everything else is not eligible, and the
+     * request goes out as it did before Silo Direct.
      */
-    suspend fun mediaTransport(scope: AuthScopeSnapshot): MediaTransportAdvice = withContext(confined) {
-        val current = client
-        val account = target
-        if (current == null || account == null || !isAccountLogin(scope, account)) {
-            return@withContext MediaTransportAdvice.NotEligible
+    suspend fun mediaTransport(scope: AuthScopeSnapshot): MediaTransportAdvice =
+        withContext(confined) {
+            awaitDecision(scope)
+            if (!pathHeldFor(scope)) return@withContext unknownPath()
+            val asked = client
+            askClient(scope)?.let { return@withContext it }
+            // The wait for the route also ends when a client is made meanwhile (a fetch that
+            // outlasted the decision wait): that client answers after all.
+            val answer = withoutClient(scope) { client != null && client !== asked }
+            if (answer == MediaTransportAdvice.Stop && client !== asked) askClient(scope) ?: answer else answer
         }
+
+    /**
+     * The served client's answer for [scope], its account's own login: null
+     * with no client for it, or when the client's call failed. The check and
+     * the call run with no suspension between them.
+     */
+    private suspend fun askClient(scope: AuthScopeSnapshot): MediaTransportAdvice? {
+        val current = client ?: return null
+        val served = target ?: return null
+        if (!isAccountLogin(scope, served)) return null
         val binding = DirectBinding(current, generation, ::isServed)
         val advice = try {
             current.mediaTransport()
@@ -216,10 +274,105 @@ class SiloDirectCoordinator(
             throw e
         } catch (e: Throwable) {
             log("media transport not taken: ${nameOf(e)}")
-            return@withContext MediaTransportAdvice.NotEligible
+            return null
         }
-        if (advice.stop) MediaTransportAdvice.Stop else MediaTransportAdvice.Send(advice.mediaTransport.wire, binding)
+        return if (advice.stop) MediaTransportAdvice.Stop else MediaTransportAdvice.Send(advice.mediaTransport.wire, binding)
     }
+
+    /**
+     * [mediaTransport] for a start whose server cannot serve Silo Direct to
+     * it (no header-authenticated media): the client is not asked, and a
+     * Direct-only device gets the answer it gets with no client.
+     */
+    suspend fun mediaTransportWithoutDirect(scope: AuthScopeSnapshot): MediaTransportAdvice =
+        withContext(confined) {
+            awaitDecision(scope)
+            if (pathHeldFor(scope)) withoutClient(scope) else unknownPath()
+        }
+
+    /** The answer while the start's account has no stored path held ([pathHeldFor]): not sent, and said in the log. */
+    private fun unknownPath(): MediaTransportAdvice {
+        log("start held: no stored connection path for its account")
+        return MediaTransportAdvice.Stop
+    }
+
+    /**
+     * [mediaTransport]'s answer with no usable client. A [MediaTransportAdvice.Stop]
+     * waits first, at most [localRouteWaitMs], for an answer that is not: the
+     * route is down for half a second at each network change, and comes up a
+     * moment after launch. Any change of path, account or route ends the wait
+     * early, and so does [orUntil]; the answer is read again from the inputs then.
+     */
+    private suspend fun withoutClient(scope: AuthScopeSnapshot, orUntil: () -> Boolean = { false }): MediaTransportAdvice {
+        if (withoutClientNow(scope) == MediaTransportAdvice.Stop) {
+            withTimeoutOrNull(localRouteWaitMs) {
+                combine(localRouteEntryId, accounts, _state) { _, _, _ -> orUntil() || withoutClientNow(scope) != MediaTransportAdvice.Stop }.first { it }
+            }
+        }
+        return withoutClientNow(scope)
+    }
+
+    private fun withoutClientNow(scope: AuthScopeSnapshot): MediaTransportAdvice {
+        val latest = account
+        if (!isDirectOnly || latest == null || !isAccountLogin(scope, latest)) return MediaTransportAdvice.NotEligible
+        return if (localRouteEntryId.value == latest.entryId) MediaTransportAdvice.LocalOnly
+        else MediaTransportAdvice.Stop
+    }
+
+    /**
+     * Waits, at most [decisionWaitMs], until the stored connection path of
+     * [scope]'s account has come with that account ([pathHeldFor], [account])
+     * and, on a Direct-only device, until its client has been decided: made,
+     * or refused for a reason other than [UNDECIDED]. A Direct-only start
+     * whose account's last capability fetch failed first fetches it once more
+     * ([fetchAgainForStart]) and waits for that too. An Automatic device
+     * whose path is held never waits.
+     */
+    private suspend fun awaitDecision(scope: AuthScopeSnapshot) {
+        fun undecided(state: DirectState) = state.directOnly && !state.hasClient && state.reason in UNDECIDED
+        fun accountArrived() = !awaitsOwnPath(scope) || account?.let { isAccountLogin(scope, it) } == true
+        fun ready() = pathHeldFor(scope) && accountArrived() && !undecided(_state.value)
+        if (ready() && !fetchFailedFor(scope)) return
+        withTimeoutOrNull(decisionWaitMs) {
+            val decided = combine(pathOwner, accounts, _state) { _, _, _ -> ready() }
+            decided.first { it }
+            if (fetchAgainForStart(scope)) decided.first { it }
+        }
+    }
+
+    /** Whether [scope] is a Direct-only start of the account served, with no client because its last capability fetch failed. */
+    private fun fetchFailedFor(scope: AuthScopeSnapshot): Boolean {
+        val served = target ?: return false
+        return isDirectOnly && client == null && capabilityFailed && isAccountLogin(scope, served)
+    }
+
+    /**
+     * Fetches the capability once more for [scope] ([fetchFailedFor]): a
+     * device that stays in the foreground on one network gets no other new
+     * fetch. A start that finds one in flight shares it. True while one runs.
+     */
+    private suspend fun fetchAgainForStart(scope: AuthScopeSnapshot): Boolean = lifecycle.withLock {
+        if (!fetchFailedFor(scope)) return@withLock false
+        // A fetch in flight (a foreground return's) publishes nothing until it ends: the start waits for it all the same.
+        publish("checking_capability")
+        if (capabilityJob?.isActive != true) {
+            log("capability fetched again for a Direct-only start")
+            fetchCapability()
+        }
+        true
+    }
+
+    /** Whether [scope] is a durable login whose own stored path a start waits for. */
+    private fun awaitsOwnPath(scope: AuthScopeSnapshot) =
+        awaitsConnectionPath && scope.credentialGenerationId == null && scope.accountId != null
+
+    /**
+     * Whether the path held is [scope]'s saved account's own. When it is not,
+     * that account's setting is unknown, and an unknown setting may be
+     * Direct only: the start is not sent.
+     */
+    private fun pathHeldFor(scope: AuthScopeSnapshot): Boolean =
+        !awaitsOwnPath(scope) || pathOwner.value == PathOwner(scope.accountId)
 
     /**
      * Opens [plan], the server's `playback_plan` JSON, on the client
@@ -442,6 +595,8 @@ class SiloDirectCoordinator(
                 }
                 return
             }
+            // Another account (or none): the last refusal was not its own.
+            if (key != enrollRefusal?.first) enrollRefusal = null
             val stopReason = reason.ifEmpty { "checking_capability" }
             stopActing(stopReason)?.let { closeQuietly(it, stopReason) }
             if (key == null || account == null) {
@@ -556,7 +711,8 @@ class SiloDirectCoordinator(
 
     private fun applyLocalRoute(force: Boolean = false) {
         val current = client ?: return
-        val active = localRouteEntryId != null && localRouteEntryId == target?.entryId
+        val entryId = localRouteEntryId.value
+        val active = entryId != null && entryId == target?.entryId
         if (!force && active == localRouteActive) return
         localRouteActive = active
         guarded("local route") { current.setLocalRoute(active) }
@@ -604,10 +760,12 @@ class SiloDirectCoordinator(
                         lifecycle.withLock {
                             if (fetching != generation) return@launch
                             val current = client
+                            val refusal = capabilityRefusal(answer.body)
+                            allowedFor = targetKey.takeIf { refusal == null }
                             if (current != null) {
                                 handOver(current, answer.body)
+                                publish(reason = null)
                             } else {
-                                val refusal = capabilityRefusal(answer.body)
                                 if (refusal == null) create(account, answer.body) else publish(refusal)
                             }
                         }
@@ -740,9 +898,19 @@ class SiloDirectCoordinator(
                 is EnrollAnswer.Ticket -> {
                     from.setTicket(action.enrollId, answer.ticket, answer.expiresAtUnixMs)
                     log("enrolled ${action.id}")
+                    if (enrollRefusal != null) {
+                        enrollRefusal = null
+                        publish(reason = null)
+                    }
                 }
                 is EnrollAnswer.Problem -> {
                     log("enroll ${action.id} failed: ${answer.code.ifEmpty { "unreadable" }}")
+                    // Kept before the answer, which may throw: the server refused whatever the bundle says.
+                    val refusedFor = targetKey
+                    if (answer.code.isNotEmpty() && refusedFor != null) {
+                        enrollRefusal = refusedFor to answer.code
+                        publish(reason = null)
+                    }
                     from.enrollFailed(action.enrollId, answer.code)
                 }
                 EnrollAnswer.NoResponse -> {
@@ -766,7 +934,19 @@ class SiloDirectCoordinator(
     }
 
     private fun publish(reason: String?) {
-        _state.value = DirectState(hasClient = client != null, reason = if (client != null) null else reason, status = latest)
+        val hasClient = client != null
+        // The latest account's identity: an offer and a refusal hold for it alone.
+        // The offer follows its last document alone: it outlasts a stop for the same
+        // account (a failed creation), and ends with a refusal handed to an open client.
+        val accountKey = clientKeyOf(account).first
+        _state.value = DirectState(
+            hasClient = hasClient,
+            reason = if (hasClient) null else reason,
+            status = latest,
+            offered = accountKey != null && accountKey == allowedFor,
+            enrollRefusal = enrollRefusal?.takeIf { it.first == accountKey }?.second,
+            directOnly = isDirectOnly,
+        )
     }
 
     companion object {
@@ -775,6 +955,15 @@ class SiloDirectCoordinator(
 
         /** The server sends 5 or 30. A longer wait is not one worth holding a fetch for. */
         const val MAX_RETRY_AFTER_SECONDS = 60L
+
+        /** A Direct-only start waits this long at most for its client to be decided. */
+        const val DECISION_WAIT_MS = 5_000L
+
+        /** A Direct-only start with no usable client waits this long at most for its account's Local route. */
+        const val LOCAL_ROUTE_WAIT_MS = 5_000L
+
+        /** Reasons published while a client may still be made for the account. */
+        private val UNDECIDED = setOf("not_started", "checking_capability")
 
         /** Reasons that come before any server question. */
         private val UNSERVED = setOf("no_server", "signed_out", "not_https")

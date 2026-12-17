@@ -16,12 +16,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -50,9 +54,13 @@ import org.siloserver.silo.repository.ServerIdentityRepository
  * sign-out goes on without it.
  */
 object SiloDirect {
-    @Volatile
-    var coordinator: SiloDirectCoordinator? = null
-        private set
+    private val installed = kotlinx.coroutines.flow.MutableStateFlow<SiloDirectCoordinator?>(null)
+
+    val coordinator: SiloDirectCoordinator? get() = installed.value
+
+    /** The installed coordinator's state, or null while none is installed. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val states: Flow<DirectState?> = installed.flatMapLatest { it?.state ?: flowOf(null) }
 
     /** The open routes, oldest first. */
     private val openRoutes = java.util.concurrent.CopyOnWriteArrayList<org.siloserver.silo.common.player.PlaybackRoute>()
@@ -89,7 +97,7 @@ object SiloDirect {
 
     /** The starter installs the process's coordinator; tests install their own and null after. */
     fun install(coordinator: SiloDirectCoordinator?) {
-        this.coordinator = coordinator
+        installed.value = coordinator
         planActionHandler?.let { coordinator?.planActionHandler = it }
     }
 
@@ -133,16 +141,43 @@ internal fun directAccountOf(entry: ServerEntry?, account: AccountEntry?, device
 }
 
 /**
- * `playback.connection_path` of each active saved account in turn. The value
- * belongs to the device and the account: a profile switch or a new address
- * changes nothing, and no account reads `automatic`.
+ * This flow, subscribed again after each failure: [unreadable] is told, and
+ * the next read follows after a wait that doubles from one second to at
+ * most [CONNECTION_PATH_RETRY_MAX_MS], and starts over after a read that
+ * worked. A failed read must not end the collection, or no later change of
+ * the setting or the account would reach Silo Direct for the rest of the
+ * process.
+ */
+internal fun <T> Flow<T>.readAgainWhenUnreadable(unreadable: (Throwable) -> Unit): Flow<T> = flow {
+    var failures = 0
+    emitAll(
+        onEach { failures = 0 }.retryWhen { cause, _ ->
+            unreadable(cause)
+            delay((1_000L shl failures.coerceAtMost(5)).coerceAtMost(CONNECTION_PATH_RETRY_MAX_MS))
+            failures++
+            true
+        },
+    )
+}
+
+internal const val CONNECTION_PATH_RETRY_MAX_MS = 30_000L
+
+/**
+ * `playback.connection_path` of each active saved account in turn, with the
+ * account it was read for. The value belongs to the device and the account:
+ * a profile switch or a new address changes nothing, and no account reads
+ * `automatic`.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-internal fun connectionPaths(accountIds: Flow<String?>, read: (accountId: String) -> Flow<String>): Flow<ConnectionPath> =
+internal fun connectionPaths(accountIds: Flow<String?>, read: (accountId: String) -> Flow<String>): Flow<AccountConnectionPath> =
     accountIds.distinctUntilChanged()
-        .flatMapLatest { id -> if (id == null) flowOf(CONNECTION_PATH_AUTOMATIC) else read(id) }
-        .map(::connectionPathOf)
+        .flatMapLatest { id ->
+            (if (id == null) flowOf(CONNECTION_PATH_AUTOMATIC) else read(id)).map { AccountConnectionPath(id, connectionPathOf(it)) }
+        }
         .distinctUntilChanged()
+
+/** A stored connection path and the saved account ([localAccountId], null: none) it was read for. */
+internal data class AccountConnectionPath(val localAccountId: String?, val path: ConnectionPath)
 
 /**
  * Feeds [SiloDirectCoordinator] on Android, for the phone and TV apps alike:
@@ -175,8 +210,9 @@ class SiloDirectStarter private constructor(
         }
         scope.launch {
             connectionPaths(registry.activeAccount.map { it?.localAccountId }, settings::connectionPathFlow)
-                .catch { Log.w(TAG, "connection path unreadable: ${it::class.simpleName}") }
-                .collect { coordinator.connectionPath(it) }
+                // Unreadable, the account's value stays unknown: its starts wait, then are not sent.
+                .readAgainWhenUnreadable { Log.w(TAG, "connection path unreadable: ${it::class.simpleName}") }
+                .collect { coordinator.connectionPath(it.path, it.localAccountId) }
         }
         scope.launch {
             LocalRoutes.state.active.collect { coordinator.localRoute(it?.serverId) }
@@ -262,6 +298,8 @@ class SiloDirectStarter private constructor(
                 },
                 log = { Log.i(TAG, it) },
                 handlers = Dispatchers.Default,
+                // The stored path comes from the settings store after this starts: a start in between waits for it.
+                awaitsConnectionPath = true,
             )
             return SiloDirectStarter(
                 context = context.applicationContext,

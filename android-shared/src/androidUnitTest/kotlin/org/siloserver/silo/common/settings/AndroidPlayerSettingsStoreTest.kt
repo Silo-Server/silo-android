@@ -1897,6 +1897,32 @@ class AndroidPlayerSettingsStoreTest {
         assertEquals(1, fakeFlusher.flushNowCount)
     }
 
+    @Test
+    fun `the connection path writer sets the saved account's value, whatever its profile or address, and no other account's`() = runTest {
+        val shared = org.siloserver.silo.common.profiles.InMemoryPrefs()
+        val first = "11111111-1111-4111-8111-111111111111"
+        val second = "22222222-2222-4222-8222-222222222222"
+        fun store(profileId: String?, url: String?) = AndroidPlayerSettingsStore(
+            context = mockContextStub(),
+            legacyCache = fakeLegacyCache,
+            getActiveProfileId = { profileId },
+            getServerUrl = { url },
+            serverSettingsFlusher = fakeFlusher,
+            getActiveAccountId = { first },
+            accountDevicePrefs = { shared },
+            dataStoreFactory = { _, id -> PreferenceDataStoreFactory.create(produceFile = { File(tempFolder.root, "ds_write_$id.preferences_pb") }) },
+        )
+        store("p1", "https://a.example").setConnectionPath(first, CONNECTION_PATH_DIRECT_ONLY)
+        for ((profileId, url) in listOf("p1" to "https://a.example", "p2" to "https://a.example", null to null, "p1" to "https://b.example")) {
+            assertEquals(CONNECTION_PATH_DIRECT_ONLY, store(profileId, url).connectionPathFlow(first).first(), "$profileId $url")
+        }
+        assertEquals(CONNECTION_PATH_AUTOMATIC, store("p1", "https://a.example").connectionPathFlow(second).first())
+        // Written from another profile, it changes the same account's value; an unknown value is automatic.
+        store("p2", "https://b.example").setConnectionPath(first, "sideways")
+        assertEquals(CONNECTION_PATH_AUTOMATIC, store("p1", "https://a.example").connectionPathFlow(first).first())
+        assertEquals(setOf(first), org.siloserver.silo.common.store.AccountScopedKeys.accountIdsIn(shared.all.keys.single()))
+    }
+
     /**
      * `Context` is needed by the AndroidPlayerSettingsStore constructor only as a
      * fallback for the default `dataStoreFactory`. Our tests inject a custom

@@ -205,7 +205,7 @@ class SiloDirectPlaybackTest {
     fun `the opener answers whether the device is direct-only from its connection path`() = runTest {
         val (playback, _, _) = setUp()
         assertFalse(playback.isDirectOnly)
-        coordinator!!.connectionPath(ConnectionPath.DIRECT_ONLY)
+        coordinator!!.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
         runCurrent()
         assertTrue(playback.isDirectOnly)
     }

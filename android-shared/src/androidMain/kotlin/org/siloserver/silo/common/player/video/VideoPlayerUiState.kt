@@ -32,6 +32,8 @@ sealed interface VideoPlayerUiState {
          * the English (or server) text for logs and diagnostics.
          */
         @StringRes val messageRes: Int? = null,
+        /** The session manager answered `direct_unavailable`: the screen shows the Direct-unavailable stop. */
+        val directUnavailable: Boolean = false,
     ) : VideoPlayerUiState {
         override val hasPlayableMedia: Boolean = false
     }

@@ -12,9 +12,19 @@ import org.siloserver.silo.network.AuthScopeSnapshot
 fun interface PlaybackMediaTransport {
     /**
      * The advice for a request that [scope] sends. Not eligible unless a
-     * Direct client exists and its account is [scope]'s own durable login.
+     * Direct client exists and its account is [scope]'s own durable login,
+     * or the device is Direct only and [scope] is that login.
      */
     suspend fun advise(scope: AuthScopeSnapshot): MediaTransportAdvice
+
+    /**
+     * The advice for a start that [scope] sends to a server that cannot
+     * serve Silo Direct to it (no header-authenticated media), so never
+     * [MediaTransportAdvice.Send]. A Direct-only device follows Silo rule 5
+     * there too: [MediaTransportAdvice.LocalOnly] or
+     * [MediaTransportAdvice.Stop]. Everything else is not eligible.
+     */
+    suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot): MediaTransportAdvice = MediaTransportAdvice.NotEligible
 
     companion object {
         /** No Silo Direct: every request goes out without `media_transport`. */
@@ -31,6 +41,13 @@ sealed interface MediaTransportAdvice {
 
     /** A direct-only device has no path: send nothing (Silo rule 5). */
     data object Stop : MediaTransportAdvice
+
+    /**
+     * A direct-only device with no usable client, on its active Local route:
+     * the request goes out as [NotEligible]'s does, and each plan of the
+     * attempt plays only on a URL that route covers (Silo rule 5).
+     */
+    data object LocalOnly : MediaTransportAdvice
 }
 
 /**

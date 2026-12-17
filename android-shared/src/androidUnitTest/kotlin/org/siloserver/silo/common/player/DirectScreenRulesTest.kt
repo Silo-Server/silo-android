@@ -30,6 +30,15 @@ class DirectScreenRulesTest {
     }
 
     @Test
+    fun `a restart for a lost Local route is taken only for the screen's own session, with no error and a load to repeat`() {
+        assertTrue(directRestartAccepted(showsSession = true, showsError = false, hasLoad = true))
+        // The manager then stops the session as before.
+        assertFalse(directRestartAccepted(showsSession = false, showsError = false, hasLoad = true))
+        assertFalse(directRestartAccepted(showsSession = true, showsError = true, hasLoad = true))
+        assertFalse(directRestartAccepted(showsSession = true, showsError = false, hasLoad = false))
+    }
+
+    @Test
     fun `a forced mount of a superseded seek lands where the viewer asked last, when the plan reaches it`() {
         val timeline = PlaybackTimelineV3(sourceStartSeconds = 100.0, playerStartSeconds = 0.0, timelineOffsetSeconds = 100.0)
         // The viewer asked for 250 last: the plan's timeline reaches it.

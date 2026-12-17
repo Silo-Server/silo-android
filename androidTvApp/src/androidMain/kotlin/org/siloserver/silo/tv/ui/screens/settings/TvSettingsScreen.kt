@@ -65,6 +65,10 @@ import org.siloserver.silo.common.i18n.AppLanguageStore
 import org.siloserver.silo.common.i18n.appLanguageOptions
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.player.ArabicSubtitleTypeface
+import org.siloserver.silo.common.settings.CONNECTION_PATH_AUTOMATIC
+import org.siloserver.silo.common.settings.CONNECTION_PATH_DIRECT_ONLY
+import org.siloserver.silo.common.settings.ConnectionPathSettingsModel
+import org.siloserver.silo.common.settings.ConnectionPathUiState
 import org.siloserver.silo.common.ui.withSubtitleBrightness
 import org.siloserver.silo.common.settings.profileLaunchDescription
 import org.siloserver.silo.common.settings.profileLaunchTitle
@@ -332,6 +336,7 @@ fun TvSettingsScreen(
         onUseProfileSetting = viewModel::onUseProfileSetting,
         seekIntervals = viewModel.seekIntervals,
         connectionSpeed = viewModel.connectionSpeed,
+        connectionPath = viewModel.connectionPath,
         onSubtitleModeChanged = viewModel::onSubtitleModeChanged,
         onSubtitleLanguageChanged = viewModel::onSubtitleLanguageChanged,
         onMetadataLanguageChanged = viewModel::onMetadataLanguageChanged,
@@ -489,6 +494,7 @@ private fun SettingsSplitLayout(
     onUseProfileSetting: (String) -> Unit,
     seekIntervals: SeekIntervalSettingsModel? = null,
     connectionSpeed: ConnectionSpeedSettingsModel? = null,
+    connectionPath: ConnectionPathSettingsModel? = null,
     onSubtitleModeChanged: (SubtitleMode) -> Unit,
     onSubtitleLanguageChanged: (String) -> Unit,
     onMetadataLanguageChanged: (String) -> Unit,
@@ -578,6 +584,7 @@ private fun SettingsSplitLayout(
             onUseProfileSetting = onUseProfileSetting,
             seekIntervals = seekIntervals,
             connectionSpeed = connectionSpeed,
+            connectionPath = connectionPath,
             onSubtitleModeChanged = onSubtitleModeChanged,
             onSubtitleLanguageChanged = onSubtitleLanguageChanged,
             onMetadataLanguageChanged = onMetadataLanguageChanged,
@@ -870,6 +877,7 @@ private fun SettingsDetailPane(
     onUseProfileSetting: (String) -> Unit,
     seekIntervals: SeekIntervalSettingsModel? = null,
     connectionSpeed: ConnectionSpeedSettingsModel? = null,
+    connectionPath: ConnectionPathSettingsModel? = null,
     onSubtitleModeChanged: (SubtitleMode) -> Unit,
     onSubtitleLanguageChanged: (String) -> Unit,
     onMetadataLanguageChanged: (String) -> Unit,
@@ -934,6 +942,7 @@ private fun SettingsDetailPane(
                 onUseProfileSetting = onUseProfileSetting,
                 seekIntervals = seekIntervals,
                 connectionSpeed = connectionSpeed,
+                connectionPath = connectionPath,
             )
             TvSettingsCategory.Subtitles -> TvSubtitleSettingsPane(
                 state = state,
@@ -1237,6 +1246,7 @@ private fun TvPlaybackSettingsPane(
     onUseProfileSetting: (String) -> Unit,
     seekIntervals: SeekIntervalSettingsModel? = null,
     connectionSpeed: ConnectionSpeedSettingsModel? = null,
+    connectionPath: ConnectionPathSettingsModel? = null,
 ) {
     var activePicker by remember { mutableStateOf<PlaybackPicker?>(null) }
     var confirmingReset by remember { mutableStateOf(false) }
@@ -1256,6 +1266,7 @@ private fun TvPlaybackSettingsPane(
     val bufferingQualityFocus = remember { FocusRequester() }
     val seekState = seekIntervals?.state?.collectAsState()?.value
     val connectionState = connectionSpeed?.state?.collectAsState()?.value
+    val pathState = connectionPath?.state?.collectAsState()?.value ?: ConnectionPathUiState()
     var seekPicker by remember { mutableStateOf<Pair<SeekMedia, SeekDirection>?>(null) }
     // Where focus goes when a skip-interval group drops the focused row and
     // has no row of its own left to take it (the row just above the groups).
@@ -1381,11 +1392,14 @@ private fun TvPlaybackSettingsPane(
             }
         }
         // Under Streaming, whose buffering and learned-limit rows it explains.
-        if (connectionState?.visible == true) {
+        val shownSpeed = connectionState?.takeIf { it.visible }?.shownIn(state.bufferingQualityMode, state.learnedLimit)
+        if (shownSpeed != null || pathState.visible) {
             item {
                 TvConnectionSettingsGroup(
-                    state = connectionState.shownIn(state.bufferingQualityMode, state.learnedLimit),
+                    speed = shownSpeed,
+                    path = pathState,
                     onTestSpeed = { connectionSpeed?.testSpeed() },
+                    onConnectionPath = { activePicker = PlaybackPicker.ConnectionPath },
                 )
             }
         }
@@ -1649,6 +1663,19 @@ private fun TvPlaybackSettingsPane(
             selectedId = state.resumeRewindSeconds.toString(),
             onSelect = { id ->
                 id.toIntOrNull()?.let(onResumeRewindSecondsChanged)
+                activePicker = null
+            },
+            onDismiss = { activePicker = null },
+        )
+        PlaybackPicker.ConnectionPath -> TvSettingsPickerSheet(
+            title = stringResource(CommonR.string.settingsManifest_playback_connection_path_label),
+            options = listOf(
+                PickerOption(CONNECTION_PATH_AUTOMATIC, stringResource(CommonR.string.settingsManifest_playback_connection_path_option_automatic)),
+                PickerOption(CONNECTION_PATH_DIRECT_ONLY, stringResource(CommonR.string.settingsManifest_playback_connection_path_option_direct_only)),
+            ),
+            selectedId = if (pathState.directOnly) CONNECTION_PATH_DIRECT_ONLY else CONNECTION_PATH_AUTOMATIC,
+            onSelect = { id ->
+                connectionPath?.set(id == CONNECTION_PATH_DIRECT_ONLY)
                 activePicker = null
             },
             onDismiss = { activePicker = null },
@@ -2463,6 +2490,7 @@ private enum class PlaybackPicker {
     BufferingQualityMode,
     ResumeRewind,
     PassOutThreshold,
+    ConnectionPath,
 }
 
 /** The label each intro-skip mode is offered under. The copy is fixed by the contract. */

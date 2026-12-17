@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
+import kotlinx.coroutines.withContext
 import org.siloserver.silo.common.store.AccountScopedKeys
 import org.siloserver.silo.domain.player.BufferingQualityMode
 import org.siloserver.silo.domain.player.IntroSkipMode
@@ -366,6 +367,12 @@ class AndroidPlayerSettingsStore(
     override fun connectionPathFlow(accountId: String): Flow<String> {
         val key = AccountDeviceSettings.key(accountId, SettingKeys.PLAYBACK_CONNECTION_PATH)
         return AccountDeviceSettings.stringFlow(accountDevicePrefs(), key, CONNECTION_PATH_AUTOMATIC)
+    }
+
+    override suspend fun setConnectionPath(accountId: String, value: String) {
+        val key = AccountDeviceSettings.key(accountId, SettingKeys.PLAYBACK_CONNECTION_PATH)
+        val stored = if (value == CONNECTION_PATH_DIRECT_ONLY) CONNECTION_PATH_DIRECT_ONLY else CONNECTION_PATH_AUTOMATIC
+        withContext(Dispatchers.IO) { accountDevicePrefs().edit().putString(key, stored).commit() }
     }
 
     override val keepWatchedDownloadsFlow: Flow<Boolean> =
