@@ -55,6 +55,7 @@ import org.siloserver.silo.android.ui.components.TabTopBarActions
 import org.siloserver.silo.android.ui.navigation.BottomNavMinimizeTracker
 import org.siloserver.silo.android.ui.navigation.BottomNavAccessory
 import org.siloserver.silo.android.ui.navigation.rememberNonShrinking
+import org.siloserver.silo.android.ui.metadata.LocalManagement
 import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.android.ui.navigation.LocalBottomNavPageMovedItself
 import org.siloserver.silo.android.ui.navigation.LocalBottomNavScrolledToTop
@@ -602,7 +603,8 @@ fun MainScreen(
                     .siloPageBackdrop(),
             ) {
                 when (currentTab) {
-                    Tab.Home -> {
+                    // Keep curation in the title menu while browsing Home and Libraries.
+                    Tab.Home -> CompositionLocalProvider(LocalManagement provides null) {
                         val homeViewModel = koinViewModel<HomeViewModel>()
                         HomeScreen(
                             onItemClick = { contentId, libraryId ->
@@ -632,7 +634,7 @@ fun MainScreen(
                             onSignOutClick = ::signOutFromProfileMenu,
                         )
                     }
-                    Tab.Libraries -> {
+                    Tab.Libraries -> CompositionLocalProvider(LocalManagement provides null) {
                         val shuffleLauncher = org.siloserver.silo.android.ui.screens.shuffle.rememberShuffleLauncher { shuffle ->
                             navController.navigate(
                                 org.siloserver.silo.android.ui.screens.shuffle.shufflePlayerRoute(
