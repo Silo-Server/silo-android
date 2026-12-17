@@ -422,9 +422,9 @@ private fun RailRow(
     name: String,
     server: ServerEntry?,
     selected: Boolean,
-    icon: ImageVector = Icons.Filled.Add,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    icon: ImageVector = Icons.Filled.Add,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()

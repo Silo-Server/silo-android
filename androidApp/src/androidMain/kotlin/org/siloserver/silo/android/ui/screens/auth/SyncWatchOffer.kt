@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.core.content.edit
 import kotlinx.coroutines.CancellationException
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.sync.PhoneSync
@@ -27,12 +28,16 @@ internal class SyncWatchOffer(context: Context) {
 
     fun watched() {
         if (pending || preferences.getBoolean("shown", false)) return
-        preferences.edit().putBoolean("watched", true).apply()
+        preferences.edit { putBoolean("watched", true) }
         pending = true
     }
 
     fun finish() {
-        preferences.edit().putBoolean("launch_v2", true).putBoolean("shown", true).remove("watched").apply()
+        preferences.edit {
+            putBoolean("launch_v2", true)
+            putBoolean("shown", true)
+            remove("watched")
+        }
         pending = false
     }
 }

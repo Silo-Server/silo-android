@@ -50,7 +50,7 @@ internal fun SyncQr(value: String) {
 @Composable
 internal fun cameraReady(): Boolean {
     val context = LocalContext.current
-    return context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA) &&
+    return context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) &&
         context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 }
 
@@ -77,7 +77,8 @@ internal fun SyncScanner(onRead: (String) -> Unit) {
                 override fun surfaceCreated(holder: SurfaceHolder) {
                     try {
                         if (worker.isShutdown) worker = Executors.newSingleThreadExecutor()
-                        val lens = Camera.open()
+                        // The default open returns null on tablets with only a front camera.
+                        val lens = Camera.open() ?: Camera.open(0)
                         camera = lens
                         lens.setDisplayOrientation(90)
                         val params = lens.parameters
