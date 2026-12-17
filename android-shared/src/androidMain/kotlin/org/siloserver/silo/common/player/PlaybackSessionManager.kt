@@ -4433,6 +4433,8 @@ open class PlaybackSessionManager(
         if (!activeVideoAttempt.compareAndSet(active, reported)) return
         val firstFrameMs = SystemClock.elapsedRealtime() - active.startedAtElapsedRealtimeMs
         DiagnosticsPlaybackLogger.firstFrame(firstFrameMs)
+        // For timing a tap to its first frame against the Silo Direct lines; counted from admission.
+        Log.i(TAG, "first video frame first_frame_ms=$firstFrameMs media_transport=${active.plan.mediaTransport ?: "none"}")
         emitRouteEvent(
             PlaybackRouteEventV3(
                 playbackAttemptId = active.playbackAttemptId,
