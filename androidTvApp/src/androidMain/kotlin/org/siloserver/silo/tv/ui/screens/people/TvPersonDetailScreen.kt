@@ -91,8 +91,10 @@ import org.siloserver.silo.tv.ui.theme.DarkSurfaceElevated
 import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.tv.ui.theme.tvPresetGridColumns
 import java.time.LocalDate
+import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
+import org.siloserver.silo.common.requests.rememberRequestRouter
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.R as CommonR
 
@@ -119,6 +121,10 @@ fun TvPersonDetailScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val missing by viewModel.missingState.collectAsState()
+    // As on every other request surface: a card opens its library item once
+    // the title is in the library, otherwise its request page, seeded with
+    // the card so the page's first frame isn't blank.
+    val requestRouter = rememberRequestRouter(koinInject(), onOpenItemDetail, onOpenRequestDetail)
 
     BackHandler(enabled = true) { onBack() }
 
@@ -148,7 +154,7 @@ fun TvPersonDetailScreen(
                 onRetryMissing = viewModel::retryMissing,
                 onRetryMissingRequests = viewModel::retryMissingRequests,
                 onLoadMoreMissing = viewModel::loadMoreMissing,
-                onOpenMissing = { onOpenRequestDetail(it.result.mediaType, it.result.tmdbId) },
+                onOpenMissing = { requestRouter.openResult(it.result) },
             )
         }
     }

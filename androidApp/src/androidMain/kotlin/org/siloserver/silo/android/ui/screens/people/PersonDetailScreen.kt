@@ -78,6 +78,8 @@ import org.siloserver.silo.model.request.PersonMissingTitle
 import org.siloserver.silo.viewmodel.PersonFilmographyView
 import org.siloserver.silo.viewmodel.PersonMissingTitlesState
 import java.time.LocalDate
+import org.koin.compose.koinInject
+import org.siloserver.silo.common.requests.rememberRequestRouter
 import org.siloserver.silo.common.R as CommonR
 
 private val SafePadding = 16.dp
@@ -100,6 +102,10 @@ fun PersonDetailScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val missing by viewModel.missingState.collectAsState()
+    // As on every other request surface: a card opens its library item once
+    // the title is in the library, otherwise its request page, seeded with
+    // the card so the page's first frame isn't blank.
+    val requestRouter = rememberRequestRouter(koinInject(), onItemClick, onRequestDetailClick)
     val context = LocalContext.current
     // A failed Request says so where the viewer is looking, as My Requests
     // does, rather than above a grid they may have scrolled far down.
@@ -150,7 +156,7 @@ fun PersonDetailScreen(
                     onRetryMissingRequests = viewModel::retryMissingRequests,
                     onLoadMoreMissing = viewModel::loadMoreMissing,
                     onRequestMissing = viewModel::requestMissing,
-                    onOpenMissing = { onRequestDetailClick(it.result.mediaType, it.result.tmdbId) },
+                    onOpenMissing = { requestRouter.openResult(it.result) },
                 )
                 }
             }
