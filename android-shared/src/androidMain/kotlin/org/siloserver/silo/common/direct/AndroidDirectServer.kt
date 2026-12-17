@@ -29,9 +29,9 @@ internal class AndroidDirectServer(
         return enrollAnswerOf(api.enroll(scope, nodeKey, connectionPath.wire))
     }
 
-    override suspend fun withdraw(account: DirectAccount): Boolean {
-        val scope = loginOf(account) ?: return false
-        return api.withdraw(scope) is ApiResult.Success
+    override suspend fun withdraw(account: DirectAccount): WithdrawAnswer {
+        val scope = loginOf(account) ?: return WithdrawAnswer.NOT_SENT
+        return if (api.withdraw(scope) is ApiResult.Success) WithdrawAnswer.DONE else WithdrawAnswer.REFUSED
     }
 
     override suspend fun identify(account: DirectAccount): IdentityAnswer = when (probeIdentity(account.entryId)) {

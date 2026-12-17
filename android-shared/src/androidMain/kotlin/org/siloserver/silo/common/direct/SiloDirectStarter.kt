@@ -70,9 +70,6 @@ object SiloDirect {
         coordinator?.noteIntent(Intent.PLAY)
     }
 
-    /** See [SiloDirectCoordinator.isClientIdentity]; false with no coordinator. */
-    suspend fun isClientIdentity(): Boolean = coordinator?.isClientIdentity() == true
-
     /** See [SiloDirectCoordinator.signingOut]. */
     suspend fun <T> signingOut(entryId: String, accountId: String?, discard: suspend () -> T): T {
         val current = coordinator ?: return discard()
@@ -230,6 +227,7 @@ class SiloDirectStarter private constructor(
                     registry.entries.value.firstOrNull { it.id == entryId }?.let { identities.verify(it) }
                 },
                 log = { Log.i(TAG, it) },
+                handlers = Dispatchers.Default,
             )
             return SiloDirectStarter(
                 context = context.applicationContext,

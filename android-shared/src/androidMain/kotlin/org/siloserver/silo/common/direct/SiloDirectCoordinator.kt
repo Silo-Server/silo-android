@@ -1,5 +1,7 @@
 package org.siloserver.silo.common.direct
 
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -39,6 +41,8 @@ class SiloDirectCoordinator(
     private val clients: DirectClientFactory,
     private val server: DirectServer,
     private val log: (String) -> Unit,
+    /** Where plan action handlers run: off [scope]'s one thread in the app, so a slow handler holds nothing here up. */
+    private val handlers: CoroutineContext = EmptyCoroutineContext,
     private val withdrawTimeoutMs: Long = WITHDRAW_TIMEOUT_MS,
     private val maxRetryAfterSeconds: Long = MAX_RETRY_AFTER_SECONDS,
 ) {
@@ -63,6 +67,12 @@ class SiloDirectCoordinator(
 
     // Inputs
     private var account: DirectAccount? = null
+    /**
+     * The active account's setting. It arrives apart from the account, so a
+     * client made in the moment between an account switch and its setting
+     * starts on the previous account's value; the setting that follows
+     * corrects it, and the bundle enrolls again with it.
+     */
     private var connectionPath = ConnectionPath.AUTOMATIC
     private var localRouteEntryId: String? = null
     /**
@@ -94,14 +104,14 @@ class SiloDirectCoordinator(
     private var localRouteActive = false
     private var observer: Job? = null
     private var capabilityJob: Job? = null
-    /** The running work of started actions, by action ID. */
+    /** The running enrollments, by action ID. */
     private val actionJobs = mutableMapOf<String, Job>()
     /** IDs of the actions in the latest status that have been started or handed to a handler. */
     private val started = mutableSetOf<String>()
     private var latest: DirectStatus? = null
     /** A capability fetch or an enrollment waited for the account's own login. */
     private var waitingForLogin = false
-    /** The last capability fetch got no answer; a network that comes up fetches again. */
+    /** The last capability fetch brought no document; a network that comes up fetches again. */
     private var capabilityFailed = false
 
     /** The active server and account, or null with none. A change of client identity closes the old client first. */
@@ -129,7 +139,7 @@ class SiloDirectCoordinator(
         scope.launch {
             if (path == connectionPath) return@launch
             connectionPath = path
-            client?.setConnectionPath(path)
+            client?.let { guarded("connection path") { it.setConnectionPath(path) } }
         }
     }
 
@@ -146,7 +156,7 @@ class SiloDirectCoordinator(
         scope.launch { lifecycle.withLock { fetchCapability() } }
     }
 
-    /** The default network came up or changed. Fetches the document again only when the last fetch got no answer. */
+    /** The default network came up or changed. Fetches the document again only when the last fetch brought none. */
     fun networkAvailable() {
         scope.launch {
             if (!capabilityFailed) return@launch
@@ -159,26 +169,18 @@ class SiloDirectCoordinator(
         scope.launch {
             val current = client ?: return@launch
             if (!ownLoginOf(target)) return@launch
-            if (current === client) current.noteIntent(intent)
+            if (current === client) guarded("intent") { current.noteIntent(intent) }
         }
-    }
-
-    /**
-     * Whether the identity in use now is the client's: a client exists and its
-     * account's own durable login is the one in use, not a borrowed identity
-     * or another account.
-     */
-    suspend fun isClientIdentity(): Boolean = withContext(confined) {
-        client != null && ownLoginOf(target)
     }
 
     /**
      * Signs [accountId] on [entryId] out in the contract's order: stops acting
      * for the account, withdraws the enrollment with the login session, closes
      * the client, then runs [discard], the credential discard. A withdrawal
-     * that fails or takes over [withdrawTimeoutMs] does not stop it;
-     * cancellation does. No client is made for that account until [discard]
-     * has returned and [update] has been called again.
+     * that fails or takes over [withdrawTimeoutMs] does not stop it, and
+     * neither does a close that fails. Cancellation does, but the client it
+     * stopped is closed all the same. No client is made for that account
+     * until [discard] has returned and [update] has been called again.
      */
     suspend fun <T> signingOut(entryId: String, accountId: String?, discard: suspend () -> T): T {
         try {
@@ -195,9 +197,13 @@ class SiloDirectCoordinator(
                     if (leaving != null && leaving.entryId == entryId && leaving.localAccountId == accountId) {
                         val closing = stopActing("signing_out")
                         if (closing != null) {
-                            withdraw(leaving)
-                            closing.close()
-                            log("client closed (signing_out)")
+                            try {
+                                withdraw(leaving)
+                            } finally {
+                                // Nothing else holds the stopped client: a
+                                // sign-out cancelled here must still close it.
+                                closeQuietly(closing, "signing_out")
+                            }
                         }
                     }
                 }
@@ -219,12 +225,37 @@ class SiloDirectCoordinator(
         }
         log(
             when (answered) {
-                true -> "withdrew the enrollment"
-                false -> "withdraw refused"
+                WithdrawAnswer.DONE -> "withdrew the enrollment"
+                WithdrawAnswer.REFUSED -> "withdraw refused"
+                WithdrawAnswer.NOT_SENT -> "withdraw not sent: the account's login is not in use"
                 null -> "withdraw timed out"
             },
         )
     }
+
+    /** Closes a client that has been stopped. Never cancelled and never throws: what follows a close must still happen. */
+    private suspend fun closeQuietly(closing: DirectClient, reason: String) = withContext(NonCancellable) {
+        try {
+            closing.close()
+            log("client closed ($reason)")
+        } catch (e: Throwable) {
+            log("client close failed ($reason): ${e::class.simpleName}")
+        }
+    }
+
+    /** One call into the bundle: a failure costs that call, never the coordinator. */
+    private inline fun guarded(what: String, call: () -> Unit) {
+        try {
+            call()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            log("$what not taken: ${nameOf(e)}")
+        }
+    }
+
+    /** What a log may say of a failure: the bundle's code or the class, never a message, which can carry an address. */
+    private fun nameOf(failure: Throwable): String? = (failure as? SiloDirectException)?.code?.wire ?: failure::class.simpleName
 
     // Client lifecycle
 
@@ -237,7 +268,8 @@ class SiloDirectCoordinator(
                 val profileChanged = account?.profileId != target?.profileId
                 target = account
                 applyLocalRoute()
-                if (refetch || profileChanged || waitingForLogin) {
+                // A fetch already under way is as fresh as a foreground return needs.
+                if (profileChanged || waitingForLogin || (refetch && capabilityJob?.isActive != true)) {
                     val resume = waitingForLogin
                     waitingForLogin = false
                     fetchCapability()
@@ -245,10 +277,8 @@ class SiloDirectCoordinator(
                 }
                 return
             }
-            stopActing(reason)?.let { old ->
-                old.close()
-                log("client closed ($reason)")
-            }
+            val stopReason = reason.ifEmpty { "checking_capability" }
+            stopActing(stopReason)?.let { closeQuietly(it, stopReason) }
             if (key == null || account == null) {
                 if (reason == "missing_server_id" && account != null) askIdentity(account)
                 return
@@ -340,7 +370,7 @@ class SiloDirectCoordinator(
             return
         } catch (e: Throwable) {
             failedReason = if (e is SiloDirectException) "create_failed_${e.code.wire}" else "create_failed"
-            log("client not created: ${if (e is SiloDirectException) e.code.wire else e::class.simpleName}")
+            log("client not created: ${nameOf(e)}")
             failedKey = key
             stopActing(failedReason)
             return
@@ -349,7 +379,7 @@ class SiloDirectCoordinator(
         localRouteActive = false
         log("client created")
         publish(reason = null)
-        created.setConnectionPath(connectionPath)
+        guarded("connection path") { created.setConnectionPath(connectionPath) }
         applyLocalRoute(force = true)
         val made = generation
         observer = scope.launch {
@@ -363,7 +393,7 @@ class SiloDirectCoordinator(
         val active = localRouteEntryId != null && localRouteEntryId == target?.entryId
         if (!force && active == localRouteActive) return
         localRouteActive = active
-        current.setLocalRoute(active)
+        guarded("local route") { current.setLocalRoute(active) }
     }
 
     private suspend fun ownLoginOf(account: DirectAccount?): Boolean = account != null && try {
@@ -420,6 +450,7 @@ class SiloDirectCoordinator(
                     is CapabilityAnswer.RetryAfter -> {
                         if (retried || answer.afterSeconds > maxRetryAfterSeconds) {
                             log("capability unavailable; not retrying")
+                            capabilityFailed = true
                             if (client == null) publish("capability_failed")
                             return@launch
                         }
@@ -450,15 +481,9 @@ class SiloDirectCoordinator(
         }
     }
 
-    private suspend fun handOver(to: DirectClient, document: String) {
-        try {
-            to.setCapability(document)
-            log("capability handed over")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: SiloDirectException) {
-            log("capability not taken: ${e.code.wire}")
-        }
+    private suspend fun handOver(to: DirectClient, document: String) = guarded("capability") {
+        to.setCapability(document)
+        log("capability handed over")
     }
 
     // Status and actions
@@ -468,7 +493,7 @@ class SiloDirectCoordinator(
         latest = status
         val listed = status.actions.mapTo(mutableSetOf()) { it.id }
         started.retainAll(listed)
-        // An action that left the status was answered or replaced: its work stops.
+        // An enrollment whose action left the status was answered or replaced: its work stops.
         actionJobs.entries.removeAll { (id, job) ->
             (id !in listed).also { gone -> if (gone) job.cancel() } || job.isCompleted
         }
@@ -501,7 +526,10 @@ class SiloDirectCoordinator(
                 is DirectPlanAction -> {
                     val handler = planActionHandler ?: continue
                     started += action.id
-                    actionJobs[action.id] = scope.launch { deliver(handler, action) }
+                    // The handler's own work from here on. A `replan` leaves the
+                    // status as soon as its successor plan is opened, with the
+                    // handler still swapping the player: nothing here cancels it.
+                    scope.launch(handlers) { deliver(handler, action) }
                 }
                 else -> {
                     started += action.id
@@ -511,7 +539,7 @@ class SiloDirectCoordinator(
         }
     }
 
-    /** One delivery: a handler that fails ends only its own. */
+    /** One delivery: a handler that fails ends only its own, and has taken the action all the same. */
     private suspend fun deliver(handler: DirectPlanActionHandler, action: DirectPlanAction) {
         try {
             handler.handle(action)

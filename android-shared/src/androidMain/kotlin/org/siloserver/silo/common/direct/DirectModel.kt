@@ -161,6 +161,14 @@ sealed interface EnrollAnswer {
     data object NoLogin : EnrollAnswer
 }
 
+/** How a withdrawal ended. */
+enum class WithdrawAnswer {
+    DONE,
+    REFUSED,
+    /** The account's own login was not the one in use, so nothing went out. */
+    NOT_SENT,
+}
+
 /** How asking a server for its `server_id` went. */
 enum class IdentityAnswer {
     /** Recorded on the entry; the registry's update feeds the account again. */
@@ -178,8 +186,8 @@ interface DirectServer {
     suspend fun capability(account: DirectAccount): CapabilityAnswer
     suspend fun enroll(account: DirectAccount, nodeKey: String, connectionPath: ConnectionPath): EnrollAnswer
 
-    /** Whether the server answered 204. */
-    suspend fun withdraw(account: DirectAccount): Boolean
+    /** A 204 is [WithdrawAnswer.DONE]. */
+    suspend fun withdraw(account: DirectAccount): WithdrawAnswer
 
     /** Asks [account]'s server for its `server_id` and records it. */
     suspend fun identify(account: DirectAccount): IdentityAnswer
@@ -194,6 +202,12 @@ interface DirectServer {
 /**
  * Handles the actions that belong to an open plan. The playback side
  * registers one once it opens plans; until then the coordinator keeps them.
+ *
+ * Each action is handed over once. The coordinator does not cancel a handler
+ * at work, not when its action leaves the status and not when the client
+ * closes, so the handler finds out from its own calls that the plan or the
+ * client is gone. A handler that throws has taken its action: it is not
+ * offered again.
  */
 fun interface DirectPlanActionHandler {
     suspend fun handle(action: DirectPlanAction)

@@ -10,6 +10,7 @@ import org.siloserver.silo.common.direct.DirectServer
 import org.siloserver.silo.common.direct.EnrollAnswer
 import org.siloserver.silo.common.direct.IdentityAnswer
 import org.siloserver.silo.common.direct.SiloDirectCoordinator
+import org.siloserver.silo.common.direct.WithdrawAnswer
 
 /**
  * A Silo Direct coordinator with one client for [account], recording the
@@ -21,7 +22,7 @@ internal fun TestScope.directWithClient(account: DirectAccount, events: MutableL
         when (name) {
             "capability" -> CapabilityAnswer.Document("""{"state":"available","allowed":true}""")
             "enroll" -> EnrollAnswer.NoResponse
-            "withdraw" -> { events += "withdraw"; true }
+            "withdraw" -> { events += "withdraw"; WithdrawAnswer.DONE }
             "identify" -> IdentityAnswer.UNKNOWN
             "isOwnLogin" -> true
             else -> Unit
