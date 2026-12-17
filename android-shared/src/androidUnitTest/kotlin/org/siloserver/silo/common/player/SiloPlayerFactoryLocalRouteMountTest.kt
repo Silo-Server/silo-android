@@ -18,8 +18,10 @@ import org.siloserver.silo.network.HttpOrigin
 import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.network.httpOrigin
 import org.siloserver.silo.network.localroute.LocalRoute
+import org.siloserver.silo.network.localroute.LocalRouteHeaders
 import org.siloserver.silo.network.localroute.LocalRoutes
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 /**
  * The session manager judges a Direct-only device's stream by the Local
@@ -39,6 +41,59 @@ class SiloPlayerFactoryLocalRouteMountTest {
         localOrigin = HttpOrigin("https", "192.168.1.10", 443),
         generation = 1,
     )
+
+    @Test
+    fun `a stream's sidecar subtitles travel the Local route it started on`() {
+        val factory = factory { _, _ -> }
+        fun marked(url: String) = factory.sidecarRequestHeadersFor(android.net.Uri.parse(url))[LocalRouteHeaders.MEDIA]
+        fun mount(allowsLocalRoute: Boolean = true) = factory.buildMediaItem(
+            streamUrl = "/api/v2/stream/s1",
+            playMethod = PlayMethod.DIRECT,
+            serverUrl = server,
+            allowsLocalRoute = allowsLocalRoute,
+        )
+        val subtitle = "$server/api/v2/subtitles/42/3.vtt"
+        try {
+            // Nothing mounted: nothing marked.
+            assertNull(marked(subtitle))
+            LocalRoutes.state.publish(route)
+            mount()
+            assertEquals("1", marked(subtitle))
+            // Another address, or a path the route does not carry, stays where its URL names.
+            assertNull(marked("https://other.invalid/api/v2/subtitles/42/3.vtt"))
+            assertNull(marked("$server/static/3.vtt"))
+            // The route came back as a new generation: the subtitle follows its stream, which the
+            // transport now sends to the saved address.
+            LocalRoutes.state.publish(route.copy(generation = 2))
+            mount()
+            assertEquals("1", marked(subtitle))
+            // A stream kept off the route takes its subtitles with it.
+            LocalRoutes.state.publish(null)
+            factory.buildMediaItem(streamUrl = "/api/v2/stream/s2", playMethod = PlayMethod.DIRECT, serverUrl = server, allowsLocalRoute = true)
+            assertNull(marked(subtitle))
+        } finally {
+            LocalRoutes.state.publish(null)
+        }
+    }
+
+    private fun factory(streamMounted: (String, Long?) -> Unit): SiloPlayerFactory {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tokenManager = TokenManagerImpl()
+        return SiloPlayerFactory(
+            context = context,
+            tokenManager = tokenManager,
+            subtitleManager = SubtitleManager(),
+            httpDataSourceFactory = DefaultHttpDataSource.Factory(),
+            mediaAuthSession = MediaAuthSession(tokenManager, OkHttpClient()),
+            bandwidthMeter = DefaultBandwidthMeter.Builder(context).build(),
+            delayProcessor = DelayAudioProcessor(),
+            subtitleOffsetHolder = SubtitleOffsetHolder(),
+            libassBridge = LibassBridge(false),
+            playbackAnalytics = PlaybackAnalyticsListener(),
+            throughputMeter = PlaybackThroughputMeter(),
+            streamMounted = streamMounted,
+        )
+    }
 
     @Test
     fun `each mount reports the Local route generation its stream's requests carry`() {

@@ -249,7 +249,7 @@ class SiloDirectCoordinator(
     suspend fun mediaTransport(scope: AuthScopeSnapshot): MediaTransportAdvice =
         withContext(confined) {
             awaitDecision(scope)
-            if (!pathHeldFor(scope)) return@withContext MediaTransportAdvice.Stop
+            if (!pathHeldFor(scope)) return@withContext unknownPath()
             val current = client
             val served = target
             if (current != null && served != null && isAccountLogin(scope, served)) {
@@ -278,8 +278,14 @@ class SiloDirectCoordinator(
     suspend fun mediaTransportWithoutDirect(scope: AuthScopeSnapshot): MediaTransportAdvice =
         withContext(confined) {
             awaitDecision(scope)
-            if (pathHeldFor(scope)) withoutClient(scope) else MediaTransportAdvice.Stop
+            if (pathHeldFor(scope)) withoutClient(scope) else unknownPath()
         }
+
+    /** The answer while the start's account has no stored path held ([pathHeldFor]): not sent, and said in the log. */
+    private fun unknownPath(): MediaTransportAdvice {
+        log("start held: no stored connection path for its account")
+        return MediaTransportAdvice.Stop
+    }
 
     /**
      * [mediaTransport]'s answer with no usable client. A [MediaTransportAdvice.Stop]

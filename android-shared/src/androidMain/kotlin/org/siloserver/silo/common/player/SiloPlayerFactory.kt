@@ -228,13 +228,13 @@ class SiloPlayerFactory(
             playerDecodedDynamicRanges[player] ?: NO_DECODED_DYNAMIC_RANGE
         }
 
-    /** Sidecar subtitles: always the address their URL names. */
+    /** Sidecar subtitles: on the Local route their stream started on, else the address their URL names. */
     private val dataSourceFactory = AuthenticatedDataSourceFactory(
         context = context,
         httpDataSourceFactory = Http11SwitchingDataSourceFactory(sidecarSubtitleHttpDataSourceFactory, sidecarSubtitleHttp11DataSourceFactory) { http11Only },
         authSession = mediaAuthSession,
         serverUrlProvider = { serverUrl },
-        requestHeadersProvider = ::requestHeadersFor,
+        requestHeadersProvider = ::sidecarRequestHeadersFor,
         isResumableDirectPlayUri = ::isResumableDirectPlayUri,
     )
 
@@ -871,6 +871,21 @@ class SiloPlayerFactory(
         val generation = scope.generation ?: return emptyMap()
         if (!uri.isWithinIssued(scope.streamUri, includeDirectory = scope.isPlaylist)) return emptyMap()
         return mapOf(LocalRouteHeaders.MEDIA to generation.toString())
+    }
+
+    /**
+     * The headers of a sidecar subtitle request: a subtitle file is media as
+     * its stream is (Silo rules 4 and 5), so one on the stream's own address
+     * under `/api/` travels the Local route the stream started on, and goes
+     * to the saved address when the stream does.
+     */
+    internal fun sidecarRequestHeadersFor(uri: android.net.Uri): Map<String, String> {
+        val headers = requestHeadersFor(uri)
+        val scope = mediaRouteScope ?: return headers
+        val generation = scope.generation ?: return headers
+        val onStreamAddress = httpOrigin(uri.toString()) == httpOrigin(scope.streamUri.toString())
+        if (!onStreamAddress || uri.encodedPath?.startsWith("/api/") != true) return headers
+        return headers.withLocalRoute(mapOf(LocalRouteHeaders.MEDIA to generation.toString()))
     }
 
     private fun isResumableDirectPlayUri(uri: android.net.Uri): Boolean =
