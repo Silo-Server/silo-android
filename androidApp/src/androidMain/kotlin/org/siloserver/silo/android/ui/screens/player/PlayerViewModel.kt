@@ -2553,7 +2553,7 @@ class PlayerViewModel(
                 introRange = introOccurrence,
                 mode = introMode,
                 introKey = playbackKey,
-                onSeek = { seekToSec -> onSeek(seekToSec) },
+                onSeek = { seekToSec -> seekWithoutViewerAction(seekToSec) },
                 playbackActive = playbackActive,
                 controlsVisible = skipPillControlsVisible,
             )
@@ -2575,7 +2575,7 @@ class PlayerViewModel(
             ) { active, intro, upNext -> active && !intro.isVisible && !upNext },
             controlsVisible = skipPillControlsVisible,
             autoSkipRecap = autoSkipRecap,
-            onSeek = { seekToSec -> onSeek(seekToSec) },
+            onSeek = { seekToSec -> seekWithoutViewerAction(seekToSec) },
         )
     }
 
@@ -3879,6 +3879,13 @@ class PlayerViewModel(
         // dismiss. Room-driven corrective seeks go through seekImmediate and
         // are unaffected.
         if (_uiState.value.showUpNext) dismissUpNext()
+        cancelPendingQuickSkip()
+        beginAndExecuteSeek(position)
+    }
+
+    /** Automatic intro/recap skip seeks without resetting the pass-out streak. */
+    private fun seekWithoutViewerAction(position: Double) {
+        pendingApproachingEndVideoEnded = null
         cancelPendingQuickSkip()
         beginAndExecuteSeek(position)
     }

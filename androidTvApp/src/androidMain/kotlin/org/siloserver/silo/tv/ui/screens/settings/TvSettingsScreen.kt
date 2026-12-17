@@ -78,8 +78,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -1271,7 +1275,6 @@ private fun TvAppearanceSettingsPane(
                         onSelect = { size ->
                             onCardPresentationChanged(state.cardPresentation.copy(posterSize = size))
                         },
-                        caption = stringResource(CommonR.string.settings_cards_footer),
                     )
                 }
             }
@@ -3145,6 +3148,10 @@ internal fun SettingsToggleRow(
                     reportDetailFocus(true)
                     reportCaption(latestCaption)
                 }
+            }
+            .semantics(mergeDescendants = true) {
+                role = Role.Switch
+                toggleableState = ToggleableState(checked)
             },
     ) {
         Row(
