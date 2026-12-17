@@ -658,7 +658,7 @@ private fun TvDetailContent(
         // the hero fallback itself if the target never turns up.
         if (pendingSimilarContentId != null) return@LaunchedEffect
         listState.scrollToItem(0)
-        playFocus.claimFocusOrReport(target = "detail_play", action = "entry_fallback")
+        heroActionFocus.claimPrimary(action = "entry_fallback")
         // Play's initial focus claim can enqueue its own bring-into-view before
         // heroHasFocus observes the node. Let that request settle, then restore
         // the approved top framing (most visible on the compact Series hero).
@@ -720,10 +720,7 @@ private fun TvDetailContent(
             // suspension and re-checks it before requesting Play focus.
             scrollToFallback = { listState.scrollToItem(0) },
             requestFallbackFocus = {
-                playFocus.claimFocusOrReport(
-                    target = "detail_play",
-                    action = "similar_restore_fallback",
-                )
+                heroActionFocus.claimPrimary(action = "similar_restore_fallback")
             },
             dataTimeoutMillis = RESTORE_DATA_TIMEOUT_MS,
             attachmentTimeoutMillis = RESTORE_ATTACH_TIMEOUT_MS,
@@ -828,7 +825,10 @@ private fun TvDetailContent(
     // again, and until it answers the selection would offer Play.
     val offersPlay = gapsController == null || !SeasonPicker.selectsUnavailableSeason(state.seasons, state.selectedSeason)
     // Such a season's rail is its gap cards alone: it loads until they answer.
-    val awaitsUnavailableSeasonGaps = selectedUnavailableSeason?.let { gapsState?.gapsAnswered(it.contentId) == false } == true
+    // Back from another page, the list is read again: until it answers, a
+    // selected season the library has none of is still loading.
+    val awaitsUnavailableSeasonGaps = selectedUnavailableSeason?.let { gapsState?.gapsAnswered(it.contentId) == false } == true ||
+        (gapsState?.unavailableSeasonsSettled == false && SeasonPicker.selectsUnavailableSeason(state.seasons, state.selectedSeason))
     val gapRail = if (gapsController == null) null else rememberEpisodeGapRail(
         series = detail,
         season = selectedUnavailableSeason ?: state.seasons.getOrNull(selectedSeasonIndex),
@@ -2052,6 +2052,18 @@ private class TvHeroActionFocus(val play: FocusRequester) {
             last === startOver && !startOverShown -> play
             last === edition && !editionShown -> version
             else -> last
+        }
+
+    /**
+     * Focuses Play, or Watchlist while a season the library has none of
+     * hides Play; false when neither is attached.
+     */
+    fun claimPrimary(action: String): Boolean =
+        if (playbackShown) {
+            play.claimFocusOrReport(target = "detail_play", action = action)
+        } else {
+            watchlist.claimFocusOrReport(target = "detail_hero_action", action = action) ||
+                play.claimFocusOrReport(target = "detail_play", action = action)
         }
 
     /** Focuses [target], else Play; false when neither is attached. */

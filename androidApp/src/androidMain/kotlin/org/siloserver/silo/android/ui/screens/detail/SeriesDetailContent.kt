@@ -155,8 +155,10 @@ fun SeriesDetailContent(
     }
     val seasonPicker = rememberSeasonPicker(seasons, gapsState.unavailableSeasons, resetKey = detail.contentId)
     val selectedUnavailableSeason = seasonPicker.season(selectedSeasonNumber)
-    // Such a season's rail is its gap cards alone: it loads until they answer.
-    val awaitsUnavailableSeasonGaps = selectedUnavailableSeason?.let { !gapsState.gapsAnswered(it.contentId) } == true
+    // Such a season's rail is its gap cards alone: it loads until they answer,
+    // and back from another page until the list read again answers.
+    val awaitsUnavailableSeasonGaps = selectedUnavailableSeason?.let { !gapsState.gapsAnswered(it.contentId) } == true ||
+        (!gapsState.unavailableSeasonsSettled && SeasonPicker.selectsUnavailableSeason(seasons, selectedSeasonNumber))
     val selectedSeason = selectedUnavailableSeason ?: seasons.firstOrNull { it.seasonNumber == selectedSeasonNumber }
     // Nothing to play while a season the library has none of is selected:
     // decided from the library seasons, since the unavailable list is read
@@ -481,7 +483,9 @@ fun SeriesDetailContent(
                             val part = partTabs?.selected
                             val episodeId = part?.contentId ?: selectedEpisodeContentId
                             val children = listOfNotNull(
-                                selectedSeason?.let { MetadataTarget(it.contentId, "season", phoneSeasonLabel(resources, it), series = detail.contentId) },
+                                // Only a library season has metadata to manage.
+                                selectedSeason?.takeIf { selectedUnavailableSeason == null }
+                                    ?.let { MetadataTarget(it.contentId, "season", phoneSeasonLabel(resources, it), series = detail.contentId) },
                                 episodeId?.let {
                                     val number = part?.episodeNumber ?: selectedEpisode?.episodeNumber ?: loadedSelectedEpisodeDetail?.episodeNumber
                                     val code = number?.let { n -> episodeCode(resources, selectedSeasonNumber, n) }

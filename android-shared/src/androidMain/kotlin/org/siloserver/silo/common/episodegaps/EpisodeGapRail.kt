@@ -128,7 +128,9 @@ fun rememberEpisodeGapRail(
         controller.dismissRequestError()
     }
     if (season == null || episodesLoading) return null
-    val unavailable = railSeasons
+    // With no episodes on the rail, only the selected season's gaps stand in
+    // for them, never a prefetched neighbour's.
+    val unavailable = (if (episodes.isEmpty()) listOf(season) else railSeasons)
         .mapNotNull { shown -> state.unavailable[shown.contentId]?.takeIf { it.isNotEmpty() }?.let { shown.seasonNumber to it } }
         .toMap()
     if (unavailable.isEmpty() && missingSeasons.isEmpty()) return null
