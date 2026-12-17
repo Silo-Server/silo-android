@@ -43,8 +43,9 @@ class SiloPlayerFactoryLocalRouteMountTest {
     )
 
     @Test
-    fun `a stream's sidecar subtitles travel the Local route it started on`() {
-        val factory = factory { _, _ -> }
+    fun `a Direct-only device's sidecar subtitles travel the Local route their stream started on`() {
+        var directOnly = true
+        val factory = factory(directOnly = { directOnly }) { _, _ -> }
         fun marked(url: String) = factory.sidecarRequestHeadersFor(android.net.Uri.parse(url))[LocalRouteHeaders.MEDIA]
         fun mount(allowsLocalRoute: Boolean = true) = factory.buildMediaItem(
             streamUrl = "/api/v2/stream/s1",
@@ -59,6 +60,10 @@ class SiloPlayerFactoryLocalRouteMountTest {
             LocalRoutes.state.publish(route)
             mount()
             assertEquals("1", marked(subtitle))
+            // Any other device: the subtitle stays on the address its URL names.
+            directOnly = false
+            assertNull(marked(subtitle))
+            directOnly = true
             // Another address, or a path the route does not carry, stays where its URL names.
             assertNull(marked("https://other.invalid/api/v2/subtitles/42/3.vtt"))
             assertNull(marked("$server/static/3.vtt"))
@@ -76,7 +81,7 @@ class SiloPlayerFactoryLocalRouteMountTest {
         }
     }
 
-    private fun factory(streamMounted: (String, Long?) -> Unit): SiloPlayerFactory {
+    private fun factory(directOnly: () -> Boolean = { false }, streamMounted: (String, Long?) -> Unit): SiloPlayerFactory {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val tokenManager = TokenManagerImpl()
         return SiloPlayerFactory(
@@ -92,6 +97,7 @@ class SiloPlayerFactoryLocalRouteMountTest {
             playbackAnalytics = PlaybackAnalyticsListener(),
             throughputMeter = PlaybackThroughputMeter(),
             streamMounted = streamMounted,
+            directOnly = directOnly,
         )
     }
 

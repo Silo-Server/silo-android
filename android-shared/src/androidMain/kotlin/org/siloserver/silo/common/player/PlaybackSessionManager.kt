@@ -781,6 +781,9 @@ open class PlaybackSessionManager(
         stopSession(sessionId)
     }
 
+    /** This device's connection path is `direct_only`, as Silo Direct last took it. */
+    val isDirectOnly: Boolean get() = routes.isDirectOnly
+
     private val localRouteWatched = AtomicBoolean(false)
 
     /** The last session [restartIfOffLocalRoute] acted on, so it is acted on once. */

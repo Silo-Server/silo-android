@@ -143,6 +143,8 @@ class SiloPlayerFactory(
      * of its replaced Silo Direct routes ([PlaybackSessionManager.streamMounted]).
      */
     private val streamMounted: (streamUrl: String, localRouteGeneration: Long?) -> Unit = { _, _ -> },
+    /** This device's connection path is `direct_only` ([PlaybackSessionManager.isDirectOnly]). */
+    private val directOnly: () -> Boolean = { false },
 ) {
     val isTv: Boolean = TvModeDetector.isTv(context)
 
@@ -228,7 +230,7 @@ class SiloPlayerFactory(
             playerDecodedDynamicRanges[player] ?: NO_DECODED_DYNAMIC_RANGE
         }
 
-    /** Sidecar subtitles: on the Local route their stream started on, else the address their URL names. */
+    /** Sidecar subtitles: the address their URL names, or on a Direct-only device the Local route their stream started on. */
     private val dataSourceFactory = AuthenticatedDataSourceFactory(
         context = context,
         httpDataSourceFactory = Http11SwitchingDataSourceFactory(sidecarSubtitleHttpDataSourceFactory, sidecarSubtitleHttp11DataSourceFactory) { http11Only },
@@ -874,13 +876,17 @@ class SiloPlayerFactory(
     }
 
     /**
-     * The headers of a sidecar subtitle request: a subtitle file is media as
-     * its stream is (Silo rules 4 and 5), so one on the stream's own address
-     * under `/api/` travels the Local route the stream started on, and goes
-     * to the saved address when the stream does.
+     * The headers of a sidecar subtitle request. A subtitle file is media as
+     * its stream is (Silo rule 4), and a Direct-only device fetches a regular
+     * plan's media only over its Local route (rule 5): there, a file on the
+     * stream's own address under `/api/` travels the route the stream started
+     * on, and leaves it when the stream does. On any other device it stays on
+     * the address its URL names, as before. Only the transport moves: the URL
+     * kept anywhere is the saved address's.
      */
     internal fun sidecarRequestHeadersFor(uri: android.net.Uri): Map<String, String> {
         val headers = requestHeadersFor(uri)
+        if (!directOnly()) return headers
         val scope = mediaRouteScope ?: return headers
         val generation = scope.generation ?: return headers
         val onStreamAddress = httpOrigin(uri.toString()) == httpOrigin(scope.streamUri.toString())

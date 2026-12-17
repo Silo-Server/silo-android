@@ -167,6 +167,7 @@ val playerInfraModule = module {
             // Read as each stream mounts; the manager does not depend on the factory.
             requiresHttp11 = { url -> get<org.siloserver.silo.common.player.PlaybackSessionManager>().requiresHttp11(url) },
             streamMounted = { url, generation -> get<org.siloserver.silo.common.player.PlaybackSessionManager>().streamMounted(url, generation) },
+            directOnly = { get<org.siloserver.silo.common.player.PlaybackSessionManager>().isDirectOnly },
         )
     }
     // Video starts send the bandwidth probe's estimate, and plan summaries the
