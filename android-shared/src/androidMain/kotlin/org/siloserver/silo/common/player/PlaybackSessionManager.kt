@@ -2125,7 +2125,7 @@ open class PlaybackSessionManager(
             is ApiResult.Success -> when (val validated = result.data.validateForMedia3()) {
                 is PlaybackV3Validation.Playable -> {
                     val nextKey = validated.plan.planAttemptKey
-                    if (nextKey in attemptedKeys) {
+                    if (isReplanLoop(nextKey, attemptedKeys, validated.plan.mediaTransport, active.plan.mediaTransport)) {
                         stopCandidateSessionIfUnowned(active.sessionId, validated.sessionId)
                         if (preserveImmediateOutcomes) {
                             activeVideoAttempt.set(null)
@@ -3646,7 +3646,7 @@ open class PlaybackSessionManager(
                             return@withSettledVideoAttempt invalidSeekRecoveryResponse(mismatch)
                         }
                         val nextKey = validated.plan.planAttemptKey
-                        if (nextKey in attemptedKeys) {
+                        if (isReplanLoop(nextKey, attemptedKeys, validated.plan.mediaTransport, active.plan.mediaTransport)) {
                             return@withSettledVideoAttempt ApiResult.Success(
                                 VideoSessionStartV3.Terminal(
                                     reason = "replan_loop_detected",

@@ -13,6 +13,7 @@ import io.ktor.serialization.kotlinx.json.json
 import java.util.Collections
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.async
@@ -645,6 +646,35 @@ class PlaybackSessionManagerDirectRouteTest {
         assertEquals(listOf("plan-s1", "plan-r1"), harness.opener.opened)
         // An ordinary recovery after it sends the plan on screen's transport again.
         assertEquals(listOf("s1"), screen.recoveries)
+    }
+
+    @Test
+    fun `the fallback plan the server answers under the failed plan's own attempt key is played, not taken for a loop`() = runTest {
+        // The server keeps the delivery and so its attempt key; only the transport moved.
+        val fallback = plan("s1", planId = "plan-r1", transport = MEDIA_TRANSPORT_REGULAR).copy(planAttemptKey = "v3:test:plan-s1")
+        val harness = Harness(decisions(plan("s1")), replans = decisions(fallback))
+        harness.ready()
+        val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+
+        assertEquals(
+            DirectReplanOutcome.OPENED,
+            onDefault { harness.manager.replanForDirect(harness.opener.live.getValue("s1"), MEDIA_TRANSPORT_REGULAR, requireHttp11 = false) },
+        )
+        val remounted = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(screen.result!!.await()).data)
+        assertEquals("plan-r1", remounted.plan.planId)
+        assertEquals(MEDIA_TRANSPORT_REGULAR, remounted.plan.mediaTransport)
+    }
+
+    @Test
+    fun `an attempt key that comes back is a loop only on the transport that failed`() {
+        val attempted = listOf("v3:a", "v3:b")
+        assertTrue(isReplanLoop("v3:a", attempted, MEDIA_TRANSPORT_DIRECT, MEDIA_TRANSPORT_DIRECT))
+        assertTrue(isReplanLoop("v3:a", attempted, MEDIA_TRANSPORT_REGULAR, MEDIA_TRANSPORT_REGULAR))
+        // A server that predates the field plans regular.
+        assertTrue(isReplanLoop("v3:a", attempted, null, MEDIA_TRANSPORT_REGULAR))
+        assertFalse(isReplanLoop("v3:a", attempted, MEDIA_TRANSPORT_REGULAR, MEDIA_TRANSPORT_DIRECT))
+        assertFalse(isReplanLoop("v3:a", attempted, MEDIA_TRANSPORT_DIRECT, null))
+        assertFalse(isReplanLoop("v3:c", attempted, MEDIA_TRANSPORT_DIRECT, MEDIA_TRANSPORT_DIRECT))
     }
 
     @Test

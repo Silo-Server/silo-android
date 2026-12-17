@@ -1,6 +1,7 @@
 package org.siloserver.silo.common.player
 
 import java.util.concurrent.ConcurrentHashMap
+import org.siloserver.silo.model.playback.MEDIA_TRANSPORT_REGULAR
 import org.siloserver.silo.model.playback.PlaybackPlanV3
 import org.siloserver.silo.network.canonicalHttpOrigin
 
@@ -211,6 +212,21 @@ object DirectGatewayRoutes {
  * Whether [url] is on this device's loopback, where only a Silo Direct gateway
  * serves media: nothing else (a receiver, a prewarm) is ever sent there.
  */
+/**
+ * Whether a recovery replan came back with a plan that already failed here.
+ * The server's attempt key names the delivery, not the path that carries it,
+ * and it answers Silo Direct's fallback with the same delivery on the other
+ * `media_transport`. So the same key is a loop only on the transport the
+ * failed plan had; over the other one it is a new attempt.
+ */
+internal fun isReplanLoop(
+    nextKey: String,
+    attemptedKeys: Collection<String>,
+    nextTransport: String?,
+    failedTransport: String?,
+): Boolean = nextKey in attemptedKeys &&
+    (nextTransport ?: MEDIA_TRANSPORT_REGULAR) == (failedTransport ?: MEDIA_TRANSPORT_REGULAR)
+
 fun isLoopbackMediaUrl(url: String): Boolean {
     val host = runCatching { java.net.URI(url).host }.getOrNull()?.removeSurrounding("[", "]") ?: return false
     return host.startsWith("127.") || host.equals("localhost", ignoreCase = true) || host == "::1"
