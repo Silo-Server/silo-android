@@ -114,11 +114,13 @@ internal class DirectPathSearch(
      * Direct for as long as Direct only was on, and the change turns it to
      * `not_enrolled` until the bundle has enrolled again, which reads here as
      * a path just lost and would hold the next start for the whole bound.
-     * On the Local route nothing was looked for, and nothing is recorded.
+     * Nothing is recorded when nothing looked: on the Local route, or with
+     * the engine parked or only starting (Direct only advises Direct then
+     * too), where the next start wakes it and waits as any other does.
      */
     fun leftDirectOnly() {
         val known = status ?: return
-        if (localRoute || known.path == "direct") return
+        if (localRoute || known.path == "direct" || known.engine != "active") return
         foundNothing("left Direct only with no path")
     }
 

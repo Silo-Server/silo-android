@@ -273,6 +273,18 @@ class SiloDirectDefaultTest {
         assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
         assertTrue("direct wait: none (no_path_found)" in logs, "$logs")
 
+        // A network change clears it like any other finding; so does leaving Direct only again.
+        direct.networkAvailable()
+        runCurrent()
+        assertTrue("direct wait: armed again (network change)" in logs, "$logs")
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        runCurrent()
+        client.emit(strictNoPath)
+        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
+        runCurrent()
+        client.emit(searching)
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+
         // A path that is there clears the finding: when it is lost, the search is waited on again.
         client.emit(this@SiloDirectDefaultTest.direct)
         client.emit(searching)
@@ -339,6 +351,33 @@ class SiloDirectDefaultTest {
         assertFalse(answer.isCompleted, "$logs")
         client.emit(this@SiloDirectDefaultTest.direct)
         assertEquals("direct" to 300L, answer.await())
+    }
+
+    @Test
+    fun `leaving Direct only with its engine parked or only starting records nothing, and the start wakes it and waits`() = runTest {
+        for (engine in listOf("off", "starting")) {
+            logs.clear()
+            clients.clear()
+            val direct = coordinator()
+            direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+            direct.update(account)
+            runCurrent()
+            // Direct only advises Direct with its engine parked too; nothing has looked for a path.
+            client.emit(status(engine, "regular", ""))
+
+            client.afterConnectionPath = status(engine, "regular", "not_enrolled")
+            direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
+            runCurrent()
+            assertTrue(logs.none { "left Direct only" in it }, "$engine: $logs")
+
+            // The start wakes the engine and waits for its search, as before this rule.
+            client.onPlay = searching
+            val answer = async { timed { direct.mediaTransport(own) } }
+            advanceTimeBy(500)
+            assertFalse(answer.isCompleted, "$engine: $logs")
+            client.emit(this@SiloDirectDefaultTest.direct)
+            assertEquals("direct" to 500L, answer.await(), engine)
+        }
     }
 
     @Test
