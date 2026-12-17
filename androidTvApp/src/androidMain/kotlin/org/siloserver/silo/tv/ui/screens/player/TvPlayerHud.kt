@@ -1375,19 +1375,12 @@ private fun HudSubtitlesMenu(
                         onActivate = { onPageChange(HudSubtitlePage.Appearance) },
                     )
                     if (brightness != null) {
+                        // One row, as on tvOS: the range on screen and its
+                        // level. The page lists every range.
                         val activeRangeName = stringResource(hudBrightnessRangeLabel(brightness.activeRange))
-                        HudBrightnessRow(
-                            label = stringResource(CommonR.string.player_subtitles_brightnessActiveRange, activeRangeName),
-                            range = brightness.activeRange,
-                            brightness = brightness,
-                            enabled = brightnessEnabled,
-                            onPresentPicker = onPresentPicker,
-                        )
                         HudFocusedSettingRow(
                             label = stringResource(CommonR.string.player_subtitles_brightness),
-                            value = TvSubtitleAppearanceOptions.BRIGHTNESS_RANGES.joinToString(" · ") { (range, _, _) ->
-                                "${brightness.brightness.forRange(range)}%"
-                            },
+                            value = "$activeRangeName · ${brightness.brightness.forRange(brightness.activeRange)}%",
                             enabled = brightnessEnabled,
                             focusRequester = brightnessRowFocus,
                             modifier = Modifier.trackPageFocus("root:brightness"),
@@ -1604,7 +1597,16 @@ private fun HudSubtitlesMenu(
                     // on when the active range changes and rows reorder.
                     key(range) {
                         HudBrightnessRow(
-                            label = stringResource(hudBrightnessRangeLabel(range)),
+                            // "Dolby Vision Brightness" for the range on
+                            // screen, "SDR Brightness" for the others (tvOS).
+                            label = if (range == brightness.activeRange) {
+                                stringResource(
+                                    CommonR.string.player_subtitles_brightnessActiveRange,
+                                    stringResource(hudBrightnessRangeLabel(range)),
+                                )
+                            } else {
+                                stringResource(hudBrightnessSettingsLabel(range))
+                            },
                             range = range,
                             brightness = brightness,
                             enabled = brightnessEnabled,
@@ -2549,6 +2551,11 @@ private fun HudBrightnessRow(
 
 private fun hudBrightnessRangeLabel(range: SubtitleDynamicRange): Int =
     TvSubtitleAppearanceOptions.BRIGHTNESS_RANGES.first { it.first == range }.third
+
+/** "SDR Brightness": a range's own setting name. */
+@StringRes
+private fun hudBrightnessSettingsLabel(range: SubtitleDynamicRange): Int =
+    TvSubtitleAppearanceOptions.BRIGHTNESS_RANGES.first { it.first == range }.second
 
 /** A line of explanation under the rows it qualifies. Never takes focus. */
 @Composable
