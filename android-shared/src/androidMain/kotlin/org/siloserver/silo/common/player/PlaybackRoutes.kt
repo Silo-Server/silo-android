@@ -1,0 +1,324 @@
+package org.siloserver.silo.common.player
+
+import java.util.concurrent.ConcurrentHashMap
+import org.siloserver.silo.model.playback.MEDIA_TRANSPORT_REGULAR
+import org.siloserver.silo.model.playback.PlaybackPlanV3
+import org.siloserver.silo.network.canonicalHttpOrigin
+
+/**
+ * Opens the plans the player adopts through Silo Direct and closes them
+ * (contract v1 step 7). [PlaybackSessionManager] calls it where a plan becomes
+ * the one the player mounts, and once when that plan's session ends.
+ */
+interface PlaybackRouteOpener {
+    /**
+     * Opens [plan], whose [PlaybackPlanV3.directSource] is set. [RouteOpening.Opened]
+     * carries the plan to mount from then on: a gateway plan's loopback URLs,
+     * or the server's plan unchanged for one the app fetches itself.
+     * [sessionId] is the session the plan plays for: a gateway route is
+     * listed under it ([DirectGatewayRoutes]).
+     *
+     * A cancelled open throws [LiveRouteCancellation] when its plan had gone
+     * live and was closed again, which closed the route it replaced too;
+     * any other cancellation left the session's playing route open.
+     */
+    suspend fun open(plan: PlaybackPlanV3, sessionId: String): RouteOpening
+
+    /**
+     * Closes [route]. Called once per route; a route its client already closed
+     * does nothing. [replaced]: a newer open of the same session replaced it,
+     * so the player may still be reading its URLs until the newer plan mounts.
+     */
+    fun close(route: PlaybackRoute, replaced: Boolean = false)
+
+    /** Dismisses the recovery action the bundle raised for [plan], which the app recovers itself. */
+    suspend fun dismissPlanActions(plan: PlaybackPlanV3)
+
+    /**
+     * [route] is about to be replaced by an open of its session: the bundle
+     * closes it inside that open, and its successor's mount is on its way, so
+     * its errors are not playback failures until then ([DirectGatewayRoutes.isRetired]).
+     */
+    fun replacing(route: PlaybackRoute) = Unit
+
+    /** The open that was to replace [route] did not: its errors count again. */
+    fun notReplacing(route: PlaybackRoute) = Unit
+
+    /** This device's connection path is `direct_only`: a Direct plan that cannot open never falls back to regular. */
+    val isDirectOnly: Boolean get() = false
+
+    companion object {
+        /** No Silo Direct: nothing is opened, and plans play as the server sent them. */
+        val None = object : PlaybackRouteOpener {
+            override suspend fun open(plan: PlaybackPlanV3, sessionId: String): RouteOpening = RouteOpening.NotOpened
+            override fun close(route: PlaybackRoute, replaced: Boolean) = Unit
+            override suspend fun dismissPlanActions(plan: PlaybackPlanV3) = Unit
+        }
+    }
+}
+
+/** One open of one plan. */
+interface PlaybackRoute {
+    /** The plan's own `media_transport`, for labeling what plays. */
+    val mediaTransport: String
+
+    /** `gateway` or `app`. */
+    val executor: String
+
+    /** The route asks for HTTP/1.1 only on the app's own stack (an `app` route the slow-UDP rule moved). */
+    val requireHttp11: Boolean get() = false
+}
+
+/**
+ * An open whose caller was cancelled after its plan went live: the open
+ * closed that route again, and the bundle had closed the route it replaced
+ * when it went live, so the session has no live route. A cancellation
+ * before the plan went live is an ordinary [CancellationException] and
+ * leaves the playing route open (contract v1 step 7 item 8).
+ */
+class LiveRouteCancellation : kotlinx.coroutines.CancellationException("the caller was cancelled as its plan went live")
+
+sealed interface RouteOpening {
+    /** The plan has nothing to open: its attempt did not ask Silo Direct. */
+    data object NotOpened : RouteOpening
+
+    class Opened(val route: PlaybackRoute, val plan: PlaybackPlanV3) : RouteOpening
+
+    /**
+     * [notRunnable]: the bundle's `plan_not_runnable`. [reason] is a code or
+     * class name, for the log. [routeLost]: the open may have gone live and
+     * been closed again (its client closed, or its caller was cancelled), so
+     * the route it was to replace is closed too. What follows is decided by
+     * the session manager alone, from [PlaybackRouteOpener.isDirectOnly].
+     */
+    data class Failed(val notRunnable: Boolean, val reason: String, val routeLost: Boolean = false) : RouteOpening
+}
+
+/**
+ * The live Silo Direct gateway routes, for the player's transport: their
+ * loopback origin is the only cleartext origin it takes without the user's
+ * approval, and a `401` from one is refreshed through [GatewayRoute.reauthorize].
+ * A route is here from its open until its close, or until the client that
+ * opened it is gone. A route being replaced by a newer open of its session is
+ * retired while the replacement's mount is on its way, so a load error from
+ * the player still reading it is told apart from a failure of a live route.
+ */
+object DirectGatewayRoutes {
+    /** One live gateway route: requests under [prefix] are its own. */
+    class GatewayRoute(
+        /** `http://127.0.0.1:<port>/d/<token>/`: the token keeps it out of every log. */
+        internal val prefix: String,
+        internal val origin: String,
+        /**
+         * Hands the route the bearer of the identity it was opened for, read
+         * now; true once the route has it. Never another identity's bearer.
+         */
+        val reauthorize: suspend () -> Boolean,
+        /** False once the client that opened it is gone: its listener is too. */
+        internal val isLive: () -> Boolean = { true },
+        /** The session the route plays for; a mount of that session's stream ends its replaced routes' grace. */
+        internal val sessionId: String? = null,
+    ) {
+        override fun toString(): String = "GatewayRoute(<redacted>)"
+    }
+
+    private val live = ConcurrentHashMap<Any, GatewayRoute>()
+
+    /** A route of [sessionId] being replaced, ignored until [until] (elapsed ms) or that session's next mount. */
+    private class Retired(val prefix: String, val sessionId: String?, val until: Long)
+
+    /** Routes whose replacement's mount is on its way, oldest first; bounded. */
+    private val retired = ArrayDeque<Retired>()
+
+    /** Elapsed milliseconds; tests replace it. */
+    @Volatile
+    internal var clock: () -> Long = { System.nanoTime() / 1_000_000 }
+
+    /**
+     * Registers the route [key] opened, whose stream is at [streamUrl]. Null,
+     * and nothing registered, unless that URL is on the IPv4 loopback address
+     * as the gateway serves it.
+     */
+    fun register(
+        key: Any,
+        streamUrl: String,
+        isLive: () -> Boolean = { true },
+        sessionId: String? = null,
+        reauthorize: suspend () -> Boolean,
+    ): GatewayRoute? {
+        val route = gatewayRouteOf(streamUrl, isLive, reauthorize, sessionId) ?: return null
+        live[key] = route
+        return route
+    }
+
+    /**
+     * [key]'s route is being replaced by an open of its session, and the
+     * replacement's mount is on its way: its errors are ignored until a mount
+     * of its session arrives ([mounted]) or [RETIRED_GRACE_MS] pass. Marked before the open,
+     * which closes it inside the bundle.
+     */
+    fun replacing(key: Any) {
+        live[key]?.let(::retire)
+    }
+
+    /** No replacement for [key]'s route is coming after all: its errors count again. */
+    fun notReplacing(key: Any) {
+        live[key]?.let { route -> synchronized(retired) { retired.removeAll { it.prefix == route.prefix } } }
+    }
+
+    /**
+     * Drops [key]'s route. [replaced]: a newer open of its session replaced it
+     * and its mount is on its way ([replacing]); a close with no successor
+     * leaves nothing ignored. Retired before it leaves the live set, so no
+     * moment counts its errors as a live route's.
+     */
+    fun unregister(key: Any, replaced: Boolean = false) {
+        val route = live[key] ?: return
+        if (replaced) retire(route) else synchronized(retired) { retired.removeAll { it.prefix == route.prefix } }
+        live.remove(key)
+    }
+
+    /**
+     * The player mounted a stream of [sessionId]: the mount its replaced
+     * routes waited for has come. Another session's stay retired.
+     */
+    fun mounted(sessionId: String) {
+        synchronized(retired) { retired.removeAll { it.sessionId == sessionId } }
+    }
+
+    private fun retire(route: GatewayRoute) = synchronized(retired) {
+        retired.removeAll { it.prefix == route.prefix }
+        retired.addLast(Retired(route.prefix, route.sessionId, clock() + RETIRED_GRACE_MS))
+        while (retired.size > RETIRED_LIMIT) retired.removeFirst()
+    }
+
+    /**
+     * Whether [url] belongs to a gateway route being replaced while its
+     * replacement's mount is on its way: the gateway answers it a local
+     * `404`, so a load error from it is not a playback failure. Once a mount
+     * arrives, or none does in time, its errors count like any other.
+     */
+    fun isRetired(url: String?): Boolean {
+        if (url == null) return false
+        val now = clock()
+        return synchronized(retired) {
+            retired.removeAll { it.until <= now }
+            retired.any { url.startsWith(it.prefix) }
+        }
+    }
+
+    private const val RETIRED_LIMIT = 8
+
+    /** How long a replaced route's errors are ignored when no mount comes. */
+    internal const val RETIRED_GRACE_MS = 10_000L
+
+    /** The live routes whose client is still there; the others leave the set, not marked replaced. */
+    private fun liveRoutes(): Collection<GatewayRoute> {
+        live.entries.removeIf { !it.value.isLive() }
+        return live.values
+    }
+
+    /** Whether [url] is on the origin of a live gateway route. */
+    fun approves(url: String): Boolean {
+        val origin = canonicalHttpOrigin(url) ?: return false
+        return liveRoutes().any { it.origin == origin }
+    }
+
+    /** The live route [url] belongs to, if any. */
+    fun routeFor(url: String): GatewayRoute? = liveRoutes().firstOrNull { url.startsWith(it.prefix) }
+
+    internal fun clearForTest() {
+        live.clear()
+        synchronized(retired) { retired.clear() }
+        clock = { System.nanoTime() / 1_000_000 }
+    }
+}
+
+/**
+ * Whether a recovery replan came back with a plan that already failed here.
+ * The server's attempt key names the delivery, not the path that carries it,
+ * and it answers Silo Direct's fallback with the same delivery on the other
+ * `media_transport`. So the same key is a loop only on the transport the
+ * failed plan had; over the other one it is a new attempt.
+ */
+internal fun isReplanLoop(
+    nextKey: String,
+    attemptedKeys: Collection<String>,
+    nextTransport: String?,
+    failedTransport: String?,
+): Boolean = nextKey in attemptedKeys &&
+    (nextTransport ?: MEDIA_TRANSPORT_REGULAR) == (failedTransport ?: MEDIA_TRANSPORT_REGULAR)
+
+/**
+ * Whether [url] is on this device's loopback, where only a Silo Direct gateway
+ * serves media: nothing else (a receiver, a prewarm) is ever sent there.
+ */
+fun isLoopbackMediaUrl(url: String): Boolean {
+    val host = runCatching { java.net.URI(url).host }.getOrNull()?.removeSurrounding("[", "]") ?: return false
+    return host.startsWith("127.") || host.equals("localhost", ignoreCase = true) || host == "::1"
+}
+
+/**
+ * Whether [error] is a load error from a Silo Direct route that a newer open of
+ * its session replaced ([DirectGatewayRoutes.isRetired]), read from the failed
+ * request's URL when the error carries one, else from [mountedStreamUrl],
+ * while the replacing plan's mount is on its way. Such an error starts no
+ * recovery and shows nothing; once that mount has come, or has not in time,
+ * it is acted on like any other.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+fun isRetiredDirectRouteError(error: Throwable, mountedStreamUrl: String?): Boolean {
+    var cause: Throwable? = error
+    while (cause != null) {
+        if (cause is androidx.media3.datasource.HttpDataSource.HttpDataSourceException) {
+            return DirectGatewayRoutes.isRetired(cause.dataSpec.uri.toString())
+        }
+        cause = cause.cause
+    }
+    return DirectGatewayRoutes.isRetired(mountedStreamUrl)
+}
+
+/** The route [streamUrl] names: `http://127.0.0.1:<port>/d/<token>/...`, else null. */
+internal fun gatewayRouteOf(
+    streamUrl: String,
+    isLive: () -> Boolean = { true },
+    reauthorize: suspend () -> Boolean,
+    sessionId: String? = null,
+): DirectGatewayRoutes.GatewayRoute? {
+    val origin = canonicalHttpOrigin(streamUrl) ?: return null
+    if (!origin.startsWith("http://127.0.0.1:")) return null
+    val path = streamUrl.removePrefix(origin)
+    if (!path.startsWith("/d/")) return null
+    val token = path.removePrefix("/d/").substringBefore('/')
+    if (token.isEmpty() || path.length == "/d/".length + token.length) return null
+    return DirectGatewayRoutes.GatewayRoute("$origin/d/$token/", origin, reauthorize, isLive, sessionId)
+}
+
+/**
+ * A session's Silo Direct route changed where no call's result carries it
+ * (a rollback's return to a plan, `reopen_plans`): the one signal from the
+ * session manager to the player ([PlaybackSessionManager.routeChanges]).
+ */
+sealed interface VideoRouteReturn {
+    /**
+     * The plan's route was opened again: mount [session], whose URLs are the
+     * new ones. [commitStood]: a rollback could not go back to its
+     * predecessor, so [plan] is the committed replacement that plays on, and
+     * the screen describes it, not the predecessor it meant to restore.
+     */
+    class Reopened(
+        val session: org.siloserver.silo.model.playback.PlaybackSessionResponse,
+        val plan: org.siloserver.silo.model.playback.PlaybackPlanV3,
+        val commitStood: Boolean = false,
+    ) : VideoRouteReturn
+
+    /** The plan's route could not be opened again: its URLs are dead, so recover as a failed plan would. */
+    data object Unavailable : VideoRouteReturn
+}
+
+/**
+ * A Direct plan the bundle could not open, reported as a network failure. It
+ * carries no message: whatever shows a network failure's detail shows nothing
+ * new for it.
+ */
+class DirectPlanNotOpenedException : java.io.IOException()

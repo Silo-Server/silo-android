@@ -118,7 +118,7 @@ fun serverTerminalUserMessage(message: String): String =
     message.trim().ifEmpty { SERVER_TERMINAL_FALLBACK_MESSAGE }
 
 /** English of [R.string.player_error_playbackUnavailable], kept for logs and tests. */
-const val SERVER_TERMINAL_FALLBACK_MESSAGE: String = "Playback is unavailable right now."
+const val SERVER_TERMINAL_FALLBACK_MESSAGE: String = org.siloserver.silo.repository.PLAYBACK_UNAVAILABLE_MESSAGE
 
 /**
  * The catalog string to show in place of [serverTerminalUserMessage] when the
@@ -174,3 +174,10 @@ value class PlaybackDiagnosticsCode private constructor(val wireValue: String) {
         )
     }
 }
+
+/**
+ * Whether a video start is a Watch Party start, member or host: it has the
+ * room's playback context, or names a room. Such a start, and its replans,
+ * never ask Silo Direct.
+ */
+fun isWatchPartyStart(hasRoomContext: Boolean, roomId: String?): Boolean = hasRoomContext || !roomId.isNullOrBlank()

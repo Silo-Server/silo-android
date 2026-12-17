@@ -76,8 +76,7 @@ internal fun parallelRangeClient(
     base: OkHttpClient,
     sessionAuthorization: (requestUrl: String) -> String? = { null },
 ): OkHttpClient {
-    val transport = base.newBuilder()
-        .protocols(listOf(Protocol.HTTP_1_1))
+    val transport = http11Only(base).newBuilder()
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = CONNECTIONS })
         .build()
     return transport.newBuilder().apply {
@@ -260,5 +259,40 @@ private class RangeSource(
         cancelAhead()
         first.close()
         current.clear()
+    }
+}
+
+/**
+ * [base] restricted to HTTP/1.1: the parallel range reads, and the media of a
+ * session Silo Direct moved to the regular path with `require_http11`. Same
+ * interceptors and pool; a connection it opens never negotiates HTTP/2.
+ */
+internal fun http11Only(base: OkHttpClient): OkHttpClient =
+    base.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).build()
+
+/**
+ * The player's data sources for a session pinned to HTTP/1.1 ([Http11SwitchingDataSourceFactory]):
+ * [transport]'s calls, on [http11Only], with the same auxiliary handling as every other.
+ */
+internal fun http11DataSourceFactory(transport: OkHttpClient): HttpDataSource.Factory =
+    androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(auxiliaryAwareCallFactory(http11Only(transport)))
+
+/**
+ * Creates each data source from [http11] while [useHttp11] says so, else from
+ * [default]: the player asks it once per stream it mounts.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal class Http11SwitchingDataSourceFactory(
+    private val default: HttpDataSource.Factory,
+    private val http11: HttpDataSource.Factory?,
+    private val useHttp11: () -> Boolean,
+) : HttpDataSource.Factory {
+    override fun createDataSource(): HttpDataSource =
+        (http11?.takeIf { useHttp11() } ?: default).createDataSource()
+
+    override fun setDefaultRequestProperties(defaultRequestProperties: Map<String, String>): HttpDataSource.Factory {
+        default.setDefaultRequestProperties(defaultRequestProperties)
+        http11?.setDefaultRequestProperties(defaultRequestProperties)
+        return this
     }
 }

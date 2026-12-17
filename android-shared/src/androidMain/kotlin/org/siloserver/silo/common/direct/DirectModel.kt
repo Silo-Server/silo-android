@@ -5,6 +5,9 @@ import org.siloserver.direct.ConnectionPath
 import org.siloserver.direct.FailureReason
 import org.siloserver.direct.Intent
 import org.siloserver.direct.MediaTransport
+import org.siloserver.direct.PlanRoute
+import org.siloserver.direct.Reading
+import org.siloserver.silo.model.playback.MediaTransportBinding
 
 /**
  * The active server and its durable signed-in account, as Silo Direct needs
@@ -120,7 +123,36 @@ interface DirectClient {
     fun setTicket(enrollId: String, ticket: String, expiresAtUnixMs: Long)
     suspend fun enrollFailed(enrollId: String, code: String)
     fun noteIntent(intent: Intent)
+    suspend fun mediaTransport(): DirectAdvice
+    suspend fun openPlan(plan: String, bearer: String): DirectRoute
+    fun closePlan(route: DirectRoute)
+    fun updateAuthorization(route: DirectRoute, bearer: String)
+    fun dismissAction(actionId: String, planId: String? = null)
+    fun sampleFailed(sampleId: String)
+    fun recordReading(reading: Reading)
+    /** The status now, read from the bundle rather than the last one delivered. */
+    fun status(): DirectStatus
     suspend fun close()
+}
+
+/** A bundle `TransportAdvice`, in the app's own types. */
+data class DirectAdvice(val mediaTransport: MediaTransport, val stop: Boolean)
+
+/**
+ * A bundle `PlanRoute`, in the app's own types: [plan] is the plan JSON to
+ * play. Compared by identity: each open is its own route.
+ */
+class DirectRoute(
+    val plan: String,
+    val planId: String,
+    val executor: PlanRoute.Executor,
+    val mediaTransport: MediaTransport,
+    val requireHttp11: Boolean,
+    /** The bundle's own route, which [BundleDirectClient] hands back; null in tests. */
+    internal val bundle: PlanRoute? = null,
+) {
+    // The plan holds loopback URLs with a per-open token: no log line shows it.
+    override fun toString(): String = "DirectRoute(planId=$planId, executor=$executor, mediaTransport=${mediaTransport.wire})"
 }
 
 fun interface DirectClientFactory {
@@ -203,14 +235,17 @@ interface DirectServer {
  * Handles the actions that belong to an open plan. The playback side
  * registers one once it opens plans; until then the coordinator keeps them.
  *
- * Each action is handed over once. The coordinator does not cancel a handler
- * at work, not when its action leaves the status and not when the client
- * closes, so the handler finds out from its own calls that the plan or the
- * client is gone. A handler that throws has taken its action: it is not
+ * Each action is handed over once, with [from], the client that raised it:
+ * the coordinator's answers taking it ([SiloDirectCoordinator.dismissAction],
+ * [SiloDirectCoordinator.sampleFailed], [SiloDirectCoordinator.recordReading])
+ * reach that client only, never a newer one. The coordinator does not cancel
+ * a handler at work, not when its action leaves the status and not when the
+ * client closes, so the handler finds out from its own calls that the plan or
+ * the client is gone. A handler that throws has taken its action: it is not
  * offered again.
  */
 fun interface DirectPlanActionHandler {
-    suspend fun handle(action: DirectPlanAction)
+    suspend fun handle(action: DirectPlanAction, from: DirectBinding)
 }
 
 /** What the coordinator holds now, for later slices and the debug broadcast. */
@@ -220,3 +255,22 @@ data class DirectState(
     val reason: String?,
     val status: DirectStatus?,
 )
+
+/**
+ * The client a transport answer came from, at the [generation] it was served
+ * in. Honored only while that client is still the one served: [isLive] asks
+ * [served], the coordinator that served it.
+ */
+class DirectBinding internal constructor(
+    internal val client: DirectClient,
+    internal val generation: Long,
+    private val served: (DirectBinding) -> Boolean,
+) : MediaTransportBinding {
+    override val isLive: Boolean get() = served(this)
+    override fun toString(): String = "DirectBinding(generation=$generation)"
+}
+
+/** A plan opened through one client. Only that client ever sees [route] again. */
+class DirectPlanHandle internal constructor(val route: DirectRoute, internal val binding: DirectBinding) {
+    override fun toString(): String = "DirectPlanHandle($route)"
+}

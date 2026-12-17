@@ -101,7 +101,8 @@ internal class CleartextConsentNetworkInterceptor(
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val url = chain.request().url.toString()
-        if (runBlocking { consent?.requiresApproval(url) == true }) {
+        // A live Silo Direct gateway's loopback origin is the app's own, never the user's to approve.
+        if (!DirectGatewayRoutes.approves(url) && runBlocking { consent?.requiresApproval(url) == true }) {
             throw CleartextOriginNotApprovedException(url)
         }
         return chain.proceed(chain.request())
@@ -274,7 +275,9 @@ suspend fun prewarmMediaConnections(
     path: String = "/api/v2/system/info",
     useHead: Boolean = false,
 ) {
-    if (count <= 0 || originUrl.isBlank()) return
+    // A live Silo Direct gateway's origin is this device's own loopback:
+    // nothing to warm, and a probe there would only reach its token-guarded path.
+    if (count <= 0 || originUrl.isBlank() || DirectGatewayRoutes.approves(originUrl.trim())) return
     val base = originUrl.trim().toHttpUrlOrNull() ?: return
     val probeUrl = base.newBuilder()
         .encodedPath(if (path.startsWith("/")) path else "/$path")

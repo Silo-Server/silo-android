@@ -6,8 +6,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -18,16 +21,23 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.direct.ConnectionPath
 import org.siloserver.direct.ErrorCode
 import org.siloserver.direct.Intent
+import org.siloserver.direct.Reading
 import org.siloserver.direct.SiloDirectException
+import org.siloserver.silo.model.playback.MediaTransportBinding
+import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.repository.MediaTransportAdvice
 
 /**
  * Owns at most one Silo Direct client: the one for the active server and its
  * durable signed-in account, made only once that server's capability document
- * says the account can use Direct. It is the only code that calls the bundle,
- * and it changes no playback: it hands the client the capability document, the
- * connection path and the local route, reports intents, answers `enroll` and
- * `refresh_capability`, and withdraws and closes on sign-out (contract v1,
- * steps 2 to 5, 8 and 12).
+ * says the account can use Direct. It is the only code that calls the bundle:
+ * it hands the client the capability document, the connection path and the
+ * local route, reports intents, answers `enroll` and `refresh_capability`, and
+ * withdraws and closes on sign-out (contract v1, steps 2 to 5, 8 and 12). For
+ * playback it advises the transport and opens, re-authorizes and closes plans
+ * (steps 6 and 7), each tied to the client that answered: a [DirectBinding]
+ * and the [DirectPlanHandle]s made from it act only while that client is the
+ * one served.
  *
  * Its state is confined to [scope], which must run one coroutine at a time.
  * Coroutines still interleave at every suspension, so two rules hold: the
@@ -73,7 +83,11 @@ class SiloDirectCoordinator(
      * starts on the previous account's value; the setting that follows
      * corrects it, and the bundle enrolls again with it.
      */
+    @Volatile
     private var connectionPath = ConnectionPath.AUTOMATIC
+
+    /** Whether this device's connection path is `direct_only`, as last set. Read from any thread. */
+    val isDirectOnly: Boolean get() = connectionPath == ConnectionPath.DIRECT_ONLY
     private var localRouteEntryId: String? = null
     /**
      * The server entry and account signing out: no client for them until the
@@ -96,10 +110,16 @@ class SiloDirectCoordinator(
 
     // The account served and its client
     private val lifecycle = Mutex()
+    // Written only on [scope]; volatile so [isServed] can be read off it without a suspension.
+    @Volatile
     private var generation = 0L
+
+    /** The generation as of the last stop: it only grows, so each stop is a new value ([awaitGone]). */
+    private val stopped = MutableStateFlow(0L)
     /** The account that may get a client; its document decides. */
     private var target: DirectAccount? = null
     private var targetKey: DirectClientKey? = null
+    @Volatile
     private var client: DirectClient? = null
     private var localRouteActive = false
     private var observer: Job? = null
@@ -172,6 +192,151 @@ class SiloDirectCoordinator(
             if (current === client) guarded("intent") { current.noteIntent(intent) }
         }
     }
+
+    // Playback (contract v1 steps 6 and 7)
+
+    /**
+     * The `media_transport` for a start or user-intent replan that [scope]
+     * sends. Not eligible unless a client exists and [scope] is its account's
+     * own durable login; then the request goes out as it did before Silo
+     * Direct. The check and the call run with no suspension between them on
+     * the confined scope, so the client checked is the client asked, and the
+     * answer's binding names it. A bundle failure makes it not eligible.
+     */
+    suspend fun mediaTransport(scope: AuthScopeSnapshot): MediaTransportAdvice = withContext(confined) {
+        val current = client
+        val account = target
+        if (current == null || account == null || !isAccountLogin(scope, account)) {
+            return@withContext MediaTransportAdvice.NotEligible
+        }
+        val binding = DirectBinding(current, generation, ::isServed)
+        val advice = try {
+            current.mediaTransport()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            log("media transport not taken: ${nameOf(e)}")
+            return@withContext MediaTransportAdvice.NotEligible
+        }
+        if (advice.stop) MediaTransportAdvice.Stop else MediaTransportAdvice.Send(advice.mediaTransport.wire, binding)
+    }
+
+    /**
+     * Opens [plan], the server's `playback_plan` JSON, on the client
+     * [binding] names, with [bearer] as its media authorization. Throws
+     * [SiloDirectException] with [ErrorCode.CLOSED] when that client is not
+     * the one served, before the call or once it returns, and whatever the
+     * bundle throws.
+     *
+     * Contract v1 step 7 item 8: the bundle's `openPlan` runs off the calling
+     * thread by itself, so it is called directly, never inside a dispatch of
+     * this coordinator's own. A route that went live is always returned to
+     * the caller or closed here: when the client changed while it opened, or
+     * the caller was cancelled as it returned, it is closed and the call
+     * throws, [org.siloserver.silo.common.player.LiveRouteCancellation] for
+     * the cancellation: the plan had gone live, so the bundle closed the
+     * route it replaced. A cancellation before that is the bundle's own and
+     * leaves the playing route open. Nothing here suspends between the route's return and this
+     * function's, so a caller that registers the handle without suspending
+     * first has it registered or closed, never neither.
+     */
+    suspend fun openPlan(binding: MediaTransportBinding, plan: String, bearer: String): DirectPlanHandle {
+        val bound = withContext(confined) { (binding as? DirectBinding)?.takeIf(::isServed) }
+            ?: throw SiloDirectException(ErrorCode.CLOSED)
+        val handle = DirectPlanHandle(bound.client.openPlan(plan, bearer), bound)
+        if (!isServed(bound)) {
+            // The client closed or was replaced while the plan opened: its routes are gone already.
+            closePlan(handle)
+            throw SiloDirectException(ErrorCode.CLOSED)
+        }
+        if (!currentCoroutineContext().isActive) {
+            closePlan(handle)
+            throw org.siloserver.silo.common.player.LiveRouteCancellation()
+        }
+        return handle
+    }
+
+    /** Closes [handle]'s route, once its client is still the one served; a closed client closed it already. */
+    fun closePlan(handle: DirectPlanHandle) {
+        scope.launch {
+            if (isServed(handle.binding)) guarded("close plan") { handle.binding.client.closePlan(handle.route) }
+        }
+    }
+
+    /** Gives [handle]'s route a new [bearer]. False when its client is gone or the bundle refused. */
+    suspend fun updateAuthorization(handle: DirectPlanHandle, bearer: String): Boolean = withContext(confined) {
+        if (!isServed(handle.binding)) return@withContext false
+        var updated = false
+        guarded("authorization") {
+            handle.binding.client.updateAuthorization(handle.route, bearer)
+            updated = true
+        }
+        updated
+    }
+
+    /**
+     * Dismisses the `replan` or `stop_direct_only` action the client raised
+     * for [planId], read from its status now: the app recovers that plan
+     * itself. Does nothing once [binding]'s client is gone.
+     */
+    suspend fun dismissPlanActions(binding: MediaTransportBinding, planId: String) = withContext(confined) {
+        val bound = (binding as? DirectBinding)?.takeIf(::isServed) ?: return@withContext
+        guarded("dismiss") {
+            bound.client.status().actions
+                .filter { (it is DirectPlanAction.Replan && it.planId == planId) ||
+                    (it is DirectPlanAction.StopDirectOnly && it.planId == planId) }
+                .forEach { action ->
+                    started += action.id
+                    guarded("dismiss ${action.type}") { bound.client.dismissAction(action.id) }
+                }
+        }
+    }
+
+    // Answers to plan actions (contract v1 step 8), each on the client that raised its action.
+
+    /** Retires [actionId], or only its [planId] entry, on [from]'s client. False once that client is gone or the bundle refused. */
+    suspend fun dismissAction(from: DirectBinding, actionId: String, planId: String? = null): Boolean =
+        answer(from, "dismiss") { it.dismissAction(actionId, planId) }
+
+    /** Says the regular sample [sampleId] could not be taken. False once [from]'s client is gone or the bundle refused. */
+    suspend fun sampleFailed(from: DirectBinding, sampleId: String): Boolean =
+        answer(from, "sample failed") { it.sampleFailed(sampleId) }
+
+    /** Records [reading] on [from]'s client. False once that client is gone or the bundle refused. */
+    suspend fun recordReading(from: DirectBinding, reading: Reading): Boolean =
+        answer(from, "reading") { it.recordReading(reading) }
+
+    /**
+     * Returns once [binding]'s client is no longer the one served: closed, or
+     * replaced by another. It waits on [stopped] and not on [state], whose
+     * value after a stop and a new client can equal the one before, which a
+     * state flow does not deliver.
+     */
+    suspend fun awaitGone(binding: DirectBinding) {
+        stopped.first { !isServed(binding) }
+    }
+
+    /** One answer to an action, made only while [from]'s client is the one served, so it never reaches a newer client. */
+    private suspend fun answer(from: DirectBinding, what: String, call: (DirectClient) -> Unit): Boolean = withContext(confined) {
+        if (!isServed(from)) return@withContext false
+        var answered = false
+        guarded(what) {
+            call(from.client)
+            answered = true
+        }
+        answered
+    }
+
+    /**
+     * Safe off [scope] (an action's answer, or OkHttp's threads through a
+     * gateway route's `isLive`): both fields are volatile, and [stopActing]
+     * moves [generation] on before it clears [client], while [create] sets a
+     * new client without touching it. A binding whose client was served
+     * when [client] was read and whose generation still matches when
+     * [generation] is read was served at that read, and a new client is
+     * never the one a binding names.
+     */
+    private fun isServed(binding: DirectBinding): Boolean = binding.client === client && binding.generation == generation
 
     /**
      * Signs [accountId] on [entryId] out in the contract's order: stops acting
@@ -315,6 +480,7 @@ class SiloDirectCoordinator(
      */
     private fun stopActing(reason: String): DirectClient? {
         generation++
+        stopped.value = generation
         observer?.cancel()
         capabilityJob?.cancel()
         actionJobs.values.forEach { it.cancel() }
@@ -529,7 +695,8 @@ class SiloDirectCoordinator(
                     // The handler's own work from here on. A `replan` leaves the
                     // status as soon as its successor plan is opened, with the
                     // handler still swapping the player: nothing here cancels it.
-                    scope.launch(handlers) { deliver(handler, action) }
+                    val origin = DirectBinding(from, acting, ::isServed)
+                    scope.launch(handlers) { deliver(handler, action, origin) }
                 }
                 else -> {
                     started += action.id
@@ -540,9 +707,9 @@ class SiloDirectCoordinator(
     }
 
     /** One delivery: a handler that fails ends only its own, and has taken the action all the same. */
-    private suspend fun deliver(handler: DirectPlanActionHandler, action: DirectPlanAction) {
+    private suspend fun deliver(handler: DirectPlanActionHandler, action: DirectPlanAction, from: DirectBinding) {
         try {
-            handler.handle(action)
+            handler.handle(action, from)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {

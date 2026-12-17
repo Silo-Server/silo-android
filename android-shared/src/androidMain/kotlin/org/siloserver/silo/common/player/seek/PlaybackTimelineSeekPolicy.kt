@@ -241,3 +241,22 @@ private inline fun mapNonNegativePosition(
     return operation(positionSeconds, offsetSeconds)
         .takeIf { it.isFinite() && it >= 0.0 }
 }
+
+/**
+ * Where a superseded seek's plan is mounted when it must be mounted all the
+ * same (its Silo Direct open retired the route the player reads): at
+ * [latestAskedSourceSeconds], the position the viewer asked for last, when
+ * this timeline reaches it; else where the plan starts,
+ * [plannedSourceSeconds] on the source timeline.
+ */
+fun PlaybackTimelineV3.forcedSeekMountPosition(
+    plannedSourceSeconds: Double,
+    latestAskedSourceSeconds: Double?,
+): PlaybackReplanMountPosition {
+    val latestPlayer = latestAskedSourceSeconds?.let { mapNonNegativePosition(it, timelineOffsetSeconds, Double::minus) }
+    return if (latestAskedSourceSeconds != null && latestPlayer != null) {
+        PlaybackReplanMountPosition(playerPositionSeconds = latestPlayer, sourcePositionSeconds = latestAskedSourceSeconds)
+    } else {
+        PlaybackReplanMountPosition(playerPositionSeconds = playerStartSeconds, sourcePositionSeconds = plannedSourceSeconds)
+    }
+}

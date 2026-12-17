@@ -29,6 +29,10 @@ import org.siloserver.silo.model.playback.PlaybackStartRequestV3
 import org.siloserver.silo.model.playback.PlaybackV3Validation
 import org.siloserver.silo.model.playback.SubtitleFidelityPreference
 import org.siloserver.silo.model.playback.validateForMedia3
+import org.siloserver.silo.model.playback.MEDIA_TRANSPORT_DIRECT
+import org.siloserver.silo.model.playback.withMediaTransport
+import org.siloserver.silo.model.playback.MEDIA_TRANSPORT_REGULAR
+import org.siloserver.silo.model.playback.DirectPlanSource
 import org.siloserver.silo.model.playback.PlaybackFailureV3
 import org.siloserver.silo.model.playback.PlaybackPlanV3
 import org.siloserver.silo.model.playback.PlaybackOutputContext
@@ -53,8 +57,13 @@ import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.acceptsMetadataOwner
 import org.siloserver.silo.repository.PlaybackRepository
+import org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR
+import org.siloserver.silo.repository.PLAYBACK_UNAVAILABLE_MESSAGE
+import org.siloserver.silo.repository.ReplanTransportContext
 import java.util.IdentityHashMap
+import java.util.concurrent.ConcurrentHashMap
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -74,6 +83,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.siloserver.silo.common.player.audio.PassthroughSuppressionRegistry
 import org.siloserver.silo.common.player.audio.PassthroughSuppressionScope
@@ -194,7 +207,14 @@ open class PlaybackSessionManager(
      */
     private val bufferingQualityMode: suspend () -> BufferingQualityMode = { BufferingQualityMode.Default },
     private val nowEpochMillis: () -> Long = System::currentTimeMillis,
-) {
+    /**
+     * Opens each plan the player adopts through Silo Direct and closes it when
+     * its session ends (contract v1 step 7). Only the manager whose plans play
+     * in this process's player has one; Cast and audiobook managers keep
+     * [PlaybackRouteOpener.None], and their attempts never ask Silo Direct.
+     */
+    private val routes: PlaybackRouteOpener = PlaybackRouteOpener.None,
+) : DirectSessionControl {
     private data class ActiveVideoAttempt(
         val fileId: Int,
         val profileId: String,
@@ -252,6 +272,12 @@ open class PlaybackSessionManager(
          * manager received its return value.
          */
         val lastAcknowledgedReplanRequestId: String? = null,
+        /**
+         * The attempt's media goes over HTTP/1.1 only, for the rest of it: a
+         * Silo Direct route or `replan` action said `require_http11`
+         * ([requiresHttp11]). Carried by every copy.
+         */
+        val http11Only: Boolean = false,
     )
 
     /** Atomic identity tuple used by control requests after a local rollback. */
@@ -277,6 +303,12 @@ open class PlaybackSessionManager(
         /** Reused the active plan without issuing a server replan request. */
         val noOpRouteAdoption: Boolean = false,
         val replanRequestId: String? = null,
+        /**
+         * The same replan prepared again with `media_transport: regular`, for
+         * a commit whose Direct plan the bundle could not open on an
+         * `automatic` device. Null where nothing is retried.
+         */
+        val regularRetry: (suspend () -> ApiResult<PreparedVideoReplan>)? = null,
     )
 
     private data class PendingVideoPublication(
@@ -401,6 +433,432 @@ open class PlaybackSessionManager(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ArrayDeque<PlanSummaryIdentity>>?): Boolean =
             size > RECENT_PLAN_LIMIT
     }
+
+    /** A session's open route, and the server plan it was opened from. */
+    private class SessionRoute(val route: PlaybackRoute, val source: DirectPlanSource)
+
+    /**
+     * The open Silo Direct route of each session, by session ID. A session has
+     * at most one: opening a newer plan for it closes the route it replaces in
+     * the bundle at once (its URLs answer a local `404` from then on), and
+     * every open gives new URLs. Each is closed once, when its session's
+     * playback ends ([stopPlaybackClosingRoute]), on every path that ends one.
+     */
+    private val sessionRoutes = ConcurrentHashMap<String, SessionRoute>()
+
+    /**
+     * Opens [plan] for [sessionId] where the player adopts it, never where the
+     * response arrives: a staged replan that is discarded is never opened, and
+     * the route playing now stays live until its successor is committed.
+     *
+     * Awaited under the video-attempt lock (and, at a start, the content start
+     * lock), as the network calls beside it already are: the open is part of
+     * adopting the plan. Every open gives new URLs, so every Direct replan
+     * remounts; nothing is adopted in place across an open.
+     *
+     * Nothing suspends between the route's return and its registration here,
+     * so a route that went live is registered for its session or, when the
+     * caller was cancelled as it returned, already closed by the coordinator.
+     */
+    private suspend fun openAdoptedPlan(sessionId: String, plan: PlaybackPlanV3): RouteOpening {
+        val source = plan.directSource ?: return RouteOpening.NotOpened
+        // Already the session's route (a route adoption with no server call): it plays on as mounted.
+        if (sessionRoutes[sessionId]?.source === source) return RouteOpening.NotOpened
+        // Marked before the open, which closes it inside the bundle once its successor is live.
+        val replaced = sessionRoutes[sessionId]?.also { routes.replacing(it.route) }
+        val opening = try {
+            routes.open(plan, sessionId)
+        } catch (e: CancellationException) {
+            replaced?.let {
+                // Gone live and closed again: the bundle closed the route it replaced as it went
+                // live, so the session has none. Cancelled before that, the playing route serves on.
+                if (e is LiveRouteCancellation) dropRoute(sessionId, it) else routes.notReplacing(it.route)
+            }
+            throw e
+        }
+        when (opening) {
+            // The bundle closed the replaced route when this one opened; this only retires it here.
+            is RouteOpening.Opened -> sessionRoutes.put(sessionId, SessionRoute(opening.route, source))?.let {
+                routes.close(it.route, replaced = true)
+                directReplanAnswered(sessionId, it.route)
+            }
+            is RouteOpening.Failed -> {
+                Log.w(TAG, "direct_open_failed reason=${opening.reason} transport=${plan.mediaTransport}")
+                replaced?.let { if (opening.routeLost) dropRoute(sessionId, it) else routes.notReplacing(it.route) }
+            }
+            RouteOpening.NotOpened -> replaced?.let { routes.notReplacing(it.route) }
+        }
+        return opening
+    }
+
+    /**
+     * [route] is no longer [sessionId]'s: its client closed it with no
+     * successor. Closed here unreplaced, so its errors go to recovery and a
+     * later return to its plan opens it again.
+     */
+    private fun dropRoute(sessionId: String, route: SessionRoute) {
+        if (sessionRoutes.remove(sessionId, route)) routes.close(route.route)
+        directSessionRouteGone(sessionId)
+    }
+
+    /** What follows a Direct plan the bundle could not open: decided here, and only here. */
+    private enum class UnopenedDirectPlan {
+        /** An `automatic` device: once more over the regular path. */
+        RETRY_REGULAR,
+
+        /** A `direct_only` device: `direct_unavailable`, never regular. */
+        DIRECT_UNAVAILABLE,
+    }
+
+    /**
+     * Answers the recovery action the bundle raised for [plan], which the app
+     * recovers itself, and decides from the device's connection path what
+     * follows, for every kind of open failure.
+     */
+    private suspend fun unopenedDirectPlan(plan: PlaybackPlanV3): UnopenedDirectPlan {
+        routes.dismissPlanActions(plan)
+        return if (routes.isDirectOnly) UnopenedDirectPlan.DIRECT_UNAVAILABLE else UnopenedDirectPlan.RETRY_REGULAR
+    }
+
+    /**
+     * The route [attempt] plays on, live, after the manager went back to it
+     * (a rollback): its own route when that is still the session's, else its
+     * server plan opened again, which gives new URLs. Caller holds
+     * [videoAttemptMutex].
+     */
+    private suspend fun returnToPlanLocked(attempt: ActiveVideoAttempt): VideoRouteReturn? {
+        val source = attempt.plan.directSource ?: return null
+        if (sessionRoutes[attempt.sessionId]?.source === source) return null
+        val reopened = attempt.plan.mountedAfter(openAdoptedPlan(attempt.sessionId, attempt.plan))
+            ?.takeIf { it !== attempt.plan }
+            ?: return VideoRouteReturn.Unavailable
+        // Checked by session and plan, never by reference: the playback thread
+        // copies the attempt without the lock, and the new URLs must not be lost.
+        activeVideoAttempt.updateAndGet { live ->
+            if (live?.sessionId == attempt.sessionId && live.plan.planId == attempt.plan.planId) {
+                live.copy(plan = reopened, mountedStreamUrl = reopened.stream.url)
+            } else {
+                live
+            }
+        }
+        return VideoRouteReturn.Reopened(reopened.toSessionResponse(attempt.sessionId, attempt.profileId, attempt.fileId), reopened)
+    }
+
+    private val _routeChanges = MutableStateFlow<Map<String, VideoRouteReturn>>(emptyMap())
+
+    /**
+     * The one signal from this manager to the player, by session: a route
+     * changed where no call's result carries it (a rollback's return to a
+     * plan, `reopen_plans`). [VideoRouteReturn.Reopened]: mount its URLs.
+     * [VideoRouteReturn.Unavailable]: no route could be opened, so recover as
+     * a failed plan would. The player of that session takes it
+     * ([takeRouteChange]), whatever else it is doing; one for a session that
+     * stops is dropped with it.
+     */
+    val routeChanges: StateFlow<Map<String, VideoRouteReturn>> = _routeChanges.asStateFlow()
+
+    /** Takes [sessionId]'s route change, once. */
+    fun takeRouteChange(sessionId: String): VideoRouteReturn? {
+        var taken: VideoRouteReturn? = null
+        _routeChanges.update { changes ->
+            taken = changes[sessionId]
+            changes - sessionId
+        }
+        return taken
+    }
+
+    private fun publishRouteChange(sessionId: String, change: VideoRouteReturn) {
+        _routeChanges.update { it + (sessionId to change) }
+    }
+
+    // Silo Direct plan actions (contract v1 step 8)
+
+    /** The screen playing this manager's session; see [attachDirectRecoveryTarget]. */
+    @Volatile
+    private var directRecoveryTarget: DirectRecoveryTarget? = null
+
+    /** [target] plays this manager's sessions from now on: Silo Direct's recoveries go to it. */
+    fun attachDirectRecoveryTarget(target: DirectRecoveryTarget) {
+        directRecoveryTarget = target
+        directRecoveryMayStart()
+    }
+
+    /** [target] is gone; a newer screen's registration stays. */
+    fun detachDirectRecoveryTarget(target: DirectRecoveryTarget) {
+        if (directRecoveryTarget === target) directRecoveryTarget = null
+    }
+
+    /**
+     * A `replan` action's order (contract v1 step 8): [route] failed, and
+     * [sessionId]'s next failure-recovery replan sends [transport], pinning
+     * its media to HTTP/1.1 when [requireHttp11]. The engine raises the
+     * action once for a route and never again, so the order is kept until
+     * one of: a successor plan opened in the route's place, which answers
+     * the action whichever replan brought the plan
+     * ([DirectReplanOutcome.OPENED]); the session ended or lost its route,
+     * whose close answered the action ([DirectReplanOutcome.ENDED]); a
+     * recovery that carried it failed for good ([DirectReplanOutcome.FAILED]);
+     * or its caller, the action's client, went away. No timeout ends it. A
+     * newer action for another route of the session replaces it.
+     */
+    private class DirectReplanOrder(
+        val sessionId: String,
+        val route: PlaybackRoute,
+        val transport: String,
+        val requireHttp11: Boolean,
+    ) {
+        /** A failure-recovery replan is sending it now. */
+        val carried = AtomicBoolean(false)
+
+        /** The manager owes it one start of the screen's recovery, which the screen could not start when asked. */
+        val startOwed = AtomicBoolean(false)
+        val outcome = CompletableDeferred<DirectReplanOutcome>()
+    }
+
+    private val directReplanOrders = ConcurrentHashMap<String, DirectReplanOrder>()
+
+    /** Runs the recovery starts the manager owes ([directRecoveryMayStart]). */
+    private val directRecoveryScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private fun sessionOf(route: PlaybackRoute): String? =
+        sessionRoutes.entries.firstOrNull { it.value.route === route }?.key
+
+    override fun isPlaying(route: PlaybackRoute): Boolean = sessionOf(route) != null
+
+    override suspend fun replanForDirect(route: PlaybackRoute, mediaTransport: String, requireHttp11: Boolean): DirectReplanOutcome {
+        val sessionId = sessionOf(route) ?: return DirectReplanOutcome.NOT_PLAYING
+        val order = DirectReplanOrder(sessionId, route, mediaTransport, requireHttp11)
+        var superseded: DirectReplanOrder? = null
+        val placed = directReplanOrders.compute(sessionId) { _, existing ->
+            if (existing != null && existing.route === route) existing else order.also { superseded = existing }
+        }
+        if (placed !== order) return DirectReplanOutcome.BUSY
+        // An order for a route the session no longer plays: closing that route answered its action.
+        superseded?.outcome?.complete(DirectReplanOutcome.ENDED)
+        try {
+            // The session may have ended between the lookup and the registration.
+            directSessionRouteGone(sessionId)
+            order.startOwed.set(true)
+            offerDirectRecovery(order)
+            return order.outcome.await()
+        } finally {
+            directReplanOrders.remove(sessionId, order)
+        }
+    }
+
+    /**
+     * Starts the screen's recovery for [order] when the manager owes one and
+     * no failure recovery carries it: once, when the screen starts it. A
+     * screen that cannot start one now (a recovery or seek in flight, an
+     * error shown, none attached) leaves it owed until [directRecoveryMayStart].
+     */
+    private suspend fun offerDirectRecovery(order: DirectReplanOrder) {
+        if (!order.startOwed.compareAndSet(true, false)) return
+        var started = false
+        try {
+            if (order.outcome.isCompleted || order.carried.get()) return
+            started = try {
+                directRecoveryTarget?.recoverForDirect(order.sessionId) == true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A screen that fails here has started nothing: the order waits, as for one that is busy.
+                Log.w(TAG, "direct_recovery_offer_failed error=${e::class.simpleName}")
+                false
+            }
+        } finally {
+            if (!started && !order.outcome.isCompleted && !order.carried.get()) order.startOwed.set(true)
+        }
+    }
+
+    /**
+     * The screen's recovery or seek work ended, or a screen attached: a
+     * `replan` action still waiting for a recovery start gets it now.
+     */
+    fun directRecoveryMayStart() {
+        if (directReplanOrders.values.none { it.startOwed.get() }) return
+        directRecoveryScope.launch { directReplanOrders.values.forEach { offerDirectRecovery(it) } }
+    }
+
+    /**
+     * A successor plan opened in place of [replaced], [sessionId]'s route:
+     * that open answered the `replan` action raised for it (contract v1 step
+     * 8), whether a failure recovery carrying the order brought the plan or a
+     * track or quality change did. The session plays a route the bundle
+     * opened, so the manager owes it no recovery of its own.
+     */
+    private fun directReplanAnswered(sessionId: String, replaced: PlaybackRoute) {
+        directReplanOrders[sessionId]?.takeIf { it.route === replaced }?.outcome?.complete(DirectReplanOutcome.OPENED)
+    }
+
+    /**
+     * [sessionId] may have lost its route: its playback ended, or its client
+     * closed it. Its waiting order ends then, the close having answered the
+     * action.
+     */
+    private fun directSessionRouteGone(sessionId: String) {
+        val order = directReplanOrders[sessionId] ?: return
+        if (order.carried.get() || sessionRoutes.containsKey(sessionId)) return
+        order.outcome.complete(DirectReplanOutcome.ENDED)
+    }
+
+    /**
+     * The order a replan of [sessionId] carries, or none: only a failure
+     * recovery the app starts itself (contract v1 step 8: the action's
+     * replan is `operation: failure_recovery`).
+     * A user-intent replan, a track or quality change the app starts and a
+     * seek leave it waiting and send the transport of the plan on screen.
+     */
+    private fun takeDirectReplanOrder(sessionId: String?, operation: String, userIntent: Boolean): DirectReplanOrder? {
+        if (sessionId == null || !carriesDirectReplanOrder(operation, userIntent)) return null
+        val order = directReplanOrders[sessionId] ?: return null
+        if (order.outcome.isCompleted) return null
+        return order.takeIf { it.carried.compareAndSet(false, true) }
+    }
+
+    /**
+     * Settles [order] after the replan that carried it ended with [outcome]:
+     * adopted, or failed for good (a terminal answer, which ends the
+     * session's attempt), or else waiting again, unless the session ended
+     * meanwhile. Waiting again, it is owed the screen's recovery once more:
+     * the replan that carried it may be one whose failure the screen only
+     * notes (a subtitle retry). After a replan that ended with no decision
+     * the journal holds its outcome as uncertain and refuses another
+     * (`replan_pending`), so that recovery is not sent and the screen shows
+     * its ordinary playback error; a screen on that error already starts
+     * none. Either way the viewer is never left on a dead route with nothing
+     * to act on, and the screen's error path, which stops the session, ends
+     * the order.
+     */
+    private fun settleCarriedOrder(order: DirectReplanOrder, outcome: ApiResult<VideoSessionStartV3>?) {
+        val decision = (outcome as? ApiResult.Success)?.data
+        when {
+            decision is VideoSessionStartV3.Ready -> order.outcome.complete(DirectReplanOutcome.OPENED)
+            decision != null -> order.outcome.complete(DirectReplanOutcome.FAILED)
+            else -> {
+                order.carried.set(false)
+                directSessionRouteGone(order.sessionId)
+                if (!order.outcome.isCompleted) {
+                    order.startOwed.set(true)
+                    directRecoveryMayStart()
+                }
+            }
+        }
+    }
+
+    override suspend fun stopForDirect(route: PlaybackRoute): Boolean {
+        val sessionId = sessionOf(route) ?: return false
+        if (directRecoveryTarget?.stopForDirect(sessionId) == true) return true
+        // No screen plays it: the session still stops, and its route closes.
+        stopSession(sessionId)
+        return true
+    }
+
+    override suspend fun reopenForDirect(route: PlaybackRoute): Boolean {
+        val sessionId = sessionOf(route) ?: return false
+        // Runs to the end, as a rollback's return does: the route leaves the table before its plan
+        // opens again, so a re-open stopped half way would leave the session's live route
+        // unregistered and the player on it with no route change.
+        return withContext(NonCancellable) {
+            val returned = withSettledVideoAttempt {
+                val active = activeVideoAttempt.get()?.takeIf { it.sessionId == sessionId } ?: return@withSettledVideoAttempt null
+                val current = sessionRoutes[sessionId]?.takeIf { it.route === route } ?: return@withSettledVideoAttempt null
+                // Its URLs are dead: the plan is opened again as on a return to it.
+                sessionRoutes.remove(sessionId, current)
+                val reopened = returnToPlanLocked(active)
+                // Retired only for a successor whose mount is on its way; with none its errors count.
+                routes.close(current.route, replaced = reopened is VideoRouteReturn.Reopened)
+                // The new open replaced the route: it answered a `replan` raised for it, as any
+                // successor's does. With none, the route's close answered it.
+                if (reopened is VideoRouteReturn.Reopened) directReplanAnswered(sessionId, current.route)
+                directSessionRouteGone(sessionId)
+                reopened
+            } ?: return@withContext false
+            // The player mounts the new URLs, or recovers when there are none.
+            publishRouteChange(sessionId, returned)
+            returned is VideoRouteReturn.Reopened
+        }
+    }
+
+    /**
+     * Whether the stream at [streamUrl] is the active attempt's and must go
+     * over HTTP/1.1 only ([ActiveVideoAttempt.http11Only]). The player asks
+     * as it mounts each stream; its playlists, segments and sidecar subtitles
+     * follow the stream's answer.
+     */
+    fun requiresHttp11(streamUrl: String): Boolean {
+        val active = activeVideoAttempt.get() ?: return false
+        return active.http11Only && active.mounts(streamUrl)
+    }
+
+    private fun ActiveVideoAttempt.mounts(streamUrl: String) = streamUrl == mountedStreamUrl || streamUrl == plan.stream.url
+
+    /**
+     * The player mounts [streamUrl]: when it is the active attempt's, the
+     * routes its session's newer opens replaced have their successor's mount
+     * now, and their errors count again ([DirectGatewayRoutes.mounted]).
+     * Another session's replaced routes keep their grace.
+     */
+    fun streamMounted(streamUrl: String) {
+        val active = activeVideoAttempt.get()?.takeIf { it.mounts(streamUrl) } ?: return
+        DirectGatewayRoutes.mounted(active.sessionId)
+    }
+
+    /**
+     * The plan the player mounts after [opening]: the route's, or this one when
+     * nothing opened. Null for a Direct plan the bundle could not open, which
+     * must not play.
+     */
+    private fun PlaybackPlanV3.mountedAfter(opening: RouteOpening): PlaybackPlanV3? = when (opening) {
+        is RouteOpening.Opened -> opening.plan
+        is RouteOpening.Failed -> takeUnless { mediaTransport == MEDIA_TRANSPORT_DIRECT }
+        RouteOpening.NotOpened -> this
+    }
+
+    // A network failure as any other: the exception carries no message, so
+    // the screens show what they show for one, and no new text.
+    private fun directPlanNotOpened(): ApiResult.NetworkError = ApiResult.NetworkError(DirectPlanNotOpenedException())
+
+    /** [unopenedAnswer]'s answer on an `automatic` device: the operation goes once more over regular. */
+    private fun ApiResult<*>.isDirectPlanNotOpened(): Boolean =
+        (this as? ApiResult.NetworkError)?.exception is DirectPlanNotOpenedException
+
+    /** The answer to a call whose Direct [plan] could not open, by [unopenedDirectPlan]'s rule. */
+    private suspend fun unopenedAnswer(plan: PlaybackPlanV3): ApiResult<Nothing> = when (unopenedDirectPlan(plan)) {
+        UnopenedDirectPlan.DIRECT_UNAVAILABLE -> directUnavailable()
+        // As a lost network: the screen's recovery goes on, and a start retries over regular.
+        UnopenedDirectPlan.RETRY_REGULAR -> directPlanNotOpened()
+    }
+
+    /** A seek's Direct result whose caller moved on before it was opened: nothing opened, nothing adopted. */
+    private fun directResultSuperseded(): ApiResult.Error =
+        ApiResult.Error(409, "playback_attempt_changed", "A newer seek superseded this result before its plan was opened.")
+
+    /** A start a Direct-only device cannot run: answered with no new text (see [DIRECT_UNAVAILABLE_ERROR]). */
+    private fun directUnavailable(): ApiResult.Error = ApiResult.Error(0, DIRECT_UNAVAILABLE_ERROR, PLAYBACK_UNAVAILABLE_MESSAGE)
+
+    /** Stops [sessionId], first closing its Silo Direct route: every session's playback ends here. */
+    private suspend fun stopPlaybackClosingRoute(
+        sessionId: String,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): ApiResult<Unit> {
+        sessionRoutes.remove(sessionId)?.let { routes.close(it.route) }
+        directSessionRouteGone(sessionId)
+        _routeChanges.update { it - sessionId }
+        return playbackRepository.stopPlayback(sessionId, finalPosition, finalIsPaused)
+    }
+
+    /**
+     * What a replan sends as `media_transport` (contract v1 step 6): a fresh
+     * answer when [userIntent], else the transport of the plan the player is
+     * on, [active]'s, never that of a staged plan that was discarded.
+     *
+     * So nothing moves a session that went regular back to Direct but a
+     * user-intent replan or a new start; this is left as it is on purpose.
+     */
+    private fun replanTransport(active: ActiveVideoAttempt, userIntent: Boolean, actionTransport: String? = null) =
+        ReplanTransportContext(userIntent, active.plan.mediaTransport ?: MEDIA_TRANSPORT_REGULAR, actionTransport)
 
     private fun rememberPlan(attempt: ActiveVideoAttempt, bandwidthEstimateKbps: Int?) {
         if (attempt.plan.bandwidthLimit != null) {
@@ -908,6 +1366,12 @@ open class PlaybackSessionManager(
          */
         headerAuthenticatedMedia: Boolean = false,
         watchPartyPreparation: WatchPartyPreparation? = null,
+        /**
+         * A Watch Party start, room member or host, with or without
+         * [watchPartyPreparation]: it never asks Silo Direct, so it and its
+         * replans go out exactly as before Silo Direct.
+         */
+        watchParty: Boolean = watchPartyPreparation != null,
     ): ApiResult<VideoSessionStartV3> = contentStartMutex.withLock {
         if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
             return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
@@ -968,12 +1432,11 @@ open class PlaybackSessionManager(
             bandwidthEstimates.playbackStarting()
             if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
                 return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
-            val playbackAttemptId = UUID.randomUUID().toString()
             val owedClear = takeOwedClear(profileId)
-            val request = PlaybackStartRequestV3(
+            suspend fun newRequest() = PlaybackStartRequestV3(
                 fileId = fileId,
                 profileId = profileId,
-                playbackAttemptId = playbackAttemptId,
+                playbackAttemptId = UUID.randomUUID().toString(),
                 qualityPreference = qualityPreference?.lowercase() ?: "auto",
                 subtitleFidelityPreference = subtitleFidelityPreference,
                 startPosition = startPosition,
@@ -1002,10 +1465,45 @@ open class PlaybackSessionManager(
                 clientPlaybackContext = clientPlaybackContext,
                 allowAlternateVersions = allowAlternateVersions,
                 watchPartyPreparation = watchPartyPreparation,
+                watchParty = watchParty,
             )
             if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
                 return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
-            val result = playbackRepository.startPlaybackV3(request, expectedMetadataOwner, allowsLocalRoute)
+            var request = newRequest()
+            var result = playbackRepository.startPlaybackV3(request, expectedMetadataOwner, allowsLocalRoute)
+            // A replayed start the device may no longer use: a new attempt, once, with no error shown.
+            if (result.isReplacementRequired()) {
+                Log.i(TAG, "start answered replacement_required; starting a new attempt")
+                if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
+                    return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
+                request = newRequest()
+                result = playbackRepository.startPlaybackV3(request, expectedMetadataOwner, allowsLocalRoute)
+            }
+            // Contract v1 step 7: the start's plan is opened as the player adopts it. A Direct plan the
+            // bundle cannot run stops its session; on an `automatic` device the start goes once more
+            // over the regular path, and a `direct_only` one answers direct_unavailable instead.
+            var opening: RouteOpening = RouteOpening.NotOpened
+            for (regularRetry in listOf(false, true)) {
+                val playable = ((result as? ApiResult.Success)?.data?.validateForMedia3() as? PlaybackV3Validation.Playable)
+                    ?: break
+                // Leased before anything suspends: a cancellation from here on stops it in the finally.
+                leasedSessionId = playable.sessionId
+                opening = openAdoptedPlan(playable.sessionId, playable.plan)
+                if (playable.plan.mountedAfter(opening) != null) break
+                val next = unopenedDirectPlan(playable.plan)
+                // Kept as an orphan until the server confirms the stop, as a content reset's are.
+                withContext(NonCancellable) { stopSessionsRetainingFailures(listOf(playable.sessionId)) }
+                leasedSessionId = null
+                if (regularRetry || next == UnopenedDirectPlan.DIRECT_UNAVAILABLE) {
+                    result = directUnavailable()
+                    break
+                }
+                if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
+                    return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
+                request = newRequest()
+                result = playbackRepository.startPlaybackV3(request, expectedMetadataOwner, allowsLocalRoute, regularTransport = true)
+            }
+            val playbackAttemptId = request.playbackAttemptId
             if (owedClear != null && result !is ApiResult.Success) reoweClear(profileId)
             return@withLock when (result) {
                 is ApiResult.Success -> when (val validated = result.data.validateForMedia3()) {
@@ -1014,13 +1512,14 @@ open class PlaybackSessionManager(
                         if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
                             return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed after playback admission.")
                         val planAttemptId = UUID.randomUUID().toString()
+                        val mounted = (opening as? RouteOpening.Opened)?.plan ?: validated.plan
                         val active = newActiveAttempt(
                             request = request,
                             sessionId = validated.sessionId,
-                            plan = validated.plan,
+                            plan = mounted,
                             serverFeatures = result.data.serverFeatures.toSet(),
                             planAttemptId = planAttemptId,
-                        )
+                        ).copy(http11Only = (opening as? RouteOpening.Opened)?.route?.requireHttp11 == true)
                         videoAttemptMutex.withLock {
                             if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
                                 throw CancellationException("The metadata viewer changed before playback publication.")
@@ -1037,8 +1536,8 @@ open class PlaybackSessionManager(
                         reportActiveVideoEvent("plan_selected", network.asRouteDiagnostics())
                         ApiResult.Success(
                             VideoSessionStartV3.Ready(
-                                session = validated.plan.toSessionResponse(validated.sessionId, profileId, fileId),
-                                plan = validated.plan,
+                                session = mounted.toSessionResponse(validated.sessionId, profileId, fileId),
+                                plan = mounted,
                                 playbackAttemptId = playbackAttemptId,
                                 planAttemptId = planAttemptId,
                                 planAttemptKey = active.planAttemptKey,
@@ -1069,7 +1568,7 @@ open class PlaybackSessionManager(
                         // clearing on the call alone would drop the session on
                         // exactly the failure the lease exists to survive.
                         val stopped = (result.data.playbackPlan?.sessionId ?: result.data.sessionId)
-                            ?.let { playbackRepository.stopPlayback(it) }
+                            ?.let { stopPlaybackClosingRoute(it) }
                         if (stopped.isStopDischarged()) leasedSessionId = null
                         ApiResult.Success(
                             VideoSessionStartV3.Terminal(validated.reason, validated.message, validated.retryable),
@@ -1083,7 +1582,7 @@ open class PlaybackSessionManager(
                             }
                         }
                         val stopped = validated.allocatedSessionId
-                            ?.let { playbackRepository.stopPlayback(it) }
+                            ?.let { stopPlaybackClosingRoute(it) }
                         if (stopped.isStopDischarged()) leasedSessionId = null
                         ApiResult.Success(VideoSessionStartV3.ServerUpgradeRequired)
                     }
@@ -1114,6 +1613,8 @@ open class PlaybackSessionManager(
                         // clear or re-arm it once its fate is decided.
                         passthroughSuppression.beginAttempt(active.planAttemptKey)
                         finishContentReset()
+                        // A Direct plan that cannot open goes once more over regular inside the replan,
+                        // as at a start (a direct_only device answers direct_unavailable).
                         val replanResult = replanActiveVideoSession(
                             classification = validated.reason,
                             message = UNEXECUTABLE_ROUTE_MESSAGE,
@@ -1148,7 +1649,7 @@ open class PlaybackSessionManager(
                             // published replacement and the manager owns it.
                             leasedSessionId = abandonedSessionId
                             val stopped = abandonedSessionId
-                                ?.let { playbackRepository.stopPlayback(it) }
+                                ?.let { stopPlaybackClosingRoute(it) }
                             if (stopped.isStopDischarged()) leasedSessionId = null
                         } else if (
                             replanResult is ApiResult.Error ||
@@ -1162,7 +1663,7 @@ open class PlaybackSessionManager(
                                 // above removed the manager's only reference.
                                 leasedSessionId = validated.sessionId
                                 val stopped =
-                                    playbackRepository.stopPlayback(validated.sessionId)
+                                    stopPlaybackClosingRoute(validated.sessionId)
                                 if (stopped.isStopDischarged()) leasedSessionId = null
                             }
                         } else {
@@ -1222,7 +1723,25 @@ open class PlaybackSessionManager(
             startedAtElapsedRealtimeMs = SystemClock.elapsedRealtime(),
             firstFrameReported = false,
             pausedTimeout = PAUSED_TIMEOUT_V1_FEATURE in request.clientFeatures,
-        ).also { rememberPlan(it, request.bandwidthEstimateKbps) } // The probe's estimate, if the start sent one.
+        ).also { rememberPlan(it, request.estimateSentFor(plan)) }
+    }
+
+    /**
+     * The estimate the `plan_summary` of [plan] reports: the one the request
+     * that produced it carried. That is decided by the `media_transport` the
+     * request sent, not by the plan's: a `direct` request never carries the
+     * stored regular probe reading (contract v1 step 6), even when the
+     * server answers it with a regular plan. Real measurements stay.
+     */
+    private fun PlaybackStartRequestV3.estimateSentFor(plan: PlaybackPlanV3): Int? {
+        val sent = plan.directSource?.sentTransport ?: return bandwidthEstimateKbps
+        return withMediaTransport(sent).bandwidthEstimateKbps
+    }
+
+    /** See the start's [estimateSentFor]. */
+    private fun PlaybackReplanRequestV3.estimateSentFor(plan: PlaybackPlanV3): Int? {
+        val sent = plan.directSource?.sentTransport ?: return bandwidthEstimateKbps
+        return withMediaTransport(sent).bandwidthEstimateKbps
     }
 
     private fun installActiveVideoAttemptLocked(
@@ -1349,6 +1868,8 @@ open class PlaybackSessionManager(
 
     internal fun activeSessionIdForTest(): String? = activeVideoAttempt.get()?.sessionId
 
+    internal fun activePlanForTest(): PlaybackPlanV3? = activeVideoAttempt.get()?.plan
+
     /** The quality pair the active video attempt plays at, or null with none active. */
     fun activeVideoQualityPair(): PlaybackQualityPair? = activeVideoAttempt.get()?.let {
         PlaybackQualityPair(it.qualityPreference, it.bandwidthCapKbps)
@@ -1394,8 +1915,17 @@ open class PlaybackSessionManager(
         qualityPair: PlaybackQualityPair? = null,
         /** See [prepareActiveVideoSessionReplanLocked]. */
         bufferingQuality: BufferingQualityReplan? = null,
+        /** See [isUserIntentReplan]; a network move of the quality pair passes false. */
+        userIntent: Boolean = isUserIntentReplan(classification, bufferingQuality),
     ): ApiResult<VideoSessionStartV3> = withSettledVideoAttempt {
-        when (
+        val operation = replanOperation(classification, bufferingQuality)
+        // A Silo Direct `replan` action waiting on this session's failure recovery: this
+        // replan sends the action's transport and answers it.
+        val order = takeDirectReplanOrder(activeVideoAttempt.get()?.sessionId, operation, userIntent)
+        if (order?.requireHttp11 == true) {
+            activeVideoAttempt.updateAndGet { live -> if (live?.sessionId == order.sessionId) live.copy(http11Only = true) else live }
+        }
+        suspend fun send(transport: String?): ApiResult<VideoSessionStartV3> = when (
             val prepared = prepareActiveVideoSessionReplanLocked(
                 classification = classification,
                 message = message,
@@ -1408,12 +1938,14 @@ open class PlaybackSessionManager(
                 capabilities = capabilities,
                 clientPlaybackContext = clientPlaybackContext,
                 qualityPair = qualityPair,
-                operation = replanOperation(classification, bufferingQuality),
+                operation = operation,
                 bufferingQuality = bufferingQuality,
                 // A rejected subtitle retry must not tear down healthy video.
                 // Reuse staged rejection cleanup while successful retries still commit.
                 preserveImmediateOutcomes = classification !in SUBTITLE_SELECTION_FAILURE_CLASSIFICATIONS,
                 registerStaged = false,
+                userIntent = userIntent,
+                actionTransport = transport,
             )
         ) {
             is ApiResult.Success -> when (val value = prepared.data) {
@@ -1426,6 +1958,18 @@ open class PlaybackSessionManager(
             }
             is ApiResult.Error -> prepared
             is ApiResult.NetworkError -> prepared
+        }
+        var outcome: ApiResult<VideoSessionStartV3>? = null
+        try {
+            // The start's rule for every replan: on an `automatic` device a Direct plan that cannot
+            // open is asked for once more over regular, and only then fails. A `direct_only` one
+            // answered direct_unavailable and never goes regular.
+            outcome = send(order?.transport).let { first ->
+                if (first.isDirectPlanNotOpened()) send(MEDIA_TRANSPORT_REGULAR) else first
+            }
+            outcome
+        } finally {
+            order?.let { settleCarriedOrder(it, outcome) }
         }
     }
 
@@ -1444,9 +1988,11 @@ open class PlaybackSessionManager(
         qualityPair: PlaybackQualityPair? = null,
         /** See [prepareActiveVideoSessionReplanLocked]. */
         bufferingQuality: BufferingQualityReplan? = null,
+        /** See [isUserIntentReplan]. */
+        userIntent: Boolean = isUserIntentReplan(classification, bufferingQuality),
     ): ApiResult<StagedVideoReplan> = withSettledVideoAttempt {
-        when (
-            val prepared = prepareActiveVideoSessionReplanLocked(
+        suspend fun prepare(transport: String?, register: Boolean): ApiResult<PreparedVideoReplan> =
+            prepareActiveVideoSessionReplanLocked(
                 classification = classification,
                 message = message,
                 positionSeconds = positionSeconds,
@@ -1461,8 +2007,14 @@ open class PlaybackSessionManager(
                 preserveImmediateOutcomes = false,
                 qualityPair = qualityPair,
                 bufferingQuality = bufferingQuality,
-                registerStaged = true,
+                registerStaged = register,
+                userIntent = userIntent,
+                actionTransport = transport,
+                // Run by the commit, under the lock it holds.
+                regularRetry = if (register) ({ prepare(MEDIA_TRANSPORT_REGULAR, register = false) }) else null,
             )
+        when (
+            val prepared = prepare(transport = null, register = true)
         ) {
             is ApiResult.Success -> when (val value = prepared.data) {
                 is PreparedVideoReplan.ReadyToCommit -> ApiResult.Success(value.staged)
@@ -1503,6 +2055,12 @@ open class PlaybackSessionManager(
          */
         bufferingQuality: BufferingQualityReplan? = null,
         registerStaged: Boolean,
+        /** A track, quality or output change the user made: it asks Silo Direct for a transport again. */
+        userIntent: Boolean,
+        /** A Silo Direct `replan` action's `media_transport`, or `regular` for a retry, which this replan sends whatever the plan on screen carries. */
+        actionTransport: String? = null,
+        /** See [PreparedStagedVideoReplan.regularRetry]. */
+        regularRetry: (suspend () -> ApiResult<PreparedVideoReplan>)? = null,
     ): ApiResult<PreparedVideoReplan> {
         if (contentResetInProgress || isContentResetFenced()) {
             return ApiResult.Error(
@@ -1715,6 +2273,7 @@ open class PlaybackSessionManager(
             sessionId = active.sessionId,
             renderedPlanId = active.plan.planId,
             request = request,
+            transport = replanTransport(active, userIntent, actionTransport),
             onSuccessCommitted = { decision ->
                 // The server has committed this plan. Record it before any
                 // validation branch or post-response cancellation: several
@@ -1745,7 +2304,7 @@ open class PlaybackSessionManager(
             is ApiResult.Success -> when (val validated = result.data.validateForMedia3()) {
                 is PlaybackV3Validation.Playable -> {
                     val nextKey = validated.plan.planAttemptKey
-                    if (nextKey in attemptedKeys) {
+                    if (isReplanLoop(nextKey, attemptedKeys, validated.plan.mediaTransport, active.plan.mediaTransport)) {
                         stopCandidateSessionIfUnowned(active.sessionId, validated.sessionId)
                         if (preserveImmediateOutcomes) {
                             activeVideoAttempt.set(null)
@@ -1866,8 +2425,9 @@ open class PlaybackSessionManager(
                     val preparedCandidate = PreparedStagedVideoReplan(
                         nextAttempt = next,
                         fallbackReason = classification,
-                        bandwidthEstimateKbps = request.bandwidthEstimateKbps,
+                        bandwidthEstimateKbps = request.estimateSentFor(validated.plan),
                         replanRequestId = request.replanRequestId,
+                        regularRetry = regularRetry,
                     )
                     if (registerStaged) {
                         // Remembered for its summary only once committed: a
@@ -1987,11 +2547,26 @@ open class PlaybackSessionManager(
         currentReleaseClaim = claim
         val prepared = stagedVideoReplans.remove(staged)
             ?: return@withLock stagedVideoReplanUnavailable()
-        commitPreparedVideoReplanLocked(
+        val committed = commitPreparedVideoReplanLocked(
             staged = staged,
             prepared = prepared,
             deferPublication = deferPublication,
         )
+        val retry = prepared.regularRetry
+        if (retry == null || !committed.isDirectPlanNotOpened()) return@withLock committed
+        // The start's rule: once more over regular on an `automatic` device, and only then fail.
+        when (val again = retry()) {
+            is ApiResult.Success -> when (val value = again.data) {
+                is PreparedVideoReplan.ReadyToCommit -> commitPreparedVideoReplanLocked(value.staged, value.prepared, deferPublication)
+                is PreparedVideoReplan.ImmediateOutcome -> ApiResult.Error(
+                    code = 500,
+                    error = "invalid_staged_replan_state",
+                    message = "A staged replan unexpectedly produced an immediate playback outcome.",
+                )
+            }
+            is ApiResult.Error -> again
+            is ApiResult.NetworkError -> again
+        }
     }
 
     /**
@@ -2024,7 +2599,29 @@ open class PlaybackSessionManager(
             return stagedVideoReplanUnavailable()
         }
 
-        if (!staged.candidate.inPlace) {
+        // Contract v1 step 7: opened here, where the player adopts it. A Direct
+        // plan the bundle cannot open fails this replan as a lost network would.
+        val serverPlan = prepared.nextAttempt.plan
+        val opening = openAdoptedPlan(staged.candidateSessionId, serverPlan)
+        val mountedPlan = serverPlan.mountedAfter(opening) ?: run {
+            stopCandidateSessionIfUnowned(active.sessionId, staged.candidateSessionId)
+            return unopenedAnswer(serverPlan)
+        }
+        // A gateway plan is never adopted in place: the open gave it new URLs,
+        // and the bundle closed the route the player is reading.
+        val inPlace = staged.candidate.inPlace && mountedPlan === serverPlan
+        val adoptedAttempt = (
+            if (mountedPlan === serverPlan) prepared.nextAttempt else prepared.nextAttempt.copy(
+                plan = mountedPlan,
+                mountedStreamUrl = mountedPlan.stream.url,
+            )
+            ).let { if ((opening as? RouteOpening.Opened)?.route?.requireHttp11 == true) it.copy(http11Only = true) else it }
+        val candidate = if (mountedPlan === serverPlan) staged.candidate else staged.candidate.copy(
+            plan = mountedPlan,
+            session = mountedPlan.toSessionResponse(staged.candidateSessionId, adoptedAttempt.profileId, adoptedAttempt.fileId),
+            inPlace = false,
+        )
+        if (!inPlace) {
             passthroughSuppression.beginAttempt(prepared.nextAttempt.planAttemptKey)
         }
         // A plan applied in place keeps the playing transport: its first
@@ -2044,14 +2641,14 @@ open class PlaybackSessionManager(
                 current
             } else {
                 predecessorAtCommit = current
-                val candidateNext = if (staged.candidate.inPlace) {
-                    prepared.nextAttempt.copy(
+                val candidateNext = if (inPlace) {
+                    adoptedAttempt.copy(
                         firstFrameReported = current.firstFrameReported,
                         startedAtElapsedRealtimeMs = current.startedAtElapsedRealtimeMs,
                         localMutations = current.localMutations,
                     )
                 } else {
-                    prepared.nextAttempt
+                    adoptedAttempt
                 }
                 committed = candidateNext
                 candidateNext
@@ -2087,7 +2684,7 @@ open class PlaybackSessionManager(
             pendingVideoPublication = PendingVideoPublication(
                 replacement = next,
                 predecessor = predecessor,
-                inPlace = staged.candidate.inPlace,
+                inPlace = inPlace,
             )
         }
         if (!prepared.noOpRouteAdoption) {
@@ -2099,7 +2696,7 @@ open class PlaybackSessionManager(
                 activeSessionId = next.sessionId,
             )
         }
-        return ApiResult.Success(staged.candidate)
+        return ApiResult.Success(candidate)
     }
 
     suspend fun confirmVideoSessionPublication(sessionId: String): Boolean {
@@ -2252,7 +2849,33 @@ open class PlaybackSessionManager(
 
     suspend fun rollbackUnpublishedVideoSession(sessionId: String): Boolean {
         val rollback = videoAttemptMutex.withLock {
-            rollbackPendingPublicationLocked(sessionId)
+            val replacement = pendingVideoPublication?.replacement?.takeIf { it.sessionId == sessionId }
+            rollbackPendingPublicationLocked(sessionId)?.also {
+                // Back on the predecessor: when a newer open of its session replaced its route
+                // (a same-session commit), its URLs are dead, so its plan opens again and the
+                // player mounts the new URLs ([routeChanges]).
+                val restored = activeVideoAttempt.get()
+                if (restored != null && restored.sessionId == it.predecessorSessionId) {
+                    when (val returned = withContext(NonCancellable) { returnToPlanLocked(restored) }) {
+                        is VideoRouteReturn.Reopened -> publishRouteChange(restored.sessionId, returned)
+                        // Going back is impossible: the replacement's route is the live one and the
+                        // player is on it, so the commit stands and is published as what plays.
+                        VideoRouteReturn.Unavailable -> if (replacement != null && replacement.sessionId == restored.sessionId) {
+                            activeVideoAttempt.set(replacement)
+                            passthroughSuppression.beginAttempt(replacement.planAttemptKey)
+                            publishRouteChange(
+                                replacement.sessionId,
+                                VideoRouteReturn.Reopened(
+                                    replacement.plan.toSessionResponse(replacement.sessionId, replacement.profileId, replacement.fileId),
+                                    replacement.plan,
+                                    commitStood = true,
+                                ),
+                            )
+                        }
+                        null -> Unit
+                    }
+                }
+            }
         } ?: return false
         return try {
             try {
@@ -2385,7 +3008,7 @@ open class PlaybackSessionManager(
                 var stopped = false
                 for (attempt in 0 until COMMITTED_SESSION_CLEANUP_ATTEMPTS) {
                     val result = try {
-                        playbackRepository.stopPlayback(oldSessionId)
+                        stopPlaybackClosingRoute(oldSessionId)
                     } catch (_: CancellationException) {
                         return@launch
                     } catch (_: Throwable) {
@@ -2424,7 +3047,7 @@ open class PlaybackSessionManager(
         orphanIds.forEach { sessionId ->
             try {
                 val result = try {
-                    playbackRepository.stopPlayback(sessionId)
+                    stopPlaybackClosingRoute(sessionId)
                 } catch (_: CancellationException) {
                     return@forEach
                 } catch (_: Throwable) {
@@ -2461,7 +3084,7 @@ open class PlaybackSessionManager(
         }
         uniqueSessionIds.forEach { sessionId ->
             val result = try {
-                playbackRepository.stopPlayback(sessionId)
+                stopPlaybackClosingRoute(sessionId)
             } catch (_: Throwable) {
                 null
             }
@@ -2491,7 +3114,7 @@ open class PlaybackSessionManager(
 
         withContext(NonCancellable) {
             val result = try {
-                playbackRepository.stopPlayback(candidateSessionId)
+                stopPlaybackClosingRoute(candidateSessionId)
             } catch (_: Throwable) {
                 null
             }
@@ -2575,7 +3198,7 @@ open class PlaybackSessionManager(
                     }
                 } ?: return@withContext
                 val result = try {
-                    playbackRepository.stopPlayback(sessionId)
+                    stopPlaybackClosingRoute(sessionId)
                 } catch (_: Throwable) {
                     null
                 }
@@ -2759,6 +3382,12 @@ open class PlaybackSessionManager(
     suspend fun reanchorActiveVideoSession(
         positionSeconds: Double,
         diagnostics: Map<String, String> = emptyMap(),
+        /**
+         * Whether the caller will still mount the result, read just before a
+         * Silo Direct plan is opened: an open retires the route the player is
+         * reading, so a result its caller would drop is not opened at all.
+         */
+        isCurrent: () -> Boolean = { true },
     ): ApiResult<VideoSessionStartV3> = withSettledVideoAttempt {
         if (contentResetInProgress || isContentResetFenced()) {
             return@withSettledVideoAttempt ApiResult.Error(
@@ -2844,6 +3473,7 @@ open class PlaybackSessionManager(
                 sessionId = active.sessionId,
                 renderedPlanId = active.plan.planId,
                 request = request,
+                transport = replanTransport(active, userIntent = false),
                 onSuccessCommitted = {
                     activeVideoAttempt.updateAndGet { live ->
                         if (live?.sessionId == active.sessionId) {
@@ -2876,20 +3506,43 @@ open class PlaybackSessionManager(
                         // suspend operation mutex. Re-read the active record at
                         // commit time so any such mutation is retained rather
                         // than overwritten by the pre-request snapshot.
+                        if (validated.plan.directSource != null && !isCurrent()) {
+                            return@withSettledVideoAttempt directResultSuperseded()
+                        }
+                        val reanchored = validated.plan.mountedAfter(openAdoptedPlan(active.sessionId, validated.plan))
+                            ?: return@withSettledVideoAttempt unopenedAnswer(validated.plan).let { unopened ->
+                                if (!unopened.isDirectPlanNotOpened()) return@let unopened
+                                // A re-anchor keeps its route, so the fallback is the seek's failure
+                                // recovery over regular, landing where the viewer asked.
+                                recoverAfterSeekLocked(
+                                    positionSeconds = positionSeconds,
+                                    classification = SEEK_REANCHOR_NETWORK_FAILURE_CLASSIFICATION,
+                                    message = null,
+                                    decoderName = null,
+                                    diagnostics = diagnostics,
+                                    capabilities = null,
+                                    clientPlaybackContext = null,
+                                    isCurrent = isCurrent,
+                                    transport = MEDIA_TRANSPORT_REGULAR,
+                                )
+                            }
                         val next = adoptSeekReanchoredPlan(
                             expected = active,
-                            plan = validated.plan,
+                            plan = reanchored,
                             serverFeatures = result.data.serverFeatures,
                             replanRequestId = request.replanRequestId,
                         )
                         if (next == null) {
+                            // Its plan opened, so its session's route is the new one: a session the
+                            // manager no longer holds is stopped, which closes that route too.
+                            if (reanchored !== validated.plan) stopCandidateSessionIfUnowned(null, active.sessionId)
                             return@withSettledVideoAttempt ApiResult.Error(
                                 code = 409,
                                 error = "playback_attempt_changed",
                                 message = "The active playback attempt changed while seek re-anchoring.",
                             )
                         }
-                        rememberPlan(next, request.bandwidthEstimateKbps)
+                        rememberPlan(next, request.estimateSentFor(validated.plan))
                         emitRouteEvent(
                             PlaybackRouteEventV3(
                                 playbackAttemptId = next.playbackAttemptId,
@@ -3067,35 +3720,61 @@ open class PlaybackSessionManager(
         diagnostics: Map<String, String> = emptyMap(),
         capabilities: ClientCodecCapabilities? = null,
         clientPlaybackContext: ClientPlaybackContext? = null,
+        /** See [reanchorActiveVideoSession]. */
+        isCurrent: () -> Boolean = { true },
     ): ApiResult<VideoSessionStartV3> = withSettledVideoAttempt {
+        suspend fun recover(transport: String?) = recoverAfterSeekLocked(
+            positionSeconds, classification, message, decoderName, diagnostics, capabilities, clientPlaybackContext, isCurrent, transport,
+        )
+        // The start's rule: once more over regular on an `automatic` device, and only then fail.
+        recover(transport = null).let { first -> if (first.isDirectPlanNotOpened()) recover(MEDIA_TRANSPORT_REGULAR) else first }
+    }
+
+    /**
+     * [recoverActiveVideoSessionAfterSeek]'s replan, under the lock its
+     * caller holds; [transport] is the `media_transport` it sends whatever
+     * the plan on screen carries (`regular` for a Direct plan that could not
+     * open), or null for the plan on screen's.
+     */
+    private suspend fun recoverAfterSeekLocked(
+        positionSeconds: Double,
+        classification: String,
+        message: String?,
+        decoderName: String?,
+        diagnostics: Map<String, String>,
+        capabilities: ClientCodecCapabilities?,
+        clientPlaybackContext: ClientPlaybackContext?,
+        isCurrent: () -> Boolean,
+        transport: String?,
+    ): ApiResult<VideoSessionStartV3> {
         if (contentResetInProgress || isContentResetFenced()) {
-            return@withSettledVideoAttempt ApiResult.Error(
+            return ApiResult.Error(
                 code = 409,
                 error = "content_reset_in_progress",
                 message = "A replacement playback content session is still being installed.",
             )
         }
-        val initialActive = activeVideoAttempt.get() ?: return@withSettledVideoAttempt ApiResult.Error(
+        val initialActive = activeVideoAttempt.get() ?: return ApiResult.Error(
             code = 409,
             error = "playback_attempt_not_active",
             message = "No protocol-v3 playback attempt is active.",
         )
         if (SEEK_REANCHOR_V3_FEATURE !in initialActive.serverFeatures) {
-            return@withSettledVideoAttempt ApiResult.Error(
+            return ApiResult.Error(
                 code = 409,
                 error = "seek_reanchor_not_supported",
                 message = "The active playback server did not negotiate seek recovery.",
             )
         }
         if (!positionSeconds.isFinite() || positionSeconds < 0.0) {
-            return@withSettledVideoAttempt ApiResult.Error(
+            return ApiResult.Error(
                 code = 400,
                 error = "invalid_seek_position",
                 message = "Seek position must be a finite, non-negative source timestamp.",
             )
         }
         if (classification.isBlank()) {
-            return@withSettledVideoAttempt ApiResult.Error(
+            return ApiResult.Error(
                 code = 400,
                 error = "invalid_failure_classification",
                 message = "Seek recovery requires a failure classification.",
@@ -3103,7 +3782,7 @@ open class PlaybackSessionManager(
         }
         val active = when (val reconciled = reconcilePendingReplanLocked(initialActive)) {
             is PendingReplanReconciliation.Ready -> reconciled.active
-            is PendingReplanReconciliation.Failed -> return@withSettledVideoAttempt reconciled.error
+            is PendingReplanReconciliation.Failed -> return reconciled.error
         }
 
         val network = networkEvidenceProvider.snapshot()
@@ -3158,11 +3837,12 @@ open class PlaybackSessionManager(
             ),
         )
 
-        when (
+        return when (
             val result = sendReplan(
                 sessionId = active.sessionId,
                 renderedPlanId = active.plan.planId,
                 request = request,
+                transport = replanTransport(active, userIntent = false, actionTransport = transport),
                 onSuccessCommitted = { decision ->
                     decision.playbackPlan?.let { committedPlan ->
                         advanceServerPlanCursorLocked(
@@ -3185,7 +3865,7 @@ open class PlaybackSessionManager(
         ) {
             is ApiResult.Success -> {
                 if (SEEK_REANCHOR_V3_FEATURE !in result.data.serverFeatures) {
-                    return@withSettledVideoAttempt invalidSeekRecoveryResponse(
+                    return invalidSeekRecoveryResponse(
                         "The server omitted the negotiated seek recovery feature from its response.",
                     )
                 }
@@ -3198,11 +3878,11 @@ open class PlaybackSessionManager(
                             candidate = validated.plan,
                         )
                         if (mismatch != null) {
-                            return@withSettledVideoAttempt invalidSeekRecoveryResponse(mismatch)
+                            return invalidSeekRecoveryResponse(mismatch)
                         }
                         val nextKey = validated.plan.planAttemptKey
-                        if (nextKey in attemptedKeys) {
-                            return@withSettledVideoAttempt ApiResult.Success(
+                        if (isReplanLoop(nextKey, attemptedKeys, validated.plan.mediaTransport, active.plan.mediaTransport)) {
+                            return ApiResult.Success(
                                 VideoSessionStartV3.Terminal(
                                     reason = "replan_loop_detected",
                                     message = "The server returned a seek-recovery route that already failed.",
@@ -3211,9 +3891,14 @@ open class PlaybackSessionManager(
                                 ),
                             )
                         }
+                        if (validated.plan.directSource != null && !isCurrent()) {
+                            return directResultSuperseded()
+                        }
+                        val recovered = validated.plan.mountedAfter(openAdoptedPlan(validated.sessionId, validated.plan))
+                            ?: return unopenedAnswer(validated.plan)
                         val next = adoptSeekRecoveryPlan(
                             expected = active,
-                            plan = validated.plan,
+                            plan = recovered,
                             serverFeatures = result.data.serverFeatures,
                             planAttemptId = nextAttemptId,
                             planAttemptKey = nextKey,
@@ -3224,13 +3909,14 @@ open class PlaybackSessionManager(
                             replanRequestId = request.replanRequestId,
                         )
                         if (next == null) {
-                            return@withSettledVideoAttempt ApiResult.Error(
+                            if (recovered !== validated.plan) stopCandidateSessionIfUnowned(null, validated.sessionId)
+                            return ApiResult.Error(
                                 code = 409,
                                 error = "playback_attempt_changed",
                                 message = "The active playback attempt changed during seek recovery.",
                             )
                         }
-                        rememberPlan(next, request.bandwidthEstimateKbps)
+                        rememberPlan(next, request.estimateSentFor(validated.plan))
                         passthroughSuppression.beginAttempt(nextKey)
                         emitRouteEvent(
                             PlaybackRouteEventV3(
@@ -3388,6 +4074,7 @@ open class PlaybackSessionManager(
         sessionId: String,
         renderedPlanId: String,
         request: PlaybackReplanRequestV3,
+        transport: ReplanTransportContext,
         onSuccessCommitted: (PlaybackDecisionResponseV3) -> Unit = {},
     ): ApiResult<PlaybackDecisionResponseV3> {
         val profileId = activeVideoAttempt.get()?.profileId
@@ -3427,7 +4114,7 @@ open class PlaybackSessionManager(
                 forbidOnContentReset = false,
                 onSuccessCommitted = onSuccessCommitted,
             ) {
-                playbackRepository.replanPlaybackV3(sessionId, outgoing)
+                playbackRepository.replanPlaybackV3(sessionId, outgoing, transport)
             }
             // A replan that got no response goes again with its original body once
             // the device is back online, for as long as this session plays and no
@@ -3456,7 +4143,7 @@ open class PlaybackSessionManager(
                     fallbackError = attemptResult,
                     onSuccessCommitted = onSuccessCommitted,
                 ) {
-                    playbackRepository.replanPlaybackV3(sessionId, outgoing)
+                    playbackRepository.replanPlaybackV3(sessionId, outgoing, transport)
                 }
             }
             if (attemptResult is ApiResult.NetworkError && playbackRepository.hasPendingReplan(sessionId)) {
@@ -3724,6 +4411,19 @@ open class PlaybackSessionManager(
          */
         internal val NEVER_SELF_HEAL: Long? = null
 
+        /** The retryable terminal that sends a client to a new attempt (Silo rule 5). */
+        const val REPLACEMENT_REQUIRED_REASON = "replacement_required"
+
+        /** What a seek re-anchor's fallback reports: the classification the apps send for a lost network. */
+        private const val SEEK_REANCHOR_NETWORK_FAILURE_CLASSIFICATION = "seek_reanchor_network_failure"
+
+        /**
+         * Whether a replan of [operation] carries a waiting Silo Direct
+         * `replan` order: only a failure recovery the app starts itself.
+         */
+        internal fun carriesDirectReplanOrder(operation: String, userIntent: Boolean): Boolean =
+            !userIntent && operation == FAILURE_RECOVERY_V3_OPERATION
+
         /**
          * Replan classifications that mean a user-initiated track/quality/route
          * change rather than a playback failure. For these the previous route
@@ -3754,6 +4454,19 @@ open class PlaybackSessionManager(
             "quality_changed" -> QUALITY_CHANGE_V3_OPERATION
             else -> FAILURE_RECOVERY_V3_OPERATION
         }
+
+        /**
+         * Whether a replan is user intent in contract v1 step 6's sense, so it
+         * asks Silo Direct for a transport again: a track, quality or output
+         * change the user made. A buffering-quality replan is the controller's
+         * own, sent as a `quality_change` but not the user's choice; it sends
+         * the transport of the plan the player is on, as every failure
+         * recovery does.
+         */
+        fun isUserIntentReplan(classification: String, bufferingQuality: BufferingQualityReplan?): Boolean =
+            bufferingQuality == null && classification in USER_INVALIDATION_CLASSIFICATIONS &&
+                // The server's subtitle inventory changed: nothing the user did.
+                classification != "subtitle_inventory_changed"
 
         /** A buffering-quality replan is always a `quality_change`, whatever the classification. */
         private fun replanOperation(classification: String, bufferingQuality: BufferingQualityReplan?): String =
@@ -3919,7 +4632,7 @@ open class PlaybackSessionManager(
                         rememberOrphanedSessionLocked(sessionId)
                     }
                     try {
-                        result = playbackRepository.stopPlayback(
+                        result = stopPlaybackClosingRoute(
                             sessionId = sessionId,
                             finalPosition = finalPosition,
                             finalIsPaused = finalIsPaused,
@@ -3952,6 +4665,16 @@ open class PlaybackSessionManager(
     /** Returns the server base URL for resolving relative stream URLs. */
     suspend fun getServerUrl(): String = tokenManager.getServerUrl()
 
+}
+
+/**
+ * A start or replan answered with the retryable terminal
+ * `replacement_required`: a replay of a decision a direct-only device may no
+ * longer use. The app starts a new attempt and shows no error.
+ */
+internal fun ApiResult<PlaybackDecisionResponseV3>.isReplacementRequired(): Boolean {
+    val terminal = (this as? ApiResult.Success)?.data?.validateForMedia3() as? PlaybackV3Validation.Terminal ?: return false
+    return terminal.reason == PlaybackSessionManager.REPLACEMENT_REQUIRED_REASON && terminal.retryable
 }
 
 internal fun ApiResult<*>.isPlaybackSessionMissingError(): Boolean {

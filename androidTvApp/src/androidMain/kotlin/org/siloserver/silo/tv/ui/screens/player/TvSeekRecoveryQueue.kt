@@ -54,6 +54,10 @@ internal class TvSeekRecoveryQueue {
     val hasInFlight: Boolean
         get() = inFlight != null
 
+    /** The target of the seek waiting behind the one in flight, the newest the viewer asked for, if any. */
+    val queuedTargetSourceSeconds: Double?
+        get() = queued?.operation?.targetSourceSeconds
+
     fun submit(
         seekId: Long,
         operation: TvSeekRecoveryOperation,

@@ -461,7 +461,93 @@ data class PlaybackPlanV3(
     @SerialName("subtitle_fidelity_policy") val subtitleFidelityPolicy: String? = null,
     /** Present only when a learned limit lowered this plan. */
     @SerialName("bandwidth_limit") val bandwidthLimit: PlaybackBandwidthLimitV3? = null,
+    /**
+     * The path that carries this plan's media, [MEDIA_TRANSPORT_DIRECT] or
+     * [MEDIA_TRANSPORT_REGULAR]; null from a server that predates the field,
+     * which means regular.
+     */
+    @SerialName("media_transport") val mediaTransport: String? = null,
+    /**
+     * The plan as the server sent it, for Silo Direct to open, when its
+     * attempt's start asked the bundle for a transport. Not on the wire:
+     * [org.siloserver.silo.repository.SequencedPlayback] sets it.
+     */
+    @Transient val directSource: DirectPlanSource? = null,
 )
+
+/**
+ * A plan's `playback_plan` object exactly as the server sent it ([json]), the
+ * Silo Direct client whose transport advice its attempt used ([binding]), and
+ * the identity that sent the attempt ([scope]), whose bearer alone authorizes
+ * the plan's route. The player side opens it through that client when it
+ * adopts the plan, and again when it returns to it after a newer plan of the
+ * session replaced its route.
+ */
+data class DirectPlanSource(
+    val json: String,
+    val binding: MediaTransportBinding,
+    val scope: org.siloserver.silo.network.AuthScopeSnapshot,
+    /**
+     * The `media_transport` the request that produced this plan sent, which
+     * may differ from the plan's own: a server that cannot serve a `direct`
+     * request answers it with a `regular` plan. What that request carried
+     * (a stored probe reading or none) follows from it.
+     */
+    val sentTransport: String? = null,
+) {
+    // The JSON holds the media URLs; no log line shows it.
+    override fun toString(): String = "DirectPlanSource(<redacted>)"
+}
+
+/**
+ * Names the Silo Direct client that answered a transport question. Opaque to
+ * this module: the player side hands it back to open a plan through that
+ * client and no other.
+ */
+interface MediaTransportBinding {
+    /**
+     * Whether that client is still the one served. Once it is not (sign-out,
+     * a change of address, device ID or `server_id`), its routes are gone and
+     * nothing opens through it again: the next replan asks for a transport.
+     */
+    val isLive: Boolean
+}
+
+/** `media_transport` values (contract v1 step 6). */
+const val MEDIA_TRANSPORT_DIRECT = "direct"
+const val MEDIA_TRANSPORT_REGULAR = "regular"
+
+/**
+ * This start as it goes out with [transport]: a `direct` start lists no
+ * [AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE], since a Direct-started attempt never
+ * gets a proxy origin, and never carries the stored probe reading as its
+ * estimate. Pure and idempotent.
+ */
+fun PlaybackStartRequestV3.withMediaTransport(transport: String): PlaybackStartRequestV3 {
+    if (transport != MEDIA_TRANSPORT_DIRECT) return copy(mediaTransport = transport)
+    val probe = bandwidthEstimateSource == BANDWIDTH_ESTIMATE_SOURCE_PROBE
+    return copy(
+        mediaTransport = transport,
+        clientFeatures = clientFeatures.filterNot { it == AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE },
+        bandwidthEstimateKbps = bandwidthEstimateKbps.takeUnless { probe },
+        bandwidthEstimateSource = bandwidthEstimateSource.takeUnless { probe },
+    )
+}
+
+/**
+ * This replan as it goes out with [transport]: a `direct` one never carries
+ * the stored probe reading. Its features echo the start's
+ * ([echoingStartMediaAuthentication]). Pure and idempotent.
+ */
+fun PlaybackReplanRequestV3.withMediaTransport(transport: String): PlaybackReplanRequestV3 {
+    if (transport != MEDIA_TRANSPORT_DIRECT) return copy(mediaTransport = transport)
+    val probe = bandwidthEstimateSource == BANDWIDTH_ESTIMATE_SOURCE_PROBE
+    return copy(
+        mediaTransport = transport,
+        bandwidthEstimateKbps = bandwidthEstimateKbps.takeUnless { probe },
+        bandwidthEstimateSource = bandwidthEstimateSource.takeUnless { probe },
+    )
+}
 
 /** A learned bandwidth limit that lowered Auto for this plan. */
 @Serializable
@@ -803,6 +889,14 @@ data class PlaybackStartRequestV3(
      */
     @SerialName("allow_alternate_versions") val allowAlternateVersions: Boolean? = null,
     @SerialName("watch_party_preparation") val watchPartyPreparation: WatchPartyPreparation? = null,
+    /** Set only by [withMediaTransport], at encode; absent otherwise. */
+    @SerialName("media_transport") val mediaTransport: String? = null,
+    /**
+     * A Watch Party start, with or without a [watchPartyPreparation]: it never
+     * asks Silo Direct for a transport, so it and its replans go out as they
+     * did before Silo Direct. Not on the wire.
+     */
+    @Transient val watchParty: Boolean = false,
 )
 
 @Serializable
@@ -864,6 +958,8 @@ data class PlaybackReplanRequestV3(
     val failure: PlaybackFailureV3? = null,
     @SerialName("client_capabilities") val capabilities: ClientCodecCapabilities,
     @SerialName("client_playback_context") val clientPlaybackContext: ClientPlaybackContext,
+    /** Set only by [withMediaTransport], at encode; absent otherwise. */
+    @SerialName("media_transport") val mediaTransport: String? = null,
 )
 
 @Serializable

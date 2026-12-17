@@ -6,6 +6,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -36,6 +37,25 @@ class EncryptedTokenManagerScopeGenerationTest {
 
         assertEquals(listOf("server-b", "server-b"), observed.map(IdentityTransition::targetServerId))
         assertEquals(listOf(true, true), observed.map(IdentityTransition::affectsCurrentIdentity))
+    }
+
+    @Test
+    fun everyTokenSavePathTellsMediaThatHoldsACopyOfTheBearer() = runTest {
+        val prefs = seededRegistryPreferences(activeServerId = "server-a")
+        val manager = EncryptedTokenManagerImpl(prefs = prefs, registry = AndroidServerRegistry(prefs))
+        manager.signIn("server-a", "access-0", "refresh-0")
+        var saves = 0
+        backgroundScope.launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
+            manager.tokensSaved.collect { saves++ }
+        }
+        val scope = checkNotNull(manager.snapshotCurrentScope())
+
+        manager.saveTokens("access-1", "refresh-1", 3600)
+        assertEquals(1, saves)
+        manager.saveTokensForScope("server-a", "access-2", "refresh-2", 3600)
+        assertEquals(2, saves)
+        manager.saveTokensForScope(scope, "access-3", "refresh-3", 3600)
+        assertEquals(3, saves)
     }
 
     @Test

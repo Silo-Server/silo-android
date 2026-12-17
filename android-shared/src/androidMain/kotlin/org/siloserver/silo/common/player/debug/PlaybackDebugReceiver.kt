@@ -172,6 +172,11 @@ class PlaybackDebugReceiver : BroadcastReceiver() {
     private fun directJson(): JSONObject? {
         val state = SiloDirect.coordinator?.state?.value ?: return null
         val json = JSONObject().put("client", state.hasClient)
+        // The playing plan's own transport and executor, never its URLs.
+        SiloDirect.playing?.let { route ->
+            json.put("playingTransport", route.mediaTransport)
+            json.put("playingExecutor", route.executor)
+        }
         state.reason?.let { json.put("reason", it) }
         state.status?.let { status ->
             json.put("engine", status.engine)

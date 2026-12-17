@@ -6,6 +6,8 @@ import kotlinx.coroutines.flow.map
 import org.siloserver.direct.Action
 import org.siloserver.direct.ConnectionPath
 import org.siloserver.direct.Intent
+import org.siloserver.direct.MediaAuthorization
+import org.siloserver.direct.Reading
 import org.siloserver.direct.SiloDirectClient
 import org.siloserver.direct.Status
 
@@ -18,6 +20,18 @@ internal class BundleDirectClient(private val client: SiloDirectClient) : Direct
     override fun setTicket(enrollId: String, ticket: String, expiresAtUnixMs: Long) = client.setTicket(enrollId, ticket, expiresAtUnixMs)
     override suspend fun enrollFailed(enrollId: String, code: String) = client.enrollFailed(enrollId, code)
     override fun noteIntent(intent: Intent) = client.noteIntent(intent)
+    override suspend fun mediaTransport(): DirectAdvice = client.mediaTransport().let { DirectAdvice(it.mediaTransport, it.stop) }
+    override suspend fun openPlan(plan: String, bearer: String): DirectRoute =
+        client.openPlan(plan, MediaAuthorization(bearer)).let {
+            DirectRoute(it.plan, it.planId, it.executor, it.mediaTransport, it.requireHttp11, bundle = it)
+        }
+    override fun closePlan(route: DirectRoute) = client.closePlan(checkNotNull(route.bundle))
+    override fun updateAuthorization(route: DirectRoute, bearer: String) =
+        client.updateAuthorization(checkNotNull(route.bundle), MediaAuthorization(bearer))
+    override fun dismissAction(actionId: String, planId: String?) = client.dismissAction(actionId, planId)
+    override fun sampleFailed(sampleId: String) = client.sampleFailed(sampleId)
+    override fun recordReading(reading: Reading) = client.recordReading(reading)
+    override fun status(): DirectStatus = client.status().toDirectStatus()
     override suspend fun close() = client.close()
 
     companion object {

@@ -59,6 +59,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.common.player.launchMediaPrewarm
+import org.siloserver.silo.common.player.video.SERVER_TERMINAL_FALLBACK_MESSAGE
 
 @UnstableApi
 class TvVideoPlaybackStarter(
@@ -327,17 +328,32 @@ class TvVideoPlaybackStarter(
                     pausedTimeout = true,
                     headerAuthenticatedMedia = true,
                     watchPartyPreparation = room?.preparation,
+                    // A room member's start has no preparation without an up-next
+                    // transition; it is a Watch Party start all the same.
+                    watchParty = org.siloserver.silo.common.player.video.isWatchPartyStart(room != null, request.roomId),
                 )
             ) {
                 is ApiResult.Success -> r.data
                 is ApiResult.Error -> return failure(
                     request.contentId,
-                    TvPlayerErrors.START_FAILED_PREFIX + r.message,
+                    // Until a screen renders direct_unavailable with its own string, the
+                    // catalog's "Playback is unavailable right now." stands in, translated.
+                    if (r.error == org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR) {
+                        SERVER_TERMINAL_FALLBACK_MESSAGE
+                    } else {
+                        TvPlayerErrors.START_FAILED_PREFIX + r.message
+                    },
                     diagnosticsCode = PlaybackDiagnosticsCode.START_REQUEST,
                 )
                 is ApiResult.NetworkError -> return failure(
                     request.contentId,
-                    TvPlayerErrors.NETWORK_PREFIX + r.exception.message,
+                    // A Direct plan that could not be opened carries no message: the catalog's
+                    // "Playback is unavailable right now." stands in, translated, never "null".
+                    if (r.exception is org.siloserver.silo.common.player.DirectPlanNotOpenedException) {
+                        SERVER_TERMINAL_FALLBACK_MESSAGE
+                    } else {
+                        TvPlayerErrors.NETWORK_PREFIX + r.exception.message
+                    },
                     r.exception,
                     PlaybackDiagnosticsCode.NETWORK,
                 )

@@ -371,23 +371,32 @@ class PlaybackV2Api(
      * when [allowsLocalRoute]: when the stream's media may take it too.
      */
     suspend fun start(scope: AuthScopeSnapshot, body: JsonObject, allowsLocalRoute: Boolean = false,
-        captureHeaders: (Map<String, String>) -> Unit = {}): ApiResult<JsonObject> =
+        captureHeaders: (Map<String, String>) -> Unit = {},
+        /** The `Retry-After` seconds of the answer, null without a readable one. */
+        captureRetryAfter: (Long?) -> Unit = {}): ApiResult<JsonObject> =
         exchange<JsonObject, JsonObject>(HttpStatusCode.Created, {
             client.post("/api/v2/playback/start") {
                 authScope(scope); requireSiloAuth(); singleAttempt()
                 if (!allowsLocalRoute) stayOnSavedAddress()
                 contentType(ContentType.Application.Json); setBody(body)
-            }.also { captureHeaders(it.identityHeaders()) }
+            }.also { captureHeaders(it.identityHeaders()); captureRetryAfter(it.retryAfterSeconds()) }
         }) { it }
 
-    suspend fun replan(scope: AuthScopeSnapshot, sessionId: String, body: JsonObject, captureHeaders: (Map<String, String>) -> Unit = {}): ApiResult<JsonObject> =
+    suspend fun replan(scope: AuthScopeSnapshot, sessionId: String, body: JsonObject,
+        captureHeaders: (Map<String, String>) -> Unit = {},
+        /** As on [start]. */
+        captureRetryAfter: (Long?) -> Unit = {}): ApiResult<JsonObject> =
         exchange<JsonObject, JsonObject>(HttpStatusCode.OK, {
             client.post {
                 url { path("", "api", "v2", "playback", sessionId, "replan") }
                 authScope(scope); requireSiloAuth(); singleAttempt()
                 contentType(ContentType.Application.Json); setBody(body)
-            }.also { captureHeaders(it.identityHeaders()) }
+            }.also { captureHeaders(it.identityHeaders()); captureRetryAfter(it.retryAfterSeconds()) }
         }) { it }
+
+    // Delta-seconds only: a `Retry-After` given as an HTTP date reads as none, so that 503 is
+    // not retried. The server sends seconds; this is left as it is on purpose.
+    private fun HttpResponse.retryAfterSeconds(): Long? = headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()?.takeIf { it >= 0 }
 
     /** HTTP 202 `{event_id, outcome: "accepted"}`; the receipt must echo the sent `event_id`. */
     suspend fun routeEvent(scope: AuthScopeSnapshot, body: JsonObject): ApiResult<Unit> =

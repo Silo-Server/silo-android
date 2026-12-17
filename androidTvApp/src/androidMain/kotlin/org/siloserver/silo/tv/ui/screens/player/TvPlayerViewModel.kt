@@ -69,6 +69,7 @@ import org.siloserver.silo.common.player.seek.QuickSkipAccumulator
 import org.siloserver.silo.common.player.seek.SeekBoundsMs
 import org.siloserver.silo.common.player.seek.SeekPositionDecision
 import org.siloserver.silo.common.player.seek.decideSeek
+import org.siloserver.silo.common.player.seek.forcedSeekMountPosition
 import org.siloserver.silo.common.player.seek.isSameRouteSeekReanchorCandidate
 import org.siloserver.silo.common.player.seek.playerPositionForSource
 import org.siloserver.silo.common.player.seek.replanMountPositionForSource
@@ -91,6 +92,7 @@ import org.siloserver.silo.common.player.video.captureEpisodeSubtitleIntent
 import org.siloserver.silo.common.player.video.resolveAudioSelectionAcrossVersions
 import org.siloserver.silo.common.player.normalizedSubtitleCodecFamily
 import org.siloserver.silo.common.player.video.VideoPlayerUiState
+import org.siloserver.silo.common.player.VideoRouteReturn
 import org.siloserver.silo.common.player.video.SERVER_TERMINAL_FALLBACK_MESSAGE
 import org.siloserver.silo.common.player.video.serverTerminalUserMessage
 import org.siloserver.silo.common.player.video.terminalUserMessageRes
@@ -1029,6 +1031,12 @@ class TvPlayerViewModel(
 
     companion object {
         private const val TAG = "TvPlayerViewModel"
+
+        /** The app's ordinary network-failure classification, which a Silo Direct `replan` sends. */
+        private const val DIRECT_PATH_FAILURE_CLASSIFICATION = "transport_stall"
+
+        /** The failure's message to the server; never the action's reason, and never shown. */
+        private const val DIRECT_PATH_FAILURE_NOTICE = "The media path stopped responding."
         const val SERVER_UNREACHABLE_MESSAGE = TvPlayerErrors.SERVER_UNREACHABLE
         // A transient network blip retries the same route this many times before
         // demoting to a server transcode (resets once playback progresses).
@@ -1151,6 +1159,9 @@ class TvPlayerViewModel(
 
     /** An outage's wait for the network and the server; see [waitOutOutage]. */
     private var outageRecoveryJob: Job? = null
+
+    /** The newest content load, until it ends: it owns the session's source until it commits. */
+    private var contentLoadJob: Job? = null
 
     /** The mount [outageRecoveryJob] waits to reopen. */
     private var outageMount: Long? = null
@@ -1558,7 +1569,120 @@ class TvPlayerViewModel(
         ),
     )
 
+    /** Silo Direct's plan actions for the session this screen plays (contract v1 step 8). */
+    private val directRecovery = object : org.siloserver.silo.common.player.DirectRecoveryTarget {
+        override suspend fun recoverForDirect(sessionId: String): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+            val state = _uiState.value
+            val decision = org.siloserver.silo.common.player.directRecoveryDecision(
+                showsSession = state.sessionId == sessionId,
+                showsError = state.error != null,
+                recoveryRunning = recoveryJob?.isActive == true || outageRecoveryJob?.isActive == true,
+                seekInFlight = seekRecoveryQueue.hasInFlight,
+                loadInFlight = contentLoadJob?.isActive == true,
+            )
+            // Not now: the manager asks again when that work ends (directRecoveryMayStart).
+            if (decision != org.siloserver.silo.common.player.DirectRecoveryDecision.START) return@withContext false
+            val before = recoveryJob
+            // The ordinary network-failure recovery; the manager sends the action's transport.
+            startProtocolV3Replan(
+                classification = DIRECT_PATH_FAILURE_CLASSIFICATION,
+                notice = DIRECT_PATH_FAILURE_NOTICE,
+                state = state,
+            )
+            recoveryJob !== before && recoveryJob?.isActive == true
+        }
+
+        override suspend fun stopForDirect(sessionId: String): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+            stopDirectUnavailable(sessionId)
+        }
+    }
+
+    /**
+     * The route changes this screen applied, by session, for a subtitle
+     * rollback that restores an older snapshot afterwards: it lays them over
+     * that snapshot instead of its dead URLs. Cleared as a new transaction
+     * records its snapshot.
+     */
+    private val appliedRouteChanges = mutableMapOf<String, VideoRouteReturn.Reopened>()
+
+    /**
+     * Applies the manager's route change ([PlaybackSessionManager.routeChanges])
+     * for the session this screen plays, whatever caused it: a mount of the
+     * new URLs, or the recovery of a failed plan when there are none.
+     */
+    private fun applyRouteChange(sessionId: String, change: VideoRouteReturn) {
+        val state = _uiState.value
+        if (state.sessionId != sessionId) return
+        when (change) {
+            is VideoRouteReturn.Reopened -> {
+                appliedRouteChanges[sessionId] = change
+                val reopened = state.onReopenedRoute(change)
+                // A damaged video stays stopped; its URLs are current for a retry.
+                _uiState.value = if (state.error == TvPlayerErrors.DAMAGED_VIDEO) reopened else reopened.copy(
+                    transportMountNonce = nextTypedSubtitleMountNonce(state.committedSubtitleIdentity),
+                )
+            }
+            VideoRouteReturn.Unavailable -> startProtocolV3Replan(
+                classification = "source_unavailable",
+                notice = "The playback route could not be opened again.",
+                state = state,
+            )
+        }
+    }
+
+    /**
+     * Stops [sessionId] for a direct-only device that lost its path and leaves
+     * the screen on the error a start that cannot run shows ("Playback is
+     * unavailable right now."), with no new text.
+     */
+    private fun stopDirectUnavailable(sessionId: String): Boolean {
+        if (_uiState.value.sessionId != sessionId) return false
+        recoveryJob?.cancel()
+        outageRecoveryJob?.cancel()
+        val generation = contentLoadGeneration
+        viewModelScope.launch {
+            cancelPendingCatalogSubtitle()
+            val current = sessionLifecycle.stopTerminalSessionIfCurrent(
+                expectedSessionId = sessionId,
+                isCurrent = { generation == contentLoadGeneration && _uiState.value.sessionId == sessionId },
+            )
+            if (!current) return@launch
+            lastAdoptedSessionId = null
+            _uiState.update {
+                it.copy(
+                    error = SERVER_TERMINAL_FALLBACK_MESSAGE,
+                    isLoading = false,
+                    isBuffering = false,
+                    isPlaying = false,
+                    isPaused = true,
+                    sessionId = null,
+                    playMethod = null,
+                    playbackPlan = null,
+                    delivery = null,
+                    streamUrl = null,
+                )
+            }
+        }
+        return true
+    }
+
+    /** `replacement_required` starts a new attempt once per failure. */
+    private val replacementRestarts = org.siloserver.silo.common.player.ReplacementRestartGate()
+
+    /** A Silo Direct `replan` action waiting for this screen's recovery may get it now that its work ended. */
+    private fun Job.endsDirectRecoveryWait(): Job = apply {
+        invokeOnCompletion { playbackSessionManager.directRecoveryMayStart() }
+    }
+
     init {
+        playbackSessionManager.attachDirectRecoveryTarget(directRecovery)
+        viewModelScope.launch {
+            combine(playbackSessionManager.routeChanges, _uiState.map { it.sessionId }.distinctUntilChanged()) { changes, sessionId ->
+                sessionId?.takeIf { it in changes }
+            }.collect { sessionId ->
+                sessionId?.let { playbackSessionManager.takeRouteChange(it) }?.let { applyRouteChange(sessionId, it) }
+            }
+        }
         viewModelScope.launch {
             _uiState.collect { state ->
                 sendStagedSubtitleIfCommitted(
@@ -2590,6 +2714,7 @@ class TvPlayerViewModel(
         lastAdoptedSessionId = ready.session.sessionId
         if (!adoption.isCurrent()) return TvSubtitleAdoptionResult.Superseded
         unpublishedSubtitleUi[ready.session.sessionId] = before
+        appliedRouteChanges.clear()
         if (fileId != before.mediaFileId &&
             adoption.committed.identity == SubtitleIdentity.Off &&
             adoption.requestedIdentity != SubtitleIdentity.Off
@@ -2699,9 +2824,17 @@ class TvPlayerViewModel(
 
     private suspend fun rollbackSubtitlePlaybackPublication(
         playback: TvSubtitleCommittedPlayback,
-        restoreUi: Boolean,
+        restoreUiRequested: Boolean,
     ): Boolean {
         val predecessor = unpublishedSubtitleUi.remove(playback.sessionId)
+        // The manager already went back to the predecessor's plan. When a newer
+        // open of its session had replaced its Silo Direct route, it opened that
+        // plan again: its kept URLs are dead and the new ones are mounted here.
+        // Taken here when this runs first; else the route-change consumer applied it already.
+        val returnedRoute = predecessor?.sessionId?.let { playbackSessionManager.takeRouteChange(it) ?: appliedRouteChanges.remove(it) }
+        // It could not: the commit stands, and the replacement's plan plays on. The screen
+        // keeps describing it (its tracks and qualities), never the predecessor's snapshot.
+        val restoreUi = rollbackRestoresSnapshot(restoreUiRequested, returnedRoute)
         unpublishedForcedSubtitleOff.remove(playback.sessionId)
         val inPlace = unpublishedInPlaceSubtitles.remove(playback.sessionId)
         // A replacement the controller adopted sends its summary when the
@@ -2719,6 +2852,14 @@ class TvPlayerViewModel(
         if (lastAdoptedSessionId == playback.sessionId) {
             lastAdoptedSessionId = predecessor?.sessionId
         }
+        // A route change taken here that no branch below mounts still reaches the player.
+        val mountsHere = rollbackMountsRouteChange(
+            restoreUi = restoreUi,
+            hasSnapshot = predecessor != null,
+            inPlace = inPlace,
+            damagedVideo = _uiState.value.error == TvPlayerErrors.DAMAGED_VIDEO,
+        )
+        if (returnedRoute != null && !mountsHere) predecessor?.sessionId?.let { applyRouteChange(it, returnedRoute) }
         // Settle ownership even after a damaged sample, but never remount the predecessor.
         if (_uiState.value.error == TvPlayerErrors.DAMAGED_VIDEO) return true
         if (restoreUi && predecessor != null && inPlace) {
@@ -2739,13 +2880,31 @@ class TvPlayerViewModel(
                 )
             }
             reselectMountedSubtitle(predecessor.committedSubtitleIdentity)
+        } else if (restoreUi && predecessor != null && returnedRoute == VideoRouteReturn.Unavailable) {
+            // No route could be opened: keep what is mounted rather than dead
+            // URLs, and recover as a failed plan would.
+            applyRouteChange(predecessor.sessionId ?: return true, returnedRoute)
         } else if (restoreUi && predecessor != null) {
             val identity = predecessor.committedSubtitleIdentity
-            _uiState.value = predecessor.copy(
+            val restored = (returnedRoute as? VideoRouteReturn.Reopened)?.let { predecessor.onReopenedRoute(it) }
+                ?: predecessor
+            _uiState.value = restored.copy(
                 transportMountNonce = nextTypedSubtitleMountNonce(identity),
             )
         }
         return true
+    }
+
+    /** This snapshot on the URLs of its plan's route opened again. */
+    private fun UiState.onReopenedRoute(reopened: VideoRouteReturn.Reopened): UiState {
+        val session = reopened.session
+        val reopenedUrls = session.subtitleUrls.orEmpty().associate { it.index to it.url }
+        return copy(
+            playbackPlan = session.playbackPlan ?: playbackPlan,
+            streamUrl = reopened.plan.stream.url,
+            requestHeaders = reopened.plan.stream.effectiveRequestHeaders,
+            subtitleUrls = subtitleUrls.map { track -> reopenedUrls[track.index]?.let { track.copy(url = it) } ?: track },
+        )
     }
 
     /** Selects [identity] again on the mounted tracks, as a remount would, without one. */
@@ -2979,7 +3138,7 @@ class TvPlayerViewModel(
         }
         finalPositionScope = null
         val loadStartPlayIntentRevision = playIntentRevision
-        viewModelScope.launch {
+        contentLoadJob = viewModelScope.launch {
             finalPositionScope = finalPlaybackPositionWriter.captureScope()
             val unpublishedReadySession =
                 TvUnpublishedLoadSessionOwnership(::rollbackUnpublishedTvLoadSession)
@@ -3468,7 +3627,7 @@ class TvPlayerViewModel(
                     fail(message)
                 }
             }
-        }
+        }.endsDirectRecoveryWait()
     }
 
     /**
@@ -3924,6 +4083,14 @@ class TvPlayerViewModel(
                             return@launch
                         }
                         val failedSessionId = state.sessionId ?: return@launch
+                        if (decision.reason == PlaybackSessionManager.REPLACEMENT_REQUIRED_REASON && decision.retryable &&
+                            roomContext == null && replacementRestarts.take(state.contentId)
+                        ) {
+                            // A replayed replan the device may no longer use: Retry stops the
+                            // session and starts a new attempt where it was, with no error.
+                            retry()
+                            return@launch
+                        }
                         val terminalMessage = serverTerminalUserMessage(decision.message)
                         val terminalMessageRes = terminalUserMessageRes(decision)
                         cancelPendingCatalogSubtitle()
@@ -3997,7 +4164,7 @@ class TvPlayerViewModel(
                     onReplanRequestFailed(classification, notice, result.exception.message, unreachable = true)
                 }
             }
-        }.also { job ->
+        }.endsDirectRecoveryWait().also { job ->
             // Cancellation means a content change / reset already cleared the
             // queue; only a completed flight re-drives a queued user selection.
             job.invokeOnCompletion { cause ->
@@ -4235,6 +4402,7 @@ class TvPlayerViewModel(
         if (transportMountNonce != _uiState.value.transportMountNonce) return
         damageRecovery.onFrame(_uiState.value.transportMountNonce, renderedFrames)
         hasRenderedFirstFrame = true
+        replacementRestarts.played()
         _uiState.update { it.copy(startedContentId = it.contentId) }
         playbackSessionManager.reportFirstVideoFrame(_uiState.value.stats)
         if (nextUpTransitionGate.completeOnFirstFrame(transportMountNonce)) {
@@ -4893,21 +5061,26 @@ class TvPlayerViewModel(
     }
 
     private suspend fun drainSeekRecoveryQueue(first: TvSeekRecoveryRequest) {
-        var request: TvSeekRecoveryRequest? = first
-        while (request != null) {
-            try {
-                runSeekRecoveryRequest(request)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.e(
-                    TAG,
-                    "Seek recovery failed unexpectedly for seek_id=${request.seekId}",
-                    error,
-                )
-                handleSeekRecoveryFailure(request, SEEK_FAILED_MESSAGE)
+        try {
+            var request: TvSeekRecoveryRequest? = first
+            while (request != null) {
+                try {
+                    runSeekRecoveryRequest(request)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Log.e(
+                        TAG,
+                        "Seek recovery failed unexpectedly for seek_id=${request.seekId}",
+                        error,
+                    )
+                    handleSeekRecoveryFailure(request, SEEK_FAILED_MESSAGE)
+                }
+                request = seekRecoveryQueue.complete(request)
             }
-            request = seekRecoveryQueue.complete(request)
+        } finally {
+            // The seek work ended, cancelled or not: a Silo Direct recovery that waited for it may start.
+            playbackSessionManager.directRecoveryMayStart()
         }
     }
 
@@ -4923,8 +5096,10 @@ class TvPlayerViewModel(
                 when (val result = playbackSessionManager.reanchorActiveVideoSession(
                     positionSeconds = operation.targetSourceSeconds,
                     diagnostics = operationDiagnostics,
+                    isCurrent = { isCurrentSeekRecovery(request) },
                 )) {
                     is ApiResult.Success -> {
+                        mountOpenedDirectResultIfDropped(result, request, before, operation.targetSourceSeconds)
                         if (!isCurrentSeekRecovery(request)) return
                         when (val decision = result.data) {
                             is VideoSessionStartV3.Ready -> adoptSeekRecoveryDecision(
@@ -5036,8 +5211,10 @@ class TvPlayerViewModel(
             diagnostics = diagnostics,
             capabilities = refreshedCapabilities,
             clientPlaybackContext = refreshedContext,
+            isCurrent = { isCurrentSeekRecovery(request) },
         )) {
             is ApiResult.Success -> {
+                mountOpenedDirectResultIfDropped(result, request, before, targetSourceSec)
                 if (!isCurrentSeekRecovery(request)) return
                 when (val decision = result.data) {
                     is VideoSessionStartV3.Ready -> adoptSeekRecoveryDecision(
@@ -5077,12 +5254,38 @@ class TvPlayerViewModel(
         }
     }
 
+    /**
+     * Mounts a seek result whose Silo Direct plan the manager already opened
+     * when its seek is no longer current: the open retired the route the
+     * player is reading, so dropping it would leave the player on dead URLs.
+     * The manager opens nothing for a seek superseded before its result
+     * arrives, so this covers only a change during the open.
+     */
+    private suspend fun mountOpenedDirectResultIfDropped(
+        result: ApiResult.Success<VideoSessionStartV3>,
+        request: TvSeekRecoveryRequest,
+        before: UiState,
+        requestedSourcePosition: Double,
+    ) {
+        val decision = result.data as? VideoSessionStartV3.Ready ?: return
+        if (decision.plan.directSource == null || isCurrentSeekRecovery(request)) return
+        adoptSeekRecoveryDecision(request, decision, before, requestedSourcePosition, force = true)
+    }
+
     private suspend fun adoptSeekRecoveryDecision(
         request: TvSeekRecoveryRequest,
         decision: VideoSessionStartV3.Ready,
         before: UiState,
         requestedSourcePosition: Double,
+        /** Mount even though the seek moved on, while its session still plays: see [mountOpenedDirectResultIfDropped]. */
+        force: Boolean = false,
     ) {
+        fun isCurrentSeekRecovery(request: TvSeekRecoveryRequest): Boolean =
+            if (force) {
+                _uiState.value.sessionId == decision.session.sessionId
+            } else {
+                this@TvPlayerViewModel.isCurrentSeekRecovery(request)
+            }
         if (!isCurrentSeekRecovery(request)) return
         val fileId = before.selectedFileId ?: before.mediaFileId ?: return
         val expectedFileId = before.playbackPlan?.effectiveMediaFileId ?: fileId
@@ -5094,9 +5297,14 @@ class TvPlayerViewModel(
             )
             return
         }
-        val sourcePosition = decision.plan.timeline.sourceStartSeconds
+        val plannedPosition = decision.plan.timeline.sourceStartSeconds
             .takeIf { it.isFinite() && it >= 0.0 }
             ?: requestedSourcePosition
+        // A forced mount of a superseded seek lands where the viewer asked last,
+        // when the plan reaches it, not on the superseded seek's target.
+        val latestAsked = (seekRecoveryQueue.queuedTargetSourceSeconds ?: activeSeekTargetSec).takeIf { force }
+        val mountAt = decision.plan.timeline.forcedSeekMountPosition(plannedPosition, latestAsked)
+        val sourcePosition = mountAt.sourcePositionSeconds
         val version = before.fileVersions.firstOrNull { it.fileId == actualFileId }
         val effectiveSubtitleUrls = enrichAuthoritativePlaybackSubtitleChoices(
             catalogTracks = version?.subtitleTracks.orEmpty(),
@@ -5162,7 +5370,7 @@ class TvPlayerViewModel(
                     source = decision.plan.source,
                     reported = decision.plan.reportedQuality,
                 ),
-                startPosition = decision.plan.timeline.playerStartSeconds,
+                startPosition = mountAt.playerPositionSeconds,
                 position = sourcePosition,
                 subtitleUrls = effectiveSubtitleUrls,
                 committedSubtitleIdentity = returnedSubtitleIdentity,
@@ -8182,6 +8390,13 @@ class TvPlayerViewModel(
         if (state.isNextUpTransitioning && (state.isLoading || transportMountNonce == null)) {
             return
         }
+        // The player is still reading a Silo Direct route that a newer open of
+        // its session replaced (a local 404); the plan that replaced it is on its
+        // way to the player, so this is no playback failure.
+        if (org.siloserver.silo.common.player.isRetiredDirectRouteError(error, state.streamUrl)) {
+            Log.i(TAG, "player_error ignored: retired Direct route error=${error.errorCodeName}")
+            return
+        }
         val message = error.localizedMessage?.takeIf { msg -> msg.isNotBlank() }
             ?: "Playback failed. Please try again."
         val pendingSeekTarget = activeSeekTargetSec
@@ -8479,7 +8694,7 @@ class TvPlayerViewModel(
             Log.i(TAG, "outage: over after $attempt checks; reopening the same route")
             reopenedAfterOutage = true
             reopenSameRoute(_uiState.value, "client_retry=outage_end")
-        }
+        }.endsDirectRecoveryWait()
     }
 
     private suspend fun serverAnswers(): Boolean =
@@ -8604,6 +8819,7 @@ class TvPlayerViewModel(
     }
 
     override fun onCleared() {
+        playbackSessionManager.detachDirectRecoveryTarget(directRecovery)
         episodeSelectionHandoffSlot.invalidate()
         val subtitlePersistenceReservation =
             subtitleTransactions.reserveDurableFinalPersistence()
@@ -8715,3 +8931,21 @@ internal fun TvPlayerViewModel.UiState.withoutPlaybackClock(): TvPlayerViewModel
 
 internal fun TvPlayerViewModel.UiState.toPlaybackClock(): PlaybackClock =
     PlaybackClock(position = position, duration = duration)
+
+/**
+ * Whether a subtitle rollback mounts the route change it took itself, by
+ * restoring its snapshot on the new URLs. Otherwise (no UI restore, an
+ * adoption that left no snapshot, an in-place rollback, a damaged video)
+ * the change goes to the route-change consumer, so none is taken and lost.
+ */
+internal fun rollbackMountsRouteChange(restoreUi: Boolean, hasSnapshot: Boolean, inPlace: Boolean, damagedVideo: Boolean): Boolean =
+    restoreUi && hasSnapshot && !inPlace && !damagedVideo
+
+/**
+ * Whether a subtitle rollback lays the predecessor's UI snapshot back: not
+ * when the manager could not go back and let the commit stand
+ * ([VideoRouteReturn.Reopened.commitStood]), since the replacement's plan
+ * is what plays and the screen must describe it.
+ */
+internal fun rollbackRestoresSnapshot(restoreUiRequested: Boolean, returnedRoute: VideoRouteReturn?): Boolean =
+    restoreUiRequested && (returnedRoute as? VideoRouteReturn.Reopened)?.commitStood != true
