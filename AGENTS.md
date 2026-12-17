@@ -16,9 +16,9 @@ fixes separate. See `docs/playback/` for playback decisions.
   and checking status. Administration and moderation stay on the web. Keep
   pairing. Adding STATS, other admin tools or login session management
   requires a product decision.
-- Keep Watch Party behind Settings → Experimental → Watch Party on both
-  apps, including detail actions and phone invitations. Default on for debug
-  and off for release. Require server room and playback capabilities. See
+- Expose Watch Party under Settings → General → Features → Watch Party on both
+  apps, including detail actions and phone invitations. Enabled by default across
+  debug and release builds. Require server room and playback capabilities. See
   [qualification](docs/watch-party-implementation-plan.md).
 
 ## Build and test

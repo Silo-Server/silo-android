@@ -28,13 +28,13 @@ import kotlin.test.assertTrue
 class SubtitleManagerAppearanceTest {
 
     @Test
-    fun defaultSubtitleStyleIsWhiteTextWithASoftShadow() {
+    fun defaultSubtitleStyleIsWhiteTextInASemiTransparentBox() {
         val style = captionStyleFor(SubtitleAppearance.DEFAULT)
 
         assertEquals(0xFFFFFFFF.toInt(), style.foregroundColor)
         assertEquals(0x00000000, style.backgroundColor)
-        assertEquals(0x00000000, style.windowColor)
-        assertEquals(CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW, style.edgeType)
+        assertEquals(0xBF000000.toInt(), style.windowColor)
+        assertEquals(CaptionStyleCompat.EDGE_TYPE_NONE, style.edgeType)
         assertEquals(0xFF000000.toInt(), style.edgeColor)
     }
 

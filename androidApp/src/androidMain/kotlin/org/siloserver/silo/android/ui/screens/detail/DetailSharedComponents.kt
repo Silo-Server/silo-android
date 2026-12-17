@@ -440,10 +440,13 @@ private fun ExpandedDetailHero(
                         }
                         belowTitle?.invoke()
                         val metadataTokens = (factsLine + sourceTokens).distinct()
-                        if (metadataTokens.isNotEmpty() || detail.contentRating != null) {
+                        val showAdvisoryAge = org.siloserver.silo.common.settings.LocalShowAdvisoryAge.current
+                        val advisoryAgeChip = detail.advisoryAgeBadgeLabel().takeIf { showAdvisoryAge }
+                        if (metadataTokens.isNotEmpty() || detail.contentRating != null || advisoryAgeChip != null) {
                             SourceRow(
                                 tokens = metadataTokens,
                                 ratingChip = detail.contentRating,
+                                advisoryAgeChip = advisoryAgeChip,
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             )
                         }
@@ -733,14 +736,20 @@ fun DetailHero(
                 EyebrowChip(text = eyebrow)
             }
             val metadataTokens = (factsLine + sourceTokens).distinct()
+            val showAdvisoryAge = org.siloserver.silo.common.settings.LocalShowAdvisoryAge.current
+            val advisoryAgeChip = detail.advisoryAgeBadgeLabel().takeIf { showAdvisoryAge }
             val ratings = detail.titleRatings()
-            if (metadataTokens.isNotEmpty() || detail.contentRating != null || ratings.isNotEmpty()) {
+            if (metadataTokens.isNotEmpty() || detail.contentRating != null || advisoryAgeChip != null || ratings.isNotEmpty()) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (metadataTokens.isNotEmpty() || detail.contentRating != null) {
-                        SourceRow(tokens = metadataTokens, ratingChip = detail.contentRating)
+                    if (metadataTokens.isNotEmpty() || detail.contentRating != null || advisoryAgeChip != null) {
+                        SourceRow(
+                            tokens = metadataTokens,
+                            ratingChip = detail.contentRating,
+                            advisoryAgeChip = advisoryAgeChip,
+                        )
                     }
                     DetailRatingsRow(ratings = ExternalRatings.forPhone(ratings))
                 }
@@ -1212,6 +1221,7 @@ private fun EyebrowChip(text: String) {
 private fun SourceRow(
     tokens: List<String>,
     ratingChip: String?,
+    advisoryAgeChip: String? = null,
     horizontalAlignment: Alignment.Horizontal = Alignment.CenterHorizontally,
 ) {
     // iOS PhoneDetailHero.sourceRow: HStack spacing 8, tokens 14pt medium
@@ -1244,6 +1254,9 @@ private fun SourceRow(
         }
         if (!ratingChip.isNullOrBlank()) {
             ContentRatingChip(text = ratingChip)
+        }
+        if (!advisoryAgeChip.isNullOrBlank()) {
+            ContentRatingChip(text = advisoryAgeChip)
         }
     }
 }

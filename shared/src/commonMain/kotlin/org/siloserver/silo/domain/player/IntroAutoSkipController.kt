@@ -206,13 +206,16 @@ class IntroAutoSkipController(
         playbackKey: Flow<String?>,
         playbackActive: Flow<Boolean> = flowOf(true),
         controlsVisible: Flow<Boolean> = flowOf(false),
+        autoSkipRecap: Flow<Boolean> = flowOf(false),
+        onSeek: suspend (toSeconds: Double) -> Unit = {},
     ): Job {
-        val inputs = combine(position, markers, playbackKey, playbackActive) { pos, timeline, prefix, playing ->
+        val inputs = combine(position, markers, playbackKey, playbackActive, autoSkipRecap) {
+                pos, timeline, prefix, playing, skipRecap ->
             val recap = timeline.active(MarkerKind.Recap, pos)
-            val (kind, range) = if (recap != null) {
-                MarkerKind.Recap to recap
+            val (kind, range, autoSkipSilent) = if (recap != null) {
+                Triple(MarkerKind.Recap, recap, skipRecap)
             } else {
-                MarkerKind.Credits to timeline.active(MarkerKind.Credits, pos)
+                Triple(MarkerKind.Credits, timeline.active(MarkerKind.Credits, pos), false)
             }
             Inputs(
                 position = pos,
@@ -221,9 +224,10 @@ class IntroAutoSkipController(
                 key = prefix?.let { "$it:${kind.wire}" },
                 playbackActive = playing,
                 controlsVisible = false,
+                autoSkipSilent = autoSkipSilent,
             )
         }
-        return launchHandling(inputs, controlsVisible) { }
+        return launchHandling(inputs, controlsVisible, onSeek)
     }
 
     private fun launchHandling(
@@ -294,7 +298,7 @@ class IntroAutoSkipController(
         inputs: Inputs,
         onSeek: suspend (toSeconds: Double) -> Unit,
     ) {
-        val (pos, range, mode, playbackKey, playbackActive, controls) = inputs
+        val (pos, range, mode, playbackKey, playbackActive, controls, autoSkipSilent) = inputs
         controlsVisible = controls
         // An episode may have several intros. Keying each by its range here,
         // rather than trusting a caller key derived from the same position,
@@ -343,6 +347,15 @@ class IntroAutoSkipController(
 
         if (mode == IntroSkipMode.NEVER || safeKey in resolved) {
             clearPrompt()
+            return
+        }
+
+        if (autoSkipSilent) {
+            if (!playbackActive) return
+            resolved.add(safeKey)
+            clearExpired()
+            clearPrompt()
+            onSeek(safeRange.end)
             return
         }
 
@@ -483,5 +496,6 @@ class IntroAutoSkipController(
         val key: String?,
         val playbackActive: Boolean,
         val controlsVisible: Boolean,
+        val autoSkipSilent: Boolean = false,
     )
 }

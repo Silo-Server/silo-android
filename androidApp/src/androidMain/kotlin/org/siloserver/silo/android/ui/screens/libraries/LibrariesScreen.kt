@@ -279,9 +279,9 @@ class LibrariesViewModel(
     private val _uiState = MutableStateFlow(LibrariesUiState())
     val uiState: StateFlow<LibrariesUiState> = _uiState.asStateFlow()
     internal val memberships = personalDataRepository.memberships
-    // iOS AppNavPreferences.showAudiobooks parity: audiobook libraries are
-    // hidden from the picker unless the user opts in under Settings > Library.
-    private var showAudiobooks = false
+    // Manifest rev 37: audiobook libraries are shown by default when present,
+    // controlled via Settings > General > Features > Audiobooks.
+    private var showAudiobooks = true
     private var recommendedLoadedLibraryId: Int? = null
     private var browseLoadedLibraryId: Int? = null
     private var collectionsLoadedLibraryId: Int? = null

@@ -77,7 +77,7 @@ class TitleArtStoreTest {
     }
 
     @Test
-    fun `the main switch writes this device and shows the change at once`() = runTest {
+    fun `the main switch always writes profile scope and shows the change at once`() = runTest {
         val server = FakeTitleArtServer()
         server.putGate = CompletableDeferred()
         val store = storeFor(server)
@@ -90,8 +90,8 @@ class TitleArtStoreTest {
         server.putGate!!.complete(Unit)
         runCurrent()
 
-        assertEquals(listOf("put profile_device false"), server.calls)
-        assertEquals(TitleArtPreference(showTitleArt = false, appliesToAllDevices = false), store.state.value.preference)
+        assertEquals(listOf("put profile false"), server.calls)
+        assertEquals(TitleArtPreference(showTitleArt = false, appliesToAllDevices = true), store.state.value.preference)
     }
 
     @Test
@@ -264,13 +264,13 @@ class TitleArtStoreTest {
         // B's change goes out while A's write is still held.
         store.setShowTitleArt(false)
         runCurrent()
-        assertEquals(listOf("put profile true", "put profile_device false"), api.calls)
-        assertEquals(TitleArtPreference(showTitleArt = false, appliesToAllDevices = false), store.state.value.preference)
+        assertEquals(listOf("put profile true", "put profile false"), api.calls)
+        assertEquals(TitleArtPreference(showTitleArt = false, appliesToAllDevices = true), store.state.value.preference)
 
         // A's write finishing late leaves B's state alone.
         heldOnA.complete(Unit)
         runCurrent()
-        assertEquals(TitleArtPreference(showTitleArt = false, appliesToAllDevices = false), store.state.value.preference)
+        assertEquals(TitleArtPreference(showTitleArt = false, appliesToAllDevices = true), store.state.value.preference)
         assertNull(store.saveError.value)
     }
 
@@ -328,11 +328,11 @@ class TitleArtStoreTest {
         assertEquals(TitleArtPreference(showTitleArt = true, appliesToAllDevices = false), store.state.value.preference)
         assertEquals(SettingsSaveError.TitleArt("Server error"), store.saveError.value)
 
-        // A new change after the failure goes through normally.
+        // A new change after the failure goes through normally at profile scope.
         server.failPuts = false
         store.setShowTitleArt(false)
         runCurrent()
-        assertEquals(listOf("put profile true", "put profile_device false"), server.calls)
+        assertEquals(listOf("put profile true", "put profile false"), server.calls)
         assertFalse(store.state.value.showTitleArt)
     }
 
@@ -444,7 +444,7 @@ class TitleArtStoreTest {
         store.setShowTitleArt(true)
         runCurrent()
 
-        assertEquals(listOf("put profile_device false", "put profile_device true"), server.calls)
+        assertEquals(listOf("put profile false", "put profile true"), server.calls)
         assertTrue(store.state.value.showTitleArt)
         assertNull(store.saveError.value)
     }
@@ -478,7 +478,7 @@ class TitleArtStoreTest {
         store.setShowTitleArt(false)
         runCurrent()
 
-        assertEquals(listOf("put profile_device false"), server.calls)
+        assertEquals(listOf("put profile false"), server.calls)
         assertNull(store.saveError.value)
     }
 

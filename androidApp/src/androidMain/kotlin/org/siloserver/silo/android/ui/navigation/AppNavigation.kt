@@ -142,13 +142,19 @@ import org.siloserver.silo.android.ui.screens.servers.AccountDetailScreen
 import org.siloserver.silo.android.ui.screens.servers.AccountsScreen
 import org.siloserver.silo.android.ui.screens.servers.ChangeAccountScreen
 import org.siloserver.silo.android.ui.screens.servers.ServerSwitchDestination
+import org.siloserver.silo.android.ui.screens.settings.SettingsAccountServerScreen
+import org.siloserver.silo.android.ui.screens.settings.SettingsAcknowledgementsScreen
 import org.siloserver.silo.android.ui.screens.settings.SettingsDownloadsScreen
+import org.siloserver.silo.android.ui.screens.settings.SettingsExternalSignInScreen
+import org.siloserver.silo.android.ui.screens.settings.SettingsGeneralRoute
 import org.siloserver.silo.android.ui.screens.settings.SettingsInterfaceScreen
 import org.siloserver.silo.android.ui.screens.settings.SettingsNotificationsScreen
-import org.siloserver.silo.android.ui.screens.settings.SettingsProfileSelectionScreen
+import org.siloserver.silo.android.ui.screens.settings.SettingsPlaybackAdvancedScreen
 import org.siloserver.silo.android.ui.screens.settings.SettingsPlaybackScreen
+import org.siloserver.silo.android.ui.screens.settings.SettingsProfileSelectionScreen
 import org.siloserver.silo.android.ui.screens.settings.SettingsScreen
 import org.siloserver.silo.android.ui.screens.settings.SettingsSubtitlesScreen
+import org.siloserver.silo.android.ui.screens.settings.SettingsSupportAboutScreen
 import org.siloserver.silo.android.ui.screens.settings.diagnostics.DiagnosticsPromptDialog
 import org.siloserver.silo.common.diagnostics.DiagnosticsLifecycleLogger
 import org.siloserver.silo.android.ui.screens.settings.diagnostics.DiagnosticsReportScreen
@@ -157,6 +163,8 @@ import org.siloserver.silo.android.ui.screens.settings.diagnostics.DiagnosticsVi
 import org.siloserver.silo.cast.SiloCastPlaybackRequest
 import org.siloserver.silo.common.cards.ProvideCardPresentation
 import org.siloserver.silo.common.cards.ProvideEpisodeSpoilerPrefs
+import org.siloserver.silo.common.settings.AdvisoryAgeStore
+import org.siloserver.silo.common.settings.ProvideAdvisoryAge
 import org.siloserver.silo.common.settings.ProvideTitleArt
 import org.siloserver.silo.common.settings.TitleArtStore
 import org.siloserver.silo.common.overlays.ProvideCardOverlays
@@ -291,6 +299,7 @@ fun AppNavigation(
     val episodeSpoilerStore: org.siloserver.silo.common.settings.EpisodeSpoilerStore = koinInject()
     val seekIntervalStore: org.siloserver.silo.common.settings.SeekIntervalStore = koinInject()
     val titleArtStore: TitleArtStore = koinInject()
+    val advisoryAgeStore: AdvisoryAgeStore = koinInject()
     val signOutTeardown: org.siloserver.silo.android.auth.SignOutTeardown = koinInject()
     val nativeSignInCoordinator: org.siloserver.silo.android.auth.NativeSignInCoordinator = koinInject()
     val profileSwitchTeardown: org.siloserver.silo.android.auth.ProfileSwitchTeardown = koinInject()
@@ -434,6 +443,7 @@ fun AppNavigation(
                         seekIntervalStore.clear()
                         episodeSpoilerStore.clear()
                         titleArtStore.clear()
+                        advisoryAgeStore.clear()
                     }
                 }
             }
@@ -713,6 +723,7 @@ fun AppNavigation(
         seekIntervalStore.hydrateIfNeeded()
         episodeSpoilerStore.hydrateIfNeeded()
         titleArtStore.hydrateIfNeeded()
+        advisoryAgeStore.hydrateIfNeeded()
     }
 
     // Keyed on request identity, not route text, so delivering the same deep
@@ -812,6 +823,7 @@ fun AppNavigation(
     ProvideCardPresentation(store = cardPresentationStore, sessionKey = overlaySessionKey) {
     ProvideEpisodeSpoilerPrefs(store = episodeSpoilerStore, sessionKey = overlaySessionKey) {
     ProvideTitleArt(store = titleArtStore, sessionKey = overlaySessionKey) {
+    ProvideAdvisoryAge(store = advisoryAgeStore, sessionKey = overlaySessionKey) {
     // Shared-element host: lets a tapped poster morph into the item-detail
     // backdrop. The scope is published via CompositionLocal so deep descendants
     // (a poster card, the detail hero) can opt in without threading it through
@@ -820,12 +832,21 @@ fun AppNavigation(
     // One hand-off shared by every media source. It also carries the browse
     // deck used by the horizontally paged detail sheet.
     val heroSourceHandoff = remember { HeroSourceHandoff() }
+    val personalLibraryNavigation = remember(navController) {
+        PersonalLibraryNavigation(
+            onWatchlist = { navController.navigate(Route.Watchlist.route) },
+            onFavorites = { navController.navigate(Route.Favorites.route) },
+            onHistory = { navController.navigate(Route.History.route) },
+            onCollections = { navController.navigate(Route.Collections().route) },
+        )
+    }
     CompositionLocalProvider(
         LocalManagement provides metadata.management,
         LocalSharedTransitionScope provides this,
         LocalHeroSourceHandoff provides heroSourceHandoff,
         LocalProfileSwitch provides switchProfile,
         LocalAddProfile provides addProfile,
+        LocalPersonalLibraryNavigation provides personalLibraryNavigation,
         LocalAudiobookSession provides audiobookSession,
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
@@ -1406,6 +1427,7 @@ fun AppNavigation(
                         seekIntervalStore.hydrateIfNeeded()
                         episodeSpoilerStore.hydrateIfNeeded()
                         titleArtStore.hydrateIfNeeded()
+                        advisoryAgeStore.hydrateIfNeeded()
                     }
                     // Route through the tour gate: OnboardingTourScreen checks
                     // server-side state and immediately hands off to Home when
@@ -1604,12 +1626,13 @@ fun AppNavigation(
         }
         composable(Route.Settings.route) {
             SettingsScreen(
+                onOpenGeneral = { navController.navigate(Route.SettingsGeneral.route) },
                 onOpenInterface = { navController.navigate(Route.SettingsInterface.route) },
                 onOpenPlayback = { navController.navigate(Route.SettingsPlayback.route) },
                 onOpenSubtitles = { navController.navigate(Route.SettingsSubtitles.route) },
                 onOpenDownloads = { navController.navigate(Route.SettingsDownloads.route) },
-                onOpenNotifications = { navController.navigate(Route.SettingsNotifications.route) },
-                onOpenProfileSelection = { navController.navigate(Route.SettingsProfileSelection.route) },
+                onOpenAccountServer = { navController.navigate(Route.SettingsAccountServer.route) },
+                onOpenSupportAbout = { navController.navigate(Route.SettingsSupportAbout.route) },
                 onNavigateToServers = {
                     navController.navigate(Route.ServerList.route)
                 },
@@ -1619,12 +1642,8 @@ fun AppNavigation(
                 // Same switch as the profile menu: push pending settings,
                 // leave the shell, then drop the per-profile caches.
                 onSwitchProfile = switchProfile,
-                onNavigateToWatchlist = { navController.navigate(Route.Watchlist.route) },
-                onNavigateToFavorites = { navController.navigate(Route.Favorites.route) },
-                onNavigateToHistory = { navController.navigate(Route.History.route) },
-                onNavigateToCollections = { navController.navigate(Route.Collections().route) },
-                onNavigateToDiagnostics = {
-                    navController.navigate(Route.Diagnostics.route)
+                onReportSelected = { reportId ->
+                    navController.navigate(Route.DiagnosticsReport(reportId).route)
                 },
                 onLoggedOut = {
                     navController.navigate(serverRegistry.routeAfterSignOut()) {
@@ -1636,6 +1655,12 @@ fun AppNavigation(
         }
         // Settings sub-pages share the overview's view model, so the value a
         // page changes is the value its overview row shows on the way back.
+        composable(Route.SettingsGeneral.route) { entry ->
+            SettingsGeneralRoute(
+                viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
+                onBackClick = { navController.popBackStack() },
+            )
+        }
         composable(Route.SettingsInterface.route) { entry ->
             SettingsInterfaceScreen(
                 viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
@@ -1644,6 +1669,13 @@ fun AppNavigation(
         }
         composable(Route.SettingsPlayback.route) { entry ->
             SettingsPlaybackScreen(
+                viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
+                onBackClick = { navController.popBackStack() },
+                onOpenAdvanced = { navController.navigate(Route.SettingsPlaybackAdvanced.route) },
+            )
+        }
+        composable(Route.SettingsPlaybackAdvanced.route) { entry ->
+            SettingsPlaybackAdvancedScreen(
                 viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 onBackClick = { navController.popBackStack() },
             )
@@ -1658,6 +1690,41 @@ fun AppNavigation(
             SettingsDownloadsScreen(
                 viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 downloadsViewModel = koinViewModel(),
+                onBackClick = { navController.popBackStack() },
+            )
+        }
+        composable(Route.SettingsAccountServer.route) { entry ->
+            SettingsAccountServerScreen(
+                viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
+                signInViewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
+                onBackClick = { navController.popBackStack() },
+                onSwitchProfile = switchProfile,
+                onNavigateToServers = { navController.navigate(Route.ServerList.route) },
+                onPairDevice = { navController.navigate(Route.PairDevice().route) },
+                onOpenExternalSignIn = { navController.navigate(Route.SettingsExternalSignIn.route) },
+            )
+        }
+        composable(Route.SettingsExternalSignIn.route) { entry ->
+            SettingsExternalSignInScreen(
+                viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
+                signInViewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
+                onBackClick = { navController.popBackStack() },
+            )
+        }
+        composable(Route.SettingsSupportAbout.route) { entry ->
+            SettingsSupportAboutScreen(
+                viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
+                diagnosticsViewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
+                onBackClick = { navController.popBackStack() },
+                onReportSelected = { reportId ->
+                    navController.navigate(Route.DiagnosticsReport(reportId).route)
+                },
+                onOpenAcknowledgements = { navController.navigate(Route.SettingsAcknowledgements.route) },
+            )
+        }
+        composable(Route.SettingsAcknowledgements.route) { entry ->
+            SettingsAcknowledgementsScreen(
+                viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 onBackClick = { navController.popBackStack() },
             )
         }
@@ -2570,6 +2637,7 @@ fun AppNavigation(
                 LoadingIndicator()
             }
         }
+    }
     }
     }
     }

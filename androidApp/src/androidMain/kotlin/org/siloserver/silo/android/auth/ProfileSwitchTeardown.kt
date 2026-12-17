@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
+import org.siloserver.silo.common.settings.AdvisoryAgeStore
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.EpisodeSpoilerStore
 import org.siloserver.silo.common.settings.OverlayPrefsStore
@@ -31,6 +32,7 @@ class ProfileSwitchTeardown(
     private val titleArtStore: TitleArtStore,
     private val episodeSpoilerStore: EpisodeSpoilerStore,
     private val flushTimeoutMs: Long = FLUSH_TIMEOUT_MS,
+    private val advisoryAgeStore: AdvisoryAgeStore? = null,
 ) {
     private val _switching = MutableStateFlow(false)
 
@@ -62,6 +64,7 @@ class ProfileSwitchTeardown(
             seekIntervalStore.clear()
             titleArtStore.clear()
             episodeSpoilerStore.clear()
+            advisoryAgeStore?.clear()
         } finally {
             _switching.value = false
         }

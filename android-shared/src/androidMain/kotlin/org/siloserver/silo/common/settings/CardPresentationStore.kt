@@ -324,7 +324,14 @@ class DefaultCardPresentationStore(
                 val result = if (deviceOnly) {
                     repository.setProfileDeviceValue(SETTING_KEY, value)
                 } else {
-                    repository.setProfileClientValue(SETTING_KEY, value)
+                    val put = repository.setProfileClientValue(SETTING_KEY, value)
+                    // Safeguard (gpt-2): clear any stale `profile_device` override
+                    // so a legacy device override never silently shadows the
+                    // client-family edit. Missing row (404) is treated as success.
+                    if (put is ApiResult.Success) {
+                        repository.clearProfileDeviceValue(SETTING_KEY)
+                    }
+                    put
                 }
                 when (result) {
                     is ApiResult.Success -> {

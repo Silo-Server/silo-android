@@ -3,8 +3,10 @@ package org.siloserver.silo.common.settings
 import org.siloserver.silo.domain.player.BufferingQualityMode
 import org.siloserver.silo.domain.player.IntroSkipMode
 import org.siloserver.silo.model.settings.CellularQuality
+import org.siloserver.silo.model.settings.NextEpisodeMode
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBrightness
+import org.siloserver.silo.model.settings.ThemeMusicMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -72,8 +74,16 @@ interface PlayerSettingsStore {
      */
     val autoSkipIntroFlow: Flow<Boolean>
         get() = introSkipModeFlow.map { it == IntroSkipMode.ALWAYS }
+    val autoSkipRecapFlow: Flow<Boolean>
+        get() = flowOf(false)
     val autoSkipCreditsFlow: Flow<Boolean>
     val autoPlayNextFlow: Flow<Boolean>
+    /** `playback.next_up_enabled` (manifest rev 33+, default true). */
+    val nextUpEnabledFlow: Flow<Boolean>
+        get() = flowOf(true)
+    /** False only when the server is known to run a manifest older than rev 33. */
+    val nextUpEnabledSupportedFlow: Flow<Boolean>
+        get() = flowOf(true)
 
     /** `ui.theme_music_enabled` as this device resolves it; off by default. */
     val themeMusicEnabledFlow: Flow<Boolean>
@@ -243,10 +253,28 @@ interface PlayerSettingsStore {
      */
     suspend fun setAutoSkipIntro(value: Boolean) =
         setIntroSkipMode(IntroSkipMode.fromLegacyBoolean(value))
+    suspend fun setAutoSkipRecap(value: Boolean) = Unit
     suspend fun setAutoSkipCredits(value: Boolean)
     suspend fun setAutoPlayNext(value: Boolean)
+    suspend fun setNextUpEnabled(value: Boolean) = Unit
+    /**
+     * Combined Next episode mode writing `playback.next_up_enabled` (when
+     * rev >= 33) and `playback.auto_play_next`.
+     */
+    suspend fun setNextEpisodeMode(mode: NextEpisodeMode) {
+        setNextUpEnabled(mode.nextUpEnabled)
+        setAutoPlayNext(mode.autoPlayNext)
+    }
     suspend fun setThemeMusicEnabled(value: Boolean)
     suspend fun setThemeMusicLoop(value: Boolean)
+    /**
+     * Combined Theme music mode writing `ui.theme_music_enabled` followed by
+     * `ui.theme_music_loop` in order.
+     */
+    suspend fun setThemeMusicMode(mode: ThemeMusicMode) {
+        setThemeMusicEnabled(mode.enabled)
+        setThemeMusicLoop(mode.loop)
+    }
     suspend fun setHdrEnabled(value: Boolean)
     suspend fun setDvProfile7HDR10Fallback(value: Boolean)
     suspend fun setDolbyVisionEnabled(value: Boolean)
@@ -268,7 +296,7 @@ interface PlayerSettingsStore {
     suspend fun setSleepTimerDefaultMinutes(value: Int)
     /** Set resume skip-back seconds (clamped 0..30; 0 = off). */
     suspend fun setResumeRewindSeconds(value: Int)
-    /** Set the pass-out prompt threshold (clamped 0..10; 0 = off). */
+    /** Set the pass-out prompt threshold (clamped 0..20; 0 = off). */
     suspend fun setPassOutThreshold(value: Int)
 
     suspend fun setPreferredQuality(value: String)

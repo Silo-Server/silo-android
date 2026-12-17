@@ -302,8 +302,10 @@ class DefaultTitleArtStore private constructor(
 
     override fun setShowTitleArt(show: Boolean) {
         mutate(
-            next = { it.copy(showTitleArt = show) },
-            write = { pref, authority -> controller.setShowTitleArt(show, pref.appliesToAllDevices, authority) },
+            next = { it.copy(showTitleArt = show, appliesToAllDevices = true) },
+            // Contract resolves `profile > profile_device > default`, so writing
+            // at `profile` always wins without needing a companion scope toggle.
+            write = { _, authority -> controller.setShowTitleArt(show, appliesToAllDevices = true, authority) },
         )
     }
 

@@ -18,6 +18,8 @@ import org.siloserver.silo.common.player.SleepTimerController
 import org.siloserver.silo.common.settings.AndroidPlayerSettingsStore
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.DefaultCardPresentationStore
+import org.siloserver.silo.common.settings.AdvisoryAgeStore
+import org.siloserver.silo.common.settings.DefaultAdvisoryAgeStore
 import org.siloserver.silo.common.settings.DefaultEpisodeSpoilerStore
 import org.siloserver.silo.common.settings.DefaultLibraryPlaybackPrefsStore
 import org.siloserver.silo.common.settings.DefaultOverlayPrefsStore
@@ -398,6 +400,23 @@ val playerInfraModule = module {
         )
     }
 
+    single<AdvisoryAgeStore> {
+        val identityChanges = get<ServerRegistry>().activeEntry
+            .map { Triple(it?.url, it?.accountId, it?.profileId) }
+            .distinctUntilChanged()
+            .map { Unit }
+        DefaultAdvisoryAgeStore(
+            context = androidContext(),
+            repository = get<SettingsRepository>(),
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+            getActiveProfileId = { get<ProfileRepository>().getActiveProfileId() },
+            getServerUrl = { get<TokenManager>().getServerUrl() },
+            captureAuthority = { get<TokenManager>().snapshotCurrentScope() },
+            getActiveAccountId = { get<TokenManager>().getCurrentAccountId() },
+            identityChanges = identityChanges,
+        )
+    }
+
     // App language (settings revision 28): applies the active profile's
     // ui.app_language to the per-app language and writes a system-settings
     // change back as this device's value. Resets on a server, account or
@@ -470,6 +489,7 @@ val playerInfraModule = module {
             seekIntervalStore = get(),
             episodeSpoilerStore = get(),
             titleArtStore = get(),
+            advisoryAgeStore = get(),
             hiddenLibrariesStore = get(),
             appLanguageStore = get(),
             hasAuthenticatedProfile = {

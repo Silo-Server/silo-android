@@ -15,6 +15,9 @@ sealed interface SettingsSaveError {
 
     /** A spoiler switch didn't save; [detail] is null when the failure gave no words. */
     data class EpisodeSpoilers(val detail: String?) : SettingsSaveError
+
+    /** The advisory age switch didn't save; [detail] is null when the failure gave no words. */
+    data class AdvisoryAge(val detail: String?) : SettingsSaveError
 }
 
 /** "Couldn't save title art: …", "Couldn't save spoiler settings: …". */
@@ -30,6 +33,10 @@ fun SettingsSaveError.text(): String = when (this) {
             ?: stringResource(R.string.settings_titleArt_saveFailed)
     }
     is SettingsSaveError.EpisodeSpoilers -> stringResource(
+        R.string.settings_spoilers_saveFailed,
+        detail ?: stringResource(R.string.settings_spoilers_saveFailedDetail),
+    )
+    is SettingsSaveError.AdvisoryAge -> stringResource(
         R.string.settings_spoilers_saveFailed,
         detail ?: stringResource(R.string.settings_spoilers_saveFailedDetail),
     )

@@ -2133,6 +2133,10 @@ class TvPlayerViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, IntroSkipMode.Default)
     val autoPlayNextEnabled: StateFlow<Boolean> = playerSettingsStore.autoPlayNextFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    val nextUpEnabled: StateFlow<Boolean> = playerSettingsStore.nextUpEnabledFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    private val _closeOnPlaybackEnd = Channel<Unit>(Channel.CONFLATED)
+    val closeOnPlaybackEnd: Flow<Unit> = _closeOnPlaybackEnd.receiveAsFlow()
     // Per-profile "Still watching?" threshold (default 3; 0 = off).
     val passOutThreshold: StateFlow<Int> = playerSettingsStore.passOutThresholdFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, 3)
@@ -3570,6 +3574,7 @@ class TvPlayerViewModel(
         // The recap and credits pill freezes, or waits to start, while the
         // intro pill, Up Next or the screen's cover hides it, so it shows with
         // the time it had.
+        val effectiveAutoSkipRecap = if (roomId != null) flowOf(false) else playerSettingsStore.autoSkipRecapFlow
         segmentObserveJob?.cancel()
         segmentObserveJob = segmentSkipController.observeSegmentPill(
             position = position,
@@ -3582,6 +3587,8 @@ class TvPlayerViewModel(
                 segmentPillCovered,
             ) { active, intro, nextUp, covered -> active && !intro.isVisible && !nextUp && !covered },
             controlsVisible = controlsVisible,
+            autoSkipRecap = effectiveAutoSkipRecap,
+            onSeek = { seekToSec -> seekWithoutViewerAction(seekToSec) },
         )
     }
 
@@ -5813,6 +5820,14 @@ class TvPlayerViewModel(
                 shuffleRefreshedForPostRoll = true
                 refreshShuffleNext()
             }
+        }
+        // When `playback.next_up_enabled` is false (Next episode = Off), a
+        // regular episode plays to the end without a Next Up card or
+        // auto-advance and closes cleanly on stream end. Shuffle keeps its own
+        // queue and still advances.
+        if (!nextUpEnabled.value && _uiState.value.shuffle == null) {
+            if (videoEnded) _closeOnPlaybackEnd.trySend(Unit)
+            return
         }
         // Playback end reopens a dismissed card without restarting its timer.
         // A card still showing keeps its existing countdown.

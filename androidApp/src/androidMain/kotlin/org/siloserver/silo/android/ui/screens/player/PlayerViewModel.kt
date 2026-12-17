@@ -1107,6 +1107,10 @@ class PlayerViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, IntroSkipMode.Default)
     val autoPlayNextEnabled: StateFlow<Boolean> = playerSettingsStore.autoPlayNextFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    val nextUpEnabled: StateFlow<Boolean> = playerSettingsStore.nextUpEnabledFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    private val _closeOnPlaybackEnd = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    val closeOnPlaybackEnd: Flow<Unit> = _closeOnPlaybackEnd.receiveAsFlow()
     // Seconds before the end of the file to surface Up Next (0 = only at end).
     private val nextUpPromptSeconds: StateFlow<Int> = playerSettingsStore.nextUpPromptSecondsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, 30)
@@ -2558,6 +2562,7 @@ class PlayerViewModel(
         }
         // The recap and credits pill freezes, or waits to start, while the
         // intro pill or Up Next covers it, so it shows with the time it had.
+        val autoSkipRecap = if (inRoom) flowOf(false) else playerSettingsStore.autoSkipRecapFlow
         segmentObserverJob?.cancel()
         segmentObserverJob = segmentSkipController.observeSegmentPill(
             position = position,
@@ -2569,6 +2574,8 @@ class PlayerViewModel(
                 _uiState.map { it.showUpNext },
             ) { active, intro, upNext -> active && !intro.isVisible && !upNext },
             controlsVisible = skipPillControlsVisible,
+            autoSkipRecap = autoSkipRecap,
+            onSeek = { seekToSec -> onSeek(seekToSec) },
         )
     }
 
@@ -6718,6 +6725,14 @@ class PlayerViewModel(
                 shuffleRefreshedForPostRoll = true
                 refreshShuffleNext()
             }
+        }
+        // When `playback.next_up_enabled` is false (Next episode = Off), a
+        // regular episode plays to the end without a Next Up card or
+        // auto-advance and closes cleanly on stream end. Shuffle keeps its own
+        // queue and still advances.
+        if (!nextUpEnabled.value && shufflePlayback == null) {
+            if (videoEnded) _closeOnPlaybackEnd.trySend(Unit)
+            return
         }
         if (autoAdvanceHandled) {
             if (videoEnded) {

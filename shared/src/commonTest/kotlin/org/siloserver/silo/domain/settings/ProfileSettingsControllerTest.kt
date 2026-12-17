@@ -101,6 +101,10 @@ class ProfileSettingsControllerTest {
                     SettingScope.PROFILE,
                     JsonPrimitive("always"),
                 ),
+                Call.Delete(
+                    SettingKeys.PLAYBACK_SUBTITLE_MODE,
+                    SettingScope.PROFILE_DEVICE,
+                ),
             ),
             api.calls,
         )
@@ -118,6 +122,7 @@ class ProfileSettingsControllerTest {
         assertEquals<List<Call>>(
             listOf(
                 Call.Delete(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, SettingScope.PROFILE),
+                Call.Delete(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, SettingScope.PROFILE_DEVICE),
                 Call.Delete(SettingKeys.CATALOG_METADATA_LANGUAGE, SettingScope.PROFILE),
             ),
             api.calls,
@@ -135,6 +140,10 @@ class ProfileSettingsControllerTest {
                     SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE,
                     SettingScope.PROFILE,
                     JsonPrimitive("nl"),
+                ),
+                Call.Delete(
+                    SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE,
+                    SettingScope.PROFILE_DEVICE,
                 ),
             ),
             api.calls,

@@ -17,6 +17,7 @@ import org.siloserver.silo.model.download.DownloadQuality
 import org.siloserver.silo.model.settings.CellularQuality
 import org.siloserver.silo.model.settings.EffectiveSettingValue
 import org.siloserver.silo.model.settings.LanguageOptions
+import org.siloserver.silo.model.settings.NextEpisodeMode
 import org.siloserver.silo.model.settings.PlaybackSettingsKeys
 import org.siloserver.silo.model.settings.PlaybackSpeedRange
 import org.siloserver.silo.model.settings.QualityPresets
@@ -25,6 +26,7 @@ import org.siloserver.silo.model.settings.SettingScope
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleAppearanceProjection
 import org.siloserver.silo.model.settings.SubtitleBrightness
+import org.siloserver.silo.model.settings.ThemeMusicMode
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.SettingsRepository
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +50,9 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 
+private val DefaultNullStringProvider: suspend () -> String? = { null }
+private val DefaultNullAuthScopeProvider: suspend () -> org.siloserver.silo.network.AuthScopeSnapshot? = { null }
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class AndroidPlayerSettingsStore(
     private val context: Context,
@@ -57,13 +62,13 @@ class AndroidPlayerSettingsStore(
     private val serverSettingsFlusher: ServerSettingsFlusher,
     private val profileChangeSignal: Flow<Unit> = flowOf(Unit),
     private val settingsRepository: SettingsRepository? = null,
-    private val getDeviceId: suspend () -> String? = { null },
+    private val getDeviceId: suspend () -> String? = DefaultNullStringProvider,
     private val serverChangeSignal: Flow<Unit> = flowOf(Unit),
-    private val getAuthScope: suspend () -> org.siloserver.silo.network.AuthScopeSnapshot? = { null },
+    private val getAuthScope: suspend () -> org.siloserver.silo.network.AuthScopeSnapshot? = DefaultNullAuthScopeProvider,
     /** Null in tests that never reach a server; text opacity then counts as supported. */
     private val contractRevision: SettingsContractRevision? = null,
     /** The active saved account; each account's profiles keep their own files. */
-    private val getActiveAccountId: suspend () -> String? = { null },
+    private val getActiveAccountId: suspend () -> String? = DefaultNullStringProvider,
     private val dataStoreFactory: (accountId: String?, profileId: String) -> DataStore<Preferences> = { accountId, profileId ->
         PreferenceDataStoreFactory.create(
             produceFile = { context.preferencesDataStoreFile(fileNameFor(accountId, profileId)) },
@@ -305,11 +310,26 @@ class AndroidPlayerSettingsStore(
         bufferingQualityModeDefined.map { it == true }.distinctUntilChanged()
 
     // ---- Booleans ------------------------------------------------------
+    override val autoSkipRecapFlow: Flow<Boolean> =
+        profileScopedFlow(false) { p, s -> p.boolFor(s, PlaybackSettingsKeys.AutoSkipRecap, false) }
+
     override val autoSkipCreditsFlow: Flow<Boolean> =
         profileScopedFlow(false) { p, s -> p.boolFor(s, PlaybackSettingsKeys.AutoSkipCredits, false) }
 
     override val autoPlayNextFlow: Flow<Boolean> =
         profileScopedFlow(true) { p, s -> p.boolFor(s, PlaybackSettingsKeys.AutoPlayNext, true) }
+
+    override val nextUpEnabledFlow: Flow<Boolean> =
+        profileScopedFlow(true) { p, s -> p.boolFor(s, PlaybackSettingsKeys.NextUpEnabled, true) }
+
+    override val nextUpEnabledSupportedFlow: Flow<Boolean> =
+        if (contractRevision == null) {
+            flowOf(true)
+        } else {
+            combine(currentScopeFlow, contractRevision.known) { scope, _ ->
+                scope?.let { contractRevision.stores(it.serverUrl, PlaybackSettingsKeys.NextUpEnabled) } != false
+            }.distinctUntilChanged()
+        }
 
     override val themeMusicEnabledFlow: Flow<Boolean> =
         profileScopedFlow(false) { p, s -> p.boolFor(s, PlaybackSettingsKeys.ThemeMusicEnabled, false) }
@@ -482,7 +502,7 @@ class AndroidPlayerSettingsStore(
         profileScopedFlow(emptySet()) { p, s -> p[deviceOverridesKey(s)].orEmpty() }
 
     override val showAudiobooksFlow: Flow<Boolean> =
-        profileScopedFlow(false) { p, s -> p.boolFor(s, PlaybackSettingsKeys.NavShowAudiobooks, false) }
+        profileScopedFlow(true) { p, s -> p.boolFor(s, PlaybackSettingsKeys.NavShowAudiobooks, true) }
 
     // tvOS "Match Device Settings" parity: when on, playback styling follows
     // the OS captioning preferences (CaptioningManager); the stored custom
@@ -578,17 +598,47 @@ class AndroidPlayerSettingsStore(
         }
     }
 
+    override suspend fun setAutoSkipRecap(value: Boolean) =
+        writeBool(PlaybackSettingsKeys.AutoSkipRecap, value)
+
     override suspend fun setAutoSkipCredits(value: Boolean) =
         writeBool(PlaybackSettingsKeys.AutoSkipCredits, value)
 
     override suspend fun setAutoPlayNext(value: Boolean) =
         writeBool(PlaybackSettingsKeys.AutoPlayNext, value)
 
+    override suspend fun setNextUpEnabled(value: Boolean) {
+        val key = PlaybackSettingsKeys.NextUpEnabled
+        withScope { scope, store ->
+            store.edit {
+                it[booleanPreferencesKey(scope.keyPrefix + key)] = value
+                markDeviceOverride(it, scope, key)
+                it[unconfirmedKeysKey(scope)] = it[unconfirmedKeysKey(scope)].orEmpty() + key
+            }
+            serverSettingsFlusher.enqueue(scope.profileId, key, value.toString(), scope.serverUrl, scope.authority)
+        }
+    }
+
+    override suspend fun setNextEpisodeMode(mode: NextEpisodeMode) {
+        val serverStoresNextUp = withScopeResult { scope, _ ->
+            contractRevision?.stores(scope.serverUrl, PlaybackSettingsKeys.NextUpEnabled) != false
+        } ?: true
+        if (serverStoresNextUp) {
+            setNextUpEnabled(mode.nextUpEnabled)
+        }
+        setAutoPlayNext(mode.autoPlayNext)
+    }
+
     override suspend fun setThemeMusicEnabled(value: Boolean) =
         writeBool(PlaybackSettingsKeys.ThemeMusicEnabled, value)
 
     override suspend fun setThemeMusicLoop(value: Boolean) =
         writeBool(PlaybackSettingsKeys.ThemeMusicLoop, value)
+
+    override suspend fun setThemeMusicMode(mode: ThemeMusicMode) {
+        setThemeMusicEnabled(mode.enabled)
+        setThemeMusicLoop(mode.loop)
+    }
 
     override suspend fun setHdrEnabled(value: Boolean) =
         writeBool(PlaybackSettingsKeys.HdrEnabled, value)
@@ -720,7 +770,7 @@ class AndroidPlayerSettingsStore(
         writeIntLocal(PlaybackSettingsKeys.ResumeRewindSeconds, value.coerceIn(0, 30))
 
     override suspend fun setPassOutThreshold(value: Int) =
-        writeIntLocal(PlaybackSettingsKeys.PassOutThreshold, value.coerceIn(0, 10))
+        writeIntLocal(PlaybackSettingsKeys.PassOutThreshold, value.coerceIn(0, 20))
 
     override suspend fun setSleepTimerDefaultMinutes(value: Int) =
         writeInt(PlaybackSettingsKeys.SleepTimerDefaultMinutes, value.coerceIn(0, 240))
@@ -881,41 +931,17 @@ class AndroidPlayerSettingsStore(
                 val current = SubtitleBrightness.decode(prefs.stringFor(scope, key, ""))
                 val json = transform(current).sanitized().toJsonString()
                 prefs[stringPreferencesKey(scope.keyPrefix + key)] = json
-                if (key in prefs[deviceOverridesKey(scope)].orEmpty()) {
-                    serverSettingsFlusher.enqueue(scope.profileId, key, json, scope.serverUrl, scope.authority, SettingWriteScope.Device)
-                } else {
-                    serverSettingsFlusher.enqueue(
-                        scope.profileId, key, json, scope.serverUrl, scope.authority,
-                        SettingWriteScope.Profile(clearDevice = false),
-                    )
-                }
+                enqueueSubtitleScoped(prefs, scope, key, json)
             }
         }
     }
 
     /**
-     * On pins the brightness on screen to this device's own row. Off deletes
-     * that row and refreshes, so the profile's brightness applies again.
-     * Leaves the subtitle appearance's own toggle alone.
+     * Kept for interface compatibility; routes to the unified Subtitles
+     * "This device only" switch covering appearance, brightness, and timing.
      */
     override suspend fun setSubtitleBrightnessDeviceOverrideEnabled(enabled: Boolean) {
-        val key = PlaybackSettingsKeys.SubtitleBrightness
-        if (!enabled) {
-            resetDeviceSetting(key)
-            return
-        }
-        withScope { scope, store ->
-            var changed = false
-            store.edit { prefs ->
-                if (key in prefs[deviceOverridesKey(scope)].orEmpty()) return@edit
-                changed = true
-                val json = SubtitleBrightness.decode(prefs.stringFor(scope, key, "")).toJsonString()
-                prefs[stringPreferencesKey(scope.keyPrefix + key)] = json
-                markDeviceOverride(prefs, scope, key)
-                serverSettingsFlusher.enqueue(scope.profileId, key, json, scope.serverUrl, scope.authority, SettingWriteScope.Device)
-            }
-            if (changed) serverSettingsFlusher.flushNow()
-        }
+        setSubtitleDeviceOverrideEnabled(enabled)
     }
 
     private fun writeGranularAppearance(
@@ -1116,34 +1142,68 @@ class AndroidPlayerSettingsStore(
     }
 
     /**
-     * "Only on This Device". On pins the appearance on screen to this device
-     * (Apple parity), and later subtitle edits — appearance and timing — stay
-     * here. Off deletes this device's rows so the profile's values apply again.
+     * Unified Subtitles "This device only" toggle.
+     *
+     * Turning On seeds `profile_device` from BOTH the complete effective
+     * `SubtitleAppearance` AND the complete `{sdr, hdr, dolbyVision}`
+     * `SubtitleBrightness` object, so later style, brightness, and timing edits
+     * stay on this device.
+     *
+     * Turning Off deletes `profile_device` rows for appearance, brightness, AND
+     * `player.subtitle_sync_ms` (where stored per profile) and refreshes from
+     * the server so the profile's values apply again.
      */
     override suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) {
         withScope { scope, store ->
             val snapshot = store.data.first()
-            val current = snapshot.boolFor(scope, PlaybackSettingsKeys.SubtitleUsesDeviceOverride, false)
-            if (current == enabled) return@withScope
+            val overrides = snapshot[deviceOverridesKey(scope)].orEmpty()
+            val flagOn = snapshot.boolFor(scope, PlaybackSettingsKeys.SubtitleUsesDeviceOverride, false)
+            val brightnessOnDevice = PlaybackSettingsKeys.SubtitleBrightness in overrides
+            val appearanceOnDevice = PlaybackSettingsKeys.SubtitleAppearance in overrides
+            val timingOnDevice = PlaybackSettingsKeys.SubtitleSyncMs in overrides
+            if (enabled && flagOn && appearanceOnDevice && brightnessOnDevice) return@withScope
+            if (!enabled && !flagOn && !appearanceOnDevice && !brightnessOnDevice && !timingOnDevice) return@withScope
 
             if (enabled) {
-                val sanitized = snapshot.projectedAppearance(scope).sanitized()
-                val json = sanitized.toJsonString()
+                val sanitizedAppearance = snapshot.projectedAppearance(scope).sanitized()
+                val appearanceJson = sanitizedAppearance.toJsonString()
+                val sanitizedBrightness = SubtitleBrightness.decode(
+                    snapshot.stringFor(scope, PlaybackSettingsKeys.SubtitleBrightness, ""),
+                ).sanitized()
+                val brightnessJson = sanitizedBrightness.toJsonString()
                 store.edit {
                     it[booleanPreferencesKey(scope.keyPrefix + PlaybackSettingsKeys.SubtitleUsesDeviceOverride)] = true
-                    it[stringPreferencesKey(scope.keyPrefix + PlaybackSettingsKeys.SubtitleAppearance)] = json
-                    it[stringPreferencesKey(scope.keyPrefix + SAVED_CUSTOM_SUBTITLE_APPEARANCE)] = json
-                    // The granular slots overlay the composite on read, so
-                    // restoring the saved appearance has to restore them too —
-                    // otherwise the fields left by whatever resolved while the
-                    // override was off win right back over it.
-                    writeGranularAppearance(it, scope, sanitized)
-                    markDeviceOverride(it, scope, PlaybackSettingsKeys.SubtitleAppearance)
-                    // In the transaction, so it enqueues in commit order.
-                    serverSettingsFlusher.enqueue(scope.profileId, PlaybackSettingsKeys.SubtitleAppearance, json, scope.serverUrl, scope.authority)
+                    it[stringPreferencesKey(scope.keyPrefix + PlaybackSettingsKeys.SubtitleAppearance)] = appearanceJson
+                    it[stringPreferencesKey(scope.keyPrefix + SAVED_CUSTOM_SUBTITLE_APPEARANCE)] = appearanceJson
+                    it[stringPreferencesKey(scope.keyPrefix + PlaybackSettingsKeys.SubtitleBrightness)] = brightnessJson
+                    writeGranularAppearance(it, scope, sanitizedAppearance)
+                    markDeviceOverride(
+                        it,
+                        scope,
+                        PlaybackSettingsKeys.SubtitleAppearance,
+                        PlaybackSettingsKeys.SubtitleBrightness,
+                    )
+                    // Enqueue both complete objects in commit order inside the transaction.
+                    serverSettingsFlusher.enqueue(
+                        scope.profileId,
+                        PlaybackSettingsKeys.SubtitleAppearance,
+                        appearanceJson,
+                        scope.serverUrl,
+                        scope.authority,
+                        SettingWriteScope.Device,
+                    )
+                    serverSettingsFlusher.enqueue(
+                        scope.profileId,
+                        PlaybackSettingsKeys.SubtitleBrightness,
+                        brightnessJson,
+                        scope.serverUrl,
+                        scope.authority,
+                        SettingWriteScope.Device,
+                    )
                 }
                 serverSettingsFlusher.flushNow()
             } else {
+                val unstored = keysUnstoredBy(scope.serverUrl)
                 store.edit {
                     val savedCustomKey = stringPreferencesKey(scope.keyPrefix + SAVED_CUSTOM_SUBTITLE_APPEARANCE)
                     if (snapshot[savedCustomKey] == null) {
@@ -1152,25 +1212,40 @@ class AndroidPlayerSettingsStore(
                             ?.let { value -> it[savedCustomKey] = value }
                     }
                     it[booleanPreferencesKey(scope.keyPrefix + PlaybackSettingsKeys.SubtitleUsesDeviceOverride)] = false
-                    clearDeviceOverride(it, scope, PlaybackSettingsKeys.SubtitleAppearance)
-                    // Timing goes back to the profile's too — but only where
-                    // the server can hold it per profile; below that revision
-                    // this device's row is the only timing there is. An
-                    // unknown revision queues a clear the flusher holds until
-                    // the revision is known, so going offline cannot lose it.
-                    // Read and queued in this transaction, so a timing edit
-                    // made after the toggle-off is never cleared by it.
-                    val timingOnDevice = PlaybackSettingsKeys.SubtitleSyncMs in it[deviceOverridesKey(scope)].orEmpty()
+                    clearDeviceOverride(
+                        it,
+                        scope,
+                        PlaybackSettingsKeys.SubtitleAppearance,
+                        PlaybackSettingsKeys.SubtitleBrightness,
+                    )
+                    if (PlaybackSettingsKeys.SubtitleBrightness in unstored) {
+                        removeLocalValue(it, scope, PlaybackSettingsKeys.SubtitleBrightness)
+                    }
+                    val currentTimingOnDevice = PlaybackSettingsKeys.SubtitleSyncMs in it[deviceOverridesKey(scope)].orEmpty()
                     val timingDeviceOnly = keptPerDeviceOnly(scope, PlaybackSettingsKeys.SubtitleSyncMs)
-                    if (timingOnDevice && !timingDeviceOnly) {
+                    if ((currentTimingOnDevice || timingOnDevice) && !timingDeviceOnly) {
                         clearDeviceOverride(it, scope, PlaybackSettingsKeys.SubtitleSyncMs)
                         serverSettingsFlusher.enqueueDelete(
-                            scope.profileId, PlaybackSettingsKeys.SubtitleSyncMs, scope.serverUrl, scope.authority,
+                            scope.profileId,
+                            PlaybackSettingsKeys.SubtitleSyncMs,
+                            scope.serverUrl,
+                            scope.authority,
                             onlyWhereStoredPerProfile = true,
                         )
                     }
+                    serverSettingsFlusher.enqueueDelete(
+                        scope.profileId,
+                        PlaybackSettingsKeys.SubtitleAppearance,
+                        scope.serverUrl,
+                        scope.authority,
+                    )
+                    serverSettingsFlusher.enqueueDelete(
+                        scope.profileId,
+                        PlaybackSettingsKeys.SubtitleBrightness,
+                        scope.serverUrl,
+                        scope.authority,
+                    )
                 }
-                serverSettingsFlusher.enqueueDelete(scope.profileId, PlaybackSettingsKeys.SubtitleAppearance, scope.serverUrl, scope.authority)
                 serverSettingsFlusher.flushNow()
                 refreshFromServer()
             }
@@ -1207,45 +1282,33 @@ class AndroidPlayerSettingsStore(
         }
     }
 
+    /**
+     * Strictly resets **Playback** device overrides (`PlaybackSettingsKeys.PlaybackResetDeviceSettings`)
+     * back to the profile's values. Never wipes subtitle appearance, subtitle
+     * brightness, subtitle sync timing, theme music, or hardware display/audio
+     * calibration toggles.
+     */
     override suspend fun resetAllDeviceSettings(): Boolean {
         var landed = false
         withScope { scope, store ->
-            // Only the server-stored keys have rows to delete; the granular
-            // subtitle.* fields live inside playback.subtitle_appearance.
-            for (key in RemoteDeviceSettings) {
+            val playbackKeys = PlaybackResetRemoteSettings
+            val playbackKeySet = playbackKeys.toSet()
+            for (key in playbackKeys) {
                 serverSettingsFlusher.enqueueDelete(scope.profileId, key, scope.serverUrl, scope.authority)
             }
             val unstored = keysUnstoredBy(scope.serverUrl)
             store.edit {
-                it.remove(deviceOverridesKey(scope))
-                it.remove(unconfirmedKeysKey(scope))
-                for (key in unstored) removeLocalValue(it, scope, key)
-                it[booleanPreferencesKey(scope.keyPrefix + PlaybackSettingsKeys.SubtitleUsesDeviceOverride)] = false
-                // The local-only playback keys have no server row to delete, so
-                // the refresh below can never restore their defaults. Removing
-                // the slot IS the reset: every reader falls back to the default
-                // it declares. Without this, the action would leave exactly the
-                // settings the user most associates with this device untouched.
-                it.remove(booleanPreferencesKey(scope.keyPrefix + PlaybackSettingsKeys.PictureInPictureEnabled))
-                it.remove(booleanPreferencesKey(scope.keyPrefix + PlaybackSettingsKeys.ForceHdrPassthrough))
-                it.remove(stringPreferencesKey(scope.keyPrefix + PlaybackSettingsKeys.LetterboxExpansion))
-                it.remove(booleanPreferencesKey(scope.keyPrefix + PlaybackSettingsKeys.TrueBlackBars))
-                it.remove(booleanPreferencesKey(scope.keyPrefix + PlaybackSettingsKeys.AppPackedAudioPassthrough))
-                it.remove(intPreferencesKey(scope.keyPrefix + PlaybackSettingsKeys.ResumeRewindSeconds))
-                it.remove(intPreferencesKey(scope.keyPrefix + PlaybackSettingsKeys.PassOutThreshold))
+                clearDeviceOverride(it, scope, *playbackKeys.toTypedArray())
+                it[unconfirmedKeysKey(scope)] = it[unconfirmedKeysKey(scope)].orEmpty() - playbackKeySet
+                for (key in unstored) {
+                    if (key in playbackKeySet) removeLocalValue(it, scope, key)
+                }
             }
             serverSettingsFlusher.flushNow()
-            val unsent = serverSettingsFlusher.pendingKeys(scope.profileId).any { it in RemoteDeviceSettings }
-            // An empty queue is not proof: the flusher also drops deletes it
-            // cannot retry (a 401/403, a replaced owner). Only the server's
-            // own answer, with nothing left resolving from this device,
-            // confirms the profile's settings apply. The refresh is pinned to
-            // the scope this reset started in: if the user switches profile or
-            // signs out meanwhile, another profile's answer must neither land
-            // in this store nor confirm this reset.
+            val unsent = serverSettingsFlusher.pendingKeys(scope.profileId).any { it in playbackKeySet }
             val confirmed = refreshFromServerConfirmed(pinned = scope)
             val remaining = store.data.first()[deviceOverridesKey(scope)].orEmpty()
-            landed = !unsent && confirmed && remaining.none { it in RemoteDeviceSettings } && isStillCurrent(scope)
+            landed = !unsent && confirmed && remaining.none { it in playbackKeySet } && isStillCurrent(scope)
         }
         return landed
     }
@@ -1301,29 +1364,27 @@ class AndroidPlayerSettingsStore(
             }
             prefs[deviceOverridesKey(scope)] = overrides
             prefs[unconfirmedKeysKey(scope)] = unconfirmed
-            // An appearance whose write has not landed leaves the flag and the
-            // granular overlay alone too: they describe where the composite
-            // resolved from, and the response predates the queued edit.
-            if (PlaybackSettingsKeys.SubtitleAppearance in unlandedKeys) return@edit
-            // The override flag mirrors where the subtitle appearance
-            // actually resolved from. Clearing it when the value no longer
-            // comes from this device keeps a previous session's flag from
-            // surviving a server-side reset.
+            if (PlaybackSettingsKeys.SubtitleAppearance in unlandedKeys ||
+                PlaybackSettingsKeys.SubtitleBrightness in unlandedKeys
+            ) return@edit
             val subtitleEntry = effective[PlaybackSettingsKeys.SubtitleAppearance]
-            val hasDeviceOverride = subtitleEntry?.scope == SettingScope.PROFILE_DEVICE.wire
-            prefs[booleanPreferencesKey(scope.keyPrefix + PlaybackSettingsKeys.SubtitleUsesDeviceOverride)] =
-                hasDeviceOverride
+            val brightnessEntry = effective[PlaybackSettingsKeys.SubtitleBrightness]
+            if (subtitleEntry != null || brightnessEntry != null) {
+                val hasDeviceOverride =
+                    (subtitleEntry?.scope == SettingScope.PROFILE_DEVICE.wire) ||
+                        (brightnessEntry?.scope == SettingScope.PROFILE_DEVICE.wire) ||
+                        (subtitleEntry == null && PlaybackSettingsKeys.SubtitleAppearance in overrides) ||
+                        (brightnessEntry == null && PlaybackSettingsKeys.SubtitleBrightness in overrides)
+                prefs[booleanPreferencesKey(scope.keyPrefix + PlaybackSettingsKeys.SubtitleUsesDeviceOverride)] =
+                    hasDeviceOverride
+            }
             if (subtitleEntry != null) {
-                // The granular slots are an overlay on the composite, so a
-                // resolved appearance has to be flattened back into them. Left
-                // alone, the previous device's field values would win over the
-                // value the server just said applies.
                 writeGranularAppearance(
                     prefs,
                     scope,
                     SubtitleAppearance.decode(subtitleEntry.value.toString()),
                 )
-                if (hasDeviceOverride) {
+                if (subtitleEntry.scope == SettingScope.PROFILE_DEVICE.wire) {
                     prefs[stringPreferencesKey(scope.keyPrefix + SAVED_CUSTOM_SUBTITLE_APPEARANCE)] =
                         subtitleEntry.value.toString()
                 }
@@ -1521,6 +1582,15 @@ class AndroidPlayerSettingsStore(
         block(scope, store)
     }
 
+    private suspend inline fun <T> withScopeResult(
+        block: (scope: Scope, store: DataStore<Preferences>) -> T,
+    ): T? {
+        val scope = currentScope() ?: return null
+        val store = storeFor(scope)
+        ensureMigrated(scope, store)
+        return block(scope, store)
+    }
+
     // Read a value at `scope.keyPrefix + baseKey`, falling back to the
     // unscoped legacy key when the scoped slot is absent. `Preferences`
     // can't store nulls, so a null lookup means "not set" — no
@@ -1621,6 +1691,10 @@ class AndroidPlayerSettingsStore(
          */
         val RemoteDeviceSettings: List<String> = SettingKeys.REMOTE.toSet().let { remote ->
             PlaybackSettingsKeys.DeviceSettings.filter { it in remote }
+        }
+
+        val PlaybackResetRemoteSettings: List<String> = RemoteDeviceSettings.filter {
+            it in PlaybackSettingsKeys.PlaybackResetDeviceSettings
         }
 
         val BOOLEAN_KEYS: Set<String> = SettingKeys.BOOLEAN_KEYS +

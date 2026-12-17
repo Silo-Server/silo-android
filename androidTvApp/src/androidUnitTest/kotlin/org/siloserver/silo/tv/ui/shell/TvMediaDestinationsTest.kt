@@ -43,11 +43,11 @@ class TvMediaDestinationsTest {
     @Test
     fun onlyPresentTypesYieldTabs() {
         val libraries = listOf(library(1, "audiobook"))
-        // tvOS parity: the Audiobooks tab is OPT-IN (hidden by default) even
-        // when an audiobook library exists.
+        // Manifest rev 37: Audiobooks is on by default when an audiobook library exists.
         assertEquals(
             listOf(
                 TvRootDestination.Home,
+                TvRootDestination.LibraryType(TvLibraryTabType.Audiobooks),
                 TvRootDestination.ForYou,
                 TvRootDestination.Calendar,
             ),
@@ -56,11 +56,10 @@ class TvMediaDestinationsTest {
         assertEquals(
             listOf(
                 TvRootDestination.Home,
-                TvRootDestination.LibraryType(TvLibraryTabType.Audiobooks),
                 TvRootDestination.ForYou,
                 TvRootDestination.Calendar,
             ),
-            visibleTvRoots(libraries, showAudiobooks = true),
+            visibleTvRoots(libraries, showAudiobooks = false),
         )
     }
 

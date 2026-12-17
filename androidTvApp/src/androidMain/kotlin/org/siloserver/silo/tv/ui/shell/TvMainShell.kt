@@ -326,9 +326,9 @@ fun TvMainShell(
     }
 
     // Skyline tab set (§3.1): Home + present library-type tabs + Calendar.
-    // tvOS parity: the Audiobooks tab is opt-in via Settings > General
-    // (hidden by default); the store is device+profile local.
-    var showAudiobooksTab by remember { mutableStateOf(false) }
+    // Manifest rev 37: Audiobooks is on by default in General > Features
+    // (navigation still hides Audiobooks when the server has no audiobook libraries).
+    var showAudiobooksTab by remember { mutableStateOf(true) }
     // Gates the snap-to-Home redirect below (alongside librariesLoaded) so a
     // restored/deep-linked main/audiobooks route isn't ejected before this
     // async DataStore read has landed.
@@ -339,7 +339,7 @@ fun TvMainShell(
     // shell route change — a cheap DataStore lookup — so toggling Settings >
     // "Show Audiobooks tab" takes effect on return, without recreating the shell.
     LaunchedEffect(libraries, currentEntry?.destination?.route) {
-        showAudiobooksTab = runCatching { tvLibraryScopeStore.getShowAudiobooksTab() }.getOrDefault(false)
+        showAudiobooksTab = runCatching { tvLibraryScopeStore.getShowAudiobooksTab() }.getOrDefault(true)
         showAudiobooksTabResolved = true
     }
     val visibleRoots = remember(libraries, showAudiobooksTab) {

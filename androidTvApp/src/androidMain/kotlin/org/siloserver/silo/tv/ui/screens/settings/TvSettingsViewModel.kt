@@ -3,6 +3,8 @@ package org.siloserver.silo.tv.ui.screens.settings
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import org.siloserver.silo.common.settings.AdvisoryAgeState
+import org.siloserver.silo.common.settings.AdvisoryAgeStore
 import org.siloserver.silo.common.settings.CardPresentationSource
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.CardPresentationSupport
@@ -13,9 +15,12 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.common.player.AudiobookSettingsStore
+import org.siloserver.silo.model.settings.NextEpisodeMode
+import org.siloserver.silo.model.settings.PlaybackSettingsKeys
 import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.CardPresentation
+import org.siloserver.silo.model.settings.ThemeMusicMode
 import org.siloserver.silo.model.auth.User
 import org.siloserver.silo.domain.player.BufferingQualityMode
 import org.siloserver.silo.domain.player.IntroSkipMode
@@ -81,6 +86,7 @@ class TvSettingsViewModel(
     private val watchNextSeeder: WatchNextSeeder? = null,
     private val playbackConnection: PlaybackConnectionRepository? = null,
     bandwidthProbe: BandwidthProbeScheduler? = null,
+    private val advisoryAgeStore: AdvisoryAgeStore? = null,
 ) : ViewModel() {
 
     /**
@@ -151,7 +157,10 @@ class TvSettingsViewModel(
         /** True after a brightness change this TV couldn't save, until the next one. */
         val subtitleBrightnessSaveFailed: Boolean = false,
         val autoPlayNext: Boolean = true,
+        val nextUpEnabled: Boolean = true,
+        val nextUpEnabledSupported: Boolean = true,
         val introSkipMode: IntroSkipMode = IntroSkipMode.Default,
+        val autoSkipRecap: Boolean = false,
         val bufferingQualityMode: BufferingQualityMode = BufferingQualityMode.Default,
         /** The server's settings manifest is known to define the buffering mode: its row shows only then. */
         val bufferingQualityModeSupported: Boolean = false,
@@ -164,9 +173,12 @@ class TvSettingsViewModel(
         val learnedLimit: PlaybackLearnedLimitV2? = null,
         /** True after a reset the server did not confirm, until the next attempt. */
         val learnedLimitResetFailed: Boolean = false,
+        val hdrEnabled: Boolean = true,
         val matchContentFrameRate: Boolean = false,
         val dolbyVisionEnabled: Boolean = true,
-        val showAudiobooksTab: Boolean = false,
+        val showAudiobooksTab: Boolean = true,
+        val themeMusicEnabled: Boolean = false,
+        val themeMusicLoop: Boolean = false,
         // Profile Selection (tvOS General → PROFILE AT LAUNCH), device-wide.
         val profileLaunchBehavior: ProfileLaunchBehavior = ProfileLaunchBehavior.Automatic,
         val subtitleMatchesDevice: Boolean = false,
@@ -204,8 +216,19 @@ class TvSettingsViewModel(
         val episodeSpoilers: EpisodeSpoilerState = EpisodeSpoilerState(),
         /** Why the last spoiler switch change wasn't saved. */
         val episodeSpoilerSaveError: SettingsSaveError? = null,
+        val advisoryAge: AdvisoryAgeState = AdvisoryAgeState(),
+        val advisoryAgeSaveError: SettingsSaveError? = null,
         val navAction: NavAction? = null,
-    )
+    ) {
+        val nextEpisodeMode: NextEpisodeMode
+            get() = NextEpisodeMode.from(nextUpEnabled = nextUpEnabled, autoPlayNext = autoPlayNext)
+
+        val themeMusicMode: ThemeMusicMode
+            get() = ThemeMusicMode.from(enabled = themeMusicEnabled, loop = themeMusicLoop)
+
+        val hasPlaybackOverrides: Boolean
+            get() = deviceOverrides.any { it in PlaybackSettingsKeys.PlaybackResetDeviceSettings }
+    }
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
@@ -235,6 +258,7 @@ class TvSettingsViewModel(
         observePlayerSettings()
         observeCardPresentation()
         observeEpisodeSpoilers()
+        observeAdvisoryAge()
         observeProfileLaunch()
         observeLearnedLimit()
     }
@@ -500,8 +524,38 @@ class TvSettingsViewModel(
             }
         }
         viewModelScope.launch {
+            playerSettingsStore.autoSkipRecapFlow.collect { value ->
+                _uiState.update { it.copy(autoSkipRecap = value) }
+            }
+        }
+        viewModelScope.launch {
+            playerSettingsStore.nextUpEnabledFlow.collect { value ->
+                _uiState.update { it.copy(nextUpEnabled = value) }
+            }
+        }
+        viewModelScope.launch {
+            playerSettingsStore.nextUpEnabledSupportedFlow.collect { supported ->
+                _uiState.update { it.copy(nextUpEnabledSupported = supported) }
+            }
+        }
+        viewModelScope.launch {
+            playerSettingsStore.hdrEnabledFlow.collect { value ->
+                _uiState.update { it.copy(hdrEnabled = value) }
+            }
+        }
+        viewModelScope.launch {
+            playerSettingsStore.themeMusicEnabledFlow.collect { value ->
+                _uiState.update { it.copy(themeMusicEnabled = value) }
+            }
+        }
+        viewModelScope.launch {
+            playerSettingsStore.themeMusicLoopFlow.collect { value ->
+                _uiState.update { it.copy(themeMusicLoop = value) }
+            }
+        }
+        viewModelScope.launch {
             tvLibraryScopeStore?.let { store ->
-                val value = runCatching { store.getShowAudiobooksTab() }.getOrDefault(false)
+                val value = runCatching { store.getShowAudiobooksTab() }.getOrDefault(true)
                 _uiState.update { it.copy(showAudiobooksTab = value) }
             }
         }
@@ -589,6 +643,21 @@ class TvSettingsViewModel(
         episodeSpoilerStore?.set(EpisodeSpoilerSetting.Overviews, enabled)
     }
 
+    private fun observeAdvisoryAge() {
+        val store = advisoryAgeStore ?: return
+        viewModelScope.launch {
+            store.state.collect { advisory -> _uiState.update { it.copy(advisoryAge = advisory) } }
+        }
+        viewModelScope.launch {
+            store.saveError.collect { error -> _uiState.update { it.copy(advisoryAgeSaveError = error) } }
+        }
+        viewModelScope.launch { store.refresh() }
+    }
+
+    fun setShowAdvisoryAge(enabled: Boolean) {
+        advisoryAgeStore?.setShowAdvisoryAge(enabled)
+    }
+
     /** Mirror the card-presentation store into UI state (single source of truth). */
     private fun observeCardPresentation() {
         viewModelScope.launch {
@@ -605,15 +674,11 @@ class TvSettingsViewModel(
     }
 
     /**
-     * Apply a new card presentation. The store is optimistic (cards resize
-     * immediately through LocalCardPresentation) and rolls back on failure.
-     * While the "Only This Device" override is active the edit stays at
-     * `profile_device`; otherwise it roams at `profile_client`.
+     * Apply a new card presentation. Always writes at `profile_client` and
+     * clears any stale `profile_device` override so edits are never shadowed.
      */
     fun onCardPresentationSelected(presentation: CardPresentation) {
-        val deviceOnly =
-            _uiState.value.cardPresentationSource == CardPresentationSource.DeviceOverride
-        cardPresentationStore.set(presentation, deviceOnly = deviceOnly)
+        cardPresentationStore.set(presentation, deviceOnly = false)
     }
 
     /**
@@ -788,8 +853,14 @@ class TvSettingsViewModel(
     fun setSubtitlePosition(value: SubtitlePositionPreset) = editAppearance { it.copy(position = value) }
 
     fun resetSubtitleAppearance() {
+        resetSubtitleStyle()
+    }
+
+    /** Resets both subtitle appearance and per-range subtitle brightness back to defaults. */
+    fun resetSubtitleStyle() {
         viewModelScope.launch {
             playerSettingsStore.setSubtitleAppearance(SubtitleAppearance.DEFAULT)
+            playerSettingsStore.resetSubtitleBrightness()
         }
     }
 
@@ -827,6 +898,22 @@ class TvSettingsViewModel(
 
     fun onAutoPlayNextChanged(value: Boolean) {
         viewModelScope.launch { playerSettingsStore.setAutoPlayNext(value) }
+    }
+
+    fun onNextEpisodeModeChanged(mode: NextEpisodeMode) {
+        viewModelScope.launch { playerSettingsStore.setNextEpisodeMode(mode) }
+    }
+
+    fun onAutoSkipRecapChanged(value: Boolean) {
+        viewModelScope.launch { playerSettingsStore.setAutoSkipRecap(value) }
+    }
+
+    fun onThemeMusicModeChanged(mode: ThemeMusicMode) {
+        viewModelScope.launch { playerSettingsStore.setThemeMusicMode(mode) }
+    }
+
+    fun onHdrEnabledChanged(value: Boolean) {
+        viewModelScope.launch { playerSettingsStore.setHdrEnabled(value) }
     }
 
     fun onMatchContentFrameRateChanged(value: Boolean) {

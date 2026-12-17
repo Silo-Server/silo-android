@@ -324,7 +324,7 @@ class AndroidPlayerSettingsStoreTest {
     }
 
     @Test
-    fun `HDR override is local scoped and resettable`() = runTest {
+    fun `HDR override is local scoped and survives playback reset`() = runTest {
         var profile = "profile-a"
         var server = "https://one.example"
         val stores = mutableMapOf<String, DataStore<Preferences>>()
@@ -348,8 +348,9 @@ class AndroidPlayerSettingsStoreTest {
         assertFalse(store.forceHdrPassthroughFlow.first())
         server = "https://one.example"
         assertTrue(store.forceHdrPassthroughFlow.first())
+        // Scoped playback reset must never wipe local hardware toggles.
         store.resetAllDeviceSettings()
-        assertFalse(store.forceHdrPassthroughFlow.first())
+        assertTrue(store.forceHdrPassthroughFlow.first())
         assertFalse(fakeFlusher.calls.any { it.key == PlaybackSettingsKeys.ForceHdrPassthrough })
     }
 
@@ -988,21 +989,53 @@ class AndroidPlayerSettingsStoreTest {
     }
 
     @Test
-    fun `resetAllDeviceSettings enqueues delete for every server-stored device key`() = runTest {
+    fun `resetAllDeviceSettings enqueues delete strictly for playback override keys and preserves subtitles and hardware`() = runTest {
         val repo = SettingsRepository(FakeSettingsApi())
         val store = newStore(repository = repo)
+
+        // Seed playback overrides + subtitle overrides + local hardware toggles.
+        store.setPreferredQuality("720p")
+        store.setAutoPlayNext(false)
+        store.setAutoSkipRecap(true)
+        store.setSubtitleDeviceOverrideEnabled(true)
+        store.setSubtitleAppearance(SubtitleAppearance.DEFAULT.copy(fontColor = "#facc15"))
+        store.updateSubtitleBrightness { it.withRange(SubtitleDynamicRange.Hdr, 60) }
+        store.setSubtitleSyncMs(250)
+        store.setDolbyVisionEnabled(false)
+        store.setMatchContentFrameRate(true)
+        store.setForceHdrPassthrough(true)
+        store.setTrueBlackBars(true)
+        store.setAppPackedAudioPassthrough(true)
+        store.setPictureInPictureEnabled(false)
+        store.setThemeMusicMode(org.siloserver.silo.model.settings.ThemeMusicMode.Loop)
+        fakeFlusher.calls.clear()
+
         store.resetAllDeviceSettings()
+
         val deletedKeys = fakeFlusher.calls.filter { it.isDelete }.map { it.key }.toSet()
         val remote = SettingKeys.REMOTE.toSet()
-        for (key in PlaybackSettingsKeys.DeviceSettings.filter { it in remote }) {
-            assertTrue(deletedKeys.contains(key), "expected delete for $key")
+        for (key in PlaybackSettingsKeys.PlaybackResetDeviceSettings.filter { it in remote }) {
+            assertTrue(deletedKeys.contains(key), "expected playback delete for $key")
         }
-        // The granular subtitle.* fields live inside the composite
-        // playback.subtitle_appearance object; deleting them individually
-        // would be refused as unknown_setting.
-        for (key in PlaybackSettingsKeys.DeviceSettings.filterNot { it in remote }) {
-            assertFalse(deletedKeys.contains(key), "must not delete non-contract key $key")
-        }
+        // Must NEVER delete subtitles, brightness, sync, or theme music.
+        assertFalse(deletedKeys.contains(PlaybackSettingsKeys.SubtitleAppearance))
+        assertFalse(deletedKeys.contains(PlaybackSettingsKeys.SubtitleBrightness))
+        assertFalse(deletedKeys.contains(PlaybackSettingsKeys.SubtitleSyncMs))
+        assertFalse(deletedKeys.contains(PlaybackSettingsKeys.ThemeMusicEnabled))
+        assertFalse(deletedKeys.contains(PlaybackSettingsKeys.ThemeMusicLoop))
+        // Must preserve subtitle appearance, brightness, sync, and local hardware toggles locally.
+        assertEquals("#facc15", store.subtitleAppearanceFlow.first().fontColor)
+        assertEquals(60, store.subtitleBrightnessFlow.first().hdr)
+        assertEquals(250, store.subtitleSyncMsFlow.first())
+        assertTrue(store.subtitleUsesDeviceOverrideFlow.first())
+        assertFalse(store.dolbyVisionEnabledFlow.first())
+        assertTrue(store.matchContentFrameRateFlow.first())
+        assertTrue(store.forceHdrPassthroughFlow.first())
+        assertTrue(store.trueBlackBarsFlow.first())
+        assertTrue(store.appPackedAudioPassthroughFlow.first())
+        assertFalse(store.pictureInPictureEnabledFlow.first())
+        assertTrue(store.themeMusicEnabledFlow.first())
+        assertTrue(store.themeMusicLoopFlow.first())
     }
 
     @Test
@@ -1374,51 +1407,47 @@ class AndroidPlayerSettingsStoreTest {
     }
 
     @Test
-    fun `the brightness device toggle is independent of the appearance toggle`() = runTest {
+    fun `unified subtitle device toggle seeds complete appearance and brightness and clears sync on off`() = runTest {
         val store = newStore()
+        val customAppearance = SubtitleAppearance.DEFAULT.copy(fontSize = SubtitleFontSizePreset.Large, fontColor = "#facc15")
+        store.setSubtitleAppearance(customAppearance)
         store.updateSubtitleBrightness { it.withRange(SubtitleDynamicRange.DolbyVision, 40) }
+        fakeFlusher.calls.clear()
 
-        store.setSubtitleBrightnessDeviceOverrideEnabled(true)
+        // Turning This device only ON must seed profile_device with COMPLETE effective
+        // appearance AND COMPLETE {sdr, hdr, dolbyVision} brightness object.
+        store.setSubtitleDeviceOverrideEnabled(true)
 
-        val pin = fakeFlusher.calls.last { it.key == PlaybackSettingsKeys.SubtitleBrightness }
-        assertEquals(SettingWriteScope.Device, pin.scope)
-        assertEquals(40, SubtitleBrightness.decode(pin.value).dolbyVision, "pins the brightness on screen")
+        val appearancePin = fakeFlusher.calls.last { it.key == PlaybackSettingsKeys.SubtitleAppearance }
+        val brightnessPin = fakeFlusher.calls.last { it.key == PlaybackSettingsKeys.SubtitleBrightness }
+        assertEquals(SettingWriteScope.Device, appearancePin.scope)
+        assertEquals(customAppearance, SubtitleAppearance.decode(appearancePin.value.orEmpty()))
+        assertEquals(SettingWriteScope.Device, brightnessPin.scope)
+        assertEquals("""{"sdr":100,"hdr":100,"dolbyVision":40}""", brightnessPin.value)
+        assertTrue(store.subtitleUsesDeviceOverrideFlow.first())
         assertTrue(store.subtitleBrightnessDeviceOverrideFlow.first())
-        assertFalse(store.subtitleUsesDeviceOverrideFlow.first(), "the appearance still follows the profile")
 
+        // Subsequent edits to brightness and appearance stay on this device.
         store.updateSubtitleBrightness { it.withRange(SubtitleDynamicRange.Hdr, 60) }
         assertEquals(SettingWriteScope.Device, fakeFlusher.calls.last { it.key == PlaybackSettingsKeys.SubtitleBrightness }.scope)
-
         store.updateSubtitleAppearance { it.copy(fontSize = SubtitleFontSizePreset.Small) }
-        assertEquals(
-            SettingWriteScope.Profile(clearDevice = false),
-            fakeFlusher.calls.last { it.key == PlaybackSettingsKeys.SubtitleAppearance }.scope,
-            "a device brightness does not pull the appearance onto this device",
-        )
+        assertEquals(SettingWriteScope.Device, fakeFlusher.calls.last { it.key == PlaybackSettingsKeys.SubtitleAppearance }.scope)
+        store.setSubtitleSyncMs(350)
+        assertEquals(SettingWriteScope.Device, fakeFlusher.calls.last { it.key == PlaybackSettingsKeys.SubtitleSyncMs }.scope)
 
-        store.setSubtitleBrightnessDeviceOverrideEnabled(false)
-        val clear = fakeFlusher.calls.last { it.key == PlaybackSettingsKeys.SubtitleBrightness }
-        assertTrue(clear.isDelete)
+        fakeFlusher.calls.clear()
+        // Turning This device only OFF deletes appearance, brightness, AND subtitle_sync_ms.
+        store.setSubtitleDeviceOverrideEnabled(false)
+        assertFalse(store.subtitleUsesDeviceOverrideFlow.first())
         assertFalse(store.subtitleBrightnessDeviceOverrideFlow.first())
-        assertTrue(fakeFlusher.calls.none { it.key == PlaybackSettingsKeys.SubtitleAppearance && it.isDelete })
+        val deletedKeys = fakeFlusher.calls.filter { it.isDelete }.map { it.key }.toSet()
+        assertTrue(PlaybackSettingsKeys.SubtitleAppearance in deletedKeys)
+        assertTrue(PlaybackSettingsKeys.SubtitleBrightness in deletedKeys)
+        assertTrue(PlaybackSettingsKeys.SubtitleSyncMs in deletedKeys)
     }
 
     @Test
-    fun `turning the appearance toggle on leaves brightness on the profile`() = runTest {
-        val store = newStore()
-
-        store.setSubtitleDeviceOverrideEnabled(true)
-        store.updateSubtitleBrightness { it.withRange(SubtitleDynamicRange.Sdr, 80) }
-
-        assertEquals(
-            SettingWriteScope.Profile(clearDevice = false),
-            fakeFlusher.calls.last { it.key == PlaybackSettingsKeys.SubtitleBrightness }.scope,
-        )
-        assertFalse(store.subtitleBrightnessDeviceOverrideFlow.first())
-    }
-
-    @Test
-    fun `a refresh records a device brightness row as this device's own`() = runTest {
+    fun `a refresh records a device brightness row as this device's unified subtitle override`() = runTest {
         val api = FakeSettingsApi(
             effective = mapOf(
                 stored(
@@ -1433,7 +1462,7 @@ class AndroidPlayerSettingsStoreTest {
         store.refreshFromServer()
 
         assertTrue(store.subtitleBrightnessDeviceOverrideFlow.first())
-        assertFalse(store.subtitleUsesDeviceOverrideFlow.first())
+        assertTrue(store.subtitleUsesDeviceOverrideFlow.first())
         assertEquals(SubtitleBrightness(sdr = 100, hdr = 55, dolbyVision = 100), store.subtitleBrightnessFlow.first())
 
         store.resetSubtitleBrightness()
@@ -1895,6 +1924,183 @@ class AndroidPlayerSettingsStoreTest {
         val store = newStore()
         store.flushPendingDeviceSettings()
         assertEquals(1, fakeFlusher.flushNowCount)
+    }
+
+    @Test
+    fun `setThemeMusicMode writes ui theme_music_enabled then ui theme_music_loop in order`() = runTest {
+        val store = newStore()
+
+        store.setThemeMusicMode(org.siloserver.silo.model.settings.ThemeMusicMode.Loop)
+        assertEquals(
+            listOf(
+                SettingKeys.UI_THEME_MUSIC_ENABLED to "true",
+                SettingKeys.UI_THEME_MUSIC_LOOP to "true",
+            ),
+            fakeFlusher.calls.map { it.key to it.value },
+        )
+        assertTrue(store.themeMusicEnabledFlow.first())
+        assertTrue(store.themeMusicLoopFlow.first())
+
+        fakeFlusher.calls.clear()
+        store.setThemeMusicMode(org.siloserver.silo.model.settings.ThemeMusicMode.Once)
+        assertEquals(
+            listOf(
+                SettingKeys.UI_THEME_MUSIC_ENABLED to "true",
+                SettingKeys.UI_THEME_MUSIC_LOOP to "false",
+            ),
+            fakeFlusher.calls.map { it.key to it.value },
+        )
+
+        fakeFlusher.calls.clear()
+        store.setThemeMusicMode(org.siloserver.silo.model.settings.ThemeMusicMode.Off)
+        assertEquals(
+            listOf(
+                SettingKeys.UI_THEME_MUSIC_ENABLED to "false",
+                SettingKeys.UI_THEME_MUSIC_LOOP to "false",
+            ),
+            fakeFlusher.calls.map { it.key to it.value },
+        )
+    }
+
+    @Test
+    fun `setNextEpisodeMode writes playback next_up_enabled and auto_play_next`() = runTest {
+        val store = newStore()
+
+        store.setNextEpisodeMode(org.siloserver.silo.model.settings.NextEpisodeMode.Off)
+        assertEquals(
+            listOf(
+                PlaybackSettingsKeys.NextUpEnabled to "false",
+                PlaybackSettingsKeys.AutoPlayNext to "false",
+            ),
+            fakeFlusher.calls.map { it.key to it.value },
+        )
+        assertFalse(store.nextUpEnabledFlow.first())
+        assertFalse(store.autoPlayNextFlow.first())
+
+        fakeFlusher.calls.clear()
+        store.setNextEpisodeMode(org.siloserver.silo.model.settings.NextEpisodeMode.Ask)
+        assertEquals(
+            listOf(
+                PlaybackSettingsKeys.NextUpEnabled to "true",
+                PlaybackSettingsKeys.AutoPlayNext to "false",
+            ),
+            fakeFlusher.calls.map { it.key to it.value },
+        )
+
+        fakeFlusher.calls.clear()
+        store.setNextEpisodeMode(org.siloserver.silo.model.settings.NextEpisodeMode.AutoPlay)
+        assertEquals(
+            listOf(
+                PlaybackSettingsKeys.NextUpEnabled to "true",
+                PlaybackSettingsKeys.AutoPlayNext to "true",
+            ),
+            fakeFlusher.calls.map { it.key to it.value },
+        )
+    }
+
+    @Test
+    fun `card presentation write at profile_client also clears any stale profile_device override`() = runTest {
+        val client = io.ktor.client.HttpClient()
+        val ops = mutableListOf<String>()
+        val api = object : SettingsApi(
+            org.siloserver.silo.network.apiv2.SettingsV2Api(
+                client,
+                org.siloserver.silo.network.TokenManagerImpl(),
+                ApiV2Gate.Unrestricted,
+            ),
+        ) {
+            override suspend fun getContractCapabilities() = ApiResult.Success(
+                org.siloserver.silo.model.settings.SettingsContractCapabilities(
+                    apiVersion = 1,
+                    manifestRevision = 37,
+                    supportsBatchedEffective = true,
+                ),
+            )
+
+            override suspend fun getEffectiveValues(
+                keys: List<String>,
+                libraryIds: List<Int>,
+                seriesIds: List<String>,
+                authority: org.siloserver.silo.network.AuthScopeSnapshot?,
+            ) = ApiResult.Success(
+                EffectiveSettingValuesResponse(
+                    settings = listOf(
+                        EffectiveSettingValue(
+                            key = "ui.card_presentation",
+                            value = org.siloserver.silo.model.settings.CardPresentation(
+                                posterSize = org.siloserver.silo.model.settings.CardPosterSize.Compact,
+                            ).toJsonElement(),
+                            source = "profile_device",
+                        ),
+                    ),
+                ),
+            )
+
+            override suspend fun putValue(
+                key: String,
+                scope: SettingScopeIdentity,
+                value: JsonElement,
+                profileId: String?,
+                authority: org.siloserver.silo.network.AuthScopeSnapshot?,
+            ): ApiResult<org.siloserver.silo.model.settings.StoredSettingValue> {
+                ops += "put:${scope.scope.wire}"
+                return ApiResult.Success(
+                    org.siloserver.silo.model.settings.StoredSettingValue(key, scope.scope.wire, value = value),
+                )
+            }
+
+            override suspend fun deleteValue(
+                key: String,
+                scope: SettingScopeIdentity,
+                profileId: String?,
+                authority: org.siloserver.silo.network.AuthScopeSnapshot?,
+            ): ApiResult<Unit> {
+                ops += "delete:${scope.scope.wire}"
+                return ApiResult.Success(Unit)
+            }
+        }
+        try {
+            val store = DefaultCardPresentationStore(
+                FakeLegacyCache.stubContext(),
+                SettingsRepository(api),
+                this,
+                { "profile" },
+                { "https://example.invalid" },
+                { null },
+            )
+            store.refresh()
+            assertEquals(CardPresentationSource.DeviceOverride, store.state.value.source)
+
+            store.set(
+                org.siloserver.silo.model.settings.CardPresentation(
+                    posterSize = org.siloserver.silo.model.settings.CardPosterSize.Large,
+                ),
+                deviceOnly = false,
+            )
+            advanceUntilIdle()
+
+            assertEquals(listOf("put:profile_client", "delete:profile_device"), ops)
+            assertEquals(CardPresentationSource.ClientFamily, store.state.value.source)
+            assertEquals(
+                org.siloserver.silo.model.settings.CardPosterSize.Large,
+                store.state.value.presentation.posterSize,
+            )
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun `showAudiobooks defaults on and passOutThreshold preserves values up to 20`() = runTest {
+        val store = newStore()
+        assertTrue(store.showAudiobooksFlow.first())
+
+        store.setPassOutThreshold(12)
+        assertEquals(12, store.passOutThresholdFlow.first())
+        store.setPassOutThreshold(20)
+        assertEquals(20, store.passOutThresholdFlow.first())
+        store.setPassOutThreshold(25)
+        assertEquals(20, store.passOutThresholdFlow.first())
     }
 
     /**

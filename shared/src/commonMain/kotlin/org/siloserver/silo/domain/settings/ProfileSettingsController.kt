@@ -124,15 +124,30 @@ class ProfileSettingsController(
         }
 
     /** [language] is a BCP 47 tag, or "" for no preference. */
-    suspend fun setSubtitleLanguage(language: String): WriteResult =
-        resolved(writeLanguage(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, language))
+    suspend fun setSubtitleLanguage(language: String): WriteResult {
+        val write = writeLanguage(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, language)
+        if (write is ApiResult.Success) {
+            repository.clearProfileDeviceValue(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE)
+        }
+        return resolved(write)
+    }
 
     /** [mode] is a `playback.subtitle_mode` member: "auto", "always" or "off". */
-    suspend fun setSubtitleMode(mode: String): WriteResult =
-        resolved(write(SettingKeys.PLAYBACK_SUBTITLE_MODE, JsonPrimitive(normalizeSubtitleMode(mode))))
+    suspend fun setSubtitleMode(mode: String): WriteResult {
+        val write = write(SettingKeys.PLAYBACK_SUBTITLE_MODE, JsonPrimitive(normalizeSubtitleMode(mode)))
+        if (write is ApiResult.Success) {
+            repository.clearProfileDeviceValue(SettingKeys.PLAYBACK_SUBTITLE_MODE)
+        }
+        return resolved(write)
+    }
 
-    suspend fun setShowForcedSubtitles(enabled: Boolean): WriteResult =
-        resolved(write(SettingKeys.PLAYBACK_SHOW_FORCED_SUBTITLES, JsonPrimitive(enabled)))
+    suspend fun setShowForcedSubtitles(enabled: Boolean): WriteResult {
+        val write = write(SettingKeys.PLAYBACK_SHOW_FORCED_SUBTITLES, JsonPrimitive(enabled))
+        if (write is ApiResult.Success) {
+            repository.clearProfileDeviceValue(SettingKeys.PLAYBACK_SHOW_FORCED_SUBTITLES)
+        }
+        return resolved(write)
+    }
 
     /** [language] is a BCP 47 tag, or "" to inherit the library's language. */
     suspend fun setMetadataLanguage(language: String): WriteResult {
