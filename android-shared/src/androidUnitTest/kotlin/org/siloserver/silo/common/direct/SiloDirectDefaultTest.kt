@@ -453,6 +453,9 @@ class SiloDirectDefaultTest {
 
         // The engine parks, the ticket comes: the next start wakes it and waits for the path.
         client.emit(status("off", "regular", "not_enrolled"))
+        server.enrollment = EnrollAnswer.Ticket("ticket", Long.MAX_VALUE)
+        client.afterTicket = idle
+        client.emit(status("off", "regular", "not_enrolled", actions = listOf(enroll("e2"))))
         client.onPlay = searching
         val answer = async { timed { direct.mediaTransport(own) } }
         advanceTimeBy(1_000)
@@ -484,14 +487,49 @@ class SiloDirectDefaultTest {
     }
 
     @Test
-    fun `a ticket stops counting on Direct only when a later enrollment brings none`() = runTest {
-        // The ticket ran out and its renewal got no answer.
+    fun `a search that runs out while a finding holds does not make the finding last longer`() = runTest {
+        val direct = started(searching)
+        advanceTimeBy(search + 1) // the finding
+        client.emit(idle)
+        // Five minutes on the engine comes up again (the app is opened) and its search runs out again.
+        advanceTimeBy(300_000)
+        client.emit(searching)
+        advanceTimeBy(search + 1)
+        assertEquals(1, logs.count { it.contains("starts do not wait") }, "$logs")
+        client.emit(idle)
+        client.onPlay = searching
+
+        // Ten minutes after the first finding a start waits again, not ten minutes after the second search.
+        advanceTimeBy(DirectPathSearch.FINDING_MS - 300_000 - search)
+        val answer = async { timed { direct.mediaTransport(own) } }
+        advanceTimeBy(1_000)
+        assertFalse(answer.isCompleted, "$logs")
+        client.emit(this@SiloDirectDefaultTest.direct)
+        assertEquals("direct" to 1_000L, answer.await())
+    }
+
+    @Test
+    fun `a ticket does not count on Direct only once the bundle asks for another, until one is taken`() = runTest {
+        // The bundle's ticket stopped counting (the server turned it down) and the new enrollment gets no answer.
         onDirectOnly(strictNoPath)
         advanceTimeBy(2_000)
         server.enrollment = EnrollAnswer.NoResponse
         client.emit(status("active", "regular", "", actions = listOf(enroll("e1", ConnectionPath.DIRECT_ONLY))))
         advanceTimeBy(search)
         assertEquals(2, server.enrollments)
+        assertTrue(logs.any { it.startsWith("direct search: ended (bound passed") }, "$logs")
+        assertTrue(logs.none { it.contains("starts do not wait") }, "$logs")
+    }
+
+    @Test
+    fun `a ticket the bundle refuses to take does not count on Direct only`() = runTest {
+        onDirectOnly(strictNoPath, ticket = false)
+        client.rejectTicket = true
+        server.enrollment = EnrollAnswer.Ticket("ticket", Long.MAX_VALUE)
+        client.emit(status("active", "regular", "", actions = listOf(enroll("e1", ConnectionPath.DIRECT_ONLY))))
+        advanceTimeBy(search + 1)
+        assertEquals(1, server.enrollments)
+        assertTrue(logs.any { it.startsWith("enroll e1 answer refused") }, "$logs")
         assertTrue(logs.any { it.startsWith("direct search: ended (bound passed") }, "$logs")
         assertTrue(logs.none { it.contains("starts do not wait") }, "$logs")
     }
@@ -606,6 +644,8 @@ class SiloDirectDefaultTest {
                 // 6 s were left of the search it began on; the new one runs on after it.
                 assertEquals("regular" to search - 2_000, waiting.await())
                 assertTrue("direct wait: ended after ${search - 2_000} ms: time ran out" in logs, "$logs")
+                // The change came 5 s ago, and the search began again there: 3 s of it are left for the next start.
+                assertEquals("regular" to 3_000L, timed { direct.mediaTransport(own) })
             }
         }
 
@@ -1153,7 +1193,12 @@ class SiloDirectDefaultTest {
             calls += "local route $active"
             local = active
         }
-        override fun setTicket(enrollId: String, ticket: String, expiresAtUnixMs: Long) { afterTicket?.let(::post) }
+        /** The bundle turns the next ticket down (one that has run out by the device's clock, say). */
+        var rejectTicket = false
+        override fun setTicket(enrollId: String, ticket: String, expiresAtUnixMs: Long) {
+            if (rejectTicket) throw org.siloserver.direct.SiloDirectException(org.siloserver.direct.ErrorCode.INVALID_ARGUMENT)
+            afterTicket?.let(::post)
+        }
         override suspend fun enrollFailed(enrollId: String, code: String) { afterRefusal?.let(::post) }
         override fun noteIntent(intent: Intent) {
             intents += intent

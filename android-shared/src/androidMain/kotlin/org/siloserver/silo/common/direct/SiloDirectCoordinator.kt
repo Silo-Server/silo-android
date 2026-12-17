@@ -174,10 +174,11 @@ class SiloDirectCoordinator(
     /** The served client's search for a path, which an Automatic start waits on ([awaitDirect]). */
     private val search = DirectPathSearch(scope, directSearchMs, now, log, enrolled = { enrolled })
     /**
-     * The served client took a ticket and nothing since has taken it away: a
-     * change of connection path (the bundle stops counting it), an enrollment
-     * that brought none, another client. A ticket that ran out unrenewed is
-     * not noticed.
+     * The served client took a ticket, and since then the bundle has not asked
+     * for another, the connection path has not changed (the bundle stops
+     * counting the ticket) and the client is the same. Off for as long as an
+     * enrollment is under way, a renewal ahead of time included: off wrongly
+     * only costs a finding that is not recorded ([DirectPathSearch]).
      */
     private var enrolled = false
 
@@ -1179,6 +1180,8 @@ class SiloDirectCoordinator(
      */
     private suspend fun enroll(from: DirectClient, action: DirectAction.Enroll, acting: Long) {
         fun current() = acting == generation && from === client
+        // The bundle asks because its ticket does not count, or soon will not.
+        enrolled = false
         val answer = try {
             val account = target ?: error("no account")
             server.enroll(account, action.nodeKey, action.connectionPath)
@@ -1189,7 +1192,6 @@ class SiloDirectCoordinator(
             EnrollAnswer.NoResponse
         }
         if (!current()) return
-        if (answer !is EnrollAnswer.Ticket) enrolled = false
         try {
             when (answer) {
                 is EnrollAnswer.Ticket -> {

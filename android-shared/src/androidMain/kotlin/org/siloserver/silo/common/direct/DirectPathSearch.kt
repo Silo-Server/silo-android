@@ -73,6 +73,8 @@ internal class DirectPathSearch(
     private var localRoute = false
     private var began: Long? = null
     private var timer: Job? = null
+    /** Counts the searches that ended with none taking their place: a start waiting on one ends with it. */
+    private var endings = 0L
     /** When the last search ran out with no path ([now]); null with no such finding. */
     private var foundNothingAt: Long? = null
     /** Moves on every change a waiting start must look at again, a search's end among them. */
@@ -135,9 +137,9 @@ internal class DirectPathSearch(
         rearm("network change")
         val status = status ?: return
         if (localRoute || !running(status) || hasPath(status)) return
-        // Replaced in one step: a start waiting on the old search finds the new one, never none.
+        // The new search takes the old one's place: a start waiting on the old one waits on.
         if (began != null) log("direct search: ended (network change)")
-        end()
+        stop()
         begin("network change")
         changes.value++
     }
@@ -183,8 +185,9 @@ internal class DirectPathSearch(
         }
         log("direct wait: waiting up to $left of $boundMs ms (${status?.adviceReason ?: "no_status"}, engine $engine)")
         val waitStart = now()
+        val waitingOn = endings
         val changed = withTimeoutOrNull(left) {
-            changes.first { !stillCurrent() || verdict() != Verdict.Searching || began == null }
+            changes.first { !stillCurrent() || verdict() != Verdict.Searching || endings != waitingOn }
         }
         val verdict = verdict()
         val why = when {
@@ -238,7 +241,13 @@ internal class DirectPathSearch(
         changes.value++
     }
 
+    /** The search under way is over, and none takes its place. */
     private fun end() {
+        stop()
+        endings++
+    }
+
+    private fun stop() {
         timer?.cancel()
         timer = null
         began = null
