@@ -232,10 +232,11 @@ class PersonMissingTitlesController(
             }
             // Back from the background: the profile may have been blocked or
             // unblocked meanwhile without the status showing it. The status
-            // did answer, so a failed check of this page's is settled too.
+            // did answer, so a failed check of this page's is settled too;
+            // a check this page sent and still waits on keeps waiting.
             scope.launch {
                 requestsFeature.foregroundReturns.collect {
-                    endRequestsCheck()
+                    if (statusProbe?.isActive != true) endRequestsCheck()
                     recheckCapability()
                 }
             }
@@ -464,7 +465,7 @@ class PersonMissingTitlesController(
         }
         val run = generation
         val since = lastHeardSequence
-        val settledSince = settlementsSeen
+        val settledSince = latestSettlement()
         _state.update { it.copy(isLoadingMore = true) }
         loadJob = scope.launch {
             val result = repository.personMissingTitles(personId, mediaType, cursor, PageSize)
@@ -517,7 +518,7 @@ class PersonMissingTitlesController(
         listStale = false
         val run = ++generation
         val since = lastHeardSequence
-        val settledSince = settlementsSeen
+        val settledSince = latestSettlement()
         loadJob?.cancel()
         _state.update {
             it.copy(
@@ -557,6 +558,10 @@ class PersonMissingTitlesController(
     fun dismissMessage() {
         _state.update { it.copy(actionMessage = null) }
     }
+
+    /** The newest hold settlement so far, read from the repository so it never lags its collector here. */
+    private fun latestSettlement(): Long =
+        repository.submissionHolds.value.settled.values.maxOfOrNull { it.sequence } ?: 0L
 
     /**
      * These titles with what landed after the read began, which it could not

@@ -1,6 +1,7 @@
 package org.siloserver.silo.viewmodel
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -96,6 +97,8 @@ class PersonMissingTitlesControllerTest {
         var statusReads = 0
         /** Holds every requests-status read until completed. */
         var statusGate: CompletableDeferred<Unit>? = null
+        /** Holds the next requests-status reads, one gate each, ahead of [statusGate]. */
+        val statusGates = ArrayDeque<CompletableDeferred<Unit>>()
         /** The account may use requests (`allowed`); the server switch is [requestsEnabled]. */
         var allowed = true
         var failNext = false
@@ -159,7 +162,8 @@ class PersonMissingTitlesControllerTest {
 
         override suspend fun status(): ApiResult<RequestsFeatureStatus> {
             statusReads += 1
-            statusGate?.await()
+            val gate = statusGates.removeFirstOrNull() ?: statusGate
+            gate?.await()
             return statusAnswer()
         }
 
@@ -1264,6 +1268,35 @@ class PersonMissingTitlesControllerTest {
         feature.refreshAfterReturnToForeground()
         runCurrent()
         assertFalse(missing.state.value.requestsCheckFailed)
+        assertTrue(missing.state.value.requestsOn)
+    }
+
+    @Test
+    fun aReturnToTheAppLeavesTheListsOwnStatusCheckWaiting() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        feature.refresh()
+        val missing = controller(api, feature)
+        runCurrent()
+
+        // The return's status read goes out first; the list opens while it is out and sends its own.
+        val sentBeforeOpen = CompletableDeferred<Unit>()
+        val sentForOpen = CompletableDeferred<Unit>()
+        api.statusGates.addLast(sentBeforeOpen)
+        api.statusGates.addLast(sentForOpen)
+        backgroundScope.launch { feature.refreshAfterReturnToForeground() }
+        runCurrent()
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertTrue(missing.state.value.requestsChecking)
+
+        // The earlier read answers unchanged: the cards still wait for the open's own read.
+        sentBeforeOpen.complete(Unit)
+        runCurrent()
+        assertTrue(missing.state.value.requestsChecking)
+        assertFalse(missing.state.value.requestsOn)
+        sentForOpen.complete(Unit)
+        runCurrent()
         assertTrue(missing.state.value.requestsOn)
     }
 
