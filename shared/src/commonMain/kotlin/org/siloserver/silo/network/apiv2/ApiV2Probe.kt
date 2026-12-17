@@ -10,6 +10,9 @@ import io.ktor.client.plugins.timeout
 import io.ktor.http.HttpHeaders
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.URLBuilder
+import io.ktor.http.Url
+import io.ktor.http.encodedPath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
@@ -118,12 +121,22 @@ class ApiV2Probe(private val client: HttpClient) {
                 val body = response.bodyAsText()
                 if (isJellyfinCompatProblem(body)) {
                     ApiV2ProbeResult.JellyfinCompatEndpoint
-                } else if (isSiloJellyfinCompatBranding(serverUrl, fresh)) {
-                    ApiV2ProbeResult.JellyfinCompatEndpoint
-                } else if (isLegacyNotFound(body)) {
-                    ApiV2ProbeResult.UpdateServer
                 } else {
-                    ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.UNEXPECTED_STATUS, status)
+                    when (val branding = checkSiloJellyfinCompatBranding(brandingUrl(serverUrl, response.call.request.url), fresh)) {
+                        BrandingCheckResult.Matched -> ApiV2ProbeResult.JellyfinCompatEndpoint
+                        is BrandingCheckResult.Inconclusive ->
+                            if (isLegacyNotFound(body)) {
+                                branding.failure
+                            } else {
+                                ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.UNEXPECTED_STATUS, status)
+                            }
+                        BrandingCheckResult.NotMatched ->
+                            if (isLegacyNotFound(body)) {
+                                ApiV2ProbeResult.UpdateServer
+                            } else {
+                                ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.UNEXPECTED_STATUS, status)
+                            }
+                    }
                 }
             }
             status == 401 || status == 403 -> ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.AUTHENTICATION, status)
@@ -134,19 +147,41 @@ class ApiV2Probe(private val client: HttpClient) {
         }
     }
 
+    private sealed class BrandingCheckResult {
+        data object Matched : BrandingCheckResult()
+        data object NotMatched : BrandingCheckResult()
+        data class Inconclusive(val failure: ApiV2ProbeResult.Failure) : BrandingCheckResult()
+    }
+
+    /**
+     * Resolves `/Branding/Configuration` against the exact server that answered
+     * `/api/v2/system/info`, including when [serverUrl] was null and the auth
+     * interceptor rebased the relative probe onto the active server.
+     */
+    private fun brandingUrl(serverUrl: String?, infoRequestUrl: Url): String {
+        if (serverUrl != null) {
+            return "${serverUrl.trimEnd('/')}$BRANDING_CONFIGURATION_PATH"
+        }
+        val basePath = infoRequestUrl.encodedPath.removeSuffix(PATH).trimEnd('/')
+        return URLBuilder(infoRequestUrl).apply {
+            encodedPath = "$basePath$BRANDING_CONFIGURATION_PATH"
+            parameters.clear()
+            fragment = ""
+        }.buildString()
+    }
+
     /**
      * Checks unauthenticated `GET /Branding/Configuration` after a 404 on
      * `/api/v2/system/info`, so Silo servers that predate the explicit
      * `jellyfin_compat_endpoint` problem (or sit behind a proxy rewriting 404
      * pages) are still recognized as Silo's Jellyfin compatibility API rather
      * than a v1-only Silo server.
+     *
+     * Transient failures (timeouts, transport errors, 408/429/5xx, unreadable
+     * bodies) return [BrandingCheckResult.Inconclusive] so callers do not
+     * falsely latch [ApiV2ProbeResult.UpdateServer].
      */
-    private suspend fun isSiloJellyfinCompatBranding(serverUrl: String?, fresh: Boolean): Boolean {
-        val url = if (serverUrl == null) {
-            BRANDING_CONFIGURATION_PATH
-        } else {
-            "${serverUrl.trimEnd('/')}$BRANDING_CONFIGURATION_PATH"
-        }
+    private suspend fun checkSiloJellyfinCompatBranding(url: String, fresh: Boolean): BrandingCheckResult {
         val response = try {
             client.get(url) {
                 skipSiloAuth()
@@ -161,16 +196,33 @@ class ApiV2Probe(private val client: HttpClient) {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Throwable) {
-            return false
+        } catch (e: HttpRequestTimeoutException) {
+            return BrandingCheckResult.Inconclusive(ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.TIMEOUT, cause = e))
+        } catch (e: ConnectTimeoutException) {
+            return BrandingCheckResult.Inconclusive(ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.TIMEOUT, cause = e))
+        } catch (e: SocketTimeoutException) {
+            return BrandingCheckResult.Inconclusive(ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.TIMEOUT, cause = e))
+        } catch (e: Throwable) {
+            return BrandingCheckResult.Inconclusive(ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.CONNECTION, cause = e))
         }
-        if (response.status != HttpStatusCode.OK) return false
-        return try {
-            isJellyfinCompatBranding(response.bodyAsText())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            false
+        val status = response.status.value
+        return when {
+            response.status == HttpStatusCode.OK -> {
+                val body = try {
+                    response.bodyAsText()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    return BrandingCheckResult.Inconclusive(
+                        ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.CONNECTION, cause = e),
+                    )
+                }
+                if (isJellyfinCompatBranding(body)) BrandingCheckResult.Matched else BrandingCheckResult.NotMatched
+            }
+            status == 408 -> BrandingCheckResult.Inconclusive(ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.TIMEOUT, status))
+            status == 429 -> BrandingCheckResult.Inconclusive(ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.RATE_LIMITED, status))
+            status >= 500 -> BrandingCheckResult.Inconclusive(ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.SERVER_ERROR, status))
+            else -> BrandingCheckResult.NotMatched
         }
     }
 

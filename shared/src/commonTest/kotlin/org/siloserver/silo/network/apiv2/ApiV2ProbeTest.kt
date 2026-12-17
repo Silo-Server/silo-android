@@ -5,10 +5,13 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.network.sockets.ConnectTimeoutException
 import io.ktor.client.plugins.HttpRequestTimeoutException
+import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.http.takeFrom
+import io.ktor.http.encodedPath
 import io.ktor.serialization.kotlinx.json.json
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -111,6 +114,82 @@ class ApiV2ProbeTest {
         val failure = assertIs<ApiV2ProbeResult.Failure>(result)
         assertEquals(ApiV2ProbeResult.Kind.UNEXPECTED_STATUS, failure.kind)
         assertEquals(404, failure.status)
+    }
+
+    @Test
+    fun legacy404WithHtml200BrandingIsUpdateServer() = runTest {
+        val result = probe(
+            status = HttpStatusCode.NotFound,
+            body = "404 page not found\n",
+            contentType = "text/plain; charset=utf-8",
+            brandingStatus = HttpStatusCode.OK,
+            brandingBody = "<html><body>Silo</body></html>",
+            brandingContentType = "text/html",
+        )
+        assertEquals(ApiV2ProbeResult.UpdateServer, result)
+    }
+
+    @Test
+    fun legacy404WithBranding503IsServerErrorNotUpdateServer() = runTest {
+        val result = probe(
+            status = HttpStatusCode.NotFound,
+            body = "404 page not found\n",
+            contentType = "text/plain; charset=utf-8",
+            brandingStatus = HttpStatusCode.ServiceUnavailable,
+            brandingBody = "Service Unavailable",
+            brandingContentType = "text/plain",
+        )
+        val failure = assertIs<ApiV2ProbeResult.Failure>(result)
+        assertEquals(ApiV2ProbeResult.Kind.SERVER_ERROR, failure.kind)
+        assertEquals(503, failure.status)
+    }
+
+    @Test
+    fun legacy404WithBrandingTimeoutIsTimeoutNotUpdateServer() = runTest {
+        val client = client { request ->
+            if (request.url.encodedPath == ApiV2Probe.BRANDING_CONFIGURATION_PATH) {
+                throw HttpRequestTimeoutException(request.url.toString(), 6_000L)
+            }
+            respond("404 page not found\n", HttpStatusCode.NotFound, headersOf(HttpHeaders.ContentType, "text/plain"))
+        }
+        val result = ApiV2Probe(client).probe("https://silo.example/")
+        assertEquals(ApiV2ProbeResult.Kind.TIMEOUT, assertIs<ApiV2ProbeResult.Failure>(result).kind)
+    }
+
+    @Test
+    fun relativeProbeReusesResolvedOriginForBrandingCheck() = runTest {
+        val recorded = mutableListOf<String>()
+        val rebaseApiOnly = createClientPlugin("RebaseApiOnly") {
+            onRequest { request, _ ->
+                if (request.url.encodedPath.startsWith("/api/") && (request.url.host.isBlank() || request.url.host == "localhost")) {
+                    val originalPath = request.url.encodedPath
+                    request.url.takeFrom("https://compat.example:8096")
+                    request.url.encodedPath = originalPath
+                }
+            }
+        }
+        val branding = """{"LoginDisclaimer":"Silo provides Jellyfin-compatible app support. Silo is not affiliated with or endorsed by the Jellyfin project."}"""
+        val client = HttpClient(MockEngine { request ->
+            recorded += request.url.toString()
+            if (request.url.encodedPath == ApiV2Probe.BRANDING_CONFIGURATION_PATH) {
+                respond(branding, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            } else {
+                respond("404 page not found\n", HttpStatusCode.NotFound, headersOf(HttpHeaders.ContentType, "text/plain"))
+            }
+        }) {
+            install(ContentNegotiation) { json(SiloJson) }
+            install(rebaseApiOnly)
+        }
+
+        val result = ApiV2Probe(client).probe(serverUrl = null)
+        assertEquals(ApiV2ProbeResult.JellyfinCompatEndpoint, result)
+        assertEquals(
+            listOf(
+                "https://compat.example:8096/api/v2/system/info",
+                "https://compat.example:8096/Branding/Configuration",
+            ),
+            recorded,
+        )
     }
 
     @Test
