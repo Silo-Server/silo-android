@@ -130,6 +130,23 @@ class ApiV2ProbeTest {
     }
 
     @Test
+    fun legacy404WithBranding401Or403IsAuthenticationNotUpdateServer() = runTest {
+        for (brandingStatus in listOf(HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden)) {
+            val result = probe(
+                status = HttpStatusCode.NotFound,
+                body = "404 page not found\n",
+                contentType = "text/plain; charset=utf-8",
+                brandingStatus = brandingStatus,
+                brandingBody = "Auth required",
+                brandingContentType = "text/plain",
+            )
+            val failure = assertIs<ApiV2ProbeResult.Failure>(result)
+            assertEquals(ApiV2ProbeResult.Kind.AUTHENTICATION, failure.kind)
+            assertEquals(brandingStatus.value, failure.status)
+        }
+    }
+
+    @Test
     fun legacy404WithBranding503IsServerErrorNotUpdateServer() = runTest {
         val result = probe(
             status = HttpStatusCode.NotFound,

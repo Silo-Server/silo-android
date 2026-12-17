@@ -219,6 +219,8 @@ class ApiV2Probe(private val client: HttpClient) {
                 }
                 if (isJellyfinCompatBranding(body)) BrandingCheckResult.Matched else BrandingCheckResult.NotMatched
             }
+            status == 401 || status == 403 ->
+                BrandingCheckResult.Inconclusive(ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.AUTHENTICATION, status))
             status == 408 -> BrandingCheckResult.Inconclusive(ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.TIMEOUT, status))
             status == 429 -> BrandingCheckResult.Inconclusive(ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.RATE_LIMITED, status))
             status >= 500 -> BrandingCheckResult.Inconclusive(ApiV2ProbeResult.Failure(ApiV2ProbeResult.Kind.SERVER_ERROR, status))
