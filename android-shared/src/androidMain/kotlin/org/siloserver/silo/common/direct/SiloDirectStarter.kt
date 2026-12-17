@@ -179,7 +179,11 @@ class SiloDirectStarter private constructor(
         }
         scope.launch {
             connectionPaths(registry.activeAccount.map { it?.localAccountId }, settings::connectionPathFlow)
-                .catch { Log.w(TAG, "connection path unreadable: ${it::class.simpleName}") }
+                .catch {
+                    Log.w(TAG, "connection path unreadable: ${it::class.simpleName}")
+                    // What the coordinator holds already; a start waiting for the stored value goes on.
+                    emit(ConnectionPath.AUTOMATIC)
+                }
                 .collect { coordinator.connectionPath(it) }
         }
         scope.launch {
@@ -266,6 +270,8 @@ class SiloDirectStarter private constructor(
                 },
                 log = { Log.i(TAG, it) },
                 handlers = Dispatchers.Default,
+                // The stored path comes from the settings store after this starts: a start in between waits for it.
+                awaitsConnectionPath = true,
             )
             return SiloDirectStarter(
                 context = context.applicationContext,

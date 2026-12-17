@@ -473,6 +473,14 @@ data class PlaybackPlanV3(
      * [org.siloserver.silo.repository.SequencedPlayback] sets it.
      */
     @Transient val directSource: DirectPlanSource? = null,
+    /**
+     * The identity that sent this plan's attempt, when a Direct-only device
+     * with no Silo Direct client sent it on its active Local route
+     * ([org.siloserver.silo.repository.MediaTransportAdvice.LocalOnly]): the
+     * plan plays only on a URL that route covers. Not on the wire:
+     * [org.siloserver.silo.repository.SequencedPlayback] sets it.
+     */
+    @Transient val localOnlyScope: org.siloserver.silo.network.AuthScopeSnapshot? = null,
 )
 
 /**

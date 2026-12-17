@@ -22,10 +22,13 @@ class ConnectionPathSettingsTest {
         // Not offered and automatic: no row, no new behavior.
         assertFalse(connectionPathUiState(null, CONNECTION_PATH_AUTOMATIC).visible)
         assertFalse(connectionPathUiState(direct(), CONNECTION_PATH_AUTOMATIC).visible)
-        // A client, or a document that said available and allowed.
+        // A document that said available and allowed.
         assertTrue(connectionPathUiState(direct(hasClient = true), CONNECTION_PATH_AUTOMATIC).visible)
         assertTrue(connectionPathUiState(direct(offered = true), CONNECTION_PATH_AUTOMATIC).visible)
+        // A later document that refused, handed to the client that stays open: no row.
+        assertFalse(connectionPathUiState(direct(hasClient = true, offered = false), CONNECTION_PATH_AUTOMATIC).visible)
         // Stored Direct only: always, so the viewer can switch back.
+        assertTrue(connectionPathUiState(direct(hasClient = true, offered = false), CONNECTION_PATH_DIRECT_ONLY).visible)
         val stuck = connectionPathUiState(null, CONNECTION_PATH_DIRECT_ONLY)
         assertTrue(stuck.visible)
         assertTrue(stuck.directOnly)

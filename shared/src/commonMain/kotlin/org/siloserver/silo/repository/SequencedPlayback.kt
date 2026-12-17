@@ -179,6 +179,14 @@ class SequencedPlayback(
     private val transports = mutableMapOf<String, AttemptTransport>()
 
     /**
+     * Attempts a Direct-only device sent with no Silo Direct client, on its
+     * active Local route ([MediaTransportAdvice.LocalOnly]), by attempt ID,
+     * with the identity that sent each: every plan of one plays only on a URL
+     * that route covers. Written only under the mutex.
+     */
+    private val localOnly = mutableMapOf<String, AuthScopeSnapshot>()
+
+    /**
      * Everything the server advertised for [attemptId]: the `/api/v2` capability
      * `features` fetched for its start, plus the `server_features` of every
      * decision it returned since. A feature named by either source counts.
@@ -241,6 +249,7 @@ class SequencedPlayback(
         auxiliaryGenerations = auxiliaryGenerations - attemptId
         attemptFeatures = attemptFeatures - attemptId
         transports.remove(attemptId)
+        localOnly.remove(attemptId)
     }
 
     /**
@@ -504,9 +513,12 @@ class SequencedPlayback(
             val negotiated = request.negotiated()
             // Contract v1 step 6: Silo Direct chooses the transport here, as the body is encoded.
             var binding: MediaTransportBinding? = null
+            var localOnlyStart = false
             val gated = if (!canUseDirect(negotiated, current)) negotiated else {
                 when (val advice = mediaTransport.advise(current)) {
                     MediaTransportAdvice.NotEligible -> negotiated
+                    // The same bytes as NotEligible; only its plans are marked.
+                    MediaTransportAdvice.LocalOnly -> negotiated.also { localOnlyStart = true }
                     MediaTransportAdvice.Stop -> return@withStableIdentity directUnavailable()
                     is MediaTransportAdvice.Send -> {
                         binding = advice.binding
@@ -529,6 +541,7 @@ class SequencedPlayback(
                 if (binding != null && transport != null) {
                     transports[entry.attemptId] = AttemptTransport(binding, transport, current)
                 }
+                if (localOnlyStart) localOnly[entry.attemptId] = current
             }
             log("start_request quality_preference=${gated.qualityPreference} learned_limit=${gated.learnedLimit} " +
                 "bandwidth_cap_kbps=${gated.bandwidthCapKbps} " +
@@ -699,11 +712,13 @@ class SequencedPlayback(
      * attempt whose start asked Silo Direct, with the client that answered
      * last, the attempt's own identity and the `media_transport` that [sent],
      * the request body that produced it, carried. The plan the player is on,
-     * not this one, decides what later replans send: see [replan].
+     * not this one, decides what later replans send: see [replan]. A plan of
+     * a Local-only attempt carries its identity instead ([PlaybackPlanV3.localOnlyScope]).
      */
     private fun PlaybackDecisionResponseV3.withDirectSource(attemptId: String, body: JsonObject, sent: JsonObject): PlaybackDecisionResponseV3 {
-        val known = transports[attemptId] ?: return this
         val plan = playbackPlan ?: return this
+        localOnly[attemptId]?.let { return copy(playbackPlan = plan.copy(localOnlyScope = it)) }
+        val known = transports[attemptId] ?: return this
         val json = body["playback_plan"] as? JsonObject ?: return this
         val sentTransport = (sent["media_transport"] as? JsonPrimitive)?.contentOrNull
         return copy(playbackPlan = plan.copy(directSource = DirectPlanSource(json.toString(), known.binding, known.scope, sentTransport)))
@@ -751,7 +766,7 @@ class SequencedPlayback(
             else -> {
                 val chosen = when (val advice = mediaTransport.advise(captured)) {
                     // No client for this identity: this attempt still names its transport, and regular needs none.
-                    MediaTransportAdvice.NotEligible -> MEDIA_TRANSPORT_REGULAR
+                    MediaTransportAdvice.NotEligible, MediaTransportAdvice.LocalOnly -> MEDIA_TRANSPORT_REGULAR
                     MediaTransportAdvice.Stop -> return@withLock directUnavailable()
                     is MediaTransportAdvice.Send -> {
                         transports[entry.attemptId] = known.copy(binding = advice.binding)

@@ -255,8 +255,9 @@ data class DirectState(
     val reason: String?,
     val status: DirectStatus?,
     /**
-     * Whether the active account's server offers it Direct: it has a client,
-     * or its last capability document said Direct is available and allowed.
+     * Whether the active account's server offers it Direct: its last
+     * capability document said Direct is available and allowed. A client
+     * stays open after a document that refuses, so this does not follow it.
      */
     val offered: Boolean = hasClient,
     /**

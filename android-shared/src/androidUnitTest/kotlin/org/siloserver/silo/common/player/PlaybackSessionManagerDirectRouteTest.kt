@@ -246,6 +246,8 @@ class PlaybackSessionManagerDirectRouteTest {
                 }
             },
         ) { install(ContentNegotiation) { json(SiloJson) } }
+        /** The app's active Local route, as the manager watches it. */
+        val localRoutes = kotlinx.coroutines.flow.MutableStateFlow<org.siloserver.silo.network.localroute.LocalRoute?>(null)
         private val sequenced = SequencedPlayback(
             PlaybackV2Api(client, ApiV2Gate.Unrestricted), identity, identity, journal,
             mediaTransport = PlaybackMediaTransport { asked++; advice },
@@ -260,10 +262,13 @@ class PlaybackSessionManagerDirectRouteTest {
             },
             routes = opener,
             localRoute = { localRoute },
+            localRouteUpdates = localRoutes,
         )
 
         /** The app's active Local route. */
-        var localRoute: org.siloserver.silo.network.localroute.LocalRoute? = null
+        var localRoute: org.siloserver.silo.network.localroute.LocalRoute?
+            get() = localRoutes.value
+            set(value) { localRoutes.value = value }
 
         suspend fun start(deferPublication: Boolean = false, watchParty: Boolean = false): ApiResult<VideoSessionStartV3> = manager.startVideoSessionV3(
             fileId = 42,
@@ -735,11 +740,12 @@ class PlaybackSessionManagerDirectRouteTest {
     /** A copy of a list the server's replies append to, taken under its lock. */
     private fun <T> List<T>.snapshot(): List<T> = synchronized(this) { toList() }
 
+    /** [block] in real time, off the test's virtual clock, failing rather than hanging past 10 seconds. */
     private suspend fun <T> onDefault(block: suspend () -> T): T =
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { block() }
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { kotlinx.coroutines.withTimeout(10_000) { block() } }
 
     /** Its result, failing rather than hanging when it never comes. */
-    private suspend fun <T> kotlinx.coroutines.Deferred<T>.within(): T = onDefault { kotlinx.coroutines.withTimeout(10_000) { await() } }
+    private suspend fun <T> kotlinx.coroutines.Deferred<T>.within(): T = onDefault { await() }
 
     @Test
     fun `a replan action sends a failure recovery with the action's transport and the player remounts on its plan`() = runTest {
@@ -755,7 +761,7 @@ class PlaybackSessionManagerDirectRouteTest {
         // The action's transport, though the plan on screen is direct.
         assertEquals(MEDIA_TRANSPORT_REGULAR, body["media_transport"]?.jsonPrimitive?.content)
         assertEquals("transport_stall", body["failure"]?.jsonObject?.get("classification")?.jsonPrimitive?.content)
-        val remounted = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(screen.result!!.await()).data)
+        val remounted = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(screen.result!!.within()).data)
         assertEquals("http://127.0.0.1:41234/d/T2/api/v2/playback/transcode/s1/master.m3u8", remounted.plan.stream.url)
         assertEquals(listOf("plan-s1", "plan-r1"), harness.opener.opened)
         // An ordinary recovery after it sends the plan on screen's transport again.
@@ -774,7 +780,7 @@ class PlaybackSessionManagerDirectRouteTest {
             DirectReplanOutcome.OPENED,
             onDefault { harness.manager.replanForDirect(harness.opener.live.getValue("s1"), MEDIA_TRANSPORT_REGULAR, requireHttp11 = false) },
         )
-        val remounted = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(screen.result!!.await()).data)
+        val remounted = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(screen.result!!.within()).data)
         assertEquals("plan-r1", remounted.plan.planId)
         assertEquals(MEDIA_TRANSPORT_REGULAR, remounted.plan.mediaTransport)
     }
@@ -1036,7 +1042,7 @@ class PlaybackSessionManagerDirectRouteTest {
         // The playback thread copies the attempt with no lock while the open runs.
         assertTrue(harness.manager.recordTransportReopen())
         harness.opener.gate!!.complete(Unit)
-        assertTrue(reopening.await())
+        assertTrue(reopening.within())
         assertEquals(harness.opener.liveUrl("s1", path("s1")), harness.manager.activePlanForTest()!!.stream.url)
     }
 
@@ -1119,7 +1125,7 @@ class PlaybackSessionManagerDirectRouteTest {
             assertEquals(false, manager.requiresHttp11(ready.plan.stream.url))
             val screen = Screen(manager).also(manager::attachDirectRecoveryTarget)
             onDefault { manager.replanForDirect(opener.live.getValue("s1"), MEDIA_TRANSPORT_REGULAR, requireHttp11 = true) }
-            val remounted = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(screen.result!!.await()).data)
+            val remounted = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(screen.result!!.within()).data)
             assertEquals(true, manager.requiresHttp11(remounted.plan.stream.url))
             // Only the session's own stream.
             assertEquals(false, manager.requiresHttp11("/api/v2/stream/another"))
@@ -1443,7 +1449,7 @@ class PlaybackSessionManagerDirectRouteTest {
         val automatic = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)))
         automatic.opener.answers += { app(it) }
         automatic.ready()
-        // Direct-only, but the attempt never asked Silo Direct (no client, a borrowed identity, Watch Party).
+        // Direct-only, but the attempt never reached Silo Direct (a borrowed identity, Watch Party).
         val unasked = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.NotEligible)
         unasked.opener.directOnly = true
         unasked.ready()
@@ -1795,5 +1801,138 @@ class PlaybackSessionManagerDirectRouteTest {
             assertTrue(manager.isPlaying(opener.live.getValue("s2")))
             assertEquals(listOf("plan-s1"), opener.closed)
         }
+    }
+
+    // Silo rule 5 with no client: a Direct-only device's Local-only attempt (MediaTransportAdvice.LocalOnly).
+
+    /** A Local-only attempt that started on the Local route, which then becomes [route], adopting one of [path]'s plans. */
+    private suspend fun localOnlyPlan(
+        route: org.siloserver.silo.network.localroute.LocalRoute?,
+        path: AdoptionPath,
+    ): Pair<Harness, ApiResult<*>> {
+        val harness = Harness(
+            ArrayDeque(listOf(decision(plan("s1", transport = MEDIA_TRANSPORT_REGULAR), seek = true))),
+            replans = ArrayDeque(listOf(decision(plan("s1", planId = path.planId, transport = MEDIA_TRANSPORT_REGULAR), seek = true))),
+            advice = MediaTransportAdvice.LocalOnly,
+        )
+        harness.opener.directOnly = true
+        harness.localRoute = coveringRoute
+        harness.ready()
+        // The screen takes the stop the route's change asks for and leaves the session as it is,
+        // so the adoption that follows is judged on its own.
+        Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+        harness.localRoute = route
+        return harness to path.adopt(harness)
+    }
+
+    @Test
+    fun `a Local-only plan off the Local route is refused on every adoption path, and plays on it`() = runTest {
+        // The start.
+        for (route in listOf(null, otherRoute)) {
+            val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.LocalOnly)
+            harness.opener.directOnly = true
+            harness.localRoute = route
+            val refused = assertIs<ApiResult.Error>(harness.start(), "$route")
+            assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, refused.error)
+            assertEquals(listOf("s1"), harness.stopped, "its session stopped")
+            assertEquals(1, harness.startBodies.size, "no second start")
+            // Nothing is asked of a bundle that has no client.
+            assertEquals(emptyList(), harness.opener.opened)
+            assertEquals(emptyList(), harness.opener.dismissed)
+        }
+        val playing = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.LocalOnly)
+        playing.opener.directOnly = true
+        playing.localRoute = coveringRoute
+        assertEquals("plan-s1", playing.ready().plan.planId)
+        assertEquals(emptyList(), playing.opener.opened)
+
+        // The replan and both seeks.
+        for (path in adoptionPaths) {
+            for (route in listOf(null, otherRoute)) {
+                val (harness, result) = localOnlyPlan(route, path)
+                assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(result, path.name).error, path.name)
+                assertEquals(1, harness.replanBodies.size, "${path.name} sends nothing more")
+                assertEquals(emptyList(), harness.opener.opened, path.name)
+                assertEquals(emptyList(), harness.opener.dismissed, path.name)
+            }
+            val (adopted, result) = localOnlyPlan(coveringRoute, path)
+            val ready = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<*>>(result, path.name).data, path.name)
+            assertEquals(path.planId, ready.plan.planId, path.name)
+            assertEquals(emptyList(), adopted.opener.opened, path.name)
+        }
+    }
+
+    // The Local route under a playing regular plan (contract v1 step 7 item 5 after adoption).
+
+    /** A Direct-only device playing a regular plan on [coveringRoute]: a Local-only one, or one its Direct attempt got. */
+    private suspend fun playingOnLocalRoute(localOnly: Boolean, directOnly: Boolean = true): Harness {
+        val harness = Harness(
+            decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)),
+            advice = if (localOnly) MediaTransportAdvice.LocalOnly else MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding),
+        )
+        harness.opener.directOnly = directOnly
+        harness.localRoute = coveringRoute
+        harness.opener.answers += { app(it) }
+        harness.ready()
+        return harness
+    }
+
+    @Test
+    fun `a Direct-only session whose Local route goes away is stopped once, through its screen`() = runTest {
+        for (localOnly in listOf(true, false)) {
+            val harness = playingOnLocalRoute(localOnly)
+            val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+            harness.localRoute = null
+            until { screen.stops.isNotEmpty() }
+            // Another change: the session is not stopped again.
+            harness.localRoute = otherRoute
+            onDefault { kotlinx.coroutines.delay(100) }
+            assertEquals(listOf("s1"), screen.stops, "local only: $localOnly")
+        }
+    }
+
+    @Test
+    fun `a Direct-only session whose Local route goes away with no screen stops and closes its route`() = runTest {
+        val harness = playingOnLocalRoute(localOnly = false)
+        harness.localRoute = null
+        until { harness.stopped.isNotEmpty() }
+        assertEquals(listOf("s1"), harness.stopped)
+        assertEquals(listOf("plan-s1"), harness.opener.closed)
+    }
+
+    @Test
+    fun `the Local route going away stops nothing on an Automatic device or under a Direct plan`() = runTest {
+        val automatic = playingOnLocalRoute(localOnly = false, directOnly = false)
+        val direct = Harness(decisions(plan("s1")))
+        direct.opener.directOnly = true
+        direct.localRoute = coveringRoute
+        direct.ready()
+        val screens = listOf(automatic, direct).map { harness -> Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget) }
+        automatic.localRoute = null
+        direct.localRoute = null
+        onDefault { kotlinx.coroutines.delay(200) }
+        assertEquals(listOf(emptyList<String>(), emptyList()), screens.map { it.stops })
+        assertEquals(emptyList(), automatic.stopped + direct.stopped)
+    }
+
+    @Test
+    fun `a Local route that goes away between a plan's check and its mount stops the session once it is adopted`() = runTest {
+        val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)))
+        harness.opener.directOnly = true
+        harness.localRoute = coveringRoute
+        val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+        // The plan was checked on the route and is opening.
+        val opening = kotlinx.coroutines.CompletableDeferred<Unit>()
+        harness.opener.gate = opening
+        harness.opener.answers += { app(it) }
+        val started = async { harness.start() }
+        until { harness.opener.opened.isNotEmpty() }
+        harness.localRoute = null
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(emptyList(), screen.stops, "nothing to stop before the adoption")
+        opening.complete(Unit)
+        assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(started.await()).data)
+        until { screen.stops.isNotEmpty() }
+        assertEquals(listOf("s1"), screen.stops)
     }
 }

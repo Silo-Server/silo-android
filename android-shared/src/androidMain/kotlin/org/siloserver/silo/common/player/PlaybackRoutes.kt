@@ -107,16 +107,18 @@ sealed interface RouteOpening {
 
 /**
  * Whether a Direct-only device ([directOnly]) refuses [plan] (contract v1
- * step 7 item 5, Silo rule 5): a plan whose attempt asked Silo Direct, that is
- * not Direct, and whose stream the active Local route ([localRoute]) does not
- * carry. A plan whose attempt never asked Silo Direct (Cast, Watch Party, a
- * borrowed identity, no client for the account) is not refused.
+ * step 7 item 5, Silo rule 5): a plan whose attempt asked Silo Direct, or that
+ * a Direct-only device sent with no client on its Local route
+ * ([PlaybackPlanV3.localOnlyScope]), that is not Direct, and whose stream the
+ * active Local route ([localRoute]) does not carry. A plan whose attempt never
+ * reached Silo Direct (Cast, Watch Party, a borrowed identity, an Automatic
+ * device with no client) is not refused.
  */
 fun directOnlyRefuses(directOnly: Boolean, plan: PlaybackPlanV3, localRoute: LocalRoute?): Boolean {
-    val source = plan.directSource ?: return false
+    val identity = plan.directSource?.scope ?: plan.localOnlyScope ?: return false
     if (!directOnly || plan.mediaTransport == MEDIA_TRANSPORT_DIRECT) return false
     // A relative stream URL is on the saved address of the identity that sent the attempt.
-    return !localRouteCarries(localRoute, resolvePlaybackStreamUrl(source.scope.serverUrl, plan.stream.url))
+    return !localRouteCarries(localRoute, resolvePlaybackStreamUrl(identity.serverUrl, plan.stream.url))
 }
 
 /**
