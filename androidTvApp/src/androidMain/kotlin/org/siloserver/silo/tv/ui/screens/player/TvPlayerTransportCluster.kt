@@ -1,23 +1,9 @@
 package org.siloserver.silo.tv.ui.screens.player
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.Subtitles
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.ui.draw.shadow
-import androidx.tv.material3.Text
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -25,155 +11,220 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
+import androidx.tv.material3.Text
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.tv.ui.components.TvSeekIntervalIcon
 
 /**
+ * One focus requester per transport control, kept by the overlay so a closing
+ * menu can hand focus back to the button that opened it.
+ */
+@Stable
+internal class TvTransportFocus {
+    private val requesters = mutableMapOf<TvTransportTarget, FocusRequester>()
+
+    fun requester(target: TvTransportTarget): FocusRequester = requesters.getOrPut(target) { FocusRequester() }
+}
+
+/**
  * Bottom transport row mirroring `iosApp/.../tvOS/TVPlayerTransportCluster.swift`.
  *
- * Primary group (skipBack / playPause / skipForward) pinned left; secondary
- * group (up next / subtitles / options / close) pushed right. At rest every
+ * Skip back, play/pause and skip forward on the left; on the right Up Next,
+ * the player menus (Audio, Subtitles, Playback) and Close. The menu buttons
+ * carry their name beside the icon; the others are discs. At rest every
  * button is a dark disc with a faint ring, so it reads over a letterbox bar as
- * well as over the picture. Focus inverts to Paper with an Ink glyph — no
- * scale — and a secondary button widens into a labeled pill that also says
- * what it is set to ("Subtitles · English"), the tvOS detail-page pattern.
- * The skip buttons use the profile-wide video intervals (10s back / 30s
- * forward on older servers). Up returns focus to the scrubber.
+ * well as over the picture. Focus inverts to Paper with an Ink glyph, never a
+ * scale. While a menu is open the row stays on screen out of the focus graph,
+ * and the open menu's button keeps a light wash.
  */
 @Composable
-fun TvPlayerTransportCluster(
+internal fun TvPlayerTransportCluster(
     isPlaying: Boolean,
     onSkipBack: () -> Unit,
     onPlayPause: () -> Unit,
     onSkipForward: () -> Unit,
-    onOpenQuickSubtitles: () -> Unit,
+    menus: List<TvPlayerMenu>,
+    /** The menu open above the row, or null. */
+    openMenu: TvPlayerMenu?,
+    onOpenMenu: (TvPlayerMenu) -> Unit,
     /**
      * Non-null only when there is a next episode to show. Mirrors
      * silo-apple#86: the automatic trigger fires at the credits, and this lets
      * a viewer who is already done reach it early.
      */
     onUpNext: (() -> Unit)? = null,
-    onOpenHUD: () -> Unit,
     onClose: () -> Unit,
-    playPauseFocus: FocusRequester,
+    focus: TvTransportFocus,
     onMoveUpToScrubber: () -> Unit,
+    /** Reports each control as it takes focus. */
+    onFocusedTarget: (TvTransportTarget) -> Unit = {},
     modifier: Modifier = Modifier,
     // Resolved video intervals behind [onSkipBack]/[onSkipForward].
     skipBackSeconds: Int = 10,
     skipForwardSeconds: Int = 30,
-    // What the Subtitles button reveals when focused ("English", "Off").
-    subtitlesValue: String? = null,
 ) {
+    val enabled = openMenu == null
     // The groups sit at opposite ends of the row. Left/Right cross the gap
     // between them explicitly; a plain search from skip-forward can land on
     // the scrubber above instead.
-    val skipForwardFocus = remember { FocusRequester() }
-    val firstSecondaryFocus = remember { FocusRequester() }
+    val firstSecondary = when {
+        onUpNext != null -> TvTransportTarget.UpNext
+        menus.isNotEmpty() -> TvTransportTarget.Menu(menus.first())
+        else -> TvTransportTarget.Close
+    }
+    val skipForwardFocus = focus.requester(TvTransportTarget.SkipForward)
+    fun leftNeighborOf(target: TvTransportTarget) = skipForwardFocus.takeIf { target == firstSecondary }
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        // Primary group — pinned left.
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TransportIconButton(
-                icon = null,
+            TransportButton(
+                target = TvTransportTarget.SkipBack,
+                focus = focus,
+                enabled = enabled,
                 seekGlyph = SeekGlyph(forward = false, seconds = skipBackSeconds),
                 description = pluralStringResource(CommonR.plurals.player_audio_skipBack, skipBackSeconds, skipBackSeconds),
                 onClick = onSkipBack,
                 onMoveUp = onMoveUpToScrubber,
+                onFocusedTarget = onFocusedTarget,
             )
             DockGap()
-            TransportIconButton(
+            TransportButton(
+                target = TvTransportTarget.PlayPause,
+                focus = focus,
+                enabled = enabled,
                 icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                 description = stringResource(
                     if (isPlaying) CommonR.string.player_audio_pause else CommonR.string.player_audio_play,
                 ),
                 onClick = onPlayPause,
-                focusRequester = playPauseFocus,
                 isPrimary = true,
                 onMoveUp = onMoveUpToScrubber,
+                onFocusedTarget = onFocusedTarget,
             )
             DockGap()
-            TransportIconButton(
-                icon = null,
+            TransportButton(
+                target = TvTransportTarget.SkipForward,
+                focus = focus,
+                enabled = enabled,
                 seekGlyph = SeekGlyph(forward = true, seconds = skipForwardSeconds),
                 description = pluralStringResource(CommonR.plurals.player_audio_skipForward, skipForwardSeconds, skipForwardSeconds),
                 onClick = onSkipForward,
-                focusRequester = skipForwardFocus,
-                rightNeighbor = firstSecondaryFocus,
+                rightNeighbor = focus.requester(firstSecondary),
                 onMoveUp = onMoveUpToScrubber,
+                onFocusedTarget = onFocusedTarget,
             )
         }
 
-        // Secondary group — pushed right.
         Row(verticalAlignment = Alignment.CenterVertically) {
             onUpNext?.let { showUpNext ->
-                TransportIconButton(
+                TransportButton(
+                    target = TvTransportTarget.UpNext,
+                    focus = focus,
+                    enabled = enabled,
                     icon = Icons.Rounded.SkipNext,
                     description = stringResource(CommonR.string.player_audio_upNext),
-                    label = stringResource(CommonR.string.player_transport_upNext),
                     onClick = showUpNext,
-                    focusRequester = firstSecondaryFocus,
-                    leftNeighbor = skipForwardFocus,
+                    leftNeighbor = leftNeighborOf(TvTransportTarget.UpNext),
                     onMoveUp = onMoveUpToScrubber,
+                    onFocusedTarget = onFocusedTarget,
                 )
                 DockGap()
             }
-            TransportIconButton(
-                icon = Icons.Rounded.Subtitles,
-                description = stringResource(CommonR.string.player_hud_subtitles),
-                label = stringResource(CommonR.string.player_hud_subtitles),
-                value = subtitlesValue,
-                onClick = onOpenQuickSubtitles,
-                focusRequester = firstSecondaryFocus.takeIf { onUpNext == null },
-                leftNeighbor = skipForwardFocus.takeIf { onUpNext == null },
-                onMoveUp = onMoveUpToScrubber,
-            )
-            DockGap()
-            TransportIconButton(
-                icon = Icons.Rounded.Tune,
-                description = stringResource(CommonR.string.player_audio_options),
-                label = stringResource(CommonR.string.player_hud_options),
-                onClick = onOpenHUD,
-                onMoveUp = onMoveUpToScrubber,
-            )
-            DockGap()
-            TransportIconButton(
+            menus.forEach { menu ->
+                val target = TvTransportTarget.Menu(menu)
+                TransportButton(
+                    target = target,
+                    focus = focus,
+                    enabled = enabled,
+                    icon = menu.icon,
+                    description = stringResource(menu.labelRes),
+                    label = stringResource(menu.labelRes),
+                    isOpen = openMenu == menu,
+                    onClick = { onOpenMenu(menu) },
+                    leftNeighbor = leftNeighborOf(target),
+                    onMoveUp = onMoveUpToScrubber,
+                    onFocusedTarget = onFocusedTarget,
+                )
+                DockGap()
+            }
+            TransportButton(
+                target = TvTransportTarget.Close,
+                focus = focus,
+                enabled = enabled,
                 icon = Icons.Rounded.Close,
                 description = stringResource(CommonR.string.player_audio_close),
-                label = stringResource(CommonR.string.player_transport_close),
                 onClick = onClose,
+                leftNeighbor = leftNeighborOf(TvTransportTarget.Close),
                 onMoveUp = onMoveUpToScrubber,
+                onFocusedTarget = onFocusedTarget,
             )
         }
     }
 }
+
+private val TvPlayerMenu.icon: ImageVector
+    get() = when (this) {
+        TvPlayerMenu.Info -> Icons.Rounded.Info
+        TvPlayerMenu.Audio -> Icons.AutoMirrored.Rounded.VolumeUp
+        TvPlayerMenu.Subtitles -> Icons.Rounded.Subtitles
+        TvPlayerMenu.Playback -> Icons.Rounded.Tune
+    }
+
+internal val TvPlayerMenu.labelRes: Int
+    get() = when (this) {
+        TvPlayerMenu.Info -> CommonR.string.options_tabInfo
+        TvPlayerMenu.Audio -> CommonR.string.options_tabAudio
+        TvPlayerMenu.Subtitles -> CommonR.string.options_tabSubtitles
+        TvPlayerMenu.Playback -> CommonR.string.player_hud_playback
+    }
+
+/** The open menu's button: lighter than rest, darker than focus. */
+private val OpenMenuFill = Color.White.copy(alpha = 0.22f)
 
 @Composable
 private fun DockGap() {
@@ -181,23 +232,29 @@ private fun DockGap() {
 }
 
 @Composable
-private fun TransportIconButton(
-    icon: ImageVector?,
+private fun TransportButton(
+    target: TvTransportTarget,
+    focus: TvTransportFocus,
+    enabled: Boolean,
     description: String,
     onClick: () -> Unit,
-    focusRequester: FocusRequester? = null,
+    onMoveUp: () -> Unit,
+    onFocusedTarget: (TvTransportTarget) -> Unit,
+    icon: ImageVector? = null,
+    seekGlyph: SeekGlyph? = null,
     // Explicit Left/Right targets where the default search would go astray.
     leftNeighbor: FocusRequester? = null,
     rightNeighbor: FocusRequester? = null,
     isPrimary: Boolean = false,
-    onMoveUp: () -> Unit = {},
-    seekGlyph: SeekGlyph? = null,
-    // Shown beside the glyph while focused; null keeps the button a disc.
+    // Shown beside the glyph; null keeps the button a disc.
     label: String? = null,
-    value: String? = null,
+    isOpen: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
+    LaunchedEffect(isFocused) {
+        if (isFocused) onFocusedTarget(target)
+    }
 
     // Uniform sizes across all buttons so the row reads as one transport group.
     val metrics = tvTransportControlMetrics(isPrimary)
@@ -208,12 +265,15 @@ private fun TransportIconButton(
     // Focus inverts the disc to Paper — no scale, so a button never crosses
     // its own hit target or nudges its neighbours.
     val fill by animateColorAsState(
-        targetValue = if (isFocused) TvPlayerChrome.Paper else TvPlayerChrome.ButtonRest,
+        targetValue = when {
+            isFocused -> TvPlayerChrome.Paper
+            isOpen -> OpenMenuFill
+            else -> TvPlayerChrome.ButtonRest
+        },
         animationSpec = tween(120),
         label = "transportBg",
     )
     val tint = if (isFocused) TvPlayerChrome.Ink else TvPlayerChrome.Paper
-    val expanded = isFocused && label != null
 
     Row(
         modifier = Modifier
@@ -223,13 +283,12 @@ private fun TransportIconButton(
             .clip(shape)
             .background(fill)
             .then(if (isFocused) Modifier else Modifier.border(1.dp, TvPlayerChrome.ButtonRing, shape))
-            .animateContentSize(animationSpec = tween(160))
-            .let { mod -> if (focusRequester != null) mod.focusRequester(focusRequester) else mod }
+            .focusRequester(focus.requester(target))
             .focusProperties {
                 leftNeighbor?.let { left = it }
                 rightNeighbor?.let { right = it }
             }
-            .focusable(interactionSource = interactionSource)
+            .focusable(enabled = enabled, interactionSource = interactionSource)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyUp) return@onPreviewKeyEvent false
                 when (event.key) {
@@ -245,10 +304,10 @@ private fun TransportIconButton(
                 }
             }
             .semantics {
-                contentDescription = listOfNotNull(description, value).joinToString(", ")
+                contentDescription = description
                 role = Role.Button
             }
-            .padding(horizontal = if (expanded) 13.dp else 0.dp),
+            .padding(horizontal = if (label != null) 15.dp else 0.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -268,18 +327,14 @@ private fun TransportIconButton(
                 modifier = Modifier.size(symbolSize),
             )
         }
-        if (expanded) {
+        if (label != null) {
             Spacer(Modifier.width(8.dp))
-            Text(text = label.orEmpty(), style = TvPlayerType.ButtonLabel.copy(color = TvPlayerChrome.Ink), maxLines = 1)
-            if (!value.isNullOrBlank()) {
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = value,
-                    style = TvPlayerType.ButtonValue.copy(color = TvPlayerChrome.InkMuted),
-                    maxLines = 1,
-                )
-            }
-            Spacer(Modifier.width(5.dp))
+            Text(
+                text = label,
+                style = TvPlayerType.ButtonLabel.copy(color = tint),
+                maxLines = 1,
+                modifier = Modifier.padding(end = 2.dp),
+            )
         }
     }
 }

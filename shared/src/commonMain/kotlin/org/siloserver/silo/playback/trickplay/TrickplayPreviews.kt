@@ -173,6 +173,21 @@ class TrickplayPreviews<T : Any>(
         }
     }
 
+    /**
+     * A still for [seconds] that leaves the scrub's [thumbnail] alone, such
+     * as a chapter card's. It shares the held sheets and downloads in flight.
+     * Null without previews for the file, or when the sheet fails or the
+     * thumbnails are laid out again while it loads.
+     */
+    suspend fun thumbnailAt(seconds: Double): T? {
+        val manifest = manifest ?: return null
+        val tile = manifest.tileAt(seconds) ?: return null
+        val layout = layout
+        val bytes = sheet(tile.sheet).await() ?: return null
+        if (layout != this.layout) return null
+        return decoder.decode(bytes, tile, manifest)
+    }
+
     private fun readManifest(target: TrickplayTarget) {
         if (refused || manifestJob?.isActive == true) return
         manifestFailedAt = null

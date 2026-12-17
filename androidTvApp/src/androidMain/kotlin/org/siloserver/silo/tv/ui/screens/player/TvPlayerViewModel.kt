@@ -2075,6 +2075,10 @@ class TvPlayerViewModel(
         trickplay?.show(seconds)
     }
 
+    /** A chapter card's still, from the same sheets as the scrub; null without previews. */
+    suspend fun chapterThumbnail(seconds: Double): androidx.compose.ui.graphics.ImageBitmap? =
+        trickplay?.thumbnailAt(seconds)
+
     fun resetSubtitleTiming(key: String) = subtitleSync.resetTiming(key)
 
     /**
@@ -6990,11 +6994,11 @@ class TvPlayerViewModel(
     /**
      * Whether the transport overlay was on screen when the HUD opened.
      *
-     * [openHUD] forces `showControls` true, which is invisible while the HUD is
-     * up — the overlay is gated on `!hudOpen` — but closing has to put the
-     * chrome back the way it found it. Without this, a HUD opened from clean
-     * playback closed onto a transport overlay nobody asked for, and Back had
-     * to be pressed twice to get back to the picture.
+     * [openHUD] forces `showControls` true so the timeline stays under a menu,
+     * but closing has to put the chrome back the way it found it. Without
+     * this, Info opened from clean playback closed onto a transport overlay
+     * nobody asked for, and Back had to be pressed twice to get back to the
+     * picture. A paused frame keeps its controls, as on Apple TV.
      */
     private var controlsVisibleBeforeHud = false
 
@@ -7011,7 +7015,7 @@ class TvPlayerViewModel(
     fun closeHUD() {
         Log.d(TAG, "hud close (restoreControls=$controlsVisibleBeforeHud, wasOpen=${_uiState.value.hudOpen})")
         _uiState.update {
-            it.copy(hudOpen = false, showControls = controlsVisibleBeforeHud)
+            it.copy(hudOpen = false, showControls = controlsVisibleBeforeHud || it.isPaused)
         }
     }
 
