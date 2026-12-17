@@ -584,6 +584,7 @@ private fun SettingsSplitLayout(
             onUseProfileSetting = onUseProfileSetting,
             seekIntervals = seekIntervals,
             connectionSpeed = connectionSpeed,
+            connectionPath = connectionPath,
             onSubtitleModeChanged = onSubtitleModeChanged,
             onSubtitleLanguageChanged = onSubtitleLanguageChanged,
             onMetadataLanguageChanged = onMetadataLanguageChanged,
