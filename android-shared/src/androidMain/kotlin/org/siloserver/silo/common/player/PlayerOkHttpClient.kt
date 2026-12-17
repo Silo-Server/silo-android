@@ -65,6 +65,7 @@ internal fun buildPlayerOkHttpClient(
         .writeTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
+        .addInterceptor(playerFetchLog)
         // Network interceptors run once for the initial request and again for
         // every redirect follow-up. This is the last boundary before bytes
         // leave the process, so arbitrary plan headers and query credentials
