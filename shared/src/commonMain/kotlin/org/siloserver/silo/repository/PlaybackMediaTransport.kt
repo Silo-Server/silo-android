@@ -11,11 +11,26 @@ import org.siloserver.silo.network.AuthScopeSnapshot
  */
 fun interface PlaybackMediaTransport {
     /**
-     * The advice for a request that [scope] sends. Not eligible unless a
+     * Before a start's journal lock is taken: waits until [advise] for
+     * [scope] can answer at once, so the wait for Silo Direct to find a path
+     * holds up no other session's requests. Asks no advice. Cancelling the
+     * start here ends the wait, and nothing is sent.
+     */
+    suspend fun awaitDirect(scope: AuthScopeSnapshot) = Unit
+
+    /**
+     * The advice for a start that [scope] sends, after [awaitDirect]. Not eligible unless a
      * Direct client exists and its account is [scope]'s own durable login,
      * or the device is Direct only and [scope] is that login.
      */
     suspend fun advise(scope: AuthScopeSnapshot): MediaTransportAdvice
+
+    /**
+     * [advise] for a request that must not wait for Silo Direct: a retry the
+     * app makes itself or a replan it starts on its own. The answer is the
+     * one the client gives now.
+     */
+    suspend fun adviseWithoutWait(scope: AuthScopeSnapshot): MediaTransportAdvice = advise(scope)
 
     /**
      * The advice for a start that [scope] sends to a server that cannot

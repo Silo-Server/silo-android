@@ -958,14 +958,16 @@ class SiloDirectCoordinatorTest {
         advanceTimeBy(2)
         assertEquals(stop, waited.await())
 
-        // An Automatic device never waits.
+        // An Automatic device waits for the first capability read too, as long, and then goes as before Silo Direct.
         server.capabilityGate = CompletableDeferred()
         val automatic = coordinator()
         automatic.update(account.copy(deviceId = "device-3"))
         runCurrent()
         val start = currentTime
         assertEquals(notEligible, automatic.mediaTransport(own))
-        assertEquals(start, currentTime)
+        assertEquals(start + SiloDirectCoordinator.DECISION_WAIT_MS, currentTime)
+        // Another login waits for nothing.
+        assertEquals(notEligible to 0L, timed { automatic.mediaTransport(own.copy(credentialGenerationId = "borrowed")) })
     }
 
     @Test
