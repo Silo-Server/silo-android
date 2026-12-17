@@ -9,6 +9,7 @@ import org.siloserver.silo.common.i18n.text
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.catalog.parentPoster
+import org.siloserver.silo.android.ui.navigation.DetailLifecycleEffect
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import org.siloserver.silo.android.ui.components.SiloDropdownMenu
 import org.siloserver.silo.android.ui.components.SiloConfirmDialog
@@ -299,17 +300,7 @@ fun ItemDetailScreen(
     // title the viewer can no longer see shows the unavailable state.
     OnViewerAccessChanged(accessSignals, viewModel.accessChanges) { viewModel.refreshAfterAccessChange() }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> viewModel.onRouteResumed()
-                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> viewModel.onRoutePaused()
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    DetailLifecycleEffect(onResume = viewModel::onRouteResumed, onPause = viewModel::onRoutePaused)
 
     // iOS parity haptic: success/error sensory feedback when a download
     // starts or fails to register (the only haptic iOS mobile has).
@@ -488,12 +479,6 @@ fun ItemDetailScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            // A full-screen page, not a card: the hero runs edge to edge under
-            // the status bar. This used to be inset below the safe area with
-            // rounded top corners, a drop shadow, and its own swipe-back and
-            // pull-down dismissals. Back is the platform's job now — the
-            // manifest opts into predictive back, so the system draws the page
-            // behind while the user drags the edge gesture.
             .background(MaterialTheme.colorScheme.background),
     ) {
         CompositionLocalProvider(

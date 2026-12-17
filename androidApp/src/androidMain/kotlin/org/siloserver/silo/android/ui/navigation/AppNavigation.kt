@@ -7,6 +7,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
@@ -837,6 +838,7 @@ fun AppNavigation(
     ) {
         MarqueeBackdrop()
     }
+    val detailPull = rememberDetailPullNavigation(navController)
     NavHost(
         navController = navController,
         startDestination = startDestination,
@@ -844,14 +846,16 @@ fun AppNavigation(
         // this the host wraps to content, leaking unbounded height into screens
         // like the reader whose WebView paginates against the viewport height.
         modifier = Modifier.fillMaxSize(),
-        // Item detail is an ordinary full-screen page, so every route shares the
-        // same short fade. It used to be presented as a rounded card rising
-        // from the bottom, which needed the source page held underneath and
-        // then cross-dissolved to hide the seam.
+        // A detail pull already animates the departing page. Keep the source
+        // visible underneath it, and use the usual fades for other navigation.
         enterTransition = { fadeIn(tween(PageFadeDurationMs)) },
         exitTransition = { fadeOut(tween(PageFadeDurationMs)) },
-        popEnterTransition = { fadeIn(tween(PageFadeDurationMs)) },
-        popExitTransition = { fadeOut(tween(PageFadeDurationMs)) },
+        popEnterTransition = {
+            if (detailPull?.owns(initialState) == true) EnterTransition.None else fadeIn(tween(PageFadeDurationMs))
+        },
+        popExitTransition = {
+            if (detailPull?.owns(initialState) == true) ExitTransition.None else fadeOut(tween(PageFadeDurationMs))
+        },
     ) {
         // ---- Auth flow ----
         composable(Route.ServerSetup.route) {
@@ -1282,7 +1286,8 @@ fun AppNavigation(
                 onBack = { navController.popBackStack() },
             )
         }
-        composable(
+        detailPage(
+            detailPull,
             route = Route.AccountDetail.ROUTE,
             arguments = listOf(navArgument("accountId") { type = NavType.StringType }),
         ) { backStackEntry ->
@@ -1756,7 +1761,8 @@ fun AppNavigation(
                 onLibraryItemClick = openRequestLibraryItem,
             )
         }
-        composable(
+        detailPage(
+            detailPull,
             route = Route.RequestDetail.ROUTE,
             arguments = listOf(
                 navArgument("mediaType") { type = NavType.StringType },
@@ -1800,7 +1806,8 @@ fun AppNavigation(
             )
         }
 
-        composable(
+        detailPage(
+            detailPull,
             route = Route.CollectionDetail.ROUTE,
             arguments = listOf(
                 navArgument("collectionId") { type = NavType.StringType },
@@ -1873,7 +1880,8 @@ fun AppNavigation(
         }
 
         // ---- Detail screens ----
-        composable(
+        detailPage(
+            detailPull,
             route = Route.BoxSet.ROUTE,
             arguments = listOf(
                 navArgument("boxSetId") { type = NavType.StringType },
@@ -1915,7 +1923,8 @@ fun AppNavigation(
             )
         }
 
-        composable(
+        detailPage(
+            detailPull,
             route = Route.ItemDetail.ROUTE,
             arguments = listOf(
                 navArgument("libraryId") {
@@ -2236,7 +2245,8 @@ fun AppNavigation(
             )
         }
 
-        composable(
+        detailPage(
+            detailPull,
             route = Route.PersonDetail.ROUTE,
             arguments = listOf(
                 navArgument("personId") { type = NavType.LongType },

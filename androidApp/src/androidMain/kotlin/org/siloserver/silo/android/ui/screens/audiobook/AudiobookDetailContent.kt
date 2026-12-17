@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.siloserver.silo.android.ui.navigation.rememberDetailListState
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import org.siloserver.silo.android.ui.screens.detail.AdaptiveDetailHero
 import org.siloserver.silo.android.ui.screens.detail.DetailFactsList
@@ -203,7 +204,7 @@ fun AudiobookDetailContent(
             ?: detail.genres.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() },
     )
 
-    val feedState = rememberLazyListState()
+    val feedState = rememberDetailListState()
     // Feed the pinned header (see DetailScrollState).
     val detailScroll = LocalDetailScrollState.current
     if (detailScroll != null) {
