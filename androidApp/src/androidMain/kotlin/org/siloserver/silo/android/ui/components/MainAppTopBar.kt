@@ -25,9 +25,7 @@ import dev.chrisbanes.haze.HazeState
 import org.siloserver.silo.android.R
 import org.siloserver.silo.model.profile.Profile
 
-// Height of the floating top bar's body, excluding the status-bar inset: the
-// header row plus the gap above the pill row. Tab content placed at this
-// offset puts its pill row on the same line as Libraries' subtabs.
+// Space below the status bar for the floating header and its bottom gap.
 val MainAppHeaderBodyHeight = TabHeaderRowHeight + TabHeaderPillGap
 
 /**
@@ -50,6 +48,7 @@ fun MainAppTopBar(
     onSwitchProfileClick: () -> Unit,
     onChangeAccountClick: () -> Unit,
     onSignOutClick: (removeServer: Boolean) -> Unit,
+    sectionMenu: (@Composable () -> Unit)? = null,
     leadingContent: @Composable () -> Unit = {
         SiloWordmark()
     },
@@ -86,6 +85,7 @@ fun MainAppTopBar(
                 leadingContent()
             }
 
+            sectionMenu?.invoke()
             TabTopBarActions(
                 activeProfile = activeProfile,
                 remoteControl = remoteControl,
