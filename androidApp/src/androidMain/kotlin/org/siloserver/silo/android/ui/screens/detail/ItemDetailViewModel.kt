@@ -1,5 +1,8 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.repository.port.MembershipPort
+import org.siloserver.silo.repository.withMembership
+import org.siloserver.silo.model.catalog.withoutNotInterested
 import org.siloserver.silo.playback.hasResumePoint
 import org.siloserver.silo.playback.selectDetailPlaybackVersion
 import org.siloserver.silo.common.R as CommonR
@@ -206,6 +209,7 @@ class ItemDetailViewModel(
     private var collectionsJob: Job? = null
     private var detailLoadJob: Job? = null
     private var quietDetailJob: Job? = null
+    private var notInterestedJob: Job? = null
     /** Whether [quietDetailJob] clears the page on a refusal (an access-change refresh). */
     private var quietDetailShowsRefusal = false
     private val libraryId: Int? = savedStateHandle.get<String>("libraryId")?.toIntOrNull()
@@ -232,8 +236,16 @@ class ItemDetailViewModel(
     val uiState: StateFlow<ItemDetailUiState> = kotlinx.coroutines.flow.combine(_uiState, personalDataRepository.memberships.actions) { state, actions ->
         var projected = state
         actions.values.filter { it.baseline != null && it.intent.key.itemId == contentId && personalDataRepository.memberships.current(it.intent) }.forEach {
-            projected = if (it.intent.key.kind == org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE)
-                projected.copy(isFavorite = it.baseline!!.present) else projected.copy(isInWatchlist = it.baseline!!.present)
+            val present = it.baseline!!.present
+            projected = when (val kind = it.intent.key.kind) {
+                MembershipPort.Kind.FAVORITE -> projected.copy(isFavorite = present)
+                MembershipPort.Kind.WATCHLIST -> projected.copy(isInWatchlist = present)
+                MembershipPort.Kind.NOT_INTERESTED -> projected.copy(
+                    detail = projected.detail?.let { detail ->
+                        detail.copy(userState = detail.userState?.withMembership(kind, present))
+                    },
+                )
+            }
         }
         projected
     }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, _uiState.value)
@@ -299,7 +311,7 @@ class ItemDetailViewModel(
             personalDataRepository.memberships.generation.collect { generation ->
                 if (generation != previous) {
                     previous = generation
-                    _uiState.update { it.copy(isFavorite = false, isInWatchlist = false) }
+                    _uiState.update { it.copy(isFavorite = false, isInWatchlist = false, detail = it.detail?.withoutNotInterested()) }
                     loadUserState()
                 }
             }
@@ -658,7 +670,10 @@ class ItemDetailViewModel(
      * Deliberately NOT [loadDetail] — no loading flashes, and the user's
      * season selection is preserved.
      */
-    fun refreshOnReturn() = quietRefresh()
+    fun refreshOnReturn() {
+        refreshNotInterested()
+        quietRefresh()
+    }
 
     fun refreshAfterMetadataChange() {
         val state = _uiState.value
@@ -798,7 +813,19 @@ class ItemDetailViewModel(
         }
     }
 
+    // A paused page may still have a read in flight. Only the latest read
+    // should reconcile its retained mark against this profile's membership.
+    private fun refreshNotInterested() {
+        val previous = notInterestedJob
+        previous?.cancel()
+        notInterestedJob = viewModelScope.launch {
+            previous?.join()
+            personalDataRepository.refreshNotInterested(contentId)
+        }
+    }
+
     private fun loadUserState() {
+        refreshNotInterested()
         viewModelScope.launch {
             val favResult = personalDataRepository.isFavorite(contentId)
             if (favResult is ApiResult.Success) {

@@ -145,6 +145,7 @@ import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.android.ui.screens.home.HomeSectionRow
 import org.siloserver.silo.android.ui.util.formatCardDate
 import org.siloserver.silo.model.catalog.BrowseItem
+import org.siloserver.silo.viewmodel.RecommendationMembershipRead
 import org.siloserver.silo.viewmodel.withLocalContentState
 import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.model.profile.Profile
@@ -201,6 +202,7 @@ data class LibrariesUiState(
     val selectedTab: LibrariesSubtab = LibrariesSubtab.Recommended,
     val isLoadingSections: Boolean = false,
     val sections: List<ResolvedSection> = emptyList(),
+    val membershipRead: RecommendationMembershipRead? = null,
     val sectionsError: UiText? = null,
     val isLoadingCatalog: Boolean = false,
     val isLoadingMoreCatalog: Boolean = false,
@@ -276,6 +278,7 @@ class LibrariesViewModel(
 
     private val _uiState = MutableStateFlow(LibrariesUiState())
     val uiState: StateFlow<LibrariesUiState> = _uiState.asStateFlow()
+    internal val memberships = personalDataRepository.memberships
     // iOS AppNavPreferences.showAudiobooks parity: audiobook libraries are
     // hidden from the picker unless the user opts in under Settings > Library.
     private var showAudiobooks = false
@@ -745,7 +748,11 @@ class LibrariesViewModel(
                 _uiState.update { it.copy(isLoadingSections = false, sections = emptyList(), sectionsError = UiText.Res(CommonR.string.library_error_signInForSections)) }
                 return@launch
             }
-            val result = sectionRepository.getLibrarySections(libraryId, owner)
+            var read = RecommendationMembershipRead(owner.identityGeneration, memberships.readWitnesses())
+            val result = sectionRepository.getLibrarySections(libraryId, owner) {
+                // Offline rows may predate every confirmation in this session.
+                read = read.copy(witnesses = emptySet())
+            }
             val valid = sectionRepository.isLibrarySectionAuthorityCurrent(owner)
             if (!isRecommendedRequestCurrent(requestGeneration, libraryId) || !kotlinx.coroutines.currentCoroutineContext().isActive) return@launch
             if (!valid) {
@@ -767,7 +774,9 @@ class LibrariesViewModel(
                         }
                     }.awaitAll()
                     if (!isRecommendedRequestCurrent(requestGeneration, libraryId)) return@launch
-                    if (!sectionRepository.isLibrarySectionAuthorityCurrent(owner)) {
+                    val stillAuthorized = sectionRepository.isLibrarySectionAuthorityCurrent(owner)
+                    if (!isRecommendedRequestCurrent(requestGeneration, libraryId) || !currentCoroutineContext().isActive) return@launch
+                    if (!stillAuthorized) {
                         recommendedLoadedLibraryId = null
                         _uiState.update { it.copy(isLoadingSections = false, sections = emptyList()) }
                         return@launch
@@ -777,6 +786,7 @@ class LibrariesViewModel(
                             it.copy(
                                 isLoadingSections = false,
                                 sections = scoped.map { it.section }.filter { it.hasCards },
+                                membershipRead = read,
                                 sectionsError = if (scoped.any { it.incomplete }) {
                                     UiText.Res(CommonR.string.library_error_someShelves)
                                 } else {
@@ -1283,8 +1293,13 @@ fun LibrariesScreen(
                             )
                         }
                         state.selectedTab == LibrariesSubtab.Recommended -> {
+                            val actions by viewModel.memberships.actions.collectAsState()
+                            val generation by viewModel.memberships.generation.collectAsState()
+                            val sections = remember(state.sections, state.membershipRead, actions, generation) {
+                                state.membershipRead?.project(state.sections, actions, generation, discover = false).orEmpty()
+                            }
                             RecommendedTabContent(
-                                state = state,
+                                state = state.copy(sections = sections),
                                 listState = recommendedListState,
                                 topInset = topInset,
                                 onItemClick = { onItemClick(it, state.selectedLibraryId) },

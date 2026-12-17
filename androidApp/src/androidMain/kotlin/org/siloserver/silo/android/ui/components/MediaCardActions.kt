@@ -68,6 +68,7 @@ internal fun MediaCardContextMenu(
     isPlayed: Boolean,
     isFavorite: Boolean,
     isInWatchlist: Boolean,
+    isNotInterested: Boolean?,
 ) {
     if (!actions.hasMenu()) return
     val title = actions.metadata?.takeIf { it.matchable && it.id.isNotBlank() }
@@ -112,6 +113,7 @@ internal fun MediaCardContextMenu(
         }
         if (title != null && addToCollection != null) {
             AddToCollectionRow(addToCollection, onDismiss)
+            NotInterestedActionRow(title.id, title.type, isNotInterested, onDismiss)
         }
         if (actions.hasPersonalActions && (actions.canManage() || actions.onRemoveFromHome != null)) {
             HorizontalDivider(
