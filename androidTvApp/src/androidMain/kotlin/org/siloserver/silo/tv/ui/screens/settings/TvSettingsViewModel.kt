@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.settings.AdvisoryAgeState
 import org.siloserver.silo.common.settings.AdvisoryAgeStore
-import org.siloserver.silo.common.settings.CardPresentationSource
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.CardPresentationSupport
 import org.siloserver.silo.common.settings.EpisodeSpoilerSetting
@@ -150,8 +149,6 @@ class TvSettingsViewModel(
         /** `playback.subtitle_brightness` as this TV resolves it. */
         val subtitleBrightness: SubtitleBrightness =
             SubtitleBrightness.DEFAULT,
-        /** Brightness's own "Only on This Device", independent of the appearance's. */
-        val subtitleBrightnessDeviceOverride: Boolean = false,
         /** False when the server is known to predate subtitle brightness (revision 32). */
         val subtitleBrightnessSupported: Boolean = true,
         /** True after a brightness change this TV couldn't save, until the next one. */
@@ -205,11 +202,8 @@ class TvSettingsViewModel(
          * couldn't (offline, refused, or interrupted).
          */
         val playbackOverridesReset: Boolean? = null,
-        // Cards & Posters (`ui.card_presentation`), mirrored from
-        // CardPresentationStore. Source drives the "Only This Device" toggle
-        // and the "Use Profile Default" action; support gates the whole group.
+        // Poster size follows the client family. Support gates the whole group.
         val cardPresentation: CardPresentation = CardPresentation.DEFAULT,
-        val cardPresentationSource: CardPresentationSource = CardPresentationSource.Unknown,
         val cardPresentationSupport: CardPresentationSupport = CardPresentationSupport.Unknown,
         // Spoiler protection for unwatched episodes, mirrored
         // from EpisodeSpoilerStore. The group is hidden unless supported.
@@ -236,16 +230,7 @@ class TvSettingsViewModel(
     /** A second Reset press while the first is in flight is ignored. */
     private var learnedLimitResetInFlight = false
 
-    /**
-     * Brightness writes. A failure (the local store couldn't write) sets
-     * [UiState.subtitleBrightnessSaveFailed] so the Brightness group says so;
-     * the rows keep showing the stored value. Each range, the override toggle,
-     * and Reset are tracked apart: changing that setting again clears its
-     * failure, a successful Reset clears the ranges', a failed Reset clears
-     * once the stored values are back at the defaults (Reset is then disabled,
-     * so it couldn't be retried), and only a setting's newest write counts.
-     * Declared before `init` because the brightness collector there uses it.
-     */
+    // Track failures per range. A successful reset clears every range's error.
     private val subtitleBrightnessSaves = LatestSaveStatus<BrightnessSave>(
         scope = viewModelScope,
         onFailure = { e -> Log.w(TAG, "Couldn't save subtitle brightness", e) },
@@ -610,11 +595,6 @@ class TvSettingsViewModel(
             }
         }
         viewModelScope.launch {
-            playerSettingsStore.subtitleBrightnessDeviceOverrideFlow.collect { enabled ->
-                _uiState.update { it.copy(subtitleBrightnessDeviceOverride = enabled) }
-            }
-        }
-        viewModelScope.launch {
             playerSettingsStore.subtitleBrightnessSupportedFlow.collect { supported ->
                 _uiState.update { it.copy(subtitleBrightnessSupported = supported) }
             }
@@ -665,7 +645,6 @@ class TvSettingsViewModel(
                 _uiState.update {
                     it.copy(
                         cardPresentation = cardState.presentation,
-                        cardPresentationSource = cardState.source,
                         cardPresentationSupport = cardState.support,
                     )
                 }
@@ -679,23 +658,6 @@ class TvSettingsViewModel(
      */
     fun onCardPresentationSelected(presentation: CardPresentation) {
         cardPresentationStore.set(presentation, deviceOnly = false)
-    }
-
-    /**
-     * "Only This Device": ON copies the current value to `profile_device`;
-     * OFF deletes that row so resolution falls back to the family value.
-     */
-    fun onCardPresentationDeviceOnlyChanged(enabled: Boolean) {
-        if (enabled) {
-            cardPresentationStore.set(_uiState.value.cardPresentation, deviceOnly = true)
-        } else {
-            viewModelScope.launch { cardPresentationStore.clearDeviceOverride() }
-        }
-    }
-
-    /** Drop the `profile_client` value so this TV follows the profile default. */
-    fun onUseProfileCardDefault() {
-        viewModelScope.launch { cardPresentationStore.useProfileDefault() }
     }
 
     /**
@@ -860,7 +822,7 @@ class TvSettingsViewModel(
     fun resetSubtitleStyle() {
         viewModelScope.launch {
             playerSettingsStore.setSubtitleAppearance(SubtitleAppearance.DEFAULT)
-            playerSettingsStore.resetSubtitleBrightness()
+            resetSubtitleBrightness()
         }
     }
 
@@ -869,13 +831,7 @@ class TvSettingsViewModel(
             playerSettingsStore.updateSubtitleBrightness { it.withRange(range, percent) }
         }
 
-    /** Brightness's own "Only on This Device"; leaves the appearance's alone. */
-    fun setSubtitleBrightnessDeviceOverrideEnabled(enabled: Boolean) =
-        subtitleBrightnessSaves.save(BrightnessSave.DeviceOverride) {
-            playerSettingsStore.setSubtitleBrightnessDeviceOverrideEnabled(enabled)
-        }
-
-    fun resetSubtitleBrightness() =
+    private fun resetSubtitleBrightness() =
         subtitleBrightnessSaves.save(BrightnessSave.Reset, overwrites = BrightnessSave.ranges) {
             playerSettingsStore.resetSubtitleBrightness()
         }
@@ -883,7 +839,6 @@ class TvSettingsViewModel(
     /** The brightness settings whose save failures are tracked apart. */
     private sealed interface BrightnessSave {
         data class Range(val range: SubtitleDynamicRange) : BrightnessSave
-        data object DeviceOverride : BrightnessSave
         data object Reset : BrightnessSave
 
         companion object {

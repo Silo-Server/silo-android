@@ -103,7 +103,7 @@ fun profileAmbientAccentColor(profile: Profile?): Color {
 /** Deterministic subtle ambient accent from an arbitrary profile seed (avatar/name/id). */
 fun profileAmbientAccentColor(seed: String?): Color {
     val clean = seed?.takeIf { it.isNotBlank() } ?: return PROFILE_AMBIENT_PALETTE.first()
-    val index = abs(clean.hashCode()) % PROFILE_AMBIENT_PALETTE.size
+    val index = abs(clean.hashCode() % PROFILE_AMBIENT_PALETTE.size)
     return PROFILE_AMBIENT_PALETTE[index]
 }
 

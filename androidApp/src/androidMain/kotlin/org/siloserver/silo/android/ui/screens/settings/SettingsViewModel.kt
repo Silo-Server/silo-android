@@ -6,7 +6,6 @@ import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.android.auth.SignOutTeardown
 import org.siloserver.silo.common.settings.AdvisoryAgeState
 import org.siloserver.silo.common.settings.AdvisoryAgeStore
-import org.siloserver.silo.common.settings.CardPresentationSource
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.CardPresentationUiState
 import org.siloserver.silo.common.settings.EpisodeSpoilerSetting
@@ -118,10 +117,6 @@ data class SettingsUiState(
     val hdrEnabled: Boolean = true,
     val dolbyVisionEnabled: Boolean = true,
     val dvProfile7HDR10Fallback: Boolean = false,
-    val matchContentFrameRate: Boolean = false,
-    val forceHdrPassthrough: Boolean = false,
-    val trueBlackBars: Boolean = false,
-    val appPackedAudioPassthrough: Boolean = false,
     val subtitleMatchesDevice: Boolean = false,
     /** Unified "This device only": subtitle style, timing, and brightness stay on this device. */
     val subtitleUsesDeviceOverride: Boolean = false,
@@ -142,8 +137,6 @@ data class SettingsUiState(
     /** `playback.subtitle_brightness` as this device resolves it. */
     val subtitleBrightness: org.siloserver.silo.model.settings.SubtitleBrightness =
         org.siloserver.silo.model.settings.SubtitleBrightness.DEFAULT,
-    /** Subtitle brightness's own "Only on This Device", independent of the appearance's. */
-    val subtitleBrightnessDeviceOverride: Boolean = false,
     /** False when the server is known to predate subtitle brightness (revision 32). */
     val subtitleBrightnessSupported: Boolean = true,
     // Up Next card: auto-play the next episode at countdown expiry, and how
@@ -413,18 +406,6 @@ class SettingsViewModel(
         playerSettingsStore.dvProfile7HDR10FallbackFlow.onEach { enabled ->
             _uiState.update { it.copy(dvProfile7HDR10Fallback = enabled) }
         }.launchIn(viewModelScope)
-        playerSettingsStore.matchContentFrameRateFlow.onEach { enabled ->
-            _uiState.update { it.copy(matchContentFrameRate = enabled) }
-        }.launchIn(viewModelScope)
-        playerSettingsStore.forceHdrPassthroughFlow.onEach { enabled ->
-            _uiState.update { it.copy(forceHdrPassthrough = enabled) }
-        }.launchIn(viewModelScope)
-        playerSettingsStore.trueBlackBarsFlow.onEach { enabled ->
-            _uiState.update { it.copy(trueBlackBars = enabled) }
-        }.launchIn(viewModelScope)
-        playerSettingsStore.appPackedAudioPassthroughFlow.onEach { enabled ->
-            _uiState.update { it.copy(appPackedAudioPassthrough = enabled) }
-        }.launchIn(viewModelScope)
         playerSettingsStore.autoSkipRecapFlow.onEach { enabled ->
             _uiState.update { it.copy(autoSkipRecap = enabled) }
         }.launchIn(viewModelScope)
@@ -463,9 +444,6 @@ class SettingsViewModel(
         }.launchIn(viewModelScope)
         playerSettingsStore.subtitleBrightnessFlow.onEach { brightness ->
             _uiState.update { it.copy(subtitleBrightness = brightness) }
-        }.launchIn(viewModelScope)
-        playerSettingsStore.subtitleBrightnessDeviceOverrideFlow.onEach { enabled ->
-            _uiState.update { it.copy(subtitleBrightnessDeviceOverride = enabled) }
         }.launchIn(viewModelScope)
         playerSettingsStore.subtitleBrightnessSupportedFlow.onEach { supported ->
             _uiState.update { it.copy(subtitleBrightnessSupported = supported) }
@@ -530,22 +508,6 @@ class SettingsViewModel(
         viewModelScope.launch { playerSettingsStore.setHdrEnabled(enabled) }
     }
 
-    fun setMatchContentFrameRate(enabled: Boolean) {
-        viewModelScope.launch { playerSettingsStore.setMatchContentFrameRate(enabled) }
-    }
-
-    fun setForceHdrPassthrough(enabled: Boolean) {
-        viewModelScope.launch { playerSettingsStore.setForceHdrPassthrough(enabled) }
-    }
-
-    fun setTrueBlackBars(enabled: Boolean) {
-        viewModelScope.launch { playerSettingsStore.setTrueBlackBars(enabled) }
-    }
-
-    fun setAppPackedAudioPassthrough(enabled: Boolean) {
-        viewModelScope.launch { playerSettingsStore.setAppPackedAudioPassthrough(enabled) }
-    }
-
     fun setNextUpPromptSeconds(value: Int) {
         viewModelScope.launch { playerSettingsStore.setNextUpPromptSeconds(value) }
     }
@@ -608,27 +570,6 @@ class SettingsViewModel(
      */
     private fun setCardPresentation(presentation: CardPresentation) {
         cardPresentationStore.set(presentation, deviceOnly = false)
-    }
-
-    /**
-     * "Only this device": ON pins the current presentation at
-     * `profile_device`; OFF deletes that row so resolution falls back to the
-     * client-family value.
-     */
-    fun setCardDeviceOnly(enabled: Boolean) {
-        if (enabled) {
-            cardPresentationStore.set(
-                _uiState.value.cardPresentation.presentation,
-                deviceOnly = true,
-            )
-        } else {
-            viewModelScope.launch { cardPresentationStore.clearDeviceOverride() }
-        }
-    }
-
-    /** Deletes the `profile_client` row so the profile-wide value applies. */
-    fun useCardProfileDefault() {
-        viewModelScope.launch { cardPresentationStore.useProfileDefault() }
     }
 
     // -- Spoilers --
@@ -782,14 +723,6 @@ class SettingsViewModel(
 
     fun setSubtitleBrightness(range: org.siloserver.silo.model.settings.SubtitleDynamicRange, percent: Int) {
         viewModelScope.launch { playerSettingsStore.updateSubtitleBrightness { it.withRange(range, percent) } }
-    }
-
-    fun setSubtitleBrightnessDeviceOverrideEnabled(enabled: Boolean) {
-        viewModelScope.launch { playerSettingsStore.setSubtitleBrightnessDeviceOverrideEnabled(enabled) }
-    }
-
-    fun resetSubtitleBrightness() {
-        viewModelScope.launch { playerSettingsStore.resetSubtitleBrightness() }
     }
 
     /** Restores subtitle font, color, background, position, and brightness to defaults. */

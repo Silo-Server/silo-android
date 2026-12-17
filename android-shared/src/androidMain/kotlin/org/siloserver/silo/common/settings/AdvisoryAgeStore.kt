@@ -58,10 +58,7 @@ interface AdvisoryAgeStore {
 class DefaultAdvisoryAgeStore private constructor(
     private val repository: SettingsRepository,
     private val scope: CoroutineScope,
-    private val getActiveProfileId: suspend () -> String?,
-    private val getServerUrl: suspend () -> String?,
     private val captureAuthority: suspend () -> AuthScopeSnapshot?,
-    private val getActiveAccountId: suspend () -> String?,
     private val cache: AdvisoryAgeCache,
     identityChanges: Flow<Unit>,
 ) : AdvisoryAgeStore {
@@ -70,18 +67,12 @@ class DefaultAdvisoryAgeStore private constructor(
         context: Context,
         repository: SettingsRepository,
         scope: CoroutineScope,
-        getActiveProfileId: suspend () -> String?,
-        getServerUrl: suspend () -> String?,
         captureAuthority: suspend () -> AuthScopeSnapshot?,
-        getActiveAccountId: suspend () -> String? = { null },
         identityChanges: Flow<Unit> = emptyFlow(),
     ) : this(
         repository = repository,
         scope = scope,
-        getActiveProfileId = getActiveProfileId,
-        getServerUrl = getServerUrl,
         captureAuthority = captureAuthority,
-        getActiveAccountId = getActiveAccountId,
         cache = SharedPreferencesAdvisoryAgeCache(
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
         ),
@@ -119,8 +110,8 @@ class DefaultAdvisoryAgeStore private constructor(
     }
 
     private suspend fun onIdentityChanged() {
-        val identity = currentIdentity()
         val authority = captureAuthority()
+        val identity = authority?.cacheIdentity()
         val startGeneration = synchronized(lock) {
             resetLocked()
             stateIdentity = identity
@@ -132,13 +123,13 @@ class DefaultAdvisoryAgeStore private constructor(
     }
 
     override suspend fun hydrateIfNeeded() {
-        if (hasHydrated && stateIdentity == currentIdentity()) return
+        if (hasHydrated && stateIdentity == captureAuthority()?.cacheIdentity()) return
         refresh()
     }
 
     override suspend fun refresh(): Unit = refreshLock.withLock {
-        val identity = currentIdentity() ?: return
-        val authority = captureAuthority()
+        val authority = captureAuthority() ?: return
+        val identity = authority.cacheIdentity() ?: return
         val startGeneration: Int
         val startEpoch: Long
         synchronized(lock) {
@@ -256,10 +247,8 @@ class DefaultAdvisoryAgeStore private constructor(
         latestRequest = 0L
     }
 
-    private suspend fun currentIdentity(): String? = AccountScopedKeys.readStable(getActiveAccountId) { accountId ->
-        val profileId = getActiveProfileId()?.takeIf { it.isNotBlank() } ?: return@readStable null
-        AccountScopedKeys.identity(getServerUrl().orEmpty(), accountId, profileId)
-    }
+    private fun AuthScopeSnapshot.cacheIdentity(): String? =
+        profileId?.takeIf { it.isNotBlank() }?.let { AccountScopedKeys.identity(serverUrl, accountId, it) }
 
     internal companion object {
         const val PREFS_NAME = "silo_advisory_age"
@@ -275,18 +264,15 @@ class DefaultAdvisoryAgeStore private constructor(
         internal fun forTest(
             repository: SettingsRepository,
             scope: CoroutineScope,
-            getActiveProfileId: suspend () -> String? = { "profile-1" },
-            getServerUrl: suspend () -> String? = { "https://server.test" },
-            captureAuthority: suspend () -> AuthScopeSnapshot? = { null },
+            captureAuthority: suspend () -> AuthScopeSnapshot? = {
+                AuthScopeSnapshot("server", "profile-1", "https://server.test", null)
+            },
             cache: AdvisoryAgeCache = InMemoryAdvisoryAgeCache(),
             identityChanges: Flow<Unit> = emptyFlow(),
         ): DefaultAdvisoryAgeStore = DefaultAdvisoryAgeStore(
             repository = repository,
             scope = scope,
-            getActiveProfileId = getActiveProfileId,
-            getServerUrl = getServerUrl,
             captureAuthority = captureAuthority,
-            getActiveAccountId = { null },
             cache = cache,
             identityChanges = identityChanges,
         )

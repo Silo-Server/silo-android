@@ -60,8 +60,7 @@ data class CardPresentationUiState(
  *
  * Unlike overlays this key resolves through the like-client layer
  * (`profile_device > profile_client > profile > default`), so the store also
- * reports the resolved [CardPresentationSource] — the settings UI derives the
- * "Only this device" toggle and "Use profile default" action from it.
+ * reports the resolved [CardPresentationSource] for legacy device overrides.
  */
 interface CardPresentationStore {
     val state: StateFlow<CardPresentationUiState>
@@ -106,6 +105,7 @@ class DefaultCardPresentationStore(
     private val getActiveProfileId: suspend () -> String?,
     private val getServerUrl: suspend () -> String?,
     private val getDeviceMetadata: suspend () -> SiloDeviceMetadata?,
+    private val captureAuthority: suspend () -> org.siloserver.silo.network.AuthScopeSnapshot?,
     private val getActiveAccountId: suspend () -> String? = { null },
 ) : CardPresentationStore {
 
@@ -320,22 +320,25 @@ class DefaultCardPresentationStore(
                     }
                 }
                 if (superseded) return@withLock
+                val owner = captureAuthority()
+                val identity = currentIdentity()
+                if (owner?.profileId == null || identity == null || writeGeneration != generation ||
+                    owner.profileId != identity.profileId || owner.serverUrl != identity.serverUrl ||
+                    owner.accountId != identity.accountId
+                ) {
+                    rollbackFailedWrite(edit, generation, null)
+                    return@withLock
+                }
                 val value = presentation.toJsonElement()
                 val result = if (deviceOnly) {
-                    repository.setProfileDeviceValue(SETTING_KEY, value)
+                    repository.setProfileDeviceValue(SETTING_KEY, value, owner)
                 } else {
-                    val put = repository.setProfileClientValue(SETTING_KEY, value)
-                    // Safeguard (gpt-2): clear any stale `profile_device` override
-                    // so a legacy device override never silently shadows the
-                    // client-family edit. Missing row (404) is treated as success.
-                    if (put is ApiResult.Success) {
-                        repository.clearProfileDeviceValue(SETTING_KEY)
-                    }
-                    put
+                    // A device override outranks the family preference until the delete succeeds.
+                    val put = repository.setProfileClientValue(SETTING_KEY, value, owner)
+                    if (put is ApiResult.Success) repository.clearProfileDeviceValue(SETTING_KEY, owner) else put
                 }
                 when (result) {
                     is ApiResult.Success -> {
-                        val identity = currentIdentity()
                         val persisted = synchronized(stateLock) {
                             if (writeGeneration != generation) return@synchronized false
                             // Invalidate any refresh captured before this PUT.
@@ -349,7 +352,7 @@ class DefaultCardPresentationStore(
                             }
                             true
                         }
-                        if (persisted && identity != null) {
+                        if (persisted) {
                             writeCachedState(identity, optimistic)
                         }
                     }

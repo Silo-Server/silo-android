@@ -36,8 +36,5 @@ fun SettingsSaveError.text(): String = when (this) {
         R.string.settings_spoilers_saveFailed,
         detail ?: stringResource(R.string.settings_spoilers_saveFailedDetail),
     )
-    is SettingsSaveError.AdvisoryAge -> stringResource(
-        R.string.settings_spoilers_saveFailed,
-        detail ?: stringResource(R.string.settings_spoilers_saveFailedDetail),
-    )
+    is SettingsSaveError.AdvisoryAge -> stringResource(R.string.settings_general_advisoryAgeSaveFailed)
 }

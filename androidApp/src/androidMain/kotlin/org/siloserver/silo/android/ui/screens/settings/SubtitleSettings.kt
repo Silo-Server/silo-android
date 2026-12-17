@@ -3,7 +3,8 @@ package org.siloserver.silo.android.ui.screens.settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -143,7 +144,7 @@ fun PinnedSubtitlePreview(
                             fontFamily = fontFamily,
                             fontSize = fontSize,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.offset(x.dp, y.dp),
+                            modifier = Modifier.offset(x.dp, y.dp).clearAndSetSemantics { },
                         )
                     }
                 }
@@ -178,7 +179,7 @@ fun PinnedSubtitlePreview(
                                 ),
                                 chipShape,
                             )
-                            .clickable { onPreviewRangeChanged(range) }
+                            .selectable(selected = selected) { onPreviewRangeChanged(range) }
                             .padding(vertical = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -397,26 +398,24 @@ fun SubtitleAppearanceControlsSection(
                 }
             }
 
-            // ONE unified "This device only" switch (`gpt-5`, `gpt-13`)
-            SettingsSwitchRow(
-                label = stringResource(CommonR.string.settings_subtitles_thisDeviceOnly),
-                description = stringResource(
-                    if (subtitleUsesDeviceOverride) {
-                        CommonR.string.settings_subtitles_thisDeviceOnlyOnCaption
-                    } else {
-                        CommonR.string.settings_subtitles_thisDeviceOnlyOffCaption
-                    },
-                ),
-                checked = subtitleUsesDeviceOverride,
-                onCheckedChange = onSubtitleDeviceOverrideChanged,
-            )
-
             // Reset subtitle style (resets both appearance & brightness)
             SettingsDestructiveRow(
                 label = stringResource(CommonR.string.settings_subtitles_resetStyle),
                 onClick = { confirmingReset = true },
             )
         }
+        SettingsSwitchRow(
+            label = stringResource(CommonR.string.settings_subtitles_thisDeviceOnly),
+            description = stringResource(
+                if (subtitleUsesDeviceOverride) {
+                    CommonR.string.settings_subtitles_thisDeviceOnlyOnCaption
+                } else {
+                    CommonR.string.settings_subtitles_thisDeviceOnlyOffCaption
+                },
+            ),
+            checked = subtitleUsesDeviceOverride,
+            onCheckedChange = onSubtitleDeviceOverrideChanged,
+        )
     }
 
     if (confirmingReset) {
@@ -454,7 +453,7 @@ internal object SubtitleBrightnessLabels {
 }
 
 private fun previewColor(hex: String): Color =
-    runCatching { Color(hex.toColorInt()) }.getOrDefault(Color.White)
+    runCatching { Color(("#" + hex.removePrefix("#")).toColorInt()) }.getOrDefault(Color.White)
 
 internal object SubtitleOptionLabels {
     val FONT_SIZES = listOf(

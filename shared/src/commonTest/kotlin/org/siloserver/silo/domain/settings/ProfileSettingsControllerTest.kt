@@ -86,6 +86,26 @@ class ProfileSettingsControllerTest {
         }
     }
 
+    @Test
+    fun `subtitle save pins both writes and readback to the initiating profile`() = runTest {
+        val owner = AuthScopeSnapshot("server", "a", "https://example.test", null)
+        var active = owner
+        val api = FakeSettingsApi(putResult = {
+            active = owner.copy(profileId = "b")
+            ApiResult.Success(StoredSettingValue(key = it, scope = "profile"))
+        })
+        val controller = ProfileSettingsController(SettingsRepository(api), captureAuthority = { active })
+        assertTrue(controller.setSubtitleMode("always").succeeded)
+        assertEquals<List<AuthScopeSnapshot?>>(listOf(owner, owner), api.writeAuthorities)
+        assertEquals<List<AuthScopeSnapshot?>>(listOf(owner), api.readAuthorities)
+    }
+
+    @Test
+    fun `subtitle save fails when the old device override cannot be removed`() = runTest {
+        val api = FakeSettingsApi(deleteResult = ApiResult.Error(503, "unavailable", "Retry"))
+        assertFalse(controllerFor(api).setShowForcedSubtitles(false).succeeded)
+    }
+
     private fun controllerFor(api: SettingsApi) =
         ProfileSettingsController(SettingsRepository(api))
 

@@ -12,6 +12,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -48,6 +50,7 @@ import org.siloserver.silo.common.profiles.ProfileLaunchBehavior
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
 import org.siloserver.silo.common.settings.TitleArtStore
 import org.siloserver.silo.common.settings.UseProfileSettingsCopy
+import org.siloserver.silo.model.settings.PlaybackSettingsKeys
 import org.siloserver.silo.common.settings.effectiveSubtitleBrightness
 import org.siloserver.silo.common.settings.profileLaunchDescription
 import org.siloserver.silo.common.settings.profileLaunchTitle
@@ -173,7 +176,7 @@ private fun SettingsGeneralHost(
     val watchPartyExperiment: WatchPartyExperiment = koinInject()
     val watchPartyEnabled by watchPartyExperiment.enabled.collectAsState()
     val roomSession: RoomSession = koinInject()
-    val activeRoom by roomSession.room.collectAsState()
+    val settingsScope = rememberCoroutineScope()
     var confirmDisableWatchParty by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(appLanguageStore) { appLanguageStore.refresh() }
@@ -248,10 +251,12 @@ private fun SettingsGeneralHost(
                     description = stringResource(CommonR.string.settings_general_watchPartySubtitle),
                     checked = watchPartyEnabled,
                     onCheckedChange = { enable ->
-                        if (!enable && activeRoom != null) {
-                            confirmDisableWatchParty = true
-                        } else {
-                            watchPartyExperiment.setEnabled(enable)
+                        settingsScope.launch {
+                            if (!enable && (roomSession.room.value != null || roomSession.isActive())) {
+                                confirmDisableWatchParty = true
+                            } else {
+                                watchPartyExperiment.setEnabled(enable)
+                            }
                         }
                     },
                 )
@@ -350,7 +355,7 @@ private fun SettingsAppearanceHost(
         item(key = "home") {
             SettingsSection(title = stringResource(CommonR.string.settings_section_home)) {
                 SettingsNavigationRow(
-                    label = stringResource(CommonR.string.settings_appearance_homeScreen),
+                    label = stringResource(CommonR.string.settings_homeSections_title),
                     value = stringResource(CommonR.string.settings_appearance_customizeRows),
                     onClick = { showHomeSectionsEditor = true },
                 )
@@ -377,6 +382,13 @@ private fun SettingsAppearanceHost(
                     onModeSelected = viewModel::setThemeMusicMode,
                     showDivider = hasTitleArt,
                 )
+                if (PlaybackSettingsKeys.hasDeviceOverride(state.deviceOverrides, PlaybackSettingsKeys.ThemeMusicEnabled)) {
+                    SettingsButtonRow(
+                        label = UseProfileSettingsCopy.rowDescription(stringResource(CommonR.string.settings_themeMusic_title)),
+                        labelColor = org.siloserver.silo.common.ui.settings.TheatreGlassColors.PrimaryText,
+                        onClick = { viewModel.useProfileSetting(PlaybackSettingsKeys.ThemeMusicEnabled) },
+                    )
+                }
                 if (state.advisoryAge.isSupported) {
                     SettingsSwitchRow(
                         label = stringResource(CommonR.string.settings_general_showAdvisoryAge),
@@ -542,7 +554,6 @@ private fun SettingsPlaybackHost(
             SettingsSection(title = null) {
                 SettingsNavigationRow(
                     label = stringResource(CommonR.string.settings_playback_advanced),
-                    description = stringResource(CommonR.string.settings_playback_advancedSubtitle),
                     onClick = onOpenAdvanced,
                 )
             }
@@ -580,17 +591,9 @@ fun SettingsPlaybackAdvancedScreen(viewModel: SettingsViewModel, onBackClick: ()
                 hdrEnabled = state.hdrEnabled,
                 dolbyVisionEnabled = state.dolbyVisionEnabled,
                 dvProfile7HDR10Fallback = state.dvProfile7HDR10Fallback,
-                matchContentFrameRate = state.matchContentFrameRate,
-                forceHdrPassthrough = state.forceHdrPassthrough,
-                trueBlackBars = state.trueBlackBars,
-                appPackedAudioPassthrough = state.appPackedAudioPassthrough,
                 onHdrEnabledChanged = viewModel::setHdrEnabled,
                 onDolbyVisionEnabledChanged = viewModel::setDolbyVisionEnabled,
                 onDvProfile7HDR10FallbackChanged = viewModel::setDvProfile7HDR10Fallback,
-                onMatchContentFrameRateChanged = viewModel::setMatchContentFrameRate,
-                onForceHdrPassthroughChanged = viewModel::setForceHdrPassthrough,
-                onTrueBlackBarsChanged = viewModel::setTrueBlackBars,
-                onAppPackedAudioPassthroughChanged = viewModel::setAppPackedAudioPassthrough,
             )
         }
     }
@@ -605,17 +608,9 @@ internal fun SettingsPlaybackAdvancedPane(viewModel: SettingsViewModel) {
                 hdrEnabled = state.hdrEnabled,
                 dolbyVisionEnabled = state.dolbyVisionEnabled,
                 dvProfile7HDR10Fallback = state.dvProfile7HDR10Fallback,
-                matchContentFrameRate = state.matchContentFrameRate,
-                forceHdrPassthrough = state.forceHdrPassthrough,
-                trueBlackBars = state.trueBlackBars,
-                appPackedAudioPassthrough = state.appPackedAudioPassthrough,
                 onHdrEnabledChanged = viewModel::setHdrEnabled,
                 onDolbyVisionEnabledChanged = viewModel::setDolbyVisionEnabled,
                 onDvProfile7HDR10FallbackChanged = viewModel::setDvProfile7HDR10Fallback,
-                onMatchContentFrameRateChanged = viewModel::setMatchContentFrameRate,
-                onForceHdrPassthroughChanged = viewModel::setForceHdrPassthrough,
-                onTrueBlackBarsChanged = viewModel::setTrueBlackBars,
-                onAppPackedAudioPassthroughChanged = viewModel::setAppPackedAudioPassthrough,
             )
         }
     }

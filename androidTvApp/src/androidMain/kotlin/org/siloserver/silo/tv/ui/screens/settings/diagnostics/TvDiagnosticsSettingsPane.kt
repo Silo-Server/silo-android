@@ -1,6 +1,7 @@
 package org.siloserver.silo.tv.ui.screens.settings.diagnostics
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -401,7 +402,10 @@ internal fun TvUrlQrDialog(
             ) {
                 Text(text = title, style = TvPlayerType.DialogTitle)
                 Text(
-                    text = stringResource(CommonR.string.diagnostics_privacyPolicy_scan),
+                    text = stringResource(
+                        if (url == SettingsAcknowledgements.SOURCE_CODE_URL) CommonR.string.settings_about_sourceCodeScan
+                        else CommonR.string.diagnostics_privacyPolicy_scan,
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -480,7 +484,7 @@ internal fun TvAcknowledgementsDialog(onDismiss: () -> Unit) {
                     }
                     items(SettingsAcknowledgements.serviceCredits, key = { it.name }) { credit ->
                         Column(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().focusable(),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
@@ -506,12 +510,13 @@ internal fun TvAcknowledgementsDialog(onDismiss: () -> Unit) {
                     item {
                         Text(
                             text = stringResource(CommonR.string.settings_about_trademarkNotice),
+                            modifier = Modifier.focusable(),
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
                             color = TheatreGlassColors.TertiaryText,
                         )
                     }
                     item {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(modifier = Modifier.focusable(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = stringResource(CommonR.string.settings_about_openSourceHeader).uppercase(),
                                 style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),

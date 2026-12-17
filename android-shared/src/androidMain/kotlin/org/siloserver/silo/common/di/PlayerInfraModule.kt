@@ -351,6 +351,7 @@ val playerInfraModule = module {
             context = androidContext(),
             repository = get<SettingsRepository>(),
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+            captureAuthority = { get<TokenManager>().snapshotCurrentScope() },
             getActiveProfileId = { get<ProfileRepository>().getActiveProfileId() },
             getServerUrl = { get<TokenManager>().getServerUrl() },
             getDeviceMetadata = { get<DeviceMetadataProvider>().current() },
@@ -409,10 +410,7 @@ val playerInfraModule = module {
             context = androidContext(),
             repository = get<SettingsRepository>(),
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-            getActiveProfileId = { get<ProfileRepository>().getActiveProfileId() },
-            getServerUrl = { get<TokenManager>().getServerUrl() },
             captureAuthority = { get<TokenManager>().snapshotCurrentScope() },
-            getActiveAccountId = { get<TokenManager>().getCurrentAccountId() },
             identityChanges = identityChanges,
         )
     }

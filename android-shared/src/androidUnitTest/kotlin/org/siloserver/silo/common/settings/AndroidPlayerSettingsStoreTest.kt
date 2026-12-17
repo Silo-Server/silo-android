@@ -77,11 +77,16 @@ class AndroidPlayerSettingsStoreTest {
                     org.siloserver.silo.model.settings.StoredSettingValue(key, scope.scope.wire, value = value),
                 )
             }
+            override suspend fun deleteValue(
+                key: String, scope: SettingScopeIdentity, profileId: String?,
+                authority: org.siloserver.silo.network.AuthScopeSnapshot?,
+            ) = ApiResult.Success(Unit)
         }
         try {
             val store = DefaultCardPresentationStore(
                 FakeLegacyCache.stubContext(), org.siloserver.silo.repository.SettingsRepository(api), this,
                 { "profile" }, { "https://example.invalid" }, { null },
+                captureAuthority = { org.siloserver.silo.network.AuthScopeSnapshot("server", "profile", "https://example.invalid", null) },
             )
             store.refresh()
             assertEquals(CardPresentationSupport.Supported, store.state.value.support)
@@ -1167,15 +1172,18 @@ class AndroidPlayerSettingsStoreTest {
 
     @Test
     fun `resetAllDeviceSettings clears the markers and reports whether the clears landed`() = runTest {
-        val store = newStore(repository = SettingsRepository(FakeSettingsApi()))
+        val api = FakeSettingsApi(mapOf(defaulted(PlaybackSettingsKeys.AutoSkipCredits, JsonPrimitive(false))))
+        val store = newStore(repository = SettingsRepository(api))
         store.setAutoSkipCredits(true)
         assertTrue(store.resetAllDeviceSettings())
         assertEquals(emptySet(), store.deviceOverrideKeysFlow.first())
 
         // Offline: the deletes stay queued, and the caller must not claim the
         // profile's settings already apply.
+        store.setAutoSkipCredits(true)
         fakeFlusher.pending = setOf(PlaybackSettingsKeys.AutoSkipCredits)
         assertFalse(store.resetAllDeviceSettings())
+        assertTrue(PlaybackSettingsKeys.AutoSkipCredits in store.deviceOverrideKeysFlow.first())
     }
 
     @Test
@@ -1344,6 +1352,35 @@ class AndroidPlayerSettingsStoreTest {
         val flushed = fakeFlusher.calls.filterNot { it.isDelete }.associate { it.key to it.value }
         assertEquals("true", flushed[SettingKeys.UI_THEME_MUSIC_ENABLED])
         assertEquals("true", flushed[SettingKeys.UI_THEME_MUSIC_LOOP])
+    }
+
+    @Test
+    fun `older server does not let a retained Off suppress next episode`() = runTest {
+        var revision = capabilitiesAt(33)
+        val store = brightnessStore({ revision }, FakeSettingsApi(), "next_up")
+        store.refreshFromServer()
+        store.setNextEpisodeMode(org.siloserver.silo.model.settings.NextEpisodeMode.Off)
+        assertFalse(store.nextUpEnabledFlow.first())
+
+        revision = capabilitiesAt(32)
+        store.refreshFromServer()
+        assertFalse(store.nextUpEnabledSupportedFlow.first())
+        assertTrue(store.nextUpEnabledFlow.first())
+        store.setNextEpisodeMode(org.siloserver.silo.model.settings.NextEpisodeMode.AutoPlay)
+        assertTrue(store.nextUpEnabledFlow.first())
+        assertTrue(store.autoPlayNextFlow.first())
+    }
+
+    @Test
+    fun `a pending brightness edit does not suppress a refreshed subtitle style`() = runTest {
+        val api = FakeSettingsApi()
+        val store = newStore(repository = SettingsRepository(api))
+        store.setSubtitleAppearance(SubtitleAppearance.DEFAULT.copy(fontColor = "#facc15"))
+        val fresh = SubtitleAppearance.DEFAULT.copy(fontColor = "#ff0000")
+        api.effective = mapOf(stored(PlaybackSettingsKeys.SubtitleAppearance, Json.parseToJsonElement(fresh.toJsonString())))
+        fakeFlusher.pending = setOf(PlaybackSettingsKeys.SubtitleBrightness)
+        store.refreshFromServer()
+        assertEquals(fresh.fontColor, store.subtitleAppearanceFlow.first().fontColor)
     }
 
     // ---- Subtitle brightness (revision 32) -----------------------------
@@ -2001,6 +2038,7 @@ class AndroidPlayerSettingsStoreTest {
     @Test
     fun `card presentation write at profile_client also clears any stale profile_device override`() = runTest {
         val client = io.ktor.client.HttpClient()
+        var failDelete = true
         val ops = mutableListOf<String>()
         val api = object : SettingsApi(
             org.siloserver.silo.network.apiv2.SettingsV2Api(
@@ -2055,8 +2093,9 @@ class AndroidPlayerSettingsStoreTest {
                 profileId: String?,
                 authority: org.siloserver.silo.network.AuthScopeSnapshot?,
             ): ApiResult<Unit> {
+                assertEquals("profile", authority?.profileId)
                 ops += "delete:${scope.scope.wire}"
-                return ApiResult.Success(Unit)
+                return if (failDelete) ApiResult.Error(503, "unavailable", "Retry") else ApiResult.Success(Unit)
             }
         }
         try {
@@ -2067,10 +2106,24 @@ class AndroidPlayerSettingsStoreTest {
                 { "profile" },
                 { "https://example.invalid" },
                 { null },
+                captureAuthority = { org.siloserver.silo.network.AuthScopeSnapshot("server", "profile", "https://example.invalid", null) },
             )
             store.refresh()
             assertEquals(CardPresentationSource.DeviceOverride, store.state.value.source)
 
+            store.set(
+                org.siloserver.silo.model.settings.CardPresentation(
+                    posterSize = org.siloserver.silo.model.settings.CardPosterSize.Large,
+                ),
+                deviceOnly = false,
+            )
+            advanceUntilIdle()
+            assertEquals(CardPresentationSource.DeviceOverride, store.state.value.source)
+            assertEquals(org.siloserver.silo.model.settings.CardPosterSize.Compact, store.state.value.presentation.posterSize)
+            assertEquals("Retry", store.lastError.value)
+
+            failDelete = false
+            ops.clear()
             store.set(
                 org.siloserver.silo.model.settings.CardPresentation(
                     posterSize = org.siloserver.silo.model.settings.CardPosterSize.Large,

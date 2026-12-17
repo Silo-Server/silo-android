@@ -226,9 +226,8 @@ interface PlayerSettingsStore {
         get() = flowOf(SubtitleBrightness.DEFAULT)
 
     /**
-     * Whether this device keeps its own subtitle brightness. Independent of
-     * [subtitleUsesDeviceOverrideFlow]: an OLED TV can dim HDR subtitles for
-     * itself while the profile's font and size still apply, and the reverse.
+     * Whether this device has a stored brightness row. The unified switch
+     * uses [subtitleUsesDeviceOverrideFlow] even for legacy partial overrides.
      */
     val subtitleBrightnessDeviceOverrideFlow: Flow<Boolean>
         get() = flowOf(false)
@@ -336,17 +335,10 @@ interface PlayerSettingsStore {
     /**
      * Applies [transform] to the stored subtitle brightness in one
      * transaction and queues the result at the scope
-     * [subtitleBrightnessDeviceOverrideFlow] names: this device's own row
+     * [subtitleUsesDeviceOverrideFlow] names: this device's own row
      * while it is on, the profile's otherwise.
      */
     suspend fun updateSubtitleBrightness(transform: (SubtitleBrightness) -> SubtitleBrightness) = Unit
-
-    /**
-     * "Only on This Device" for subtitle brightness. On pins the brightness
-     * on screen to this device; off clears this device's row so the
-     * profile's brightness applies again.
-     */
-    suspend fun setSubtitleBrightnessDeviceOverrideEnabled(enabled: Boolean) = Unit
 
     /** Every range back to 100%, at the scope [updateSubtitleBrightness] would use. */
     suspend fun resetSubtitleBrightness() = updateSubtitleBrightness { SubtitleBrightness.DEFAULT }

@@ -308,17 +308,9 @@ fun PlaybackAdvancedSection(
     hdrEnabled: Boolean,
     dolbyVisionEnabled: Boolean,
     dvProfile7HDR10Fallback: Boolean,
-    matchContentFrameRate: Boolean,
-    forceHdrPassthrough: Boolean,
-    trueBlackBars: Boolean,
-    appPackedAudioPassthrough: Boolean,
     onHdrEnabledChanged: (Boolean) -> Unit,
     onDolbyVisionEnabledChanged: (Boolean) -> Unit,
     onDvProfile7HDR10FallbackChanged: (Boolean) -> Unit,
-    onMatchContentFrameRateChanged: (Boolean) -> Unit,
-    onForceHdrPassthroughChanged: (Boolean) -> Unit,
-    onTrueBlackBarsChanged: (Boolean) -> Unit,
-    onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     SettingsSection(
@@ -343,27 +335,6 @@ fun PlaybackAdvancedSection(
                 onCheckedChange = onDvProfile7HDR10FallbackChanged,
             )
         }
-        SettingsSwitchRow(
-            label = stringResource(CommonR.string.settingsManifest_player_match_frame_rate_label),
-            checked = matchContentFrameRate,
-            onCheckedChange = onMatchContentFrameRateChanged,
-        )
-        SettingsSwitchRow(
-            label = stringResource(CommonR.string.settings_video_forceHdrPassthrough),
-            checked = forceHdrPassthrough,
-            onCheckedChange = onForceHdrPassthroughChanged,
-        )
-        SettingsSwitchRow(
-            label = stringResource(CommonR.string.settings_video_trueBlackBars),
-            checked = trueBlackBars,
-            onCheckedChange = onTrueBlackBarsChanged,
-        )
-        SettingsSwitchRow(
-            label = stringResource(CommonR.string.settings_audio_directHdAudio),
-            description = stringResource(CommonR.string.settings_audio_directHdAudioFooter),
-            checked = appPackedAudioPassthrough,
-            onCheckedChange = onAppPackedAudioPassthroughChanged,
-        )
     }
 }
 

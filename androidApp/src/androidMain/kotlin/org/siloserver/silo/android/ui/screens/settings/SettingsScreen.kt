@@ -4,7 +4,8 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.selection.selectable
 import org.siloserver.silo.android.ui.theme.SiloAccent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -371,6 +372,10 @@ private fun TabletTwoPaneSettings(
     var query by rememberSaveable { mutableStateOf("") }
     val search = SettingsSearch(query)
 
+    BackHandler(enabled = detailSubpage != TabletDetailSubpage.Root) {
+        detailSubpage = TabletDetailSubpage.Root
+    }
+
     // Keep selection valid if Downloads disappears after capability refresh
     val activeCategory = if (selectedCategory in visibleCategories) {
         selectedCategory
@@ -442,7 +447,7 @@ private fun TabletTwoPaneSettings(
                                     Modifier
                                 },
                             )
-                            .clickable(role = Role.Tab) {
+                            .selectable(selected = selected, role = Role.Tab) {
                                 selectedCategory = category
                                 detailSubpage = TabletDetailSubpage.Root
                             }
@@ -546,57 +551,63 @@ private fun TabletTwoPaneSettings(
 }
 
 @Composable
-private fun matchesCategory(category: MobileSettingsCategory, search: SettingsSearch): Boolean = when (category) {
-    MobileSettingsCategory.General -> search.matches(
-        *searchTerms(
-            CommonR.string.settings_search_terms_profileSelection,
-            "general", "startup", "profile selection", "language", "app language",
-            "metadata", "audiobooks", "watch party", "features", "notifications",
-        ),
-    )
-    MobileSettingsCategory.Appearance -> search.matches(
-        *searchTerms(
-            CommonR.string.settings_search_terms_interface,
-            "appearance", "interface", "home", "cards", "posters", "title art",
-            "theme music", "advisory age", "spoilers", "unwatched", "blur", "descriptions",
-        ),
-    )
-    MobileSettingsCategory.Playback -> search.matches(
-        *searchTerms(
-            CommonR.string.settings_search_terms_playback,
-            "playback", "quality", "resolution", "bitrate", "cellular", "buffering",
-            "connection speed", "audio", "next episode", "skip", "intros", "recaps",
-            "credits", "still watching", "picture-in-picture", "hdr", "dolby vision",
-            "passthrough", "advanced", "reset",
-        ),
-    )
-    MobileSettingsCategory.Subtitles -> search.matches(
-        *searchTerms(
-            CommonR.string.settings_search_terms_subtitles,
-            "subtitles", "captions", "language", "mode", "forced", "font", "color",
-            "background", "outline", "position", "brightness", "hdr", "dolby vision",
-        ),
-    )
-    MobileSettingsCategory.Downloads -> search.matches(
-        *searchTerms(
-            CommonR.string.settings_search_terms_downloads,
-            "downloads", "offline", "quality", "wi-fi", "watched", "cleanup", "storage",
-        ),
-    )
-    MobileSettingsCategory.AccountServer -> search.matches(
-        *searchTerms(
-            CommonR.string.settings_search_terms_server,
-            "account", "server", "servers", "pair", "tv", "device", "sign in", "external",
-        ),
-    )
-    MobileSettingsCategory.SupportAbout -> search.matches(
-        *searchTerms(
-            CommonR.string.settings_search_terms_diagnostics,
-            "support", "about", "diagnostics", "crash", "debug", "version", "privacy",
-            "acknowledgements", "licenses", "source code",
-        ),
-    )
-}
+private fun matchesCategory(category: MobileSettingsCategory, search: SettingsSearch): Boolean =
+    search.matches(stringResource(category.titleRes), stringResource(category.subtitleRes)) || when (category) {
+        MobileSettingsCategory.General -> search.matches(
+            *searchTerms(CommonR.string.settings_search_terms_experimental),
+            *searchTerms(CommonR.string.settings_search_terms_notifications),
+            *searchTerms(
+                CommonR.string.settings_search_terms_profileSelection,
+                "general", "startup", "profile selection", "language", "app language",
+                "metadata", "audiobooks", "watch party", "features", "notifications",
+            ),
+        )
+        MobileSettingsCategory.Appearance -> search.matches(
+            *searchTerms(
+                CommonR.string.settings_search_terms_interface,
+                "appearance", "interface", "home", "cards", "posters", "title art",
+                "theme music", "advisory age", "spoilers", "unwatched", "blur", "descriptions",
+            ),
+        )
+        MobileSettingsCategory.Playback -> search.matches(
+            *searchTerms(
+                CommonR.string.settings_search_terms_playback,
+                "playback", "quality", "resolution", "bitrate", "cellular", "buffering",
+                "connection speed", "audio", "next episode", "skip", "intros", "recaps",
+                "credits", "still watching", "picture-in-picture", "hdr", "dolby vision",
+                "passthrough", "advanced", "reset",
+            ),
+        )
+        MobileSettingsCategory.Subtitles -> search.matches(
+            *searchTerms(
+                CommonR.string.settings_search_terms_subtitles,
+                "subtitles", "captions", "language", "mode", "forced", "font", "color",
+                "background", "outline", "position", "brightness", "hdr", "dolby vision",
+            ),
+        )
+        MobileSettingsCategory.Downloads -> search.matches(
+            *searchTerms(
+                CommonR.string.settings_search_terms_downloads,
+                "downloads", "offline", "quality", "wi-fi", "watched", "cleanup", "storage",
+            ),
+        )
+        MobileSettingsCategory.AccountServer -> search.matches(
+            *searchTerms(CommonR.string.settings_search_terms_signIn),
+            *searchTerms(CommonR.string.settings_search_terms_pairDevice),
+            *searchTerms(
+                CommonR.string.settings_search_terms_server,
+                "account", "server", "servers", "pair", "tv", "device", "sign in", "external",
+            ),
+        )
+        MobileSettingsCategory.SupportAbout -> search.matches(
+            *searchTerms(CommonR.string.settings_search_terms_about),
+            *searchTerms(
+                CommonR.string.settings_search_terms_diagnostics,
+                "support", "about", "diagnostics", "crash", "debug", "version", "privacy",
+                "acknowledgements", "licenses", "source code",
+            ),
+        )
+    }
 
 private class SettingsSearch(query: String) {
     private val needle = query.trim()

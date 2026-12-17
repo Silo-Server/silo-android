@@ -319,9 +319,6 @@ class AndroidPlayerSettingsStore(
     override val autoPlayNextFlow: Flow<Boolean> =
         profileScopedFlow(true) { p, s -> p.boolFor(s, PlaybackSettingsKeys.AutoPlayNext, true) }
 
-    override val nextUpEnabledFlow: Flow<Boolean> =
-        profileScopedFlow(true) { p, s -> p.boolFor(s, PlaybackSettingsKeys.NextUpEnabled, true) }
-
     override val nextUpEnabledSupportedFlow: Flow<Boolean> =
         if (contractRevision == null) {
             flowOf(true)
@@ -330,6 +327,12 @@ class AndroidPlayerSettingsStore(
                 scope?.let { contractRevision.stores(it.serverUrl, PlaybackSettingsKeys.NextUpEnabled) } != false
             }.distinctUntilChanged()
         }
+
+    override val nextUpEnabledFlow: Flow<Boolean> =
+        combine(
+            nextUpEnabledSupportedFlow,
+            profileScopedFlow(true) { p, s -> p.boolFor(s, PlaybackSettingsKeys.NextUpEnabled, true) },
+        ) { supported, enabled -> !supported || enabled }.distinctUntilChanged()
 
     override val themeMusicEnabledFlow: Flow<Boolean> =
         profileScopedFlow(false) { p, s -> p.boolFor(s, PlaybackSettingsKeys.ThemeMusicEnabled, false) }
@@ -607,27 +610,14 @@ class AndroidPlayerSettingsStore(
     override suspend fun setAutoPlayNext(value: Boolean) =
         writeBool(PlaybackSettingsKeys.AutoPlayNext, value)
 
-    override suspend fun setNextUpEnabled(value: Boolean) {
-        val key = PlaybackSettingsKeys.NextUpEnabled
-        withScope { scope, store ->
-            store.edit {
-                it[booleanPreferencesKey(scope.keyPrefix + key)] = value
-                markDeviceOverride(it, scope, key)
-                it[unconfirmedKeysKey(scope)] = it[unconfirmedKeysKey(scope)].orEmpty() + key
-            }
-            serverSettingsFlusher.enqueue(scope.profileId, key, value.toString(), scope.serverUrl, scope.authority)
-        }
-    }
+    override suspend fun setNextUpEnabled(value: Boolean) =
+        writeMode(PlaybackSettingsKeys.NextUpEnabled to value)
 
-    override suspend fun setNextEpisodeMode(mode: NextEpisodeMode) {
-        val serverStoresNextUp = withScopeResult { scope, _ ->
-            contractRevision?.stores(scope.serverUrl, PlaybackSettingsKeys.NextUpEnabled) != false
-        } ?: true
-        if (serverStoresNextUp) {
-            setNextUpEnabled(mode.nextUpEnabled)
-        }
-        setAutoPlayNext(mode.autoPlayNext)
-    }
+    override suspend fun setNextEpisodeMode(mode: NextEpisodeMode) =
+        writeMode(
+            PlaybackSettingsKeys.NextUpEnabled to mode.nextUpEnabled,
+            PlaybackSettingsKeys.AutoPlayNext to mode.autoPlayNext,
+        )
 
     override suspend fun setThemeMusicEnabled(value: Boolean) =
         writeBool(PlaybackSettingsKeys.ThemeMusicEnabled, value)
@@ -635,9 +625,27 @@ class AndroidPlayerSettingsStore(
     override suspend fun setThemeMusicLoop(value: Boolean) =
         writeBool(PlaybackSettingsKeys.ThemeMusicLoop, value)
 
-    override suspend fun setThemeMusicMode(mode: ThemeMusicMode) {
-        setThemeMusicEnabled(mode.enabled)
-        setThemeMusicLoop(mode.loop)
+    override suspend fun setThemeMusicMode(mode: ThemeMusicMode) =
+        writeMode(
+            PlaybackSettingsKeys.ThemeMusicEnabled to mode.enabled,
+            PlaybackSettingsKeys.ThemeMusicLoop to mode.loop,
+        )
+
+    // Commit the entire selection for one profile and queue its writes in edit order.
+    private suspend fun writeMode(vararg values: Pair<String, Boolean>) {
+        withScope { scope, store ->
+            store.edit { prefs ->
+                for ((key, value) in values) {
+                    if (key == PlaybackSettingsKeys.NextUpEnabled) {
+                        if (contractRevision?.stores(scope.serverUrl, key) == false) continue
+                        prefs[unconfirmedKeysKey(scope)] = prefs[unconfirmedKeysKey(scope)].orEmpty() + key
+                    }
+                    prefs[booleanPreferencesKey(scope.keyPrefix + key)] = value
+                    markDeviceOverride(prefs, scope, key)
+                    serverSettingsFlusher.enqueue(scope.profileId, key, value.toString(), scope.serverUrl, scope.authority)
+                }
+            }
+        }
     }
 
     override suspend fun setHdrEnabled(value: Boolean) =
@@ -936,14 +944,6 @@ class AndroidPlayerSettingsStore(
         }
     }
 
-    /**
-     * Kept for interface compatibility; routes to the unified Subtitles
-     * "This device only" switch covering appearance, brightness, and timing.
-     */
-    override suspend fun setSubtitleBrightnessDeviceOverrideEnabled(enabled: Boolean) {
-        setSubtitleDeviceOverrideEnabled(enabled)
-    }
-
     private fun writeGranularAppearance(
         prefs: androidx.datastore.preferences.core.MutablePreferences,
         scope: Scope,
@@ -1155,23 +1155,15 @@ class AndroidPlayerSettingsStore(
      */
     override suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) {
         withScope { scope, store ->
-            val snapshot = store.data.first()
-            val overrides = snapshot[deviceOverridesKey(scope)].orEmpty()
-            val flagOn = snapshot.boolFor(scope, PlaybackSettingsKeys.SubtitleUsesDeviceOverride, false)
-            val brightnessOnDevice = PlaybackSettingsKeys.SubtitleBrightness in overrides
-            val appearanceOnDevice = PlaybackSettingsKeys.SubtitleAppearance in overrides
-            val timingOnDevice = PlaybackSettingsKeys.SubtitleSyncMs in overrides
-            if (enabled && flagOn && appearanceOnDevice && brightnessOnDevice) return@withScope
-            if (!enabled && !flagOn && !appearanceOnDevice && !brightnessOnDevice && !timingOnDevice) return@withScope
-
-            if (enabled) {
-                val sanitizedAppearance = snapshot.projectedAppearance(scope).sanitized()
-                val appearanceJson = sanitizedAppearance.toJsonString()
-                val sanitizedBrightness = SubtitleBrightness.decode(
-                    snapshot.stringFor(scope, PlaybackSettingsKeys.SubtitleBrightness, ""),
-                ).sanitized()
-                val brightnessJson = sanitizedBrightness.toJsonString()
-                store.edit {
+            val unstored = keysUnstoredBy(scope.serverUrl)
+            store.edit {
+                if (enabled) {
+                    val sanitizedAppearance = it.projectedAppearance(scope).sanitized()
+                    val appearanceJson = sanitizedAppearance.toJsonString()
+                    val sanitizedBrightness = SubtitleBrightness.decode(
+                        it.stringFor(scope, PlaybackSettingsKeys.SubtitleBrightness, ""),
+                    ).sanitized()
+                    val brightnessJson = sanitizedBrightness.toJsonString()
                     it[booleanPreferencesKey(scope.keyPrefix + PlaybackSettingsKeys.SubtitleUsesDeviceOverride)] = true
                     it[stringPreferencesKey(scope.keyPrefix + PlaybackSettingsKeys.SubtitleAppearance)] = appearanceJson
                     it[stringPreferencesKey(scope.keyPrefix + SAVED_CUSTOM_SUBTITLE_APPEARANCE)] = appearanceJson
@@ -1200,14 +1192,10 @@ class AndroidPlayerSettingsStore(
                         scope.authority,
                         SettingWriteScope.Device,
                     )
-                }
-                serverSettingsFlusher.flushNow()
-            } else {
-                val unstored = keysUnstoredBy(scope.serverUrl)
-                store.edit {
+                } else {
                     val savedCustomKey = stringPreferencesKey(scope.keyPrefix + SAVED_CUSTOM_SUBTITLE_APPEARANCE)
-                    if (snapshot[savedCustomKey] == null) {
-                        snapshot.stringFor(scope, PlaybackSettingsKeys.SubtitleAppearance, "")
+                    if (it[savedCustomKey] == null) {
+                        it.stringFor(scope, PlaybackSettingsKeys.SubtitleAppearance, "")
                             .takeIf { value -> value.isNotBlank() }
                             ?.let { value -> it[savedCustomKey] = value }
                     }
@@ -1223,7 +1211,7 @@ class AndroidPlayerSettingsStore(
                     }
                     val currentTimingOnDevice = PlaybackSettingsKeys.SubtitleSyncMs in it[deviceOverridesKey(scope)].orEmpty()
                     val timingDeviceOnly = keptPerDeviceOnly(scope, PlaybackSettingsKeys.SubtitleSyncMs)
-                    if ((currentTimingOnDevice || timingOnDevice) && !timingDeviceOnly) {
+                    if (currentTimingOnDevice && !timingDeviceOnly) {
                         clearDeviceOverride(it, scope, PlaybackSettingsKeys.SubtitleSyncMs)
                         serverSettingsFlusher.enqueueDelete(
                             scope.profileId,
@@ -1246,9 +1234,9 @@ class AndroidPlayerSettingsStore(
                         scope.authority,
                     )
                 }
-                serverSettingsFlusher.flushNow()
-                refreshFromServer()
             }
+            serverSettingsFlusher.flushNow()
+            if (!enabled) refreshFromServerConfirmed(pinned = scope)
         }
     }
 
@@ -1293,12 +1281,14 @@ class AndroidPlayerSettingsStore(
         withScope { scope, store ->
             val playbackKeys = PlaybackResetRemoteSettings
             val playbackKeySet = playbackKeys.toSet()
-            for (key in playbackKeys) {
-                serverSettingsFlusher.enqueueDelete(scope.profileId, key, scope.serverUrl, scope.authority)
-            }
             val unstored = keysUnstoredBy(scope.serverUrl)
             store.edit {
-                clearDeviceOverride(it, scope, *playbackKeys.toTypedArray())
+                // Keep markers for server rows until the reset is confirmed, so a
+                // failed reset still offers a retry. Local-only values reset here.
+                for (key in playbackKeys) {
+                    serverSettingsFlusher.enqueueDelete(scope.profileId, key, scope.serverUrl, scope.authority)
+                    if (key in unstored) clearDeviceOverride(it, scope, key)
+                }
                 it[unconfirmedKeysKey(scope)] = it[unconfirmedKeysKey(scope)].orEmpty() - playbackKeySet
                 for (key in unstored) {
                     if (key in playbackKeySet) removeLocalValue(it, scope, key)
@@ -1364,21 +1354,18 @@ class AndroidPlayerSettingsStore(
             }
             prefs[deviceOverridesKey(scope)] = overrides
             prefs[unconfirmedKeysKey(scope)] = unconfirmed
-            if (PlaybackSettingsKeys.SubtitleAppearance in unlandedKeys ||
-                PlaybackSettingsKeys.SubtitleBrightness in unlandedKeys
-            ) return@edit
             val subtitleEntry = effective[PlaybackSettingsKeys.SubtitleAppearance]
-            val brightnessEntry = effective[PlaybackSettingsKeys.SubtitleBrightness]
-            if (subtitleEntry != null || brightnessEntry != null) {
-                val hasDeviceOverride =
-                    (subtitleEntry?.scope == SettingScope.PROFILE_DEVICE.wire) ||
-                        (brightnessEntry?.scope == SettingScope.PROFILE_DEVICE.wire) ||
-                        (subtitleEntry == null && PlaybackSettingsKeys.SubtitleAppearance in overrides) ||
-                        (brightnessEntry == null && PlaybackSettingsKeys.SubtitleBrightness in overrides)
+            val brightnessKey = PlaybackSettingsKeys.SubtitleBrightness
+            val appearanceKey = PlaybackSettingsKeys.SubtitleAppearance
+            val timingKey = PlaybackSettingsKeys.SubtitleSyncMs
+            if (appearanceKey !in unlandedKeys && brightnessKey !in unlandedKeys &&
+                (subtitleEntry != null || brightnessKey in effective || timingKey in effective)
+            ) {
                 prefs[booleanPreferencesKey(scope.keyPrefix + PlaybackSettingsKeys.SubtitleUsesDeviceOverride)] =
-                    hasDeviceOverride
+                    appearanceKey in overrides || brightnessKey in overrides ||
+                        (timingKey in overrides && !keptPerDeviceOnly(scope, timingKey))
             }
-            if (subtitleEntry != null) {
+            if (subtitleEntry != null && appearanceKey !in unlandedKeys) {
                 writeGranularAppearance(
                     prefs,
                     scope,
@@ -1580,15 +1567,6 @@ class AndroidPlayerSettingsStore(
         val store = storeFor(scope)
         ensureMigrated(scope, store)
         block(scope, store)
-    }
-
-    private suspend inline fun <T> withScopeResult(
-        block: (scope: Scope, store: DataStore<Preferences>) -> T,
-    ): T? {
-        val scope = currentScope() ?: return null
-        val store = storeFor(scope)
-        ensureMigrated(scope, store)
-        return block(scope, store)
     }
 
     // Read a value at `scope.keyPrefix + baseKey`, falling back to the

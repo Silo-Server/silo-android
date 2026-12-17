@@ -44,6 +44,8 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -340,11 +342,7 @@ fun TvSettingsScreen(
         onResetSubtitleStyle = viewModel::resetSubtitleStyle,
         onSubtitleDeviceOverrideEnabledChanged = viewModel::setSubtitleDeviceOverrideEnabled,
         onSubtitleMatchesDeviceChanged = viewModel::onSubtitleMatchesDeviceChanged,
-        subtitleBrightnessActions = TvSubtitleBrightnessActions(
-            onBrightnessChanged = viewModel::setSubtitleBrightness,
-            onDeviceOverrideChanged = viewModel::setSubtitleDeviceOverrideEnabled,
-            onReset = viewModel::resetSubtitleBrightness,
-        ),
+        onBrightnessChanged = viewModel::setSubtitleBrightness,
         onShowAudiobooksTabChanged = viewModel::onShowAudiobooksTabChanged,
         onProfileLaunchBehaviorChanged = viewModel::onProfileLaunchBehaviorChanged,
     )
@@ -496,7 +494,7 @@ private fun SettingsSplitLayout(
     onResetSubtitleStyle: () -> Unit,
     onSubtitleDeviceOverrideEnabledChanged: (Boolean) -> Unit,
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
-    subtitleBrightnessActions: TvSubtitleBrightnessActions = TvSubtitleBrightnessActions(),
+    onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit = { _, _ -> },
 ) {
     val ambientAccent = remember(state.profileAvatar, state.profileName) {
         profileAmbientAccentColor(state.profileAvatar.avatar ?: state.profileName)
@@ -586,7 +584,7 @@ private fun SettingsSplitLayout(
             onResetSubtitleStyle = onResetSubtitleStyle,
             onSubtitleDeviceOverrideEnabledChanged = onSubtitleDeviceOverrideEnabledChanged,
             onSubtitleMatchesDeviceChanged = onSubtitleMatchesDeviceChanged,
-            subtitleBrightnessActions = subtitleBrightnessActions,
+            onBrightnessChanged = onBrightnessChanged,
             modifier = Modifier
                 .weight(1f)
                 .onFocusChanged { onDetailFocusChanged(it.hasFocus) }
@@ -861,7 +859,7 @@ private fun SettingsDetailPane(
     onResetSubtitleStyle: () -> Unit,
     onSubtitleDeviceOverrideEnabledChanged: (Boolean) -> Unit,
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
-    subtitleBrightnessActions: TvSubtitleBrightnessActions = TvSubtitleBrightnessActions(),
+    onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     var focusedCaption by remember(selectedCategory) { mutableStateOf<String?>(null) }
@@ -886,6 +884,7 @@ private fun SettingsDetailPane(
                     TvSettingsCategory.Appearance -> TvAppearanceSettingsPane(
                         state = state,
                         firstFocusRequester = detailFocusRequester,
+                        onUseProfileSetting = onUseProfileSetting,
                         onCardPresentationChanged = onCardPresentationChanged,
                         onThemeMusicModeChanged = onThemeMusicModeChanged,
                         onShowAdvisoryAgeChanged = onShowAdvisoryAgeChanged,
@@ -936,7 +935,7 @@ private fun SettingsDetailPane(
                         onResetSubtitleStyle = onResetSubtitleStyle,
                         onSubtitleDeviceOverrideEnabledChanged = onSubtitleDeviceOverrideEnabledChanged,
                         onSubtitleMatchesDeviceChanged = onSubtitleMatchesDeviceChanged,
-                        subtitleBrightnessActions = subtitleBrightnessActions,
+                        onBrightnessChanged = onBrightnessChanged,
                     )
                     TvSettingsCategory.AccountServer -> TvAccountServerSettingsPane(
                         state = state,
@@ -1069,7 +1068,7 @@ private fun TvGeneralSettingsPane(
     val watchPartyExperiment: WatchPartyExperiment = koinInject()
     val watchPartyEnabled by watchPartyExperiment.enabled.collectAsState()
     val roomSession: RoomSession = koinInject()
-    val activeRoom by roomSession.room.collectAsState()
+    val settingsScope = rememberCoroutineScope()
 
     val activity = LocalActivity.current
     val appLanguageOptionsList = appLanguageOptions(
@@ -1148,10 +1147,12 @@ private fun TvGeneralSettingsPane(
                     label = stringResource(CommonR.string.settings_general_watchPartyTitle),
                     checked = watchPartyEnabled,
                     onCheckedChange = { enable ->
-                        if (!enable && activeRoom != null) {
-                            confirmDisableWatchParty = true
-                        } else {
-                            watchPartyExperiment.setEnabled(enable)
+                        settingsScope.launch {
+                            if (!enable && (roomSession.room.value != null || roomSession.isActive())) {
+                                confirmDisableWatchParty = true
+                            } else {
+                                watchPartyExperiment.setEnabled(enable)
+                            }
                         }
                     },
                     caption = stringResource(CommonR.string.settings_general_watchPartySubtitle),
@@ -1230,6 +1231,7 @@ private fun TvGeneralSettingsPane(
 private fun TvAppearanceSettingsPane(
     state: TvSettingsViewModel.UiState,
     firstFocusRequester: FocusRequester,
+    onUseProfileSetting: (String) -> Unit,
     onCardPresentationChanged: (CardPresentation) -> Unit,
     onThemeMusicModeChanged: (ThemeMusicMode) -> Unit,
     onShowAdvisoryAgeChanged: (Boolean) -> Unit,
@@ -1304,6 +1306,12 @@ private fun TvAppearanceSettingsPane(
                     onSelect = onThemeMusicModeChanged,
                     caption = stringResource(CommonR.string.settings_themeMusic_caption),
                 )
+                if (PlaybackSettingsKeys.hasDeviceOverride(state.deviceOverrides, PlaybackSettingsKeys.ThemeMusicEnabled)) {
+                    SettingsActionRow(
+                        label = UseProfileSettingsCopy.rowDescription(stringResource(CommonR.string.settings_themeMusic_title)),
+                        onClick = { onUseProfileSetting(PlaybackSettingsKeys.ThemeMusicEnabled) },
+                    )
+                }
                 if (state.advisoryAge.isSupported) {
                     SettingsToggleRow(
                         label = stringResource(CommonR.string.settings_general_showAdvisoryAge),
@@ -1384,7 +1392,8 @@ private fun TvPlaybackSettingsPane(
     val bufferingQualityFocus = remember { FocusRequester() }
     val seekFallbackFocus = remember { FocusRequester() }
     val advancedReturnFocus = remember { FocusRequester() }
-    val advancedFirstFocus = remember { FocusRequester() }
+    val playbackList = rememberLazyListState()
+    var advancedRowFocused by remember { mutableStateOf(false) }
     var returnToAdvancedRow by remember { mutableStateOf(false) }
 
     if (showAdvanced) {
@@ -1395,14 +1404,14 @@ private fun TvPlaybackSettingsPane(
         LaunchedEffect(Unit) {
             repeat(TvContentInitialFocusMaxAttempts) {
                 withFrameNanos { }
-                if (advancedFirstFocus.claimFocusOrReport(target = "playback_advanced", action = "open")) {
+                if (firstFocusRequester.claimFocusOrReport(target = "playback_advanced", action = "open")) {
                     return@LaunchedEffect
                 }
             }
         }
         TvPlaybackAdvancedPane(
             state = state,
-            firstFocusRequester = advancedFirstFocus,
+            firstFocusRequester = firstFocusRequester,
             onBack = {
                 showAdvanced = false
                 returnToAdvancedRow = true
@@ -1420,9 +1429,13 @@ private fun TvPlaybackSettingsPane(
 
     LaunchedEffect(returnToAdvancedRow) {
         if (!returnToAdvancedRow) return@LaunchedEffect
+        requestFocusUntilObserved(
+            maxAttempts = TvContentInitialFocusMaxAttempts,
+            awaitAttempt = { withFrameNanos { } },
+            requestFocus = { advancedReturnFocus.requestFocus() },
+            isFocused = { advancedRowFocused },
+        )
         returnToAdvancedRow = false
-        withFrameNanos { }
-        advancedReturnFocus.claimFocusOrReport(target = "playback_advanced_row", action = "return")
     }
 
     fun overridden(key: String) = PlaybackSettingsKeys.hasDeviceOverride(state.deviceOverrides, key)
@@ -1459,6 +1472,7 @@ private fun TvPlaybackSettingsPane(
     }
 
     LazyColumn(
+        state = playbackList,
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(bottom = Spacing.xl),
@@ -1604,6 +1618,7 @@ private fun TvPlaybackSettingsPane(
                     onClick = { showAdvanced = true },
                     caption = stringResource(CommonR.string.settings_playback_advancedSubtitle),
                     focusRequester = advancedReturnFocus,
+                    modifier = Modifier.onFocusChanged { advancedRowFocused = it.isFocused },
                 )
             }
         }
@@ -1786,6 +1801,7 @@ private fun TvPlaybackAdvancedPane(
                     label = stringResource(CommonR.string.settings_video_forceHdrPassthrough),
                     checked = state.forceHdrPassthrough,
                     onCheckedChange = onForceHdrPassthroughChanged,
+                    caption = stringResource(CommonR.string.settings_video_forceHdrWarning),
                 )
                 SettingsToggleRow(
                     label = stringResource(CommonR.string.settings_video_trueBlackBars),
@@ -1966,7 +1982,7 @@ private fun TvSubtitleSettingsPane(
     onResetSubtitleStyle: () -> Unit,
     onSubtitleDeviceOverrideEnabledChanged: (Boolean) -> Unit,
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
-    subtitleBrightnessActions: TvSubtitleBrightnessActions = TvSubtitleBrightnessActions(),
+    onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit = { _, _ -> },
 ) {
     var activePicker by remember { mutableStateOf<SubtitlePicker?>(null) }
     var showResetConfirmation by remember { mutableStateOf(false) }
@@ -2062,6 +2078,18 @@ private fun TvSubtitleSettingsPane(
                         checked = state.subtitleMatchesDevice,
                         onCheckedChange = onSubtitleMatchesDeviceChanged,
                     )
+                    SettingsToggleRow(
+                        label = stringResource(CommonR.string.settings_subtitles_thisDeviceOnly),
+                        checked = state.subtitleUsesDeviceOverride,
+                        onCheckedChange = onSubtitleDeviceOverrideEnabledChanged,
+                        caption = stringResource(
+                            if (state.subtitleUsesDeviceOverride) {
+                                CommonR.string.settings_subtitles_thisDeviceOnlyOnCaption
+                            } else {
+                                CommonR.string.settings_subtitles_thisDeviceOnlyOffCaption
+                            },
+                        ),
+                    )
                     // Collapses manual style & brightness controls when Use system captions is On.
                     if (!state.subtitleMatchesDevice) {
                         TvSettingsSegmentedRow(
@@ -2144,7 +2172,7 @@ private fun TvSubtitleSettingsPane(
                                 TvSettingsBrightnessStepperRow(
                                     label = stringResource(label),
                                     percent = currentPercent,
-                                    onChange = { next -> subtitleBrightnessActions.onBrightnessChanged(range, next) },
+                                    onChange = { next -> onBrightnessChanged(range, next) },
                                     onOpenPicker = {
                                         brightnessPreviewRange = range
                                         activePicker = SubtitlePicker.brightness(range)
@@ -2157,23 +2185,11 @@ private fun TvSubtitleSettingsPane(
                                 SettingsFooterText(text = stringResource(CommonR.string.settings_subtitles_brightnessSaveFailed))
                             }
                         }
-                        SettingsToggleRow(
-                            label = stringResource(CommonR.string.settings_subtitles_thisDeviceOnly),
-                            checked = state.subtitleUsesDeviceOverride,
-                            onCheckedChange = onSubtitleDeviceOverrideEnabledChanged,
-                            caption = stringResource(
-                                if (state.subtitleUsesDeviceOverride) {
-                                    CommonR.string.settings_subtitles_thisDeviceOnlyOnCaption
-                                } else {
-                                    CommonR.string.settings_subtitles_thisDeviceOnlyOffCaption
-                                },
-                            ),
-                        )
                         SettingsActionRow(
                             label = stringResource(CommonR.string.settings_subtitles_resetStyle),
                             onClick = { showResetConfirmation = true },
                             destructive = true,
-                            caption = stringResource(CommonR.string.settings_subtitles_resetMessage),
+                            caption = stringResource(CommonR.string.settings_subtitles_resetStyleMessage),
                         )
                     }
                 }
@@ -2280,7 +2296,7 @@ private fun TvSubtitleSettingsPane(
                 ).reversed().map { PickerOption(it.toString(), stringResource(CommonR.string.settings_subtitles_percent, it)) },
                 selectedId = current.toString(),
                 onSelect = { id ->
-                    id.toIntOrNull()?.let { subtitleBrightnessActions.onBrightnessChanged(range, it) }
+                    id.toIntOrNull()?.let { onBrightnessChanged(range, it) }
                     activePicker = null
                 },
                 onDismiss = { activePicker = null },
@@ -2291,8 +2307,8 @@ private fun TvSubtitleSettingsPane(
 
     if (showResetConfirmation) {
         TvSettingsConfirmDialog(
-            title = stringResource(CommonR.string.settings_subtitles_resetTitle),
-            message = stringResource(CommonR.string.settings_subtitles_resetMessage),
+            title = stringResource(CommonR.string.settings_subtitles_resetStyleTitle),
+            message = stringResource(CommonR.string.settings_subtitles_resetStyleMessage),
             confirmLabel = stringResource(CommonR.string.settings_subtitles_resetConfirm),
             onConfirm = {
                 showResetConfirmation = false
@@ -2544,12 +2560,6 @@ private enum class SubtitlePicker {
         }
     }
 }
-
-data class TvSubtitleBrightnessActions(
-    val onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit = { _, _ -> },
-    val onDeviceOverrideChanged: (Boolean) -> Unit = {},
-    val onReset: () -> Unit = {},
-)
 
 data class PickerOption(val id: String, val label: String, val detail: String? = null)
 
@@ -3135,7 +3145,9 @@ internal fun SettingsToggleRow(
     val isFocused by interactionSource.collectIsFocusedAsState()
     val reportDetailFocus = LocalSettingsDetailFocusReporter.current
     val reportCaption = LocalTvSettingsCaptionReporter.current
-    val latestCaption by rememberUpdatedState(caption)
+    LaunchedEffect(isFocused, caption) {
+        if (isFocused) reportCaption(caption)
+    }
     Surface(
         onClick = { onCheckedChange(!checked) },
         enabled = enabled,
@@ -3152,7 +3164,6 @@ internal fun SettingsToggleRow(
             .onFocusChanged {
                 if (it.isFocused) {
                     reportDetailFocus(true)
-                    reportCaption(latestCaption)
                 }
             }
             .semantics(mergeDescendants = true) {
@@ -3344,7 +3355,7 @@ private fun TvSettingsColorSwatchRow(
     val reportDetailFocus = LocalSettingsDetailFocusReporter.current
     val reportCaption = LocalTvSettingsCaptionReporter.current
     val latestCaption by rememberUpdatedState(caption)
-    val selectedIndex = swatches.indexOfFirst { it.equals(selectedHex, ignoreCase = true) }.coerceAtLeast(0)
+    val selectedIndex = swatches.indexOfFirst { it.equals("#" + selectedHex.removePrefix("#"), ignoreCase = true) }.coerceAtLeast(0)
 
     Surface(
         onClick = onOpenPicker,
@@ -3404,7 +3415,7 @@ private fun TvSettingsColorSwatchRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 swatches.forEach { hex ->
-                    val isSelected = hex.equals(selectedHex, ignoreCase = true)
+                    val isSelected = hex.equals("#" + selectedHex.removePrefix("#"), ignoreCase = true)
                     val ringColor = when {
                         isSelected && isFocused -> TheatreGlassColors.TvRowFocusedContent
                         isSelected -> Color.White

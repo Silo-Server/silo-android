@@ -245,12 +245,18 @@ private fun SubtitleBrightnessGroup(controls: SubtitleBrightnessControls) {
     Spacer(Modifier.height(14.dp))
     PlayerGroup {
         PlayerSwitchRow(
-            label = stringResource(CommonR.string.settings_subtitles_onlyOnThisDevice),
+            label = stringResource(CommonR.string.settings_subtitles_thisDeviceOnly),
             checked = controls.deviceOverride,
             onCheckedChange = controls.onDeviceOverrideChanged,
             enabled = controls.enabled,
         )
     }
+    PlayerFootnote(
+        stringResource(
+            if (controls.deviceOverride) CommonR.string.settings_subtitles_thisDeviceOnlyOnCaption
+            else CommonR.string.settings_subtitles_thisDeviceOnlyOffCaption,
+        ),
+    )
     PlayerFootnote(stringResource(CommonR.string.player_subtitles_brightnessNote))
 }
 

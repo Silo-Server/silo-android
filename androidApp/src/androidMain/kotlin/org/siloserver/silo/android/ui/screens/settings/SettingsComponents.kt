@@ -888,7 +888,7 @@ fun SettingsColorSwatchRow(
     showDivider: Boolean = true,
 ) {
     val contentAlpha = if (enabled) 1f else SettingsDimens.disabledAlpha
-    val activeLabel = palette.firstOrNull { it.first.equals(selectedHex, ignoreCase = true) }
+    val activeLabel = palette.firstOrNull { it.first.equals("#" + selectedHex.removePrefix("#"), ignoreCase = true) }
         ?.let { stringResource(it.second) }
         ?: selectedHex
     Column(
@@ -925,7 +925,7 @@ fun SettingsColorSwatchRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             palette.forEach { (hex, nameRes) ->
-                val selected = hex.equals(selectedHex, ignoreCase = true)
+                val selected = hex.equals("#" + selectedHex.removePrefix("#"), ignoreCase = true)
                 val swatchColor = remember(hex) { runCatching { Color(hex.toColorInt()) }.getOrDefault(Color.White) }
                 val swatchName = stringResource(nameRes)
                 Box(
@@ -995,6 +995,7 @@ fun SettingsBrightnessStepperRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             StepperIconButton(
+                description = stringResource(CommonR.string.player_menu_decrease, label),
                 icon = Icons.Filled.Remove,
                 enabled = canDecrease,
                 onClick = {
@@ -1010,6 +1011,7 @@ fun SettingsBrightnessStepperRow(
                 modifier = Modifier.widthIn(min = 44.dp),
             )
             StepperIconButton(
+                description = stringResource(CommonR.string.player_menu_increase, label),
                 icon = Icons.Filled.Add,
                 enabled = canIncrease,
                 onClick = {
@@ -1023,6 +1025,7 @@ fun SettingsBrightnessStepperRow(
 
 @Composable
 private fun StepperIconButton(
+    description: String,
     icon: ImageVector,
     enabled: Boolean,
     onClick: () -> Unit,
@@ -1038,7 +1041,7 @@ private fun StepperIconButton(
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = null,
+            contentDescription = description,
             tint = TheatreGlassColors.PrimaryText.copy(alpha = if (enabled) 0.9f else 0.3f),
             modifier = Modifier.size(16.dp),
         )

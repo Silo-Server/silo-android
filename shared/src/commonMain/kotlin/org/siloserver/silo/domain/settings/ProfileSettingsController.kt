@@ -124,29 +124,21 @@ class ProfileSettingsController(
         }
 
     /** [language] is a BCP 47 tag, or "" for no preference. */
-    suspend fun setSubtitleLanguage(language: String): WriteResult {
-        val write = writeLanguage(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, language)
-        if (write is ApiResult.Success) {
-            repository.clearProfileDeviceValue(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE)
-        }
-        return resolved(write)
-    }
+    suspend fun setSubtitleLanguage(language: String): WriteResult =
+        saveSubtitle(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, language.trim().takeIf { it.isNotEmpty() }?.let(::JsonPrimitive))
 
-    /** [mode] is a `playback.subtitle_mode` member: "auto", "always" or "off". */
-    suspend fun setSubtitleMode(mode: String): WriteResult {
-        val write = write(SettingKeys.PLAYBACK_SUBTITLE_MODE, JsonPrimitive(normalizeSubtitleMode(mode)))
-        if (write is ApiResult.Success) {
-            repository.clearProfileDeviceValue(SettingKeys.PLAYBACK_SUBTITLE_MODE)
-        }
-        return resolved(write)
-    }
+    suspend fun setSubtitleMode(mode: String): WriteResult =
+        saveSubtitle(SettingKeys.PLAYBACK_SUBTITLE_MODE, JsonPrimitive(normalizeSubtitleMode(mode)))
 
-    suspend fun setShowForcedSubtitles(enabled: Boolean): WriteResult {
-        val write = write(SettingKeys.PLAYBACK_SHOW_FORCED_SUBTITLES, JsonPrimitive(enabled))
-        if (write is ApiResult.Success) {
-            repository.clearProfileDeviceValue(SettingKeys.PLAYBACK_SHOW_FORCED_SUBTITLES)
-        }
-        return resolved(write)
+    suspend fun setShowForcedSubtitles(enabled: Boolean): WriteResult =
+        saveSubtitle(SettingKeys.PLAYBACK_SHOW_FORCED_SUBTITLES, JsonPrimitive(enabled))
+
+    private suspend fun saveSubtitle(key: String, value: JsonElement?): WriteResult {
+        val owner = captureAuthority?.invoke()
+        if (captureAuthority != null && owner?.profileId == null) return WriteResult(false, null)
+        val result = if (value == null) repository.clearProfileValue(key, owner) else write(key, value, owner)
+        if (result !is ApiResult.Success) return WriteResult(false, null)
+        return resolved(repository.clearProfileDeviceValue(key, owner), owner)
     }
 
     /** [language] is a BCP 47 tag, or "" to inherit the library's language. */
