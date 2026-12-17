@@ -57,6 +57,9 @@ class SiloDirectPlayback(
         override val requireHttp11: Boolean get() = handle.route.requireHttp11
         val planId: String get() = handle.route.planId
         val isGateway: Boolean get() = handle.route.executor == PlanRoute.Executor.GATEWAY
+
+        /** Completes when this route is closed here; work done for it (a regular sample) ends then. */
+        val closed = kotlinx.coroutines.CompletableDeferred<Unit>()
         override fun toString(): String = "Route($handle)"
     }
 
@@ -70,7 +73,7 @@ class SiloDirectPlayback(
     override suspend fun advise(scope: AuthScopeSnapshot): MediaTransportAdvice =
         coordinator()?.mediaTransport(scope) ?: MediaTransportAdvice.NotEligible
 
-    override suspend fun open(plan: PlaybackPlanV3): RouteOpening {
+    override suspend fun open(plan: PlaybackPlanV3, sessionId: String): RouteOpening {
         val source = plan.directSource ?: return RouteOpening.NotOpened
         val owner = coordinator() ?: return RouteOpening.Failed(notRunnable = false, reason = "no_coordinator")
         // The attempt's own identity, captured when its start was sent: a scope
@@ -99,7 +102,12 @@ class SiloDirectPlayback(
         val mounted = if (route.isGateway) {
             val routed = runCatching { plan.withRoutePlan(handle.route.plan) }.getOrNull()
             val listed = routed?.let {
-                DirectGatewayRoutes.register(route, it.stream.url, reauthorize = { reauthorize(route) }, isLive = { handle.binding.isLive })
+                DirectGatewayRoutes.register(
+                    route, it.stream.url,
+                    isLive = { handle.binding.isLive },
+                    sessionId = sessionId,
+                    reauthorize = { reauthorize(route) },
+                )
             }
             if (routed == null || listed == null) {
                 owner.closePlan(handle)
@@ -120,6 +128,7 @@ class SiloDirectPlayback(
     override fun close(route: PlaybackRoute, replaced: Boolean) {
         val closing = route as? Open ?: return
         if (!open.remove(closing)) return
+        closing.closed.complete(Unit)
         DirectGatewayRoutes.unregister(closing, replaced)
         SiloDirect.closed(closing)
         closing.owner.closePlan(closing.handle)

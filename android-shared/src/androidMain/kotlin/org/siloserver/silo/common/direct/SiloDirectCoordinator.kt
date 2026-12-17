@@ -10,6 +10,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -229,7 +230,10 @@ class SiloDirectCoordinator(
      * this coordinator's own. A route that went live is always returned to
      * the caller or closed here: when the client changed while it opened, or
      * the caller was cancelled as it returned, it is closed and the call
-     * throws. Nothing here suspends between the route's return and this
+     * throws, [org.siloserver.silo.common.player.LiveRouteCancellation] for
+     * the cancellation: the plan had gone live, so the bundle closed the
+     * route it replaced. A cancellation before that is the bundle's own and
+     * leaves the playing route open. Nothing here suspends between the route's return and this
      * function's, so a caller that registers the handle without suspending
      * first has it registered or closed, never neither.
      */
@@ -244,7 +248,7 @@ class SiloDirectCoordinator(
         }
         if (!currentCoroutineContext().isActive) {
             closePlan(handle)
-            throw CancellationException("the caller was cancelled as its plan went live")
+            throw org.siloserver.silo.common.player.LiveRouteCancellation()
         }
         return handle
     }
@@ -299,6 +303,11 @@ class SiloDirectCoordinator(
     suspend fun recordReading(from: DirectBinding, reading: Reading): Boolean =
         answer(from, "reading") { it.recordReading(reading) }
 
+    /** Returns once [binding]'s client is no longer the one served: closed, or replaced by another. */
+    suspend fun awaitGone(binding: DirectBinding) {
+        state.first { !isServed(binding) }
+    }
+
     /** One answer to an action, made only while [from]'s client is the one served, so it never reaches a newer client. */
     private suspend fun answer(from: DirectBinding, what: String, call: (DirectClient) -> Unit): Boolean = withContext(confined) {
         if (!isServed(from)) return@withContext false
@@ -310,6 +319,15 @@ class SiloDirectCoordinator(
         answered
     }
 
+    /**
+     * Safe off [scope] (an action's answer, or OkHttp's threads through a
+     * gateway route's `isLive`): both fields are volatile, and [stopActing]
+     * moves [generation] on before it clears [client], while [create] sets a
+     * new client without touching it. A binding whose client was served
+     * when [client] was read and whose generation still matches when
+     * [generation] is read was served at that read, and a new client is
+     * never the one a binding names.
+     */
     private fun isServed(binding: DirectBinding): Boolean = binding.client === client && binding.generation == generation
 
     /**

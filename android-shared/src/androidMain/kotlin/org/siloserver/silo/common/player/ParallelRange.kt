@@ -271,6 +271,13 @@ internal fun http11Only(base: OkHttpClient): OkHttpClient =
     base.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).build()
 
 /**
+ * The player's data sources for a session pinned to HTTP/1.1 ([Http11SwitchingDataSourceFactory]):
+ * [transport]'s calls, on [http11Only], with the same auxiliary handling as every other.
+ */
+internal fun http11DataSourceFactory(transport: OkHttpClient): HttpDataSource.Factory =
+    androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(auxiliaryAwareCallFactory(http11Only(transport)))
+
+/**
  * Creates each data source from [http11] while [useHttp11] says so, else from
  * [default]: the player asks it once per stream it mounts.
  */

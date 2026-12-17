@@ -10,10 +10,12 @@ interface DirectSessionControl {
     fun isPlaying(route: PlaybackRoute): Boolean
 
     /**
-     * Has the screen playing [route] start its ordinary network-failure
-     * recovery, a replan that sends [mediaTransport] whatever the plan on
-     * screen carries, and waits for it. [requireHttp11] pins the session's
-     * media to HTTP/1.1 from that replan on.
+     * Keeps a `replan` action's order for [route]'s session: its next
+     * failure-recovery replan sends [mediaTransport] whatever the plan on
+     * screen carries, and from then on [requireHttp11] pins the session's
+     * media to HTTP/1.1. Has the screen start that recovery now, or as soon
+     * as the work it is doing ends, and waits, with no timeout, for the
+     * order's end. Cancelling the call (its client went away) drops it.
      */
     suspend fun replanForDirect(route: PlaybackRoute, mediaTransport: String, requireHttp11: Boolean): DirectReplanOutcome
 
@@ -33,16 +35,16 @@ enum class DirectReplanOutcome {
     /** The route is no session's. */
     NOT_PLAYING,
 
-    /** A replan for that session is already under way: it answers this one too. */
+    /** An order for the same route is already kept: it answers this one too. */
     BUSY,
-
-    /** No screen plays the session, or it could not start a recovery now. */
-    DECLINED,
 
     /** The replan's plan was adopted and opened. */
     OPENED,
 
-    /** The replan failed, or did not finish in time. */
+    /** The session ended or lost its route first: that close answered the action. */
+    ENDED,
+
+    /** A replan that carried the order failed for good. */
     FAILED,
 }
 
@@ -52,9 +54,38 @@ enum class DirectReplanOutcome {
  * session it is for and does nothing (false) for another.
  */
 interface DirectRecoveryTarget {
-    /** Starts the screen's ordinary network-failure recovery replan of [sessionId] now. */
+    /**
+     * Starts the screen's ordinary network-failure recovery replan of
+     * [sessionId] now ([directRecoveryDecision]). False when it cannot now;
+     * the screen then calls [PlaybackSessionManager.directRecoveryMayStart]
+     * when the work in its way ends.
+     */
     suspend fun recoverForDirect(sessionId: String): Boolean
 
     /** Stops [sessionId] and shows the `direct_unavailable` error the start path uses. */
     suspend fun stopForDirect(sessionId: String): Boolean
 }
+
+/** What a screen does with a Silo Direct `replan` action's recovery ([DirectRecoveryTarget.recoverForDirect]). */
+enum class DirectRecoveryDecision {
+    /** Start the failure recovery now. */
+    START,
+
+    /** Not now: the order waits for the work in the way to end, or for the session to end. */
+    WAIT,
+}
+
+/**
+ * The screen's rule for a `replan` action's recovery, the same on phone and
+ * TV. A screen showing another session, or an error, starts nothing; one
+ * whose recovery or server seek is in flight waits for it (a running
+ * failure recovery takes the order itself, see
+ * [PlaybackSessionManager.directRecoveryMayStart]).
+ */
+fun directRecoveryDecision(
+    showsSession: Boolean,
+    showsError: Boolean,
+    recoveryRunning: Boolean,
+    seekInFlight: Boolean,
+): DirectRecoveryDecision =
+    if (showsSession && !showsError && !recoveryRunning && !seekInFlight) DirectRecoveryDecision.START else DirectRecoveryDecision.WAIT

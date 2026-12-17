@@ -7,9 +7,12 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -35,7 +38,15 @@ import org.siloserver.silo.network.isSameHttpOrigin
  * route [playback] opened on the client that raised the action, and has
  * [sessions] act on it. An action for a plan this process does not play is
  * dismissed, never left waiting. Every answer goes to the action's own
- * client through the coordinator, so none reaches a newer client.
+ * client through the coordinator, so none reaches a newer client, and its
+ * route is looked up among that client's routes only.
+ *
+ * A `replan` is never thrown away while its session plays: the engine raises
+ * it once for a route and never again, and requests through a dead gateway
+ * route hang rather than fail, so the action is the only signal. It is
+ * dismissed only for a plan not played here or when the replan that carried
+ * it failed for good; its session's end or a newer open closes its route,
+ * which answers it; and its client going away ends the wait.
  *
  * An action's `reason` goes to the log only, never to the server.
  */
@@ -73,13 +84,23 @@ class SiloDirectPlanActions(
     private suspend fun replan(action: DirectPlanAction.Replan, from: DirectBinding) {
         val route = playing(action.planId, from) ?: return dismiss(from, action, why = "plan not playing")
         log("replan ${action.id} reason=${action.reason.wire} transport=${action.mediaTransport.wire} http11=${action.requireHttp11}")
-        when (val outcome = sessions.replanForDirect(route, action.mediaTransport.wire, action.requireHttp11 || route.requireHttp11)) {
+        val outcome = untilClientGone(from) {
+            sessions.replanForDirect(route, action.mediaTransport.wire, action.requireHttp11 || route.requireHttp11)
+        } ?: return log("replan ${action.id} dropped: its client is gone")
+        when (outcome) {
             // Opening the successor plan answered it.
             DirectReplanOutcome.OPENED -> log("replan ${action.id} answered by its successor's open")
-            // One replan per session at a time; whatever failed, the action ends here, so nothing loops.
-            else -> dismiss(from, action, why = outcome.name.lowercase())
+            // Its route's close answered it.
+            DirectReplanOutcome.ENDED -> log("replan ${action.id} answered by its route's close")
+            // The same route's order is kept already, and answers this one.
+            DirectReplanOutcome.BUSY -> log("replan ${action.id} joins the order already kept")
+            DirectReplanOutcome.NOT_PLAYING, DirectReplanOutcome.FAILED -> dismiss(from, action, why = outcome.name.lowercase())
         }
     }
+
+    /** [block]'s result, or null once [from]'s client is gone first, which cancels it. */
+    private suspend fun <T> untilClientGone(from: DirectBinding, block: suspend () -> T): T? =
+        until({ coordinator()?.awaitGone(from) }, block)
 
     private suspend fun stop(action: DirectPlanAction.StopDirectOnly, from: DirectBinding) {
         log("stop_direct_only ${action.id} reason=${action.reason.wire}")
@@ -105,7 +126,8 @@ class SiloDirectPlanActions(
      */
     private suspend fun sample(action: DirectPlanAction.RegularSample, from: DirectBinding) {
         val reading = try {
-            playing(action.planId, from)?.let { route -> take(action, route) }
+            // A sample of a route that closes meanwhile is cancelled, and failed.
+            playing(action.planId, from)?.let { route -> until({ route.closed.await() }) { take(action, route) } }
         } catch (e: CancellationException) {
             withContext(NonCancellable) { coordinator()?.sampleFailed(from, action.sampleId) }
             throw e
@@ -119,6 +141,10 @@ class SiloDirectPlanActions(
     }
 
     private suspend fun take(action: DirectPlanAction.RegularSample, route: SiloDirectPlayback.Open): Reading? {
+        // A playlist (HLS) plan: its URL returns a few kilobytes of playlist, which
+        // is no reading of the link, and the engine would judge the route by it.
+        // The bundle marks the HLS deliveries paced and asks for none today.
+        if (isPlaylist(route.planJson)) return null
         val serverUrl = route.identity.serverUrl
         val url = regularMediaUrl(route.planJson, serverUrl) ?: return null
         val bearer = playback.bearerFor(route.identity) ?: return null
@@ -151,6 +177,33 @@ class SiloDirectPlanActions(
 }
 
 /**
+ * [block]'s result, or null when [signal] returns first, which cancels
+ * [block]. A cancellation of the caller goes on as one.
+ */
+private suspend fun <T> until(signal: suspend () -> Unit, block: suspend () -> T): T? = coroutineScope {
+    val work = async { block() }
+    val watch = launch {
+        signal()
+        work.cancel()
+    }
+    try {
+        work.await()
+    } catch (e: CancellationException) {
+        ensureActive()
+        null
+    } finally {
+        watch.cancel()
+    }
+}
+
+/** Whether the server's plan JSON [planJson] streams a playlist (HLS), not one media body. */
+internal fun isPlaylist(planJson: String): Boolean {
+    val stream = streamOf(planJson) ?: return false
+    fun field(name: String) = (stream[name] as? JsonPrimitive)?.contentOrNull.orEmpty()
+    return field("protocol").equals("hls", ignoreCase = true) || "mpegurl" in field("mime_type").lowercase()
+}
+
+/**
  * The media URL of the server's plan JSON [planJson] on the saved server URL
  * [serverUrl]: its `stream.url`, resolved against it. Null for one off that
  * origin or on loopback, which a regular sample never reads.
@@ -176,7 +229,10 @@ private fun streamOf(planJson: String): JsonObject? =
 /**
  * Takes one regular sample: a single `GET` on one new connection of its
  * own, kept apart from the player's pool so it cannot disturb the playing
- * session, at most `maxBytes` and `maxMs`, HTTP/1.1 only when asked.
+ * session, at most `maxBytes` and `maxMs`, HTTP/1.1 only when asked. The
+ * reading is timed from the first body byte, so the connect, TLS and the
+ * wait for the first byte do not lower it; `maxMs` bounds the body from
+ * there, and the whole call to twice that.
  */
 open class DirectRegularSampler(
     private val base: OkHttpClient,
@@ -185,36 +241,41 @@ open class DirectRegularSampler(
 ) {
     class Sample(val bytes: Long, val ms: Long, val startedUnixMs: Long, val protocol: Reading.HttpProtocol)
 
+    /** The client one sample uses: [base]'s settings on a connection pool of its own that keeps nothing. */
+    internal fun clientFor(maxMs: Long, http11: Boolean): OkHttpClient = base.newBuilder()
+        // One connection, kept by nothing: the player's pool never sees it.
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
+        .callTimeout(maxMs * 2, TimeUnit.MILLISECONDS)
+        .retryOnConnectionFailure(false)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .apply { if (http11) protocols(listOf(Protocol.HTTP_1_1)) }
+        .build()
+
     /** The sample, or null when the `GET` failed or read nothing. */
     open suspend fun sample(url: String, headers: Map<String, String>, maxBytes: Long, maxMs: Long, http11: Boolean): Sample? {
         if (maxBytes <= 0 || maxMs <= 0) return null
         return withContext(Dispatchers.IO) {
-            val client = base.newBuilder()
-                // One connection, kept by nothing: the player's pool never sees it.
-                .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
-                .callTimeout(maxMs, TimeUnit.MILLISECONDS)
-                .retryOnConnectionFailure(false)
-                .followRedirects(false)
-                .followSslRedirects(false)
-                .apply { if (http11) protocols(listOf(Protocol.HTTP_1_1)) }
-                .build()
             val request = Request.Builder().url(url).get()
                 .apply { headers.forEach { (name, value) -> header(name, value) } }
                 .header("Range", "bytes=0-${maxBytes - 1}")
                 .header("Cache-Control", "no-store")
                 .build()
-            val call = client.newCall(request)
+            val call = clientFor(maxMs, http11).newCall(request)
             val cancelling = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
-            val startedUnixMs = nowUnixMs()
-            val started = elapsedMs()
             try {
                 call.execute().use { response ->
                     if (response.code != 200 && response.code != 206) return@withContext null
                     val source = response.body?.source() ?: return@withContext null
+                    // The first body byte: the reading starts here.
+                    if (!source.request(1)) return@withContext null
+                    val startedUnixMs = nowUnixMs()
+                    val started = elapsedMs()
+                    source.timeout().deadline(maxMs, TimeUnit.MILLISECONDS)
                     val buffer = Buffer()
                     var bytes = 0L
                     try {
-                        while (bytes < maxBytes) {
+                        while (bytes < maxBytes && elapsedMs() - started < maxMs) {
                             val read = source.read(buffer, minOf(SEGMENT, maxBytes - bytes))
                             if (read == -1L) break
                             bytes += read

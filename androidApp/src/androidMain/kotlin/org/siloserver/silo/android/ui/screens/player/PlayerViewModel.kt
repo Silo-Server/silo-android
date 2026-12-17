@@ -66,6 +66,7 @@ import org.siloserver.silo.common.player.seek.QuickSkipAccumulator
 import org.siloserver.silo.common.player.seek.SeekBoundsMs
 import org.siloserver.silo.common.player.seek.SeekPositionDecision
 import org.siloserver.silo.common.player.seek.decideSeek
+import org.siloserver.silo.common.player.seek.forcedSeekMountPosition
 import org.siloserver.silo.common.player.seek.isSameRouteSeekReanchorCandidate
 import org.siloserver.silo.common.player.seek.playerPositionForSource
 import org.siloserver.silo.common.player.seek.replanMountPositionForSource
@@ -1008,7 +1009,14 @@ class PlayerViewModel(
     private val directRecovery = object : org.siloserver.silo.common.player.DirectRecoveryTarget {
         override suspend fun recoverForDirect(sessionId: String): Boolean = withContext(Dispatchers.Main.immediate) {
             val state = _uiState.value
-            if (state.sessionId != sessionId || state.error != null) return@withContext false
+            val decision = org.siloserver.silo.common.player.directRecoveryDecision(
+                showsSession = state.sessionId == sessionId,
+                showsError = state.error != null,
+                recoveryRunning = recoveryJob?.isActive == true || outageRecoveryJob?.isActive == true,
+                seekInFlight = serverSeekRecoveryInFlight,
+            )
+            // Not now: the manager asks again when that work ends (directRecoveryMayStart).
+            if (decision != org.siloserver.silo.common.player.DirectRecoveryDecision.START) return@withContext false
             // The ordinary network-failure recovery; the manager sends the action's transport.
             startProtocolV3Replan(
                 classification = DIRECT_PATH_FAILURE_CLASSIFICATION,
@@ -1091,8 +1099,13 @@ class PlayerViewModel(
         return true
     }
 
-    /** The content whose replan answered `replacement_required` and was started again: once per content. */
-    private var replacementStartedFor: String? = null
+    /** `replacement_required` starts a new attempt once per failure. */
+    private val replacementRestarts = org.siloserver.silo.common.player.ReplacementRestartGate()
+
+    /** A Silo Direct `replan` action waiting for this screen's recovery may get it now that its work ended. */
+    private fun Job.endsDirectRecoveryWait(): Job = apply {
+        invokeOnCompletion { playbackSessionManager.directRecoveryMayStart() }
+    }
 
     init {
         playbackSessionManager.attachDirectRecoveryTarget(directRecovery)
@@ -3088,7 +3101,7 @@ class PlayerViewModel(
             Log.i(TAG, "outage: over after $attempt checks; reopening the same route")
             reopenedAfterOutage = true
             reopenSameRoute(_uiState.value, "client_retry=outage_end")
-        }
+        }.endsDirectRecoveryWait()
     }
 
     private suspend fun serverAnswers(): Boolean =
@@ -3429,12 +3442,11 @@ class PlayerViewModel(
                         val failedSessionId = state.sessionId ?: return@launch
                         val replacementArgs = lastLoadArgs?.takeIf {
                             decision.reason == PlaybackSessionManager.REPLACEMENT_REQUIRED_REASON &&
-                                decision.retryable && replacementStartedFor != it.contentId
+                                decision.retryable && replacementRestarts.take(it.contentId)
                         }
                         if (replacementArgs != null) {
                             // A replayed replan the device may no longer use: the session
                             // stops and a new attempt starts where it was, with no error.
-                            replacementStartedFor = replacementArgs.contentId
                             sessionLifecycle.stopTerminalSessionIfCurrent(
                                 expectedSessionId = failedSessionId,
                                 isCurrent = { recoveryGeneration == playbackRecoveryGeneration },
@@ -3510,7 +3522,7 @@ class PlayerViewModel(
                         unreachable = true,
                     )
             }
-        }.also { job ->
+        }.endsDirectRecoveryWait().also { job ->
             // Cancellation means a content change / reset already cleared the
             // queue; only a completed flight re-drives a queued user selection.
             job.invokeOnCompletion { cause ->
@@ -3940,6 +3952,7 @@ class PlayerViewModel(
         if (mediaMountGeneration != _uiState.value.mediaMountGeneration) return
         damageRecovery.onFrame(_uiState.value.mediaMountGeneration, renderedFrames)
         hasRenderedFirstFrame = true
+        replacementRestarts.played()
         _uiState.update { it.copy(startedContentId = it.contentId) }
         playbackSessionManager.reportFirstVideoFrame(_uiState.value.stats)
         if (nextUpTransitionGate.completeOnFirstFrame(mediaMountGeneration)) {
@@ -4494,6 +4507,7 @@ class PlayerViewModel(
                 // A user track/quality change queued behind this seek recovery
                 // can run now that the in-flight guard is released.
                 redriveQueuedInvalidationReplan()
+                playbackSessionManager.directRecoveryMayStart()
             }
             refreshRoomObservation()
         }
@@ -4595,8 +4609,8 @@ class PlayerViewModel(
         // A forced mount of a superseded seek lands where the viewer asked last,
         // when the plan reaches it, not on the superseded seek's target.
         val latestAsked = (queuedServerSeek?.targetSourceSec ?: activeSeekTargetSec).takeIf { force }
-        val latestPlayerStart = latestAsked?.let { decision.session.playbackPlan?.timeline?.playerPositionForSource(it) }
-        val sourcePosition = if (latestPlayerStart != null) checkNotNull(latestAsked) else plannedPosition
+        val mountAt = decision.plan.timeline.forcedSeekMountPosition(plannedPosition, latestAsked)
+        val sourcePosition = mountAt.sourcePositionSeconds
         val catalogVersion = before.versions.getOrNull(before.selectedVersionIndex)
         val authoritativeSubtitles = enrichAuthoritativePlaybackSubtitleChoices(
             catalogTracks = catalogVersion?.subtitleTracks.orEmpty(),
@@ -4661,7 +4675,7 @@ class PlayerViewModel(
                 requestHeaders = decision.plan.stream.effectiveRequestHeaders,
                 authorizedMediaOriginSessionId = decision.plan.authorizedMediaOriginSessionId,
                 container = decision.plan.stream.container ?: current.container,
-                startPosition = latestPlayerStart ?: decision.plan.timeline.playerStartSeconds,
+                startPosition = mountAt.playerPositionSeconds,
                 mediaMountGeneration = mountGeneration,
                 position = sourcePosition,
                 bufferedPosition = sourcePosition,

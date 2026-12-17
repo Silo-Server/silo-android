@@ -80,19 +80,11 @@ val playerModule = module {
     }
 
     single<HttpDataSource.Factory>(PLAYER_HTTP11_DATA_SOURCE_FACTORY_QUALIFIER) {
-        OkHttpDataSource.Factory(
-            org.siloserver.silo.common.player.auxiliaryAwareCallFactory(
-                org.siloserver.silo.common.player.http11Only(get<OkHttpClient>(PLAYER_TRANSPORT_OKHTTP_QUALIFIER)),
-            ),
-        )
+        org.siloserver.silo.common.player.http11DataSourceFactory(get<OkHttpClient>(PLAYER_TRANSPORT_OKHTTP_QUALIFIER))
     }
     single<HttpDataSource.Factory>(PLAYER_SIDECAR_SUBTITLE_HTTP11_DATA_SOURCE_FACTORY_QUALIFIER) {
-        OkHttpDataSource.Factory(
-            org.siloserver.silo.common.player.auxiliaryAwareCallFactory(
-                org.siloserver.silo.common.player.http11Only(
-                    get<OkHttpClient>(PLAYER_TRANSPORT_OKHTTP_QUALIFIER).withSidecarSubtitleTimeouts(),
-                ),
-            ),
+        org.siloserver.silo.common.player.http11DataSourceFactory(
+            get<OkHttpClient>(PLAYER_TRANSPORT_OKHTTP_QUALIFIER).withSidecarSubtitleTimeouts(),
         )
     }
 

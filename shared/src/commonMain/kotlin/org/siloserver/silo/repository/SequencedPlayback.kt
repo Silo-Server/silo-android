@@ -576,7 +576,7 @@ class SequencedPlayback(
                         recordFeatures(entry.attemptId, decision.serverFeatures)
                         guard()
                         val ready = withAuxiliaryAuthority(decision, entry, captured, sentHeaders)
-                            .withDirectSource(entry.attemptId, result.data)
+                            .withDirectSource(entry.attemptId, result.data, sent = entry.start)
                         adopted += entry.attemptId
                         publish()
                         ApiResult.Success(ready)
@@ -601,6 +601,11 @@ class SequencedPlayback(
      * could not be read, and no decision was stored), waits that long and
      * sends the same body once more. [mayResend] runs before the second
      * send: false, or a throw, when the identity moved meanwhile.
+     *
+     * Left as it is on purpose: the wait (10 seconds at most) holds this
+     * journal's lock and, for a start, the session manager's start lock,
+     * as the network calls beside it already do. A `Retry-After` given as
+     * an HTTP date is not retried (see [PlaybackV2Api]).
      */
     private suspend fun afterDependencyWait(
         mayResend: suspend () -> Boolean,
@@ -692,14 +697,16 @@ class SequencedPlayback(
     /**
      * This decision with its plan's server JSON from [body] attached, for an
      * attempt whose start asked Silo Direct, with the client that answered
-     * last and the attempt's own identity. The plan the player is on, not
-     * this one, decides what later replans send: see [replan].
+     * last, the attempt's own identity and the `media_transport` that [sent],
+     * the request body that produced it, carried. The plan the player is on,
+     * not this one, decides what later replans send: see [replan].
      */
-    private fun PlaybackDecisionResponseV3.withDirectSource(attemptId: String, body: JsonObject): PlaybackDecisionResponseV3 {
+    private fun PlaybackDecisionResponseV3.withDirectSource(attemptId: String, body: JsonObject, sent: JsonObject): PlaybackDecisionResponseV3 {
         val known = transports[attemptId] ?: return this
         val plan = playbackPlan ?: return this
         val json = body["playback_plan"] as? JsonObject ?: return this
-        return copy(playbackPlan = plan.copy(directSource = DirectPlanSource(json.toString(), known.binding, known.scope)))
+        val sentTransport = (sent["media_transport"] as? JsonPrimitive)?.contentOrNull
+        return copy(playbackPlan = plan.copy(directSource = DirectPlanSource(json.toString(), known.binding, known.scope, sentTransport)))
     }
 
     /** Socket authority comes only from the admitted session, never from a fresh capability probe. */
@@ -773,10 +780,10 @@ class SequencedPlayback(
                         ?: return@withLock failure("playback_unavailable", "The retained plan has no live auxiliary request authority.")
                     return@withLock ApiResult.Success(
                         decision.copy(playbackPlan = plan.copy(stream = plan.stream.copy(auxiliaryRequestHeaders = headers)))
-                            .withDirectSource(entry.attemptId, it),
+                            .withDirectSource(entry.attemptId, it, sent = previous.body),
                     )
                 }
-                return@withLock ApiResult.Success(decision.withDirectSource(entry.attemptId, it))
+                return@withLock ApiResult.Success(decision.withDirectSource(entry.attemptId, it, sent = previous.body))
             }
             previous.rejectedCode?.let { return@withLock ApiResult.Error(it, "replan_rejected", previous.rejectedMessage ?: "Replan is unavailable.") }
             // The same request again after it got no response: resend its exact body, which the
@@ -835,7 +842,7 @@ class SequencedPlayback(
                     }
                 }
                 if (scope(entry) == null) return authorityChanged()
-                ApiResult.Success(withAuxiliaryAuthority(decision, entry, captured, sentHeaders).withDirectSource(entry.attemptId, result.data))
+                ApiResult.Success(withAuxiliaryAuthority(decision, entry, captured, sentHeaders).withDirectSource(entry.attemptId, result.data, sent = intent.body))
             }
             is ApiResult.Error -> {
                 // A documented unsupported operation is pre-admission. Other errors remain uncertain.

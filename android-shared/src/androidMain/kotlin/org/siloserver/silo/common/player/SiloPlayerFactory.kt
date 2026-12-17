@@ -137,6 +137,11 @@ class SiloPlayerFactory(
     http11DataSourceFactory: HttpDataSource.Factory? = null,
     sidecarSubtitleHttp11DataSourceFactory: HttpDataSource.Factory? = null,
     private val requiresHttp11: (streamUrl: String) -> Boolean = { false },
+    /**
+     * A stream is being mounted: the session it belongs to ends the grace
+     * of its replaced Silo Direct routes ([PlaybackSessionManager.streamMounted]).
+     */
+    private val streamMounted: (streamUrl: String) -> Unit = {},
 ) {
     val isTv: Boolean = TvModeDetector.isTv(context)
 
@@ -748,8 +753,8 @@ class SiloPlayerFactory(
         }
         authorizedMediaOrigin = AuthorizedMediaOrigin.of(absoluteUrl, authorizedMediaOriginSessionId, serverUrl)
         http11Only = requiresHttp11(streamUrl)
-        // The mount a replaced Silo Direct route waited for has come: errors from it count again.
-        DirectGatewayRoutes.mounted()
+        // The mount a replaced Silo Direct route of this stream's session waited for has come.
+        streamMounted(streamUrl)
         val mimeType = mediaItemMimeType(playMethod, container, delivery)
         mediaRouteScope = mediaRouteScopeFor(
             streamUri = streamUri,

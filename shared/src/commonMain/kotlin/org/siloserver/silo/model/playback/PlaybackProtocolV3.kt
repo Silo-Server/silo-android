@@ -487,6 +487,13 @@ data class DirectPlanSource(
     val json: String,
     val binding: MediaTransportBinding,
     val scope: org.siloserver.silo.network.AuthScopeSnapshot,
+    /**
+     * The `media_transport` the request that produced this plan sent, which
+     * may differ from the plan's own: a server that cannot serve a `direct`
+     * request answers it with a `regular` plan. What that request carried
+     * (a stored probe reading or none) follows from it.
+     */
+    val sentTransport: String? = null,
 ) {
     // The JSON holds the media URLs; no log line shows it.
     override fun toString(): String = "DirectPlanSource(<redacted>)"
