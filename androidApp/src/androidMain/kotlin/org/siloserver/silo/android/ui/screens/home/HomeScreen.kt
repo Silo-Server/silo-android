@@ -3,9 +3,7 @@ package org.siloserver.silo.android.ui.screens.home
 import org.siloserver.silo.model.catalog.seriesHeroBackdrop
 import org.siloserver.silo.domain.settings.CatalogLanguageRevision
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -73,9 +71,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
-import org.siloserver.silo.android.ui.components.MediaRowSkeleton
+import org.siloserver.silo.android.ui.components.MediaRowsSkeleton
 import org.siloserver.silo.android.ui.components.ProfileMenu
-import org.siloserver.silo.android.ui.components.rememberShimmerProgress
 import org.siloserver.silo.android.ui.screens.profiles.ProfileAvatar
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.diagnostics.DiagnosticsHomeContentState
@@ -115,11 +112,8 @@ private data class WarmedSeriesArtwork(
  *
  * Mirrors iOS `HomeView.swift` (phone) 1:1: the fixed charcoal page canvas (no hero —
  * a `featured` section renders as an ordinary row in its server order; the
- * phone apps have no hero surface at all), a runway spacer that
- * reserves room under the floating chrome, the resume-first section rows, and
- * a floating top chrome (wordmark + search + profile menu) that fades in a
- * subtle glass surface as content scrolls underneath it. The screen owns its
- * own top inset so the chrome floats over the status bar.
+ * phone apps have no hero surface at all). The wordmark scrolls with the
+ * sections while the search and profile actions stay pinned.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -309,7 +303,12 @@ fun HomeScreen(
             .siloPageBackdrop(),
     ) {
         when {
-            state.isLoading && regularSections.isEmpty() -> HomeLoadingSkeleton()
+            state.isLoading && regularSections.isEmpty() -> MediaRowsSkeleton(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(top = TabContentTop),
+            )
             state.error != null && regularSections.isEmpty() -> ErrorView(
                 message = state.error?.text() ?: stringResource(CommonR.string.status_errorGeneric),
                 onRetry = { viewModel.loadSections() },
@@ -338,28 +337,18 @@ fun HomeScreen(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        // iOS `sectionSpacing` = SiloTheme.largePadding (24).
-                        verticalArrangement = Arrangement.spacedBy(24.dp),
                     ) {
-                        // The wordmark sits in the header row; the space below
-                        // it covers the pill band Libraries and For You use, so
-                        // the first row starts at TabContentTop on every tab.
                         item(key = "homeIdentity") {
-                            Box(
+                            Row(
                                 modifier = Modifier
                                     .windowInsetsPadding(WindowInsets.statusBars)
                                     .fillMaxWidth()
-                                    .height(TabContentTop - TabContentGap),
+                                    .padding(top = TopBarRowTopInset, bottom = TabContentGap)
+                                    .height(TabHeaderRowHeight)
+                                    .padding(horizontal = TopBarEdgeMargin),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(TabHeaderRowHeight)
-                                        .padding(horizontal = TopBarEdgeMargin),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    SiloWordmark()
-                                }
+                                SiloWordmark()
                             }
                         }
 
@@ -452,6 +441,7 @@ fun HomeScreen(
                                 onExploreAllClick = onExploreSection?.let { open -> { open(section) } },
                                 onCollectionClick = onCollectionClick,
                                 activeProfileId = profileScopeId,
+                                modifier = Modifier.padding(bottom = 24.dp),
                             )
                         }
 
@@ -478,24 +468,6 @@ fun HomeScreen(
             onSignOutClick = onSignOutClick,
         )
 
-    }
-}
-
-@Composable
-private fun HomeLoadingSkeleton() {
-    val shimmer = rememberShimmerProgress()
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(24.dp),
-    ) {
-        Spacer(
-            modifier = Modifier
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .height(TabContentTop - TabContentGap),
-        )
-        repeat(4) {
-            MediaRowSkeleton(progress = shimmer)
-        }
     }
 }
 

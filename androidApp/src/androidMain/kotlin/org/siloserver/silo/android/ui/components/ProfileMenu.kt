@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.components
 
+import org.siloserver.silo.android.ui.theme.SiloAccent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -122,6 +123,7 @@ fun ProfileMenu(
             SiloMenuItem(
                 label = stringResource(CommonR.string.menu_requests),
                 icon = Icons.Rounded.Inbox,
+                iconTint = SiloAccent.Mint,
                 onClick = {
                     onDismissRequest()
                     onRequestsClick()
@@ -132,6 +134,7 @@ fun ProfileMenu(
             SiloMenuItem(
                 label = stringResource(CommonR.string.menu_profileMenu_watchParty),
                 icon = Icons.Rounded.Groups,
+                iconTint = SiloAccent.Violet,
                 onClick = {
                     onDismissRequest()
                     onWatchPartyClick()
@@ -151,6 +154,7 @@ fun ProfileMenu(
             ProfileMenuRow.SwitchProfile -> SiloMenuItem(
                 label = stringResource(CommonR.string.menu_profileMenu_switchProfile),
                 icon = Icons.Rounded.People,
+                iconTint = SiloAccent.Mint,
                 onClick = {
                     onDismissRequest()
                     onSwitchProfileClick()
@@ -160,6 +164,7 @@ fun ProfileMenu(
             ProfileMenuRow.AddProfile -> SiloMenuItem(
                 label = stringResource(CommonR.string.profiles_addProfile),
                 icon = Icons.Rounded.PersonAdd,
+                iconTint = SiloAccent.Mint,
                 onClick = {
                     onDismissRequest()
                     addProfile()
@@ -170,6 +175,7 @@ fun ProfileMenu(
         SiloMenuItem(
             label = stringResource(CommonR.string.changeAccount_menu),
             icon = Icons.Rounded.SwitchAccount,
+            iconTint = SiloAccent.Amber,
             onClick = {
                 onDismissRequest()
                 onChangeAccountClick()

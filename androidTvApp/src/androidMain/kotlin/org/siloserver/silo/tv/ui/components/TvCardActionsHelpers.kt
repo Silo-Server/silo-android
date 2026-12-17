@@ -18,6 +18,7 @@ import org.siloserver.silo.model.catalog.MediaItemUserState
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.MembershipActions
 import org.siloserver.silo.repository.port.MembershipPort
+import org.siloserver.silo.repository.withMembership
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -75,8 +76,7 @@ fun MediaActionsCoordinator.withMembershipChanges(
 ): MediaItemUserState {
     var displayed = userState ?: MediaItemUserState()
     membershipActions.values.filter { it.intent.key.itemId == contentId && it.baseline != null && memberships.current(it.intent) }.forEach {
-        displayed = if (it.intent.key.kind == MembershipPort.Kind.FAVORITE)
-            displayed.copy(isFavorite = it.baseline!!.present) else displayed.copy(inWatchlist = it.baseline!!.present)
+        displayed = displayed.withMembership(it.intent.key.kind, it.baseline!!.present)
     }
     return displayed
 }

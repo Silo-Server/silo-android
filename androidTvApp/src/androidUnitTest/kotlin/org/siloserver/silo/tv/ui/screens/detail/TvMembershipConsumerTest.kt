@@ -95,7 +95,7 @@ class TvMembershipConsumerTest {
         val repository = PersonalDataRepository(PersonalDataApi(client), identityTransitions = barrier, membershipPort = port)
         val vm = createVm(client, repository, barrier)
         try {
-            for (kind in MembershipPort.Kind.entries) {
+            for (kind in listOf(MembershipPort.Kind.FAVORITE, MembershipPort.Kind.WATCHLIST)) {
                 val intent = repository.memberships.begin("", kind, true)
                 repository.memberships.perform(intent); repository.memberships.checkStatus(intent)
                 advanceUntilIdle()

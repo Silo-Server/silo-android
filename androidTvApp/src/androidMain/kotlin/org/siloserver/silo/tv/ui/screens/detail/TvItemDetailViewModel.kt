@@ -617,6 +617,7 @@ class TvItemDetailViewModel(
         var projected = state
         actions.values.filter { personalDataRepository.memberships.current(it.intent) }.forEach { action ->
             val itemId = action.intent.key.itemId
+            if (action.intent.key.kind == org.siloserver.silo.repository.port.MembershipPort.Kind.NOT_INTERESTED) return@forEach
             val favorite = action.intent.key.kind == org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE
             if (itemId == contentId) {
                 projected = if (favorite) projected.copy(isTogglingFavorite = action.busy,

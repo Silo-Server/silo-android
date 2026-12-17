@@ -22,6 +22,7 @@ import org.siloserver.silo.network.AccessChangeSignals
 
 @Composable
 fun TvLibrariesScreen(
+    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?, libraryId: Int?) -> Unit,
     onItemClick: (contentId: String, libraryId: Int) -> Unit,
     /** Opens a Recommended row's full page in that library. */
     onExploreSection: ((org.siloserver.silo.model.section.ResolvedSection, Int) -> Unit)? = null,
@@ -65,6 +66,7 @@ fun TvLibrariesScreen(
         selectedLibrary != null -> {
             key(selectedLibrary.id) {
                 TvLibraryDetailScreen(
+                    onPlayItem = onPlayItem,
                     libraryId = selectedLibrary.id,
                     libraryTitle = selectedLibrary.name,
                     libraryType = selectedLibrary.type,

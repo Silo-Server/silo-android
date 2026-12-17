@@ -15,24 +15,63 @@ data class MembershipEntryV2(
     @SerialName("added_at") val addedAt: String,
 )
 
+/** `GET /api/v2/not-interested/{item_id}`: one Not interested mark. */
+@Serializable
+data class NotInterestedEntryV2(
+    @SerialName("item_id") val itemId: String,
+    @SerialName("marked_at") val markedAt: String,
+)
+
+@Serializable
+private data class NotInterestedCapabilityV2(val state: String, val allowed: Boolean? = null)
+
 class MembershipV2Api(
     private val client: HttpClient,
     private val gate: ApiV2Gate,
     private val tokenManager: TokenManager? = null,
 ) {
-    suspend fun favorite(itemId: String, scope: AuthScopeSnapshot? = null) = read("favorites", itemId, scope)
-    suspend fun watchlist(itemId: String, scope: AuthScopeSnapshot? = null) = read("watchlist", itemId, scope)
+    suspend fun favorite(itemId: String, scope: AuthScopeSnapshot? = null) =
+        read<MembershipEntryV2>("favorites", itemId, scope) { it.itemId }
+    suspend fun watchlist(itemId: String, scope: AuthScopeSnapshot? = null) =
+        read<MembershipEntryV2>("watchlist", itemId, scope) { it.itemId }
     suspend fun addFavorite(itemId: String, scope: AuthScopeSnapshot? = null) = write("favorites", itemId, true, scope)
     suspend fun removeFavorite(itemId: String, scope: AuthScopeSnapshot? = null) = write("favorites", itemId, false, scope)
     suspend fun addToWatchlist(itemId: String, scope: AuthScopeSnapshot? = null) = write("watchlist", itemId, true, scope)
     suspend fun removeFromWatchlist(itemId: String, scope: AuthScopeSnapshot? = null) = write("watchlist", itemId, false, scope)
 
-    private suspend fun read(list: String, itemId: String, capturedScope: AuthScopeSnapshot?): ApiResult<MembershipEntryV2?> {
+    suspend fun notInterestedAvailable(owner: AuthScopeSnapshot): ApiResult<Boolean> {
+        if (owner.profileId.isNullOrBlank()) return identityChanged()
+        val result = ownedV2Call<NotInterestedCapabilityV2, Boolean>(
+            gate, tokenManager, owner, OwnerPolicy.PROFILE, HttpStatusCode.OK, {
+                client.get("/api/v2/capabilities/$NOT_INTERESTED") {
+                    authScope(owner)
+                    requireSiloAuth()
+                }
+            },
+        ) { it.state == "available" && it.allowed != false }
+        return if (result is ApiResult.Error && result.code == 404) ApiResult.Success(false) else result
+    }
+
+    /** The profile's Not interested mark on a movie or series; null when it has none. */
+    suspend fun notInterested(itemId: String, scope: AuthScopeSnapshot) =
+        read<NotInterestedEntryV2>(NOT_INTERESTED, itemId, scope) { it.itemId }
+    suspend fun markNotInterested(itemId: String, scope: AuthScopeSnapshot) = write(NOT_INTERESTED, itemId, true, scope)
+    suspend fun clearNotInterested(itemId: String, scope: AuthScopeSnapshot) = write(NOT_INTERESTED, itemId, false, scope)
+
+    /** One entry of [list]; null when the item is not on it. */
+    private suspend inline fun <reified T : Any> read(
+        list: String,
+        itemId: String,
+        capturedScope: AuthScopeSnapshot?,
+        crossinline entryItemId: (T) -> String,
+    ): ApiResult<T?> {
         val scope = capturedScope ?: tokenManager?.snapshotCurrentScope()
-        val result = ownedV2Call<MembershipEntryV2, MembershipEntryV2?>(gate, tokenManager, scope, OwnerPolicy.IDENTITY, null, { owner ->
+        if (list == NOT_INTERESTED && scope?.profileId.isNullOrBlank()) return identityChanged()
+        val policy = if (list == NOT_INTERESTED) OwnerPolicy.PROFILE else OwnerPolicy.IDENTITY
+        val result = ownedV2Call<T, T?>(gate, tokenManager, scope, policy, null, { owner ->
             client.get("/api/v2/$list/${itemId.encodeURLPathPart()}") { owner?.let { authScope(it) } }
         }) { entry ->
-            require(entry.itemId == itemId) { "The membership response names a different item." }
+            require(entryItemId(entry) == itemId) { "The membership response names a different item." }
             entry
         }
         return if (result is ApiResult.Error && result.code == 404) ApiResult.Success(null) else result
@@ -41,7 +80,9 @@ class MembershipV2Api(
     private suspend fun write(list: String, itemId: String, present: Boolean,
         capturedScope: AuthScopeSnapshot?): ApiResult<Unit> {
         val scope = capturedScope ?: tokenManager?.snapshotCurrentScope()
-        if (scope != null && !scope.stillOwns(tokenManager, OwnerPolicy.IDENTITY)) return identityChanged()
+        if (list == NOT_INTERESTED && scope?.profileId.isNullOrBlank()) return identityChanged()
+        val policy = if (list == NOT_INTERESTED) OwnerPolicy.PROFILE else OwnerPolicy.IDENTITY
+        if (scope != null && !scope.stillOwns(tokenManager, policy)) return identityChanged()
         // No post-guard: do not discard a confirmed old-scope acknowledgement. The
         // caller can resolve its exact recorded command without publishing into the new UI.
         return ownedV2Call<Unit, Unit>(gate, tokenManager, null, OwnerPolicy.IDENTITY, HttpStatusCode.NoContent, { _ ->
@@ -52,5 +93,9 @@ class MembershipV2Api(
                 singleAttempt()
             }
         }) { }
+    }
+
+    private companion object {
+        const val NOT_INTERESTED = "not-interested"
     }
 }

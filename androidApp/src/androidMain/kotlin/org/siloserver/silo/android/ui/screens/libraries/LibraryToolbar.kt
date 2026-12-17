@@ -207,7 +207,7 @@ private val MovieTypes = setOf("movies", "movie")
 
 /** What you do with a library: the library menu's groups, in this order. */
 internal enum class LibraryMenuGroup(val titleRes: Int) {
-    Watch(CommonR.string.library_switcher_watch),
+    Watch(CommonR.string.shell_tab_libraries),
     Listen(CommonR.string.library_switcher_listen),
     Read(CommonR.string.library_switcher_read),
     ;

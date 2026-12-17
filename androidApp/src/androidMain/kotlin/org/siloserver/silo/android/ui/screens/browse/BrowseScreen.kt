@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.browse
 
+import org.siloserver.silo.android.ui.metadata.LocalManagement
 import org.siloserver.silo.android.ui.components.PosterArtworkAspectRatio
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentFormatLocale
@@ -37,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,7 +81,7 @@ fun BrowseScreen(
     onBackClick: () -> Unit,
     viewModel: BrowseViewModel,
     modifier: Modifier = Modifier,
-) {
+) = CompositionLocalProvider(LocalManagement provides null) {
     val state by viewModel.uiState.collectAsState()
     val letterJump by viewModel.letterJump.collectAsState()
     val shownRatingSources = org.siloserver.silo.android.ui.components.rememberShownRatingSources()

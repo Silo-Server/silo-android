@@ -187,13 +187,12 @@ fun DownloadsScreen(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 8.dp, bottom = 8.dp + LocalBottomChromeInset.current),
+                    contentPadding = PaddingValues(
+                        top = if (showTopBar) contentTopPadding + 20.dp else contentTopPadding,
+                        bottom = 8.dp + LocalBottomChromeInset.current,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    item(contentType = "downloads-top-padding") {
-                        Spacer(modifier = Modifier.height(contentTopPadding))
-                    }
-
                     item(contentType = "downloads-total") {
                         DownloadsTotalCard(
                             totalBytesUsed = state.totalBytesUsed,
@@ -356,7 +355,7 @@ private fun DownloadsTotalCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
             .padding(horizontal = 16.dp, vertical = 14.dp),

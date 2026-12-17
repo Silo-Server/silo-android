@@ -43,10 +43,9 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import coil3.compose.AsyncImage
 import org.siloserver.silo.common.cards.LocalCardPresentation
 import org.siloserver.silo.model.settings.CardPosterSize
-import org.siloserver.silo.common.settings.titleLogoUrl
+import org.siloserver.silo.common.ui.components.DetailTitleLogo
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.tv.R
 import org.siloserver.silo.tv.ui.components.TvFactsRow
@@ -395,28 +394,22 @@ private fun TitleBlock(
     logoUrl: String?,
 ) {
     val seriesContext = seriesTitle?.trim()?.takeIf { it.isNotEmpty() }
-    // "Show title art" off: every title here is text, episodes included.
-    val shownLogoUrl = titleLogoUrl(logoUrl)
-
-    when {
-        seriesContext != null -> EpisodeHierarchyTitle(
+    if (seriesContext != null) {
+        EpisodeHierarchyTitle(
             seriesTitle = seriesContext,
             episodeTitle = title,
-            logoUrl = shownLogoUrl,
+            logoUrl = logoUrl,
         )
-        !shownLogoUrl.isNullOrBlank() -> AsyncImage(
-            model = shownLogoUrl,
-            contentDescription = title,
-            contentScale = ContentScale.Fit,
+    } else {
+        DetailTitleLogo(
+            logoUrl = logoUrl,
+            title = title,
+            logoHeight = 80.dp,
+            logoModifier = Modifier.widthIn(max = 325.dp),
             alignment = Alignment.BottomStart,
-            // Reserve the framed logo area (approved tvOS maxHeight 160pt) so a
-            // loading/failed logo can't measure as 0 and collapse the editorial
-            // stack. Fixed height + Fit keeps the logo's aspect within it.
-            modifier = Modifier
-                .height(80.dp)
-                .widthIn(max = 325.dp),
-        )
-        else -> HeroTextTitle(title = title)
+        ) {
+            HeroTextTitle(title = title)
+        }
     }
 }
 
@@ -462,17 +455,13 @@ private fun EpisodeHierarchyTitle(
         horizontalAlignment = Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        if (!logoUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = logoUrl,
-                contentDescription = seriesTitle,
-                contentScale = ContentScale.Fit,
-                alignment = Alignment.BottomStart,
-                modifier = Modifier
-                    .height(64.dp)
-                    .widthIn(max = 325.dp),
-            )
-        } else {
+        DetailTitleLogo(
+            logoUrl = logoUrl,
+            title = seriesTitle,
+            logoHeight = 64.dp,
+            logoModifier = Modifier.widthIn(max = 325.dp),
+            alignment = Alignment.BottomStart,
+        ) {
             Text(
                 text = seriesTitle.uppercase(),
                 style = heroDisplayHero,

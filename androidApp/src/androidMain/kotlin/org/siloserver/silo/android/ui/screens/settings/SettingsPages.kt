@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import org.koin.compose.koinInject
+import org.siloserver.silo.android.ui.navigation.rememberDetailListState
 import org.siloserver.silo.android.ui.components.SiloConfirmDialog
 import org.siloserver.silo.android.ui.components.SiloTopBar
 import org.siloserver.silo.android.ui.screens.downloads.DownloadsViewModel
@@ -68,6 +69,7 @@ internal fun SettingsPageScaffold(
         containerColor = SiloSettingsBackground,
     ) { padding ->
         LazyColumn(
+            state = rememberDetailListState(),
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),

@@ -39,7 +39,7 @@ internal fun ColumnScope.MetadataEditor(panel: Panel) {
         if (panel.draft == null) panel.attempt {
             val detail = api.detail(target.id, target.library)
             require(detail.string("type") == target.type)
-            panel.draft = MetadataDraft(detail, api.capabilities?.slotLocks != false)
+            panel.draft = MetadataDraft(detail, panel.management.awaitCapabilities()?.slotLocks != false)
         }
     }
     val draft = panel.draft
@@ -76,7 +76,7 @@ internal fun ColumnScope.MetadataEditor(panel: Panel) {
         Text(stringResource(S.curation_lockFooter), style = MaterialTheme.typography.bodySmall)
         if (ai.enabled) Translation(panel, draft)
         HorizontalDivider()
-        val supported = api.capabilities?.reset != false
+        val supported = panel.management.capabilities?.reset != false
         TextButton(
             enabled = supported && !panel.busy && !draft.dirty && !refreshActive,
             onClick = { reset = true },

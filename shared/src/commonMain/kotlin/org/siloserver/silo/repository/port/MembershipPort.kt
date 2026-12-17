@@ -4,7 +4,8 @@ import org.siloserver.silo.network.DurableLoginAuthority
 
 /** UI retains the command witness through completion and explicit read recovery. */
 interface MembershipPort {
-    enum class Kind { FAVORITE, WATCHLIST }
+    /** [NOT_INTERESTED] is the profile's Not interested mark on a movie or series. */
+    enum class Kind { FAVORITE, WATCHLIST, NOT_INTERESTED }
     enum class Disposition { ACKNOWLEDGED, RECONCILED, NEEDS_RECONCILIATION, PAUSED, NOT_CLAIMED }
     data class Command(val id: Long, val authority: DurableLoginAuthority, val itemId: String, val kind: Kind, val present: Boolean)
     data class Completion(val disposition: Disposition, val mayPublish: Boolean)

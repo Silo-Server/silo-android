@@ -2,6 +2,10 @@ package org.siloserver.silo.tv.cast
 
 import android.app.Application
 import kotlin.test.*
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -16,6 +20,7 @@ import org.siloserver.silo.network.TokenManagerImpl
  * phone's profile is approved, and before that profile replaces the TV's
  * credentials. An offer that is denied or fails leaves playback alone.
  */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class RemotePlaybackHandoffOrderTest {
@@ -23,6 +28,39 @@ class RemotePlaybackHandoffOrderTest {
     private val api = FakeRemotePlaybackApi()
     private val tokens = TokenManagerImpl()
     private val manager = RemotePlaybackIdentityManager(api, tokens, deviceNameProvider = { "TV" })
+
+    @Test fun approvalWakesTheFirstPollButCannotOverrideDenial() = runTest {
+        val signal = CompletableDeferred<Unit>()
+        api.pollStatus = "denied"
+        val handoff = async { assertFailsWith<IllegalStateException> { prepare(offer(), signal) } }
+        runCurrent()
+        assertEquals(0, api.pollCalls)
+        signal.complete(Unit)
+        runCurrent()
+        assertTrue(handoff.isCompleted)
+        assertEquals(1, api.pollCalls)
+        assertNull(manager.activeIdentity)
+        assertFalse(tokens.hasTemporaryScope())
+    }
+
+    @Test fun missingHintFallsBackAndALateHintWakesOnlyOnePendingPoll() = runTest {
+        val signal = CompletableDeferred<Unit>()
+        api.pollStatus = "pending"
+        val handoff = async { prepare(offer(), signal) }
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(1, api.pollCalls)
+        signal.complete(Unit)
+        runCurrent()
+        assertEquals(2, api.pollCalls)
+        assertNull(manager.activeIdentity)
+        api.pollStatus = "approved"
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertTrue(handoff.isCompleted)
+        assertEquals(3, api.pollCalls)
+        assertTrue(tokens.hasTemporaryScope())
+    }
 
     @Test fun theTvsOwnPlaybackStopsBeforeTheFirstPhoneProfileIsInstalled() = runTest {
         var hadTemporaryScopeAtStop: Boolean? = null
@@ -78,6 +116,7 @@ class RemotePlaybackHandoffOrderTest {
 
     private suspend fun prepare(
         offer: SiloCastHandoffOffer,
+        approvalSignal: CompletableDeferred<Unit>? = null,
         beforeActivation: suspend () -> Unit = {},
     ) = manager.prepare(
         offer,
@@ -85,6 +124,7 @@ class RemotePlaybackHandoffOrderTest {
         controllerDeviceName = null,
         receiverRun = 1L,
         allowReuse = true,
+        approvalSignal = approvalSignal,
         beforeActivation = beforeActivation,
     ) {}
 

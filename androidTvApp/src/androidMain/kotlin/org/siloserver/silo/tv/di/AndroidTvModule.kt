@@ -633,6 +633,8 @@ val androidTvModule = module {
             mediaScope = params.values.getOrNull(3) as? String,
             browsePrefs = get(),
             catalogLanguage = get(),
+            mediaActions = get(),
+            userItemState = get(),
         )
     }
     viewModel { params ->
