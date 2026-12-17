@@ -446,6 +446,21 @@ class TrickplayPreviewsTest {
     }
 
     @Test
+    fun aChapterStillWaitsForAManifestStillBeingRead() = runTest {
+        val manifests = FakeManifests(ApiResult.Success(manifest())).apply { gate = CompletableDeferred() }
+        val previews = previews(manifests, FakeSheets())
+        previews.bind(target)
+        runCurrent()
+
+        val still = backgroundScope.async { previews.thumbnailAt(25.0) }
+        runCurrent()
+        manifests.gate!!.complete(Unit)
+        runCurrent()
+
+        assertEquals("https://silo.example/s/1.jpg?sig=a#0,0", still.await())
+    }
+
+    @Test
     fun aChapterStillWithoutPreviewsIsNull() = runTest {
         val previews = previews(FakeManifests(ApiResult.Error(404, "not_found", "")), FakeSheets())
         previews.bind(target)

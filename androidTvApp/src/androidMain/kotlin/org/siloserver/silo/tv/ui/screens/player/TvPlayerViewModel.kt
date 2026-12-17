@@ -7381,7 +7381,7 @@ class TvPlayerViewModel(
      */
     fun probeSubtitleCapabilities() {
         refreshSubtitleProviderStatus()
-        requestAiStatusOnce()
+        requestAiStatus()
     }
 
     /** Re-reads sync state and capabilities each time the Subtitles menu shows. */
@@ -7392,17 +7392,21 @@ class TvPlayerViewModel(
     }
 
     /**
-     * Once-per-player-session AI status probe. On any failure both flags stay
-     * false → the "Translate with AI" row is simply hidden (web parity; no
-     * error surfaced).
+     * AI status probe, answered once per player session. A request in flight
+     * is not repeated. On a failure both flags stay false → the "Translate
+     * with AI" row is simply hidden (web parity; no error surfaced), and the
+     * next probe asks again.
      */
-    private fun requestAiStatusOnce() {
+    private fun requestAiStatus() {
         if (aiStatusRequested) return
         aiStatusRequested = true
         viewModelScope.launch {
             val status = when (val r = subtitlesRepository.aiStatus()) {
                 is ApiResult.Success -> r.data
-                else -> SubtitleAiStatus(enabled = false, transcribeEnabled = false)
+                else -> {
+                    aiStatusRequested = false
+                    SubtitleAiStatus(enabled = false, transcribeEnabled = false)
+                }
             }
             _aiTranslate.update { it.copy(statusLoaded = true, status = status) }
         }

@@ -107,6 +107,7 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
@@ -684,6 +685,8 @@ private fun HudMenuPanel(
             modifier = Modifier
                 .width(HudMenuWidth)
                 .graphicsLayer { alpha = if (hidden) 0f else 1f }
+                // Out of sight is out of TalkBack's path too.
+                .then(if (hidden) Modifier.clearAndSetSemantics {} else Modifier)
                 // Focus stays in the menu; the transport under it is out of the graph.
                 .focusGroup()
                 .focusProperties { exit = { FocusRequester.Cancel } }
@@ -1241,7 +1244,9 @@ private fun HudSubtitlesMenu(
         if (previous == page) return@LaunchedEffect
         val (target, key) = when (page) {
             HudSubtitlePage.Root -> when (previous) {
-                HudSubtitlePage.Tracks -> tracksRowFocus to "root:tracks"
+                // The list closes on its own when its tracks go; the Tracks
+                // row went with them, so focus takes the menu's entry row.
+                HudSubtitlePage.Tracks -> if (hasTracks) tracksRowFocus to "root:tracks" else entryFocusRequester to "root:entry"
                 HudSubtitlePage.Brightness -> brightnessRowFocus to "root:brightness"
                 else -> appearanceRowFocus to "root:appearance"
             }
@@ -1285,14 +1290,18 @@ private fun HudSubtitlesMenu(
             }
 
             if (onSearchSubtitles != null || onTranslateWithAi != null) {
+                // Without tracks, the first of these rows is the menu's entry.
+                val translateIsEntry = !hasTracks
+                val searchIsEntry = !hasTracks && onTranslateWithAi == null
+                val entryRowModifier = entryModifier.trackPageFocus("root:entry")
                 HudMenuSection(header = stringResource(CommonR.string.player_hud_findMore)) {
                     if (onTranslateWithAi != null) {
                         HudActionRow(
                             label = stringResource(CommonR.string.player_aiTranslate_title),
                             icon = Icons.Rounded.AutoAwesome,
                             enabled = enabled,
-                            entryFocusRequester = entryFocusRequester.takeIf { !hasTracks },
-                            modifier = if (!hasTracks) entryModifier else Modifier,
+                            entryFocusRequester = entryFocusRequester.takeIf { translateIsEntry },
+                            modifier = if (translateIsEntry) entryRowModifier else Modifier,
                             onClick = onTranslateWithAi,
                         )
                     }
@@ -1301,8 +1310,8 @@ private fun HudSubtitlesMenu(
                             label = stringResource(CommonR.string.player_hud_searchOnline),
                             icon = Icons.Rounded.Search,
                             enabled = enabled,
-                            entryFocusRequester = entryFocusRequester.takeIf { !hasTracks && onTranslateWithAi == null },
-                            modifier = if (!hasTracks && onTranslateWithAi == null) entryModifier else Modifier,
+                            entryFocusRequester = entryFocusRequester.takeIf { searchIsEntry },
+                            modifier = if (searchIsEntry) entryRowModifier else Modifier,
                             onClick = onSearchSubtitles,
                         )
                     }
@@ -2892,6 +2901,7 @@ private fun HudTimingText(text: String, color: Color? = null, modifier: Modifier
     )
 }
 
+/** A delay picker, opened from a menu's own row, so a choice closes the HUD. */
 private fun delayPicker(
     title: String,
     current: Int,
@@ -2906,6 +2916,7 @@ private fun delayPicker(
         title = title,
         options = values.map { HudPickerOption(it.toString(), delayLabel(it)) },
         selectedId = current.toString(),
+        dismissesHud = true,
         onSelect = { id -> id.toIntOrNull()?.let(onSet) },
     )
 }

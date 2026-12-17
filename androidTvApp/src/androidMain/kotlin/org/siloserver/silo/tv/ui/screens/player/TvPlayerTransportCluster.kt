@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -176,21 +177,25 @@ internal fun TvPlayerTransportCluster(
                 DockGap()
             }
             menus.forEach { menu ->
-                val target = TvTransportTarget.Menu(menu)
-                TransportButton(
-                    target = target,
-                    focus = focus,
-                    enabled = enabled,
-                    icon = menu.icon,
-                    description = stringResource(menu.labelRes),
-                    label = stringResource(menu.labelRes),
-                    isOpen = openMenu == menu,
-                    onClick = { onOpenMenu(menu) },
-                    leftNeighbor = leftNeighborOf(target),
-                    onMoveUp = onMoveUpToScrubber,
-                    onFocusedTarget = onFocusedTarget,
-                )
-                DockGap()
+                // Keyed, so a button that appears ahead of the focused one
+                // does not take over its slot and its focus.
+                key(menu) {
+                    val target = TvTransportTarget.Menu(menu)
+                    TransportButton(
+                        target = target,
+                        focus = focus,
+                        enabled = enabled,
+                        icon = menu.icon,
+                        description = stringResource(menu.labelRes),
+                        label = stringResource(menu.labelRes),
+                        isOpen = openMenu == menu,
+                        onClick = { onOpenMenu(menu) },
+                        leftNeighbor = leftNeighborOf(target),
+                        onMoveUp = onMoveUpToScrubber,
+                        onFocusedTarget = onFocusedTarget,
+                    )
+                    DockGap()
+                }
             }
             TransportButton(
                 target = TvTransportTarget.Close,
