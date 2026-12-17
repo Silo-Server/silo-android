@@ -76,7 +76,7 @@ class SiloDirectCoordinatorTest {
     @Test
     fun `a signed-in account with every ID gets one client, set up and handed the document as fetched`() = runTest {
         val direct = coordinator()
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY)
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
         direct.localRoute("entry-1")
         direct.update(account)
         runCurrent()
@@ -145,7 +145,7 @@ class SiloDirectCoordinatorTest {
         val client = clients.single()
         client.calls.clear()
 
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY)
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
         direct.localRoute("entry-1")
         runCurrent()
         direct.localRoute("entry-2")
@@ -811,10 +811,10 @@ class SiloDirectCoordinatorTest {
     fun `the state says whether the connection path is Direct only`() = runTest {
         val direct = started()
         assertFalse(direct.state.value.directOnly)
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY)
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
         runCurrent()
         assertTrue(direct.state.value.directOnly)
-        direct.connectionPath(ConnectionPath.AUTOMATIC)
+        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
         runCurrent()
         assertFalse(direct.state.value.directOnly)
     }
@@ -932,7 +932,7 @@ class SiloDirectCoordinatorTest {
         val gate = CompletableDeferred<CapabilityAnswer>()
         server.capabilityGate = gate
         val direct = coordinator()
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY)
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
         direct.update(account)
         runCurrent()
         assertEquals("checking_capability", direct.state.value.reason)
@@ -946,11 +946,14 @@ class SiloDirectCoordinatorTest {
         // Never decided: Stop once the limit has passed, and not before.
         server.capabilityGate = CompletableDeferred()
         val stuck = coordinator()
-        stuck.connectionPath(ConnectionPath.DIRECT_ONLY)
+        stuck.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
         stuck.update(account.copy(deviceId = "device-2"))
         runCurrent()
         val waited = async { stuck.mediaTransport(own) }
         advanceTimeBy(SiloDirectCoordinator.DECISION_WAIT_MS - 1)
+        assertFalse(waited.isCompleted)
+        // Then, off its Local route, it waits for that too.
+        advanceTimeBy(SiloDirectCoordinator.LOCAL_ROUTE_WAIT_MS)
         assertFalse(waited.isCompleted)
         advanceTimeBy(2)
         assertEquals(stop, waited.await())
@@ -973,7 +976,7 @@ class SiloDirectCoordinatorTest {
         val answered = async { direct.mediaTransport(own) }
         runCurrent()
         assertFalse(answered.isCompleted)
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY)
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
         runCurrent()
         assertEquals(stop, answered.await())
     }
@@ -984,7 +987,7 @@ class SiloDirectCoordinatorTest {
         val direct = started()
         fun asked() = clients.single().calls.count { it == "transport" }
         assertEquals(notEligible, direct.mediaTransportWithoutDirect(own))
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY)
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
         runCurrent()
         assertEquals(stop, direct.mediaTransportWithoutDirect(own))
         direct.localRoute("entry-1")
@@ -1002,11 +1005,13 @@ class SiloDirectCoordinatorTest {
         // Still checking the capability: a client may come, and with it the device's Local route state.
         server.capabilityGate = CompletableDeferred()
         val direct = coordinator()
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY)
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
         direct.update(account)
         runCurrent()
         val waited = async { direct.mediaTransportWithoutDirect(own) }
         advanceTimeBy(SiloDirectCoordinator.DECISION_WAIT_MS - 1)
+        assertFalse(waited.isCompleted)
+        advanceTimeBy(SiloDirectCoordinator.LOCAL_ROUTE_WAIT_MS)
         assertFalse(waited.isCompleted)
         advanceTimeBy(2)
         assertEquals(stop, waited.await())
@@ -1017,40 +1022,79 @@ class SiloDirectCoordinatorTest {
         val answered = async { unread.mediaTransportWithoutDirect(own) }
         runCurrent()
         assertFalse(answered.isCompleted)
-        unread.connectionPath(ConnectionPath.DIRECT_ONLY)
+        unread.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
         runCurrent()
         assertEquals(stop, answered.await())
     }
 
     @Test
-    fun `a stored connection path that cannot be read ends the wait and keeps the path held`() = runTest {
-        // Never read: the start goes on with the default.
+    fun `a stored connection path that cannot be read leaves the account's setting unknown, and its start is not sent`() = runTest {
+        // Never read (each read failed): Stop once the wait has passed, and not before, never NotEligible.
         val unread = coordinator(awaitsConnectionPath = true)
         unread.update(account.copy(baseUrl = "http://silo.lan"))
         runCurrent()
         val answered = async { unread.mediaTransport(own) }
-        runCurrent()
+        advanceTimeBy(SiloDirectCoordinator.DECISION_WAIT_MS - 1)
         assertFalse(answered.isCompleted)
-        unread.connectionPathUnreadable()
-        runCurrent()
-        // At once, not at the wait's limit.
-        assertTrue(answered.isCompleted)
-        assertEquals(notEligible, answered.await())
-        // Read as Direct only before the failure: it stays Direct only.
-        val known = coordinator(awaitsConnectionPath = true)
-        known.update(account.copy(baseUrl = "http://silo.lan", deviceId = "device-2"))
-        known.connectionPath(ConnectionPath.DIRECT_ONLY)
-        known.connectionPathUnreadable()
-        runCurrent()
-        assertTrue(known.isDirectOnly)
-        assertEquals(stop, known.mediaTransport(own))
+        advanceTimeBy(2)
+        assertEquals(stop, answered.await())
+        // A borrowed identity is not the account's own login: not eligible, with no wait.
+        assertEquals(notEligible to 0L, timed { unread.mediaTransport(own.copy(credentialGenerationId = "borrowed")) })
+    }
+
+    @Test
+    fun `a start right after an account switch waits for the new account's own stored path`() = runTest {
+        val first = account.copy(baseUrl = "http://silo.lan")
+        val second = first.copy(localAccountId = "local-2")
+        val asSecond = own.copy(accountId = "local-2")
+        for (withoutDirect in listOf(false, true)) {
+            val direct = coordinator(awaitsConnectionPath = true)
+            suspend fun ask(scope: org.siloserver.silo.network.AuthScopeSnapshot) =
+                if (withoutDirect) direct.mediaTransportWithoutDirect(scope) else direct.mediaTransport(scope)
+            direct.localRoute("entry-1")
+            direct.update(first)
+            direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
+            runCurrent()
+            // The account's own value is held: no wait.
+            assertEquals(notEligible to 0L, timed { ask(own) }, "without Direct: $withoutDirect")
+            // Switched to a Direct-only account: the first account's Automatic is still held.
+            direct.update(second)
+            runCurrent()
+            val switched = async { timed { ask(asSecond) } }
+            advanceTimeBy(1_000)
+            assertFalse(switched.isCompleted, "without Direct: $withoutDirect")
+            direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-2")
+            runCurrent()
+            // It follows the new account's value, as soon as it comes.
+            assertEquals(localOnly to 1_000L, switched.await(), "without Direct: $withoutDirect")
+            // The new account's value comes before the account itself: the start waits for both.
+            direct.update(first)
+            direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
+            runCurrent()
+            direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-2")
+            runCurrent()
+            val early = async { timed { ask(asSecond) } }
+            advanceTimeBy(1_000)
+            assertFalse(early.isCompleted, "without Direct: $withoutDirect")
+            direct.update(second)
+            runCurrent()
+            assertEquals(localOnly to 1_000L, early.await(), "without Direct: $withoutDirect")
+            // The value never comes for a third account: Stop at the wait's limit.
+            direct.update(first.copy(localAccountId = "local-3"))
+            runCurrent()
+            assertEquals(
+                stop to SiloDirectCoordinator.DECISION_WAIT_MS,
+                timed { ask(own.copy(accountId = "local-3")) },
+                "without Direct: $withoutDirect",
+            )
+        }
     }
 
     @Test
     fun `a Direct-only device with no client answers LocalOnly on its account's Local route, else Stop`() = runTest {
         // A plain-HTTP server: decided, with no client.
         val direct = started(account.copy(baseUrl = "http://silo.lan"))
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY)
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
         runCurrent()
         assertEquals(stop, direct.mediaTransport(own))
         direct.localRoute("entry-1")
@@ -1067,9 +1111,176 @@ class SiloDirectCoordinatorTest {
             assertEquals(notEligible, direct.mediaTransport(other))
         }
         // An Automatic device plays as before Silo Direct.
-        direct.connectionPath(ConnectionPath.AUTOMATIC)
+        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
         runCurrent()
         assertEquals(notEligible, direct.mediaTransport(own))
+        assertTrue(clients.isEmpty())
+    }
+
+    /** [answer]'s result and the virtual time it took. */
+    private suspend fun TestScope.timed(answer: suspend () -> org.siloserver.silo.repository.MediaTransportAdvice): Pair<org.siloserver.silo.repository.MediaTransportAdvice, Long> {
+        val start = currentTime
+        return answer() to currentTime - start
+    }
+
+    /** Asks [answer] off the Local route, and brings [route] after [afterMs]; the result and when it came. */
+    private suspend fun TestScope.routeComes(
+        direct: SiloDirectCoordinator,
+        route: String?,
+        afterMs: Long = 2_000,
+        answer: suspend () -> org.siloserver.silo.repository.MediaTransportAdvice,
+    ): Pair<org.siloserver.silo.repository.MediaTransportAdvice, Long> {
+        direct.localRoute(null)
+        runCurrent()
+        val start = currentTime
+        val answered = async { answer() }
+        advanceTimeBy(afterMs)
+        assertFalse(answered.isCompleted, "it waits for the route")
+        direct.localRoute(route)
+        runCurrent()
+        val advice = answered.await()
+        return advice to currentTime - start
+    }
+
+    @Test
+    fun `a Direct-only start with no client waits for its account's Local route, at most the limit`() = runTest {
+        // A plain-HTTP server, just launched: no client, and no Local route yet.
+        val direct = started(account.copy(baseUrl = "http://silo.lan"))
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        runCurrent()
+        // The route comes within the limit: LocalOnly at that moment.
+        assertEquals(localOnly to 2_000L, routeComes(direct, "entry-1") { direct.mediaTransport(own) })
+        // It never comes: Stop at the limit, not before.
+        direct.localRoute(null)
+        runCurrent()
+        val waited = async { direct.mediaTransport(own) }
+        advanceTimeBy(SiloDirectCoordinator.LOCAL_ROUTE_WAIT_MS - 1)
+        assertFalse(waited.isCompleted)
+        advanceTimeBy(2)
+        assertEquals(stop, waited.await())
+        // Another server's route is not this account's: still Stop at the limit.
+        assertEquals(stop to SiloDirectCoordinator.LOCAL_ROUTE_WAIT_MS, routeComes(direct, "entry-2") { direct.mediaTransport(own) })
+        // Already on the route: no wait.
+        direct.localRoute("entry-1")
+        runCurrent()
+        assertEquals(localOnly to 0L, timed { direct.mediaTransport(own) })
+        // An Automatic device never waits.
+        direct.localRoute(null)
+        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
+        runCurrent()
+        assertEquals(notEligible to 0L, timed { direct.mediaTransport(own) })
+    }
+
+    @Test
+    fun `the wait for the Local route holds for a start without Direct and after a client call that throws`() = runTest {
+        val plain = started(account.copy(baseUrl = "http://silo.lan"))
+        plain.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        runCurrent()
+        assertEquals(localOnly to 2_000L, routeComes(plain, "entry-1") { plain.mediaTransportWithoutDirect(own) })
+        assertEquals(stop to SiloDirectCoordinator.LOCAL_ROUTE_WAIT_MS, routeComes(plain, null) { plain.mediaTransportWithoutDirect(own) })
+
+        val direct = started(account.copy(deviceId = "device-2"))
+        clients.single().adviceFailure = SiloDirectException(ErrorCode.INTERNAL)
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        runCurrent()
+        assertEquals(localOnly to 2_000L, routeComes(direct, "entry-1") { direct.mediaTransport(own) })
+        assertEquals(stop to SiloDirectCoordinator.LOCAL_ROUTE_WAIT_MS, routeComes(direct, null) { direct.mediaTransport(own) })
+    }
+
+    @Test
+    fun `a change of setting or account ends the wait for the Local route with the answer read again`() = runTest {
+        val plain = account.copy(baseUrl = "http://silo.lan")
+        val direct = started(plain)
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        runCurrent()
+        // Switched to Automatic while it waits: not eligible, at that moment.
+        val switched = async { timed { direct.mediaTransport(own) } }
+        advanceTimeBy(1_000)
+        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
+        runCurrent()
+        assertEquals(notEligible to 1_000L, switched.await())
+        // Another account became the active one: the start is not its own login.
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        runCurrent()
+        val moved = async { timed { direct.mediaTransport(own) } }
+        advanceTimeBy(1_000)
+        direct.update(plain.copy(localAccountId = "local-2"))
+        runCurrent()
+        assertEquals(notEligible to 1_000L, moved.await())
+    }
+
+    @Test
+    fun `a Direct-only start after a failed capability fetch fetches it once more, shared by the starts waiting`() = runTest {
+        server.capabilityAnswers += CapabilityAnswer.Failed("offline")
+        val direct = coordinator()
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        direct.update(account)
+        runCurrent()
+        assertEquals("capability_failed", direct.state.value.reason)
+        assertEquals(1, server.capabilityCalls)
+        val gate = CompletableDeferred<CapabilityAnswer>()
+        server.capabilityGate = gate
+        val first = async { direct.mediaTransport(own) }
+        runCurrent()
+        assertEquals(2, server.capabilityCalls)
+        // A second start while the first waits shares its fetch.
+        val second = async { direct.mediaTransport(own) }
+        advanceTimeBy(1_000)
+        assertEquals(2, server.capabilityCalls)
+        assertFalse(first.isCompleted)
+        gate.complete(CapabilityAnswer.Document(AVAILABLE))
+        runCurrent()
+        // A client came, and answers both.
+        assertTrue(first.await() is org.siloserver.silo.repository.MediaTransportAdvice.Send)
+        assertTrue(second.await() is org.siloserver.silo.repository.MediaTransportAdvice.Send)
+        assertEquals(1, clients.size)
+    }
+
+    @Test
+    fun `a Direct-only start waits for a capability fetch already under way instead of starting another`() = runTest {
+        server.capabilityAnswers += CapabilityAnswer.Failed("offline")
+        val direct = coordinator()
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        direct.update(account)
+        runCurrent()
+        // A foreground return fetches again; it publishes nothing until it ends.
+        val gate = CompletableDeferred<CapabilityAnswer>()
+        server.capabilityGate = gate
+        direct.foreground()
+        runCurrent()
+        assertEquals(2, server.capabilityCalls)
+        val start = async { direct.mediaTransport(own) }
+        advanceTimeBy(1_000)
+        assertFalse(start.isCompleted)
+        assertEquals(2, server.capabilityCalls)
+        gate.complete(CapabilityAnswer.Document(AVAILABLE))
+        runCurrent()
+        assertTrue(start.await() is org.siloserver.silo.repository.MediaTransportAdvice.Send)
+    }
+
+    @Test
+    fun `a capability fetch that fails again ends in the Local route answer, and an Automatic device fetches nothing`() = runTest {
+        server.capabilityAnswers += CapabilityAnswer.Failed("offline")
+        val direct = coordinator()
+        direct.update(account)
+        runCurrent()
+        assertEquals(1, server.capabilityCalls)
+        // Automatic: no fetch, no wait.
+        assertEquals(notEligible to 0L, timed { direct.mediaTransport(own) })
+        assertEquals(1, server.capabilityCalls)
+
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        runCurrent()
+        // Off the Local route: Stop, at the latest at the route's limit after the fetch.
+        server.capabilityAnswers += CapabilityAnswer.Failed("offline")
+        assertEquals(stop to SiloDirectCoordinator.LOCAL_ROUTE_WAIT_MS, timed { direct.mediaTransport(own) })
+        assertEquals(2, server.capabilityCalls)
+        // On it: LocalOnly once the fetch has failed again.
+        direct.localRoute("entry-1")
+        runCurrent()
+        server.capabilityAnswers += CapabilityAnswer.Failed("offline")
+        assertEquals(localOnly to 0L, timed { direct.mediaTransport(own) })
+        assertEquals(3, server.capabilityCalls)
         assertTrue(clients.isEmpty())
     }
 
@@ -1080,7 +1291,7 @@ class SiloDirectCoordinatorTest {
         // Automatic: not eligible.
         assertEquals(notEligible, direct.mediaTransport(own))
         // Direct only: Stop off the Local route, LocalOnly on it.
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY)
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
         runCurrent()
         assertEquals(stop, direct.mediaTransport(own))
         direct.localRoute("entry-1")
@@ -1219,7 +1430,7 @@ class SiloDirectCoordinatorTest {
     fun `the device's direct-only setting is readable for a start that cannot fall back`() = runTest {
         val direct = started()
         assertFalse(direct.isDirectOnly)
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY)
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
         runCurrent()
         assertTrue(direct.isDirectOnly)
     }

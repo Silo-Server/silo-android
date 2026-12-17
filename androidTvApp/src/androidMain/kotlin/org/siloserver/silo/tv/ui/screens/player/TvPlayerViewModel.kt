@@ -1614,6 +1614,15 @@ class TvPlayerViewModel(
         override suspend fun stopForDirect(sessionId: String): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
             stopDirectUnavailable(sessionId)
         }
+
+        override suspend fun restartForDirect(sessionId: String): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+            val state = _uiState.value
+            if (!org.siloserver.silo.common.player.directRestartAccepted(state.sessionId == sessionId, state.error != null, hasLoad = true)) {
+                return@withContext false
+            }
+            // A refused start shows the stop, whose Switch to Automatic asks for this position.
+            endSessionForDirect(sessionId, restart = true, then = ::restartLoad)
+        }
     }
 
     /**
@@ -1654,12 +1663,19 @@ class TvPlayerViewModel(
      * the screen on the error a start that cannot run shows ("Playback is
      * unavailable right now."), with no new text.
      */
-    private fun stopDirectUnavailable(sessionId: String): Boolean {
+    private fun stopDirectUnavailable(sessionId: String): Boolean =
+        endSessionForDirect(sessionId, restart = false) { restartAt -> directStopRestartAt = restartAt }
+
+    /**
+     * Stops [sessionId] for Silo Direct, then shows the Direct-unavailable
+     * stop or, for a [restart], the loading state, and runs [then] with where
+     * the session had got to ([directStopRestartPosition]).
+     */
+    private fun endSessionForDirect(sessionId: String, restart: Boolean, then: (restartAt: Double?) -> Unit): Boolean {
         if (_uiState.value.sessionId != sessionId) return false
         recoveryJob?.cancel()
         outageRecoveryJob?.cancel()
         val generation = contentLoadGeneration
-        // The session was playing: Switch to Automatic plays on from here.
         val restartAt = directStopRestartPosition(stoppedAt = _uiState.value.position, requested = lastLoadStartPosition)
         viewModelScope.launch {
             cancelPendingCatalogSubtitle()
@@ -1669,16 +1685,15 @@ class TvPlayerViewModel(
             )
             if (!current) return@launch
             lastAdoptedSessionId = null
-            directStopRestartAt = restartAt
-            val stop = directUnavailableError()
+            val stop = directUnavailableError().takeUnless { restart }
             _uiState.update {
                 it.copy(
-                    error = stop.message,
+                    error = stop?.message,
                     errorRes = stop,
-                    directUnavailableStop = stop.message,
+                    directUnavailableStop = stop?.message,
                     // Nothing is mounted any more: the stats show no path.
                     stats = it.stats.copy(connectionPath = null),
-                    isLoading = false,
+                    isLoading = restart,
                     isBuffering = false,
                     isPlaying = false,
                     isPaused = true,
@@ -1689,6 +1704,7 @@ class TvPlayerViewModel(
                     streamUrl = null,
                 )
             }
+            then(restartAt)
         }
         return true
     }

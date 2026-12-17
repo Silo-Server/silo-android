@@ -163,16 +163,21 @@ internal fun <T> Flow<T>.readAgainWhenUnreadable(unreadable: (Throwable) -> Unit
 internal const val CONNECTION_PATH_RETRY_MAX_MS = 30_000L
 
 /**
- * `playback.connection_path` of each active saved account in turn. The value
- * belongs to the device and the account: a profile switch or a new address
- * changes nothing, and no account reads `automatic`.
+ * `playback.connection_path` of each active saved account in turn, with the
+ * account it was read for. The value belongs to the device and the account:
+ * a profile switch or a new address changes nothing, and no account reads
+ * `automatic`.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-internal fun connectionPaths(accountIds: Flow<String?>, read: (accountId: String) -> Flow<String>): Flow<ConnectionPath> =
+internal fun connectionPaths(accountIds: Flow<String?>, read: (accountId: String) -> Flow<String>): Flow<AccountConnectionPath> =
     accountIds.distinctUntilChanged()
-        .flatMapLatest { id -> if (id == null) flowOf(CONNECTION_PATH_AUTOMATIC) else read(id) }
-        .map(::connectionPathOf)
+        .flatMapLatest { id ->
+            (if (id == null) flowOf(CONNECTION_PATH_AUTOMATIC) else read(id)).map { AccountConnectionPath(id, connectionPathOf(it)) }
+        }
         .distinctUntilChanged()
+
+/** A stored connection path and the saved account ([localAccountId], null: none) it was read for. */
+internal data class AccountConnectionPath(val localAccountId: String?, val path: ConnectionPath)
 
 /**
  * Feeds [SiloDirectCoordinator] on Android, for the phone and TV apps alike:
@@ -205,11 +210,9 @@ class SiloDirectStarter private constructor(
         }
         scope.launch {
             connectionPaths(registry.activeAccount.map { it?.localAccountId }, settings::connectionPathFlow)
-                .readAgainWhenUnreadable {
-                    Log.w(TAG, "connection path unreadable: ${it::class.simpleName}")
-                    coordinator.connectionPathUnreadable()
-                }
-                .collect { coordinator.connectionPath(it) }
+                // Unreadable, the account's value stays unknown: its starts wait, then are not sent.
+                .readAgainWhenUnreadable { Log.w(TAG, "connection path unreadable: ${it::class.simpleName}") }
+                .collect { coordinator.connectionPath(it.path, it.localAccountId) }
         }
         scope.launch {
             LocalRoutes.state.active.collect { coordinator.localRoute(it?.serverId) }

@@ -783,8 +783,12 @@ open class PlaybackSessionManager(
 
     private val localRouteWatched = AtomicBoolean(false)
 
-    /** The last session [stopIfOffLocalRoute] stopped, so it is stopped once. */
-    private val stoppedOffLocalRoute = AtomicReference<String?>()
+    /** The last session [restartIfOffLocalRoute] acted on, so it is acted on once. */
+    private val leftLocalRoute = AtomicReference<String?>()
+
+    /** When [restartIfOffLocalRoute] last asked for a restart ([nowEpochMillis]), or null. */
+    @Volatile
+    private var lastOffLocalRouteRestartAtMs: Long? = null
 
     /** The stream the player mounted last, and the Local route generation it started on (null: none). */
     private class StreamMount(val streamUrl: String, val routeGeneration: Long?)
@@ -798,22 +802,28 @@ open class PlaybackSessionManager(
      * active Local route, at each mount, and when a rollback puts an earlier
      * plan back. The bundle raises nothing for a regular plan, and the player
      * by itself sends its stream on to the saved address once the route
-     * fails, so a Direct-only device's session is stopped here.
+     * fails, so a Direct-only device's session is restarted here.
      */
     private fun watchLocalRoute() {
         if (routes === PlaybackRouteOpener.None || !localRouteWatched.compareAndSet(false, true)) return
-        directRecoveryScope.launch { localRouteUpdates.collect { stopIfOffLocalRoute() } }
+        directRecoveryScope.launch { localRouteUpdates.collect { restartIfOffLocalRoute() } }
     }
 
-    /** [stopIfOffLocalRoute] off the caller's path, once the route is watched. */
+    /** [restartIfOffLocalRoute] off the caller's path, once the route is watched. */
     private fun checkLocalRoute() {
-        if (localRouteWatched.get()) directRecoveryScope.launch { stopIfOffLocalRoute() }
+        if (localRouteWatched.get()) directRecoveryScope.launch { restartIfOffLocalRoute() }
     }
 
     /**
-     * Stops the active attempt's session, once, when its plan may no longer
-     * play on a Direct-only device: its URL is off the active Local route, or
-     * its mounted stream has left it ([directOnlyStreamLeftLocalRoute]).
+     * Has the screen start the active attempt's session again, once, when its
+     * plan may no longer play on a Direct-only device: its URL is off the
+     * active Local route, or its mounted stream has left it
+     * ([directOnlyStreamLeftLocalRoute]). A stream that left a route stays
+     * off it for the rest of its mount, so only a new start can use the route
+     * again; that start waits for it ([org.siloserver.silo.common.direct.SiloDirectCoordinator.mediaTransport]).
+     * Within [OFF_LOCAL_ROUTE_RESTART_INTERVAL_MS] of the last restart asked,
+     * a route that keeps failing gets the Direct-unavailable stop instead. With
+     * no screen, or one that does not take the restart, the session stops.
      *
      * Takes no lock: a start or a replan holds them across its network calls,
      * and the session playing meanwhile must not go on over the regular path
@@ -821,7 +831,7 @@ open class PlaybackSessionManager(
      * player mounts it. While a staged replacement is the active attempt, the
      * plan still mounted is not judged until the commit or the rollback.
      */
-    private suspend fun stopIfOffLocalRoute() {
+    private suspend fun restartIfOffLocalRoute() {
         val active = activeVideoAttempt.get() ?: return
         val route = localRoute()
         val directOnly = routes.isDirectOnly
@@ -829,15 +839,22 @@ open class PlaybackSessionManager(
         val off = directOnlyRefuses(directOnly, active.plan, route) ||
             // Not mounted yet: its mount starts on the active route, and is checked then.
             (mount != null && directOnlyStreamLeftLocalRoute(directOnly, active.plan, mount.routeGeneration, route))
-        if (!off || stoppedOffLocalRoute.getAndSet(active.sessionId) == active.sessionId) return
+        if (!off || leftLocalRoute.getAndSet(active.sessionId) == active.sessionId) return
         val sessionId = active.sessionId
-        Log.w(TAG, "direct_only_local_route_lost")
+        val now = nowEpochMillis()
+        val restart = lastOffLocalRouteRestartAtMs.let { it == null || now - it >= OFF_LOCAL_ROUTE_RESTART_INTERVAL_MS }
+        Log.w(TAG, "direct_only_local_route_lost restart=$restart")
         try {
-            stopDirectOnly(sessionId)
+            if (restart) {
+                lastOffLocalRouteRestartAtMs = now
+                if (directRecoveryTarget?.restartForDirect(sessionId) != true) stopDirectOnly(sessionId)
+            } else {
+                stopDirectOnly(sessionId)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "direct_only_stop_failed error=${e::class.simpleName}")
+            Log.w(TAG, "direct_only_restart_failed error=${e::class.simpleName}")
         }
     }
 
@@ -887,7 +904,7 @@ open class PlaybackSessionManager(
      * Another session's replaced routes keep their grace.
      * [localRouteGeneration] is the Local route the mount started on, or
      * null: a Direct-only device's plan is checked against it
-     * ([stopIfOffLocalRoute]), now and at every later route change.
+     * ([restartIfOffLocalRoute]), now and at every later route change.
      */
     fun streamMounted(streamUrl: String, localRouteGeneration: Long? = null) {
         lastMount = StreamMount(streamUrl, localRouteGeneration)
@@ -4498,6 +4515,9 @@ open class PlaybackSessionManager(
          * publication whose owner is gone.
          */
         internal const val PENDING_PUBLICATION_SETTLE_TIMEOUT_MS = 45_000L
+
+        /** A Direct-only session that leaves its Local route this soon after the last restart for that gets the stop instead. */
+        internal const val OFF_LOCAL_ROUTE_RESTART_INTERVAL_MS = 30_000L
 
         /**
          * Pass `null` as the timeout to wait forever.

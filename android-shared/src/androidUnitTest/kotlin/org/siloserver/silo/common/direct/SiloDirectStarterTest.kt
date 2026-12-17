@@ -52,13 +52,13 @@ class SiloDirectStarterTest {
     fun `the connection path follows the account and ignores profile and address changes`() = runTest {
         val stored = mapOf("local-1" to MutableStateFlow("direct_only"), "local-2" to MutableStateFlow("automatic"))
         val active = MutableStateFlow<String?>("local-1")
-        val seen = mutableListOf<ConnectionPath>()
+        val seen = mutableListOf<AccountConnectionPath>()
         val reads = mutableListOf<String>()
         backgroundScope.launch {
             connectionPaths(active) { id -> reads += id; stored.getValue(id) }.collect { seen += it }
         }
         runCurrent()
-        assertEquals(listOf(ConnectionPath.DIRECT_ONLY), seen)
+        assertEquals(listOf(AccountConnectionPath("local-1", ConnectionPath.DIRECT_ONLY)), seen)
 
         // A profile switch or a new address republishes the same account.
         active.value = "local-1"
@@ -72,7 +72,16 @@ class SiloDirectStarterTest {
         stored.getValue("local-1").value = "automatic"
         active.value = "local-1"
         runCurrent()
-        assertEquals(listOf(ConnectionPath.DIRECT_ONLY, ConnectionPath.AUTOMATIC), seen)
+        // Each value names the account it was read for, so an equal value of another account is passed on too.
+        assertEquals(
+            listOf(
+                AccountConnectionPath("local-1", ConnectionPath.DIRECT_ONLY),
+                AccountConnectionPath("local-2", ConnectionPath.AUTOMATIC),
+                AccountConnectionPath(null, ConnectionPath.AUTOMATIC),
+                AccountConnectionPath("local-1", ConnectionPath.AUTOMATIC),
+            ),
+            seen,
+        )
         assertEquals(listOf("local-1", "local-2", "local-1"), reads)
     }
 
@@ -120,6 +129,6 @@ class SiloDirectStarterTest {
 
     @Test
     fun `no account reads automatic`() = runTest {
-        assertEquals(listOf(ConnectionPath.AUTOMATIC), connectionPaths(flowOf(null)) { flowOf("direct_only") }.take(1).toList())
+        assertEquals(listOf(AccountConnectionPath(null, ConnectionPath.AUTOMATIC)), connectionPaths(flowOf(null)) { flowOf("direct_only") }.take(1).toList())
     }
 }

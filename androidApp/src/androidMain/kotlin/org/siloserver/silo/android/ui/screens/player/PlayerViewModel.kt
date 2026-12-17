@@ -1043,6 +1043,18 @@ class PlayerViewModel(
         override suspend fun stopForDirect(sessionId: String): Boolean = withContext(Dispatchers.Main.immediate) {
             stopDirectUnavailable(sessionId)
         }
+
+        override suspend fun restartForDirect(sessionId: String): Boolean = withContext(Dispatchers.Main.immediate) {
+            val state = _uiState.value
+            val args = lastLoadArgs
+            if (args == null || !org.siloserver.silo.common.player.directRestartAccepted(state.sessionId == sessionId, state.error != null, hasLoad = true)) {
+                return@withContext false
+            }
+            endSessionForDirect(sessionId, restart = true) { restartAt ->
+                // A refused start shows the stop, whose Switch to Automatic asks for this position.
+                replayLoad(args.resumingAt(restartAt), force = false)
+            }
+        }
     }
 
     /**
@@ -1081,12 +1093,19 @@ class PlayerViewModel(
      * replan or seek came back on a path it may not use, and leaves the screen
      * on the Direct-unavailable stop a start that cannot run shows.
      */
-    private fun stopDirectUnavailable(sessionId: String): Boolean {
+    private fun stopDirectUnavailable(sessionId: String): Boolean =
+        endSessionForDirect(sessionId, restart = false) { restartAt -> directStopRestartAt = restartAt }
+
+    /**
+     * Stops [sessionId] for Silo Direct, then shows the Direct-unavailable
+     * stop or, for a [restart], the loading state, and runs [then] with where
+     * the session had got to ([directStopRestartPosition]).
+     */
+    private fun endSessionForDirect(sessionId: String, restart: Boolean, then: (restartAt: Double?) -> Unit): Boolean {
         if (_uiState.value.sessionId != sessionId) return false
         recoveryJob?.cancel()
         outageRecoveryJob?.cancel()
         val generation = playbackRecoveryGeneration
-        // The session was playing: Switch to Automatic plays on from here.
         val restartAt = directStopRestartPosition(stoppedAt = _uiState.value.position, requested = lastLoadArgs?.resumePositionOverride)
         viewModelScope.launch {
             val current = sessionLifecycle.stopTerminalSessionIfCurrent(
@@ -1094,17 +1113,16 @@ class PlayerViewModel(
                 isCurrent = { generation == playbackRecoveryGeneration && _uiState.value.sessionId == sessionId },
             )
             if (!current) return@launch
-            directStopRestartAt = restartAt
             retainedOwnedSessionId = null
             nextUpTransitionGate.cancel()
             _uiState.update {
                 it.copy(
-                    error = directUnavailableMessage(),
+                    error = if (restart) null else directUnavailableMessage(),
                     // Nothing is mounted any more: the stats show no path.
                     stats = it.stats.copy(connectionPath = null),
                     showUpNext = false,
                     isNextUpTransitioning = false,
-                    isLoading = false,
+                    isLoading = restart,
                     isBuffering = false,
                     isPlaying = false,
                     isPaused = true,
@@ -1115,9 +1133,16 @@ class PlayerViewModel(
                     streamUrl = null,
                 )
             }
+            then(restartAt)
         }
         return true
     }
+
+    /** These args resumed at [position], where playback stopped: no rewind on top of it. */
+    private fun LoadArgs.resumingAt(position: Double?): LoadArgs = copy(
+        resumePositionOverride = position,
+        suppressResumeRewind = suppressResumeRewind || position != resumePositionOverride,
+    )
 
     /** The Direct-unavailable stop's text: the device limit when that is why, else that Direct is unavailable. */
     private fun directUnavailableMessage(): PlayerMessage =
@@ -1147,14 +1172,7 @@ class PlayerViewModel(
                     _uiState.update { it.copy(error = stop, isLoading = false) }
                     return@launch
                 }
-                replayLoad(
-                    args.copy(
-                        resumePositionOverride = position,
-                        // The position is where playback stopped: no rewind on top of it.
-                        suppressResumeRewind = args.suppressResumeRewind || position != args.resumePositionOverride,
-                    ),
-                    force = false,
-                )
+                replayLoad(args.resumingAt(position), force = false)
             } finally {
                 switchToAutomaticGate.end()
             }

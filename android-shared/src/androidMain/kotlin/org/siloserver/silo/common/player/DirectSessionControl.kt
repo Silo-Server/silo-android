@@ -64,7 +64,23 @@ interface DirectRecoveryTarget {
 
     /** Stops [sessionId] and shows the `direct_unavailable` error the start path uses. */
     suspend fun stopForDirect(sessionId: String): Boolean
+
+    /**
+     * Stops [sessionId] and starts its content again where it played, on the
+     * screen's loading state: an ordinary start, which ends in the
+     * `direct_unavailable` stop when it is refused. False, with nothing
+     * changed, when the screen shows another session or an error.
+     */
+    suspend fun restartForDirect(sessionId: String): Boolean
 }
+
+/**
+ * Whether a screen takes [DirectRecoveryTarget.restartForDirect], the same on
+ * phone and TV: only for the session it shows, with no error on it, and with a
+ * load to start again.
+ */
+fun directRestartAccepted(showsSession: Boolean, showsError: Boolean, hasLoad: Boolean): Boolean =
+    showsSession && !showsError && hasLoad
 
 /** What a screen does with a Silo Direct `replan` action's recovery ([DirectRecoveryTarget.recoverForDirect]). */
 enum class DirectRecoveryDecision {
