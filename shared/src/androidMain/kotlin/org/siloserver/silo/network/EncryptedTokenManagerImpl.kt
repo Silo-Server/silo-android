@@ -85,6 +85,11 @@ class EncryptedTokenManagerImpl(
     override val temporarySessionExpired: SharedFlow<String> = _temporarySessionExpired.asSharedFlow()
 
     init {
+        for (server in registry.entries.value) {
+            val origin = httpOrigin(server.url) ?: continue
+            val pin = prefs.getString("sync_pin_${origin.host}:${origin.port}", null) ?: continue
+            org.siloserver.silo.network.localroute.LocalRoutes.state.pinSavedAddress(origin.host, origin.port, pin)
+        }
         // Load initial cache for whichever server the registry made active
         // (post-migration / from disk).
         runBlocking { reloadCacheLocked() }

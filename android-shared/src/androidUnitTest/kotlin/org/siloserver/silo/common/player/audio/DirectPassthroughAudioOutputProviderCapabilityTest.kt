@@ -29,8 +29,10 @@ import org.robolectric.annotation.Implements
 import org.robolectric.shadows.AudioDeviceInfoBuilder
 import org.robolectric.shadows.ShadowAudioManager
 import org.robolectric.shadows.ShadowAudioTrack
+import java.nio.ByteBuffer
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -87,6 +89,63 @@ class DirectPassthroughAudioOutputProviderCapabilityTest {
         OffloadAwareAudioManagerShadow.offloadSupported = false
         ShadowAudioTrack.clearAllowedNonPcmEncodings()
         ShadowAudioTrack.clearDirectPlaybackSupportedFormats()
+    }
+
+    @Test
+    fun dtsHdStartsWithTheCarrierOfTheFirstFrameEvenWithoutAnAssignedSession() {
+        ShadowAudioTrack.addAllowedNonPcmEncoding(AudioFormat.ENCODING_IEC61937)
+        val provider = AppPackedAudioOutputProvider(
+            DirectPassthroughAudioOutputProvider(context),
+            allows = { true },
+            generateSessionId = { 42 },
+        )
+        val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_DTS_HD).setSampleRate(48_000).build()
+        val config = provider.getOutputConfig(AudioOutputProvider.FormatConfig.Builder(format).build())
+        try {
+            // The device cannot open the guessed HBR track. Only the core carrier works.
+            AppPackedFallback.forceOpenFailure = true
+            val output = provider.getAudioOutput(config)
+            try {
+                val session = output.audioSessionId
+                assertTrue(session > 0)
+                AppPackedFallback.forceOpenFailure = false
+                val core = ByteBuffer.wrap(byteArrayOf(0x7f, -2, -128, 1, 0, 60, 0, -128, 52))
+                assertTrue(output.write(core, 1, 0L))
+                assertEquals(session, output.audioSessionId)
+                assertFalse(AppPackedFallback.isDecodedInstead(AppPackedStreams.Kind.DTS))
+            } finally {
+                output.release()
+            }
+        } finally {
+            AppPackedFallback.forceOpenFailure = false
+            AppPackedFallback.clear()
+            provider.release()
+        }
+    }
+
+    @Test
+    fun anOpenCarrierStopsAcceptingAudioWhenTheReceiverIsReplaced() {
+        ShadowAudioTrack.addAllowedNonPcmEncoding(AudioFormat.ENCODING_IEC61937)
+        val provider = AppPackedAudioOutputProvider(
+            DirectPassthroughAudioOutputProvider(context),
+            allows = { true },
+            generateSessionId = { 42 },
+        )
+        val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_DTS).setSampleRate(48_000).build()
+        val config = provider.getOutputConfig(AudioOutputProvider.FormatConfig.Builder(format).build())
+        val output = provider.getAudioOutput(config)
+        try {
+            val frame = ByteBuffer.wrap(byteArrayOf(0x7f, -2, -128, 1, 0, 60, 0, -128, 52))
+            assertTrue(output.write(frame, 1, 0L))
+            AppPackedFallback.clear()
+            frame.rewind()
+            assertFalse(output.write(frame, 1, 10_667L))
+            assertTrue(frame.hasRemaining())
+            assertTrue(output.isStalled)
+        } finally {
+            output.release()
+            provider.release()
+        }
     }
 
     @Test

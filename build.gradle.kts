@@ -1,3 +1,14 @@
+// Kotlin 2.4 requires R8 9.1.29 or later. AGP 8.13 still bundles R8 8.x.
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath("com.android.tools:r8:9.1.57")
+    }
+}
+
 plugins {
     alias(libs.plugins.kotlin.multiplatform) apply false
     alias(libs.plugins.kotlin.serialization) apply false
@@ -21,6 +32,28 @@ allprojects {
         // compilation, resource, lint and R8 outputs can still use the cache.
         outputs.cacheIf("Tests inspect files outside their runtime classpath") { false }
         outputs.upToDateWhen { false }
+    }
+
+    // Keep Android Guava in the apps and JRE Guava in the host tools. Limit
+    // overrides to versions selected by Media3, AGP, Room and Benchmark today.
+    configurations.configureEach {
+        val testPlatform = name.startsWith("_internal-unified-test-platform-")
+        val hostTool = testPlatform || name.startsWith("ksp")
+        resolutionStrategy.eachDependency {
+            when {
+                requested.group == "com.google.guava" && requested.name == "guava" -> when {
+                    requested.version == "33.3.1-android" -> useVersion("33.8.0-android")
+                    hostTool && requested.version in setOf("32.0.1-jre", "33.2.1-jre", "33.3.1-jre") ->
+                        useVersion("33.8.0-jre")
+                }
+                testPlatform && requested.group == "io.netty" &&
+                    requested.version in setOf("4.1.93.Final", "4.1.110.Final") -> useVersion("4.1.142.Final")
+                testPlatform && requested.group == "com.google.protobuf" &&
+                    requested.version == "3.24.4" -> useVersion("3.25.9")
+                requested.group == "com.squareup.wire" &&
+                    requested.version == "6.4.0" -> useVersion("6.4.5")
+            }
+        }
     }
 
     dependencyLocking {

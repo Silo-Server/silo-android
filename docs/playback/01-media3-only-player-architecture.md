@@ -150,6 +150,23 @@ Subtitle artifact delivery is independent of video delivery. For example,
 `original_http` may include a server-converted sidecar subtitle without remuxing
 otherwise compatible video/audio.
 
+For remote `original_http` video, Android reads 4 MiB ranges over up to
+four HTTP/1.1 connections to the issued stream URL. It streams the first
+range immediately and starts reading ahead after 64 KiB. Playback starts
+with one second buffered to cover the first handoff. The player reserves
+20 MiB from the playback budget for the current piece and four queued pieces.
+Devices without room for this reserve alongside the minimum player buffer
+keep a single connection. Local routes, loopback gateways, bounded reads,
+remuxes, HLS and subtitles use the ordinary transport.
+
+Every piece must match the file’s strong ETag, total size and requested
+offsets. If a later request fails, Android cancels the queued reads and
+reopens one authenticated stream at the first byte the extractor still needs.
+A changed file stops the read. Closing the source cancels pending ranges,
+including on a seek. Parallel reads signal playback activity without raising
+the single connection estimate used by Auto. Automatic speed tests still use one
+connection. Manual tests can also measure four connections.
+
 ### 3.4 Direct eligibility
 
 Original HTTP is allowed only when all of these pass:
@@ -317,7 +334,7 @@ runs it, and `SpeedTestMeter` (`shared/`) holds its arithmetic, which
   (`bandwidth_probe_target_kbps`), whether automatic tests are on
   (`bandwidth_probe_automatic`) and the reading lifetime
   (`bandwidth_probe_max_age_seconds`, 7 days when absent).
-- **Measurement.** One download over one connection, timed in 500 ms windows
+- **Single connection.** One download timed in 500 ms windows
   from the first byte. Window 0 is TCP ramp-up and never counts. A ticker
   closes each window on the clock, so a window with no bytes counts as 0. The
   quick test asks for 100 MB and stops at the end of the first window after
@@ -330,6 +347,23 @@ runs it, and `SpeedTestMeter` (`shared/`) holds its arithmetic, which
   reaches it. A rate above 1 Gbps is reported as 1,000,000 kbps, a lower
   bound. A result under 100 kbps, a target under 100 included, measured
   nothing. A probe with no byte in 10 s is abandoned.
+- **Manual comparison.** When the server advertises `parallel_bandwidth_probe_v1`,
+  **Test speed** first measures one connection for up to 3 seconds. If the
+  serving API or proxy returns `Silo-Probe-Group: supported`, Android closes
+  that transfer and repeats the same download on four HTTP/1.1 connections.
+  All four send one fresh group UUID and must receive it back. A proxy gets
+  the original signed URL without API credentials. The five downloads each
+  request 200 MB, keeping the maximum at 1 GB. The parallel phase counts all
+  arrivals together for up to 7 seconds, with one clock and one set of 500 ms
+  windows. The baseline report starts as soon as its download ends. A failed
+  member, playback start or background transition cancels the comparison
+  while the report finishes. Settings falls back to the baseline and shows
+  any remaining retry delay after a 429. A server, profile or network change
+  cancels the whole run. Older servers keep the original accurate test.
+  An older proxy returns just the baseline.
+  Diagnostics log both rates. Settings shows the combined rate until another
+  measurement or a change of profile, server or network. Only the baseline
+  goes to the server and Auto.
 - **When.** A check runs on sign-in, a return to the foreground, a switch to
   another profile (its target follows the profile's libraries), a network
   change or the network being validated again, and at no other time. None
@@ -345,8 +379,8 @@ runs it, and `SpeedTestMeter` (`shared/`) holds its arithmetic, which
   the link; a lower bound proves
   it only while it is at least the current target, so a raised target makes the
   test due again; without a target any current reading proves it. A check that
-  fails or is refused waits for the next one. **Test speed** always runs the
-  accurate test. Leaving the foreground stops it.
+  fails or is refused waits for the next one. **Test speed** runs even with a
+  current reading. Leaving the foreground stops it.
 - **When not.** Never on a metered or cellular network, by the rule that picks
   the phone's cellular pair (`usesCellularQuality`, which ignores a VPN's own
   metered flag), and never while local media plays or loads. The process's one Media3 player
@@ -364,7 +398,7 @@ runs it, and `SpeedTestMeter` (`shared/`) holds its arithmetic, which
   handle, transport, metering, VPN state, or this server's local route coming
   or going) or a server change discards the readings in hand, and the next
   check looks for the new connection's.
-- **Reporting.** Each result goes to
+- **Reporting.** Each single connection result goes to
   `POST /api/v2/playback/bandwidth-probe/results` with its transport
   (`wifi`, `ethernet`, `cellular` or `other`) and `lower_bound: true` when it
   is one. It is kept for starts only once the server stored it, or when the
@@ -386,12 +420,13 @@ request held open while the buffer is full reads low, which keeps the figure a
 lower bound.
 
 Settings → Playback → Connection, shown only while the server advertises
-`connection_speed_v1`, displays the latest probe from
+`connection_speed_v1`, shows the local parallel result when available.
+Otherwise it displays the latest probe from
 `GET /api/v2/playback/connection` or this device's own stored one when newer,
 “Faster than 115 Mbps” for a lower bound, and without a probe the playback
 sample (“Faster than 51 Mbps · seen during playback”). **Test speed** runs the
-accurate test in the foreground under the same gates, up to 10 s; when its
-report fails, the row says so and keeps the server's reading. It also shows the
+manual test in the foreground under the same gates, up to 10 s. The row
+reports a failed upload. It also shows the
 server's `auto_budget_kbps`, which the client displays and never computes. On
 cellular and metered networks the note that speed tests are skipped replaces
 the speed, and **Test speed** and the budget hide. Settings reads the

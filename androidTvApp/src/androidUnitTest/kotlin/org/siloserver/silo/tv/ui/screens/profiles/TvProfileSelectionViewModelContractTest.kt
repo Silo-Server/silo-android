@@ -111,7 +111,8 @@ class TvProfileSelectionViewModelContractTest {
         withContext(Dispatchers.Default) { withTimeout(5_000) { receive() } }
 }
 
-private class MutableContractRegistry(initial: ServerContract) : ServerRegistry {
+internal class MutableContractRegistry(initial: ServerContract) : ServerRegistry {
+    override val activeAccountId = MutableStateFlow<String?>(null)
     private val entry = MutableStateFlow(ServerEntry(id = "a", url = "https://a.example", contract = initial))
     override val entries: StateFlow<List<ServerEntry>> = MutableStateFlow(listOf(entry.value))
     override val activeServerId: StateFlow<String?> = MutableStateFlow("a")

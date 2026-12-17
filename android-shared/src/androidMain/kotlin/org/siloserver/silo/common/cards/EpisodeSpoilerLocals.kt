@@ -20,6 +20,13 @@ val LocalEpisodeSpoilerPrefs: ProvidableCompositionLocal<EpisodeSpoilerPrefs> =
     staticCompositionLocalOf { EpisodeSpoilerPrefs.NONE }
 
 /**
+ * [LocalEpisodeSpoilerPrefs] for upcoming and missing episode cards: both
+ * hidden until the profile's answer is known, then the same prefs.
+ */
+val LocalGapSpoilerPrefs: ProvidableCompositionLocal<EpisodeSpoilerPrefs> =
+    staticCompositionLocalOf { EpisodeSpoilerPrefs.NONE }
+
+/**
  * Hydrates the [store] for [sessionKey] (the active profile id) and publishes
  * its resolved prefs via [LocalEpisodeSpoilerPrefs]. Keyed on the session for
  * the same reason as [ProvideCardPresentation]: the provider is first
@@ -35,5 +42,9 @@ fun ProvideEpisodeSpoilerPrefs(
         if (sessionKey != null) store.hydrateIfNeeded()
     }
     val state by store.state.collectAsState()
-    CompositionLocalProvider(LocalEpisodeSpoilerPrefs provides state.prefs, content = content)
+    CompositionLocalProvider(
+        LocalEpisodeSpoilerPrefs provides state.prefs,
+        LocalGapSpoilerPrefs provides state.gapPrefs,
+        content = content,
+    )
 }

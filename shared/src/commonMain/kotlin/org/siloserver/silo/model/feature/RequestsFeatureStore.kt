@@ -75,6 +75,10 @@ class RequestsFeatureStore(
     /** The server lets a viewer remove their own failed request (`remove_failed_supported`). */
     val removeFailedSupported: StateFlow<Boolean> = _removeFailedSupported.asStateFlow()
 
+    private val _missingSeasonsRequestable = MutableStateFlow(false)
+    /** A series in the library can be requested for its missing seasons (`missing_seasons_requestable`). */
+    val missingSeasonsRequestable: StateFlow<Boolean> = _missingSeasonsRequestable.asStateFlow()
+
     // Written on the UI dispatcher (reset) and read after IO resumption
     // (refresh); Volatile gives the stale-response guard a happens-before.
     @kotlin.concurrent.Volatile
@@ -123,6 +127,7 @@ class RequestsFeatureStore(
             // Follow and remove support first, so nothing that watches isEnabled reads a stale value of them.
             _followSupported.value = enabled && status.data.followSupported
             _removeFailedSupported.value = enabled && status.data.removeFailedSupported
+            _missingSeasonsRequestable.value = enabled && status.data.missingSeasonsRequestable
             publish(
                 when {
                     enabled -> RequestsAccess.On
@@ -179,6 +184,7 @@ class RequestsFeatureStore(
         publish(RequestsAccess.Unknown)
         _followSupported.value = false
         _removeFailedSupported.value = false
+        _missingSeasonsRequestable.value = false
         _isResolved.value = false
     }
 }

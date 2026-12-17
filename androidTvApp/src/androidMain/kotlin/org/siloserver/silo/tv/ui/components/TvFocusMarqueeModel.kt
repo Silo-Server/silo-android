@@ -24,6 +24,7 @@ import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.model.section.SectionItem
 import org.siloserver.silo.model.settings.EpisodeSpoilerPrefs
 import org.siloserver.silo.model.settings.EpisodeSpoilers
+import org.siloserver.silo.tv.ui.util.tvArtworkAspectRatioForMediaType
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -73,6 +74,14 @@ data class TvMarqueeContent(
     val backdropIsEpisodeStill: Boolean? = null,
     /** The server's air date the detail line opens with as "Aired Mar 12, 2026"; null when unknown. */
     val airDate: String? = null,
+    /**
+     * Width over height of the poster standing in for a missing backdrop:
+     * [TvSquareCoverAspect] for audiobooks, [TvPosterCoverAspect] for posters.
+     * The hero frames that cover whole instead of cropping it across the
+     * backdrop area. Null for a real backdrop, or an episode, whose poster can
+     * be a landscape still.
+     */
+    val coverAspect: Float? = null,
 ) {
     /** Backdrop art for the root hero. Like tvOS, the section artwork is shown
      *  immediately; an episode can later upgrade to its higher-resolution series
@@ -119,28 +128,36 @@ data class TvMarqueeContent(
     /**
      * Fold a landed [TvMarqueeEnrichment] into this content (tvOS
      * `TVFocusMarqueeModel.backdropURL` + `detailLine`). The aired/cast line
-     * applies to every item; the backdrop upgrade applies to episodes only —
-     * non-episodes keep their own section backdrop. The crossfade [id] is
+     * applies to every item; detail can replace an episode still or a framed
+     * poster with a real backdrop. An existing section backdrop wins. The crossfade [id] is
      * preserved, so the swap reads as an in-place refresh, not a new block.
      */
     fun withEnrichment(enrichment: TvMarqueeEnrichment): TvMarqueeContent {
         // A card that carries its series backdrop already shows the art the
         // detail would bring, so the hero never swaps a second time.
-        val upgradeBackdrop = isEpisode && source.seriesHeroBackdrop() == null &&
+        val upgradeBackdrop = (coverAspect != null || (isEpisode && source.seriesHeroBackdrop() == null)) &&
             !enrichment.backdropUrl.isNullOrBlank() &&
             (!hidesStills || enrichment.backdropIsEpisodeStill == false)
         val enrichedLine = enrichment.detailLine != null || enrichment.airDate != null
-        return copy(
+        val withLine = copy(
             detailLine = if (enrichedLine) enrichment.detailLine else detailLine,
             airDate = if (enrichedLine) enrichment.airDate else airDate,
-            backdropUrl = if (upgradeBackdrop) enrichment.backdropUrl else backdropUrl,
-            backdropThumbhash = if (upgradeBackdrop) {
-                enrichment.backdropThumbhash ?: backdropThumbhash
-            } else {
-                backdropThumbhash
-            },
-            backdropIsEpisodeStill = if (upgradeBackdrop) enrichment.backdropIsEpisodeStill else backdropIsEpisodeStill,
         )
+        return when {
+            upgradeBackdrop -> withLine.copy(
+                coverAspect = null,
+                backdropUrl = enrichment.backdropUrl,
+                backdropThumbhash = enrichment.backdropThumbhash ?: backdropThumbhash,
+                backdropIsEpisodeStill = enrichment.backdropIsEpisodeStill,
+            )
+            // A framed cover uses the detail's poster, which the server sizes
+            // for the detail page and so comes back sharper than the card's.
+            // Its ThumbHash is already the same item's poster's.
+            coverAspect != null && !enrichment.posterUrl.isNullOrBlank() -> withLine.copy(
+                backdropUrl = enrichment.posterUrl,
+            )
+            else -> withLine
+        }
     }
 
     companion object {
@@ -218,6 +235,7 @@ data class TvMarqueeContent(
                 } else {
                     item.posterIsEpisodeStill
                 },
+                coverAspect = item.heroCoverAspect(),
             )
         }
 
@@ -324,6 +342,8 @@ data class TvMarqueeEnrichment(
     /** The detail's provenance for [backdropUrl]; null when unknown. */
     val backdropIsEpisodeStill: Boolean? = null,
     val airDate: String? = null,
+    /** The detail's poster, which a framed hero cover prefers. */
+    val posterUrl: String? = null,
 ) {
     companion object {
         fun from(detail: ItemDetail): TvMarqueeEnrichment {
@@ -337,6 +357,7 @@ data class TvMarqueeEnrichment(
                 backdropUrl = detail.backdropUrl?.takeIf { it.isNotBlank() },
                 backdropThumbhash = detail.backdropThumbhash,
                 backdropIsEpisodeStill = detail.backdropIsEpisodeStill,
+                posterUrl = detail.posterUrl?.takeIf { it.isNotBlank() },
                 // A date-labeled game's date already leads the meta row; a
                 // series card's row has no date, so it keeps "Aired …".
                 airDate = detail.airDate?.takeIf {
@@ -384,9 +405,29 @@ class TvFocusMarqueeState internal constructor() {
     var enrichment: TvMarqueeEnrichment? by mutableStateOf(null)
         private set
 
-    /** Base content with only its effective artwork upgraded for the backdrop. */
+    // A previous visit cannot guarantee the decode is still in Coil's cache.
+    private var loadedCoverUrl by mutableStateOf<String?>(null)
+
+    /** Keep the row cover visible until the preferred detail image is ready. */
     val backdropContent: TvMarqueeContent?
-        get() = content?.let { base -> enrichment?.let(base::withEnrichment) ?: base }
+        get() = content?.let { base ->
+            val detail = enrichment ?: return@let base
+            val ready = if (pendingCover == null) detail else detail.copy(backdropUrl = null, posterUrl = null)
+            base.withEnrichment(ready)
+        }
+
+    internal val pendingCover: TvPendingCover?
+        get() {
+            val aspect = content?.coverAspect ?: return null
+            val detail = enrichment ?: return null
+            val url = detail.backdropUrl ?: detail.posterUrl ?: return null
+            if (url == loadedCoverUrl) return null
+            return TvPendingCover(url, aspect.takeIf { detail.backdropUrl == null })
+        }
+
+    internal fun markCoverLoaded(url: String) {
+        if (pendingCover?.url == url) loadedCoverUrl = url
+    }
 
     internal var candidate: TvMarqueeContent? by mutableStateOf(null)
 
@@ -455,6 +496,7 @@ class TvFocusMarqueeState internal constructor() {
     internal fun commit(value: TvMarqueeContent?) {
         // Apply cached enrichment in the same snapshot as the base-content swap,
         // so revisiting an item presents one complete frame without a refetch.
+        if (value?.id != content?.id) loadedCoverUrl = null
         enrichment = value?.contentId?.let(enrichmentCache::get)
         content = value?.withCurrentSpoilers()
     }
@@ -483,6 +525,27 @@ class TvFocusMarqueeState internal constructor() {
         if (content?.contentId == contentId) enrichment = value
     }
 }
+
+/**
+ * The shape the root hero frames this item's poster at when it has no
+ * backdrop: square for audiobooks, 2:3 for other posters. Null when it has a
+ * backdrop, and for an episode, whose poster can be a landscape still.
+ */
+internal fun SectionItem.heroCoverAspect(): Float? = when {
+    type.equals("episode", ignoreCase = true) || posterIsEpisodeStill == true -> null
+    !backdropUrl.isNullOrBlank() || posterUrl.isNullOrBlank() -> null
+    // The shape the item's card draws the same artwork at.
+    else -> tvArtworkAspectRatioForMediaType(type) ?: TvPosterCoverAspect
+}
+
+/** Detail image replacing a framed cover. A null aspect requests a landscape backdrop. */
+internal data class TvPendingCover(val url: String, val aspect: Float?)
+
+/** [TvMarqueeContent.coverAspect] for a square audiobook cover. */
+const val TvSquareCoverAspect = 1f
+
+/** [TvMarqueeContent.coverAspect] for a 2:3 poster. */
+const val TvPosterCoverAspect = 2f / 3f
 
 /** Tuned Skyline timing: 0.5 s with the tvOS `.easeInOut` curve. */
 const val TvMarqueeCrossfadeMs = 500

@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.player.watchparty
 
+import org.siloserver.silo.model.watchtogether.WsPartyAction
 import android.os.SystemClock
 import org.siloserver.silo.model.watchtogether.RoomSnapshot
 import org.siloserver.silo.model.watchtogether.SourceFallbackReason
@@ -49,6 +50,19 @@ class WatchPartyPlayback(
     )
 
     val room: StateFlow<RoomSnapshot?> get() = repository.roomSnapshot
+    val clock get() = repository.clock
+    val activity get() = repository.activity
+
+    internal suspend fun advance(snapshot: RoomSnapshot, transitionId: String, choice: CountdownChoice): Boolean =
+        repository.partyAction(
+            snapshot,
+            WsPartyAction(
+                "advance_action",
+                transitionId = transitionId,
+                action = if (choice == CountdownChoice.PlayNow) "play_now" else "cancel",
+            ),
+            changeTitle = choice == CountdownChoice.ChangeTitle,
+        )
 
     /** Why the engagement ended, once it has; the screen leaves the player. */
     val ended: StateFlow<WatchPartyEnded?> get() = repository.ended
@@ -89,15 +103,16 @@ class WatchPartyPlayback(
 
     fun requestPlayPause(pause: Boolean): RoomTransportResult = binding.requestPlayPause(pause)
 
-    fun requestSeek(sourceSeconds: Double): RoomTransportResult = binding.requestSeek(sourceSeconds)
+    fun requestSeek(sourceSeconds: Double, intent: RoomTransportIntent = RoomTransportIntent.Seek): RoomTransportResult =
+        binding.requestSeek(sourceSeconds, intent)
 
     /** Whether the local member may use [intent] right now. */
     fun allows(intent: RoomTransportIntent): Boolean = roomTransportAuthorized(room.value, intent)
 
     /**
      * A seek this screen did not issue (notification, headset, Bluetooth,
-     * Assistant, any other MediaSession controller). The host's becomes a room
-     * request; anyone else's is denied and explained. Restore the local
+     * Assistant, any other MediaSession controller). The binding checks this
+     * member's current permission before requesting a seek. Restore the local
      * position before dispatching: only the accepted room command may apply
      * the target, and a host report must never re-anchor the room early.
      */

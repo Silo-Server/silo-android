@@ -314,23 +314,25 @@ private fun TvWatchPartyPanel(
     }
 
     if (optionsOpen && room != null) {
+        fun submit(change: suspend () -> ApiResult<Unit>) {
+            scope.launch {
+                val result = change()
+                if (result !is ApiResult.Success) {
+                    Toast.makeText(
+                        context,
+                        watchPartyErrorText(result, uiText(CommonR.string.player_watchParty_policyFailed)).text(context),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
         TvWatchPartyOptionsOverlay(
             room = room,
             features = features,
             eligibility = eligibility,
             onSetMode = {},
-            onSetPolicy = { policy ->
-                scope.launch {
-                    val result = repository.updatePolicy(policy)
-                    if (result !is ApiResult.Success) {
-                        Toast.makeText(
-                            context,
-                            watchPartyErrorText(result, uiText(CommonR.string.player_watchParty_policyFailed)).text(context),
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    }
-                }
-            },
+            onSetPolicy = { policy -> submit { repository.setPlaybackControls(room, policy) } },
+            onSetAutoAdvance = { enabled -> submit { repository.setAutoAdvance(room, enabled) } },
             onStopPlayback = {
                 optionsOpen = false
                 onReturnToLobby()

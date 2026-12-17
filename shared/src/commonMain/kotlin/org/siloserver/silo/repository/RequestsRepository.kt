@@ -303,11 +303,15 @@ class RequestsRepository(
     }
 
     /** Get notified when a title someone else requested becomes available. */
-    suspend fun follow(mediaType: String, tmdbId: Int): ApiResult<RequestState> =
-        mutate({ watched { api.follow(mediaType, tmdbId) } }) { publishFollow(mediaType, tmdbId, following = true, state = it) }
+    suspend fun follow(mediaType: String, tmdbId: Int, catalogSeasonId: String? = null): ApiResult<RequestState> =
+        mutate({ watched { api.follow(mediaType, tmdbId, catalogSeasonId) } }) {
+            publishFollow(mediaType, tmdbId, following = true, state = it)
+        }
 
-    suspend fun unfollow(mediaType: String, tmdbId: Int): ApiResult<Unit> =
-        mutate({ watched { api.unfollow(mediaType, tmdbId) } }) { publishFollow(mediaType, tmdbId, following = false, state = null) }
+    suspend fun unfollow(mediaType: String, tmdbId: Int, catalogSeasonId: String? = null): ApiResult<Unit> =
+        mutate({ watched { api.unfollow(mediaType, tmdbId, catalogSeasonId) } }) {
+            publishFollow(mediaType, tmdbId, following = false, state = null)
+        }
 
     /** Whether the server lists a person's titles missing from the library; older servers answer 404. */
     suspend fun personMissingTitlesCapability(): ApiResult<PersonMissingTitlesCapability> =

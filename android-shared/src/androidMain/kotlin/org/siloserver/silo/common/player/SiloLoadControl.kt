@@ -46,6 +46,7 @@ class SiloLoadControl(
 ) {
     @Volatile private var depthMs: Int = policy.minBufferMs
     @Volatile private var targetBytes: Int = policy.targetBufferBytes
+    private var allocatorBudget = policy.targetBufferBytes
     @Volatile private var isPlaying: Boolean = false
 
     private val stalledStartGuard = StalledStartLoadGuard()
@@ -107,7 +108,7 @@ class SiloLoadControl(
             periodUid = parameters.mediaPeriodId?.periodUid,
         )
         if (!stalled || parameters.bufferedDurationUs >= policy.minBufferMs * 1_000L) return false
-        val ceilingBytes = stalledStartCeilingBytes(targetBytes, policy.targetBufferBytes)
+        val ceilingBytes = stalledStartCeilingBytes(targetBytes, allocatorBudget)
         val allocatedBytes = getAllocator(parameters.playerId).totalBytesAllocated
         if (allocatedBytes >= ceilingBytes) return false
         if (stalledStartGuard.markLogged()) {
@@ -121,10 +122,10 @@ class SiloLoadControl(
     }
 
     /**
-     * Holds a server transcode's first start until it has
-     * [PlaybackBufferPolicy.transcodeBufferForPlaybackMs] buffered. Media3 is
-     * built with the smaller direct-play cushion and knows nothing of the play
-     * method, which arrives per media item on its [SiloMediaTransformTag].
+     * A transcode needs time to get ahead of the player. Parallel reads also
+     * need a cushion: the first range streams immediately, but the next one
+     * must finish before the extractor can use it. With 500 ms buffered, a
+     * 24 Mbps stream over 15 Mbps connections drains before that handoff.
      * Rebuffering keeps its own threshold, and a buffer already at its byte
      * target starts as it would in Media3, so a full buffer never waits. A
      * live-style window gets the same cushion: the server leaves some remounts
@@ -139,9 +140,13 @@ class SiloLoadControl(
             period = timelinePeriod,
             window = timelineWindow,
         )
-        if (tag?.isServerTranscode != true) return true
+        val startMs = when {
+            tag?.isServerTranscode == true -> policy.transcodeBufferForPlaybackMs
+            tag?.parallelRanges == true -> PARALLEL_START_MS
+            else -> return true
+        }
         val playoutUs = Util.getPlayoutDurationForMediaDuration(parameters.bufferedDurationUs, parameters.playbackSpeed)
-        return playoutUs >= policy.transcodeBufferForPlaybackMs * 1_000L ||
+        return playoutUs >= startMs * 1_000L ||
             getAllocator(parameters.playerId).totalBytesAllocated >= targetBytes
     }
 
@@ -168,7 +173,7 @@ class SiloLoadControl(
                 }
             }
         }
-        val plannedBitrateBps = plannedBitrateBpsForPeriod(
+        val tag = mediaTransformTagForPeriod(
             timeline = parameters.timeline,
             periodUid = parameters.mediaPeriodId?.periodUid,
             period = timelinePeriod,
@@ -176,15 +181,20 @@ class SiloLoadControl(
         )
         val bitrateDecision = resolveBufferSizingBitrate(
             tracks = sizingTracks,
-            plannedBitrateBps = plannedBitrateBps,
+            plannedBitrateBps = tag?.plannedBitrateBps,
         )
         val hasDolbyVision = sizingTracks.any(BufferSizingTrackBitrates::isDolbyVision)
-        val budgetBytes = playbackBufferBudgetBytes(
+        // Prefetch and the allocator share the same heap. Keep the Dolby Vision
+        // reserve intact even when the first few requests fill before playback.
+        val reserved = if (tag?.parallelRanges == true) RANGE_READ_AHEAD_BYTES else 0
+        allocatorBudget = (policy.targetBufferBytes - reserved).coerceAtLeast(MIN_TARGET_BUFFER_BYTES)
+        val deviceBudget = playbackBufferBudgetBytes(
             baseBudgetBytes = policy.targetBufferBytes,
             hasDolbyVision = hasDolbyVision,
             minimumBytes = MIN_TARGET_BUFFER_BYTES,
             heapLimitBytes = policy.heapLimitBytes,
         )
+        val budgetBytes = (deviceBudget - reserved).coerceAtLeast(1)
         val fallback = super.calculateTargetBufferBytes(parameters, trackSelections)
         val result =
             computeBufferSizing(
@@ -222,6 +232,7 @@ class SiloLoadControl(
 
     companion object {
         private const val TAG = "SiloLoadControl"
+        private const val PARALLEL_START_MS = 1_000
         internal const val MIN_TARGET_BUFFER_BYTES = 16 * 1024 * 1024
     }
 }
@@ -311,21 +322,12 @@ internal data class BufferSizingBitrateDecision(
     val source: BufferSizingBitrateSource,
 )
 
-internal fun plannedBitrateBpsForPeriod(
+/** The [SiloMediaTransformTag] on the media item that owns [periodUid], if any. */
+internal fun mediaTransformTagForPeriod(
     timeline: Timeline,
     periodUid: Any?,
     period: Timeline.Period = Timeline.Period(),
     window: Timeline.Window = Timeline.Window(),
-): Long? = mediaTransformTagForPeriod(timeline, periodUid, period, window)
-    ?.plannedBitrateBps
-    ?.takeIf { it > 0L }
-
-/** The [SiloMediaTransformTag] on the media item that owns [periodUid], if any. */
-private fun mediaTransformTagForPeriod(
-    timeline: Timeline,
-    periodUid: Any?,
-    period: Timeline.Period,
-    window: Timeline.Window,
 ): SiloMediaTransformTag? {
     if (periodUid == null || timeline.isEmpty) return null
     val periodIndex = timeline.getIndexOfPeriod(periodUid)
@@ -396,6 +398,14 @@ internal fun playbackBufferBudgetBytes(
         return maxOf(legacyHalvedBytes, availableAfterReserve)
     }
     return legacyHalvedBytes
+}
+
+/** The first HTTP read precedes track selection. Allow for the tightest decoder budget. */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun PlaybackBufferPolicy.canBufferParallelRanges(): Boolean {
+    val minimum = SiloLoadControl.MIN_TARGET_BUFFER_BYTES
+    val budget = playbackBufferBudgetBytes(targetBufferBytes, hasDolbyVision = true, minimum, heapLimitBytes)
+    return budget >= RANGE_READ_AHEAD_BYTES + minimum
 }
 
 private const val DOLBY_VISION_BUDGET_DIVISOR = 2

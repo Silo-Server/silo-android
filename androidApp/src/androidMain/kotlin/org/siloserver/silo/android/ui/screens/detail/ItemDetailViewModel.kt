@@ -651,6 +651,20 @@ class ItemDetailViewModel(
      */
     fun refreshOnReturn() = quietRefresh()
 
+    fun refreshAfterMetadataChange() {
+        val state = _uiState.value
+        if (state.isLoading || state.detail == null) {
+            loadDetail(afterAccessChange = true)
+            return
+        }
+        _uiState.update { it.copy(episodesBySeason = emptyMap()) }
+        quietRefresh(showAccessRefusal = true, fresh = true)
+        state.selectedEpisodeContentId?.let {
+            selectedEpisodeLoadJob?.cancel()
+            loadSelectedEpisodeDetail(it, fresh = true)
+        }
+    }
+
     /**
      * [refreshOnReturn] after the server reports an access change, except that
      * a refusal ([isAccessRefusal]) replaces the detail with the error the
@@ -688,7 +702,7 @@ class ItemDetailViewModel(
      * state from before the write.
      * [showAccessRefusal]: see [refreshAfterAccessChange].
      */
-    private fun quietRefresh(afterWatchedChange: Boolean = false, showAccessRefusal: Boolean = false) {
+    private fun quietRefresh(afterWatchedChange: Boolean = false, showAccessRefusal: Boolean = false, fresh: Boolean = false) {
         // A card seed has nothing to refresh; its full load is still running.
         if (_uiState.value.isProvisional) return
         val current = _uiState.value.detail ?: return
@@ -711,6 +725,7 @@ class ItemDetailViewModel(
                 libraryId = libraryId,
                 // An access-change refresh must not reuse a pre-change warm-up.
                 joinWarmup = !showRefusal,
+                fresh = fresh,
             )) {
                 is ApiResult.Success -> {
                     val detail = withLocalProgress(result.data)
@@ -739,12 +754,12 @@ class ItemDetailViewModel(
         // A collection edited elsewhere (or one the title joined) shows on return.
         loadCollections(current)
         if (current.type == "series") {
-            refreshSeasonsQuietly(current.contentId, fresh = afterWatchedChange)
+            refreshSeasonsQuietly(current.contentId, fresh = fresh || afterWatchedChange)
             loadEpisodes(
                 current.contentId,
                 _uiState.value.selectedSeasonNumber,
                 forceRefresh = true,
-                fresh = afterWatchedChange,
+                fresh = fresh || afterWatchedChange,
             )
         } else if (current.type == "episode") {
             current.seriesId?.let {
@@ -1100,17 +1115,21 @@ class ItemDetailViewModel(
         }
     }
 
-    private fun loadSelectedEpisodeDetail(contentId: String) {
-        selectedEpisodeLoadGeneration++
+    private fun loadSelectedEpisodeDetail(contentId: String, fresh: Boolean = false) {
+        val generation = ++selectedEpisodeLoadGeneration
         selectedEpisodeLoadJob = viewModelScope.launch {
-            val result = if (contentId == initialEpisodeContentId) {
+            val result = if (fresh) {
+                catalogRepository.getItemDetail(contentId, libraryId = libraryId, fresh = true)
+            } else if (contentId == initialEpisodeContentId) {
                 catalogRepository.getItemDetailForPrefetch(contentId, libraryId = libraryId)
             } else {
                 catalogRepository.getItemDetail(contentId, libraryId = libraryId)
             }
+            if (generation != selectedEpisodeLoadGeneration) return@launch
             when (result) {
                 is ApiResult.Success -> {
                     val refreshed = withLocalProgress(result.data)
+                    if (generation != selectedEpisodeLoadGeneration) return@launch
                     _uiState.update { state ->
                         if (state.selectedEpisodeContentId != contentId) state else state.copy(
                             selectedEpisodeDetail = state.episodes.firstOrNull { it.contentId == contentId }

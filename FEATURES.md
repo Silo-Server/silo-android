@@ -59,6 +59,9 @@ Shown only while Settings → Experimental → Watch Party is on (default on in 
 | Hub: host, join by code, Return to Party, Rejoin | 🧪 | 🧪 | Profile menu; detail page party action |
 | Lobby: staged title, Host Picks or voting, lobby Ready, suggestions | 🧪 | 🧪 | Only the room's phase opens the player |
 | Invitations | 🧪 | 🧪 | Phone: share/copy link, `silo://watch-party`; TV: code and QR |
+| Episode choice and shared resume | 🧪 | 🧪 | Continue Together, personal Continue Watching, Hide for me and Undo |
+| Next episode | 🧪 | 🧪 | Ten second countdown with paused preparation, Play now, Cancel, Change title and Wait for host |
+| Guest playback controls and activity | 🧪 | 🧪 | Everyone permits seeking and manual skips. A previous play and pause grant stays limited. |
 | Synced playback (server clock, rate convergence, catch-up) | 🧪 | 🧪 | Shared `RoomPlaybackBinding` |
 | Party panel on Back: Leave, Return everyone to lobby, End | 🧪 | 🧪 | Host-only actions per role |
 | Reconnect, socket rotation, same-profile replacement | 🧪 | 🧪 | Room socket owned by `RoomSession` |
@@ -152,7 +155,10 @@ Shown only while Settings → Experimental → Watch Party is on (default on in 
 | Single-flight token refresh (REST + media streams) | ✅ | ✅ | Auth plugin + `MediaAuthInterceptor` |
 | Settings (account, appearance, playback, subtitles, notifications) | ✅ | ✅ | Effective-settings cascade synced to server |
 | Admin screens | 🚧 | 🚧 | Not currently accessible in either Android app |
-| Admin gate (account admin **and** primary profile) | 🚧 | 🚧 | Gate logic exists, but no exposed app entry point |
+| Manage video metadata | ✅ | ➖ | On phones, foldables and tablets, open More on a detail page or hold a movie, series, season or episode. Administrators on their primary profile and accounts with effective `metadata_curation` permission can edit, refresh and translate when configured. Fix Match applies to movies and series. |
+| Choose Artwork | ✅ | ➖ | Administrators on their primary profile can select or upload artwork. Episode stills require server support. |
+
+Reset to Provider uses the v2 metadata refresh job with `mode=reset` and the current library when known. The server offers no separate artwork reset. The editor uses `countries` for the countries list and preserves the server’s tags lock. The v2 metadata patch has no separate `tags` member.
 
 ---
 

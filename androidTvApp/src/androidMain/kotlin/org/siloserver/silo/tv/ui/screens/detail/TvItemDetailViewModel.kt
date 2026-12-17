@@ -65,6 +65,7 @@ import org.siloserver.silo.tv.ui.util.isTvHiddenMediaType
 import org.siloserver.silo.tv.ui.util.visibleOnTv
 import org.siloserver.silo.tv.ui.util.withTvShownCollections
 import org.siloserver.silo.viewmodel.applyLocalPlaybackProgress
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
@@ -181,6 +182,7 @@ data class TvItemDetailUiState(
     val selectedEditionId: String? = null,
     val preferredQuality: String = "auto",
     val preferredAudioLanguage: String? = null,
+    val seriesOriginalLanguage: String? = null,
     val audioSelectionCapabilities: ClientCodecCapabilities? = null,
     // Cascaded subtitle preferences that annotate the selector row's Auto
     // preview ("Auto - <track>" / "Auto - None") so it previews the SAME track
@@ -347,9 +349,17 @@ internal fun TvItemDetailUiState.automaticAudioOrdinal(playbackDetail: ItemDetai
     val key = playbackDetail?.let { org.siloserver.silo.model.playback.seriesTrackChoiceKey(it.seriesId, it.contentId) }
     val served = version.withPendingSeriesAudioChoice(key?.let(audioOverlayFor(playbackDetail)::get))
     served.effectiveAudioTrackIndex?.takeIf { it in served.audioTracks.orEmpty().indices }?.let { return it }
+    // No language set, or Original language: the item's original language
+    // (the page's series for an episode), then the file's default track.
     return resolveTvAutomaticAudioTrackOrdinal(
         version = version,
-        preferredAudioLanguage = preferredAudioLanguage,
+        preferredAudioLanguage = TrackSelectionPresets.effectivePreferredAudioLanguage(
+            settingsLanguage = preferredAudioLanguage,
+            profileLanguage = null,
+            originalLanguage = playbackDetail?.originalLanguage?.takeIf { it.isNotBlank() }
+                ?: detail?.originalLanguage?.takeIf { it.isNotBlank() }
+                ?: seriesOriginalLanguage,
+        ),
         capabilities = audioSelectionCapabilities,
     )
 }
@@ -784,6 +794,20 @@ class TvItemDetailViewModel(
             is ApiResult.Error,
             is ApiResult.NetworkError,
             -> false
+        }
+    }
+
+    /** A standalone episode or season may lack the original language that the player reads from its series. */
+    suspend fun loadSeriesAudioLanguage(seriesId: String) {
+        val language = try {
+            catalogRepository.getCachedItemDetail(seriesId)?.originalLanguage
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        _uiState.update { state ->
+            if (state.detail?.seriesId == seriesId) state.copy(seriesOriginalLanguage = language) else state
         }
     }
 
@@ -1837,7 +1861,16 @@ class TvItemDetailViewModel(
     }
 
     fun onSeasonSelected(seasonNumber: Int) {
-        if (_uiState.value.selectedSeason == seasonNumber) return
+        val current = _uiState.value
+        if (current.selectedSeason == seasonNumber) {
+            // A focused gap selects its season but keeps the Play target in
+            // the season it came from; picking the season moves it there.
+            if (current.nextUpEpisode?.seasonNumber.let { it != null && it != seasonNumber }) {
+                activeSeriesEpisodeContentId = null
+                refreshNextUp(current.episodes)
+            }
+            return
+        }
         seasonSelectionGeneration += 1
         pendingCarouselEdge = null
         pendingReturnEpisodeId = null
@@ -1881,26 +1914,51 @@ class TvItemDetailViewModel(
             pendingCarouselSeasonJump = null
             _uiState.update { it.copy(carouselJump = null) }
         }
-        if (active != null && active.seasonNumber != state.selectedSeason) {
-            seasonSelectionGeneration += 1
-            episodeLoadRequestGeneration += 1
-            episodeLoadJob?.cancel()
-            loadedSeason = active.seasonNumber
-            episodeListGeneration += 1
-            _uiState.update {
-                it.copy(
-                    selectedSeason = active.seasonNumber,
-                    episodes = episodeWindow.get(active.seasonNumber).orEmpty(),
-                    episodesLoading = false,
-                )
-            }
-        }
+        if (active != null && active.seasonNumber != state.selectedSeason) selectFocusedSeason(active.seasonNumber)
         activeSeriesEpisodeContentId = active?.contentId
         if (active != null) updateNextUp(active) else refreshNextUp(_uiState.value.episodes)
         if (active != null) {
             if (active.seasonNumber != state.selectedSeason) publishCarousel()
             prefetchCarouselNeighbors()
             viewModelScope.launch { refreshEpisodeFavoriteStates(listOf(active)) }
+        }
+    }
+
+    /**
+     * A gap, stack or fold card of [seasonNumber] took focus on the continuous
+     * rail: the season picker follows it as it follows episode focus. The Play
+     * target stays put, since a gap has no file. Seasons outside the loaded
+     * window are left alone. A jump that landed on the card is done, as when
+     * an episode takes focus.
+     */
+    fun onSeriesGapFocused(seasonNumber: Int) {
+        val state = _uiState.value
+        if (state.detail?.type?.lowercase() != "series") return
+        // Focus on the rail outranks a season edge still loading, as for an episode.
+        pendingCarouselEdge = null
+        pendingReturnEpisodeId = null
+        pendingCarouselSeasonJump = null
+        if (state.carouselJump != null) _uiState.update { it.copy(carouselJump = null) }
+        if (seasonNumber == state.selectedSeason) return
+        if (episodeWindow.get(seasonNumber) == null) return
+        selectFocusedSeason(seasonNumber)
+        publishCarousel()
+        prefetchCarouselNeighbors()
+    }
+
+    /** Makes the loaded [seasonNumber] the selected season without reloading it. */
+    private fun selectFocusedSeason(seasonNumber: Int) {
+        seasonSelectionGeneration += 1
+        episodeLoadRequestGeneration += 1
+        episodeLoadJob?.cancel()
+        loadedSeason = seasonNumber
+        episodeListGeneration += 1
+        _uiState.update {
+            it.copy(
+                selectedSeason = seasonNumber,
+                episodes = episodeWindow.get(seasonNumber).orEmpty(),
+                episodesLoading = false,
+            )
         }
     }
 
@@ -1993,7 +2051,7 @@ class TvItemDetailViewModel(
         if (target != null) {
             pendingCarouselEdge = null
             _uiState.update {
-                it.copy(carouselJump = TvEpisodeCarouselJump(target.contentId, ++carouselJumpRevision, true))
+                it.copy(carouselJump = TvEpisodeCarouselJump(target.contentId, ++carouselJumpRevision, true, pending.second))
             }
         }
     }

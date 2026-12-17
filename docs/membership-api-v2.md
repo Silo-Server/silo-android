@@ -11,11 +11,11 @@ absent membership; authorization, server, and malformed-response failures remain
 errors. The response item must match the requested item. Viewer changes during a
 read prevent publication.
 
-PUT and DELETE require the contract's empty 204 response. Each request opts into
-single-attempt auth handling after the normal origin checks, so a 401 returns to
-the caller without token-refresh replay. Other requests retain their existing
-refresh behavior. A captured authority that is already stale is refused before
-sending.
+PUT and DELETE require the contract's empty 204 response. Before sending the
+write, the auth plugin checks the captured account's access token and requests
+a refresh if it has expired or is about to expire. The write is sent at most
+once. A 401 returns to the caller without replay. A captured authority that is
+already stale is refused before sending.
 
 A confirmed acknowledgement is the 204 itself; the caller already knows the
 item, desired membership, and captured authority it sent. It remains available
