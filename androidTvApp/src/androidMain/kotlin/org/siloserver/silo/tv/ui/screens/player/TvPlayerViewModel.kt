@@ -1160,6 +1160,9 @@ class TvPlayerViewModel(
     /** An outage's wait for the network and the server; see [waitOutOutage]. */
     private var outageRecoveryJob: Job? = null
 
+    /** The newest content load, until it ends: it owns the session's source until it commits. */
+    private var contentLoadJob: Job? = null
+
     /** The mount [outageRecoveryJob] waits to reopen. */
     private var outageMount: Long? = null
 
@@ -1575,6 +1578,7 @@ class TvPlayerViewModel(
                 showsError = state.error != null,
                 recoveryRunning = recoveryJob?.isActive == true || outageRecoveryJob?.isActive == true,
                 seekInFlight = seekRecoveryQueue.hasInFlight,
+                loadInFlight = contentLoadJob?.isActive == true,
             )
             // Not now: the manager asks again when that work ends (directRecoveryMayStart).
             if (decision != org.siloserver.silo.common.player.DirectRecoveryDecision.START) return@withContext false
@@ -3134,7 +3138,7 @@ class TvPlayerViewModel(
         }
         finalPositionScope = null
         val loadStartPlayIntentRevision = playIntentRevision
-        viewModelScope.launch {
+        contentLoadJob = viewModelScope.launch {
             finalPositionScope = finalPlaybackPositionWriter.captureScope()
             val unpublishedReadySession =
                 TvUnpublishedLoadSessionOwnership(::rollbackUnpublishedTvLoadSession)
@@ -3623,7 +3627,7 @@ class TvPlayerViewModel(
                     fail(message)
                 }
             }
-        }
+        }.endsDirectRecoveryWait()
     }
 
     /**

@@ -78,14 +78,21 @@ enum class DirectRecoveryDecision {
 /**
  * The screen's rule for a `replan` action's recovery, the same on phone and
  * TV. A screen showing another session, or an error, starts nothing; one
- * whose recovery or server seek is in flight waits for it (a running
+ * whose recovery, server seek or load is in flight waits for it (a running
  * failure recovery takes the order itself, see
- * [PlaybackSessionManager.directRecoveryMayStart]).
+ * [PlaybackSessionManager.directRecoveryMayStart]). The load owns the
+ * session's source until it commits, so no recovery starts beside it; the
+ * screen asks the manager again as each of these ends.
  */
 fun directRecoveryDecision(
     showsSession: Boolean,
     showsError: Boolean,
     recoveryRunning: Boolean,
     seekInFlight: Boolean,
+    loadInFlight: Boolean,
 ): DirectRecoveryDecision =
-    if (showsSession && !showsError && !recoveryRunning && !seekInFlight) DirectRecoveryDecision.START else DirectRecoveryDecision.WAIT
+    if (showsSession && !showsError && !recoveryRunning && !seekInFlight && !loadInFlight) {
+        DirectRecoveryDecision.START
+    } else {
+        DirectRecoveryDecision.WAIT
+    }

@@ -1014,6 +1014,7 @@ class PlayerViewModel(
                 showsError = state.error != null,
                 recoveryRunning = recoveryJob?.isActive == true || outageRecoveryJob?.isActive == true,
                 seekInFlight = serverSeekRecoveryInFlight,
+                loadInFlight = loadJob?.isActive == true,
             )
             // Not now: the manager asks again when that work ends (directRecoveryMayStart).
             if (decision != org.siloserver.silo.common.player.DirectRecoveryDecision.START) return@withContext false
@@ -2205,7 +2206,7 @@ class PlayerViewModel(
                 }
             }
         }
-        loadJob = newLoadJob
+        loadJob = newLoadJob.endsDirectRecoveryWait()
         newLoadJob.invokeOnCompletion {
             if (loadJob === newLoadJob) loadJob = null
             refreshRoomObservation()

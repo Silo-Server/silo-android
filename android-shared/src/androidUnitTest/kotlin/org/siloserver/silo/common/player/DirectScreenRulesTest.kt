@@ -11,12 +11,22 @@ import org.siloserver.silo.model.playback.PlaybackTimelineV3
 class DirectScreenRulesTest {
     @Test
     fun `a replan action's recovery starts only on the screen's own session with nothing in its way`() {
-        assertEquals(DirectRecoveryDecision.START, directRecoveryDecision(showsSession = true, showsError = false, recoveryRunning = false, seekInFlight = false))
+        fun decide(
+            showsSession: Boolean = true,
+            showsError: Boolean = false,
+            recoveryRunning: Boolean = false,
+            seekInFlight: Boolean = false,
+            loadInFlight: Boolean = false,
+        ) = directRecoveryDecision(showsSession, showsError, recoveryRunning, seekInFlight, loadInFlight)
+        assertEquals(DirectRecoveryDecision.START, decide())
         // Each of these waits: the manager asks again when the work ends, or the session's end answers it.
-        assertEquals(DirectRecoveryDecision.WAIT, directRecoveryDecision(showsSession = true, showsError = false, recoveryRunning = true, seekInFlight = false))
-        assertEquals(DirectRecoveryDecision.WAIT, directRecoveryDecision(showsSession = true, showsError = false, recoveryRunning = false, seekInFlight = true))
-        assertEquals(DirectRecoveryDecision.WAIT, directRecoveryDecision(showsSession = true, showsError = true, recoveryRunning = false, seekInFlight = false))
-        assertEquals(DirectRecoveryDecision.WAIT, directRecoveryDecision(showsSession = false, showsError = false, recoveryRunning = false, seekInFlight = false))
+        assertEquals(DirectRecoveryDecision.WAIT, decide(recoveryRunning = true))
+        assertEquals(DirectRecoveryDecision.WAIT, decide(seekInFlight = true))
+        assertEquals(DirectRecoveryDecision.WAIT, decide(showsError = true))
+        assertEquals(DirectRecoveryDecision.WAIT, decide(showsSession = false))
+        // A load owns the session's source until it commits: no recovery starts beside it, even one
+        // whose session the screen already shows, and the load's end asks again.
+        assertEquals(DirectRecoveryDecision.WAIT, decide(loadInFlight = true))
     }
 
     @Test
