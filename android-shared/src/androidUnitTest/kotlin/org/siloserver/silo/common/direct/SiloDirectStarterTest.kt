@@ -77,6 +77,32 @@ class SiloDirectStarterTest {
     }
 
     @Test
+    fun `a failed read of the stored path is told and read again, with a wait that doubles`() = runTest {
+        var reads = 0
+        val failures = mutableListOf<String?>()
+        val waits = mutableListOf<Long>()
+        var last = testScheduler.currentTime
+        val paths = kotlinx.coroutines.flow.flow {
+            waits += testScheduler.currentTime - last
+            last = testScheduler.currentTime
+            if (++reads <= 2) throw IllegalStateException("read $reads")
+            emit(ConnectionPath.DIRECT_ONLY)
+        }.readAgainWhenUnreadable { failures += it.message }
+        assertEquals(listOf(ConnectionPath.DIRECT_ONLY), paths.toList())
+        assertEquals(listOf<String?>("read 1", "read 2"), failures)
+        assertEquals(listOf(0L, 1_000L, 2_000L), waits)
+        // The wait stops growing at its limit.
+        var attempts = 0
+        val slow = kotlinx.coroutines.flow.flow<ConnectionPath> { attempts++; throw IllegalStateException("never") }.readAgainWhenUnreadable { }
+        val start = testScheduler.currentTime
+        val job = backgroundScope.launch { slow.collect { } }
+        testScheduler.advanceTimeBy(1_000 + 2_000 + 4_000 + 8_000 + 16_000 + 30_000 + 30_000 + 1)
+        assertEquals(8, attempts)
+        assertEquals(91_001, testScheduler.currentTime - start)
+        job.cancel()
+    }
+
+    @Test
     fun `no account reads automatic`() = runTest {
         assertEquals(listOf(ConnectionPath.AUTOMATIC), connectionPaths(flowOf(null)) { flowOf("direct_only") }.take(1).toList())
     }

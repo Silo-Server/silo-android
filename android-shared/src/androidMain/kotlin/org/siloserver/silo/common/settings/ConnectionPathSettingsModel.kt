@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.runningReduce
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.direct.DirectState
@@ -43,6 +44,15 @@ fun connectionPathUiState(direct: DirectState?, stored: String): ConnectionPathU
 }
 
 /**
+ * [next] as the screen shows it after [shown]: a row shown for an account
+ * stays for as long as the screen lives. Choosing Automatic on a server that
+ * no longer offers Direct would otherwise take the row away under the
+ * viewer, on TV with the focus on it, and with it the way back to Direct only.
+ */
+fun keptShown(shown: ConnectionPathUiState, next: ConnectionPathUiState, sameAccount: Boolean): ConnectionPathUiState =
+    if (sameAccount && shown.visible) next.copy(visible = true) else next
+
+/**
  * `playback.connection_path` of the active saved account ([accountIds], the
  * registry's `localAccountId`) on this device. A change reaches Silo Direct
  * through the store's read flow, which the coordinator follows; nothing else
@@ -58,8 +68,12 @@ class ConnectionPathSettingsModel(
     val state: StateFlow<ConnectionPathUiState> =
         combine(
             directStates,
-            accountIds.flatMapLatest { id -> if (id == null) flowOf(CONNECTION_PATH_AUTOMATIC) else store.connectionPathFlow(id) },
-        ) { direct, stored -> connectionPathUiState(direct, stored) }
+            accountIds.flatMapLatest { id ->
+                (if (id == null) flowOf(CONNECTION_PATH_AUTOMATIC) else store.connectionPathFlow(id)).map { id to it }
+            },
+        ) { direct, (id, stored) -> id to connectionPathUiState(direct, stored) }
+            .runningReduce { shown, next -> next.first to keptShown(shown.second, next.second, sameAccount = shown.first == next.first) }
+            .map { it.second }
             .stateIn(scope, SharingStarted.Eagerly, ConnectionPathUiState())
 
     /** Sets the active account's value; with no active account nothing is stored. */

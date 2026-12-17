@@ -1660,7 +1660,7 @@ class TvPlayerViewModel(
         outageRecoveryJob?.cancel()
         val generation = contentLoadGeneration
         // The session was playing: Switch to Automatic plays on from here.
-        val restartAt = directStopRestartPosition(stoppedAt = _uiState.value.position, requested = null)
+        val restartAt = directStopRestartPosition(stoppedAt = _uiState.value.position, requested = lastLoadStartPosition)
         viewModelScope.launch {
             cancelPendingCatalogSubtitle()
             val current = sessionLifecycle.stopTerminalSessionIfCurrent(
@@ -1713,6 +1713,9 @@ class TvPlayerViewModel(
 
     /** Where Switch to Automatic plays from, recorded as the stop is shown ([directStopRestartPosition]). */
     private var directStopRestartAt: Double? = null
+
+    /** The position the newest load asked for, for a session stopped before its clock has moved. */
+    private var lastLoadStartPosition: Double? = null
 
     private val switchToAutomaticGate = SwitchToAutomaticGate()
 
@@ -3234,6 +3237,7 @@ class TvPlayerViewModel(
             )
         }
         finalPositionScope = null
+        lastLoadStartPosition = startPositionOverride
         val loadStartPlayIntentRevision = playIntentRevision
         contentLoadJob = viewModelScope.launch {
             finalPositionScope = finalPlaybackPositionWriter.captureScope()

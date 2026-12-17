@@ -1100,6 +1100,8 @@ class PlayerViewModel(
             _uiState.update {
                 it.copy(
                     error = directUnavailableMessage(),
+                    // Nothing is mounted any more: the stats show no path.
+                    stats = it.stats.copy(connectionPath = null),
                     showUpNext = false,
                     isNextUpTransitioning = false,
                     isLoading = false,

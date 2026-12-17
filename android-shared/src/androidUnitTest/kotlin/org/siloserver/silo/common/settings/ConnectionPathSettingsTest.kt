@@ -35,6 +35,38 @@ class ConnectionPathSettingsTest {
     }
 
     @Test
+    fun `a row shown for an account stays while its screen lives`() = runTest {
+        val store = AccountPaths()
+        store.setConnectionPath("account-1", CONNECTION_PATH_DIRECT_ONLY)
+        val active = MutableStateFlow<String?>("account-1")
+        // The server no longer offers Direct: the stored value alone shows the row.
+        val states = MutableStateFlow<DirectState?>(direct(offered = false))
+        val model = ConnectionPathSettingsModel(store, active, states, backgroundScope)
+        runCurrent()
+        assertTrue(model.state.value.visible)
+
+        // Choosing Automatic does not take the row away under the viewer.
+        model.set(directOnly = false)
+        runCurrent()
+        assertFalse(model.state.value.directOnly)
+        assertTrue(model.state.value.visible)
+
+        // The next time the screen opens it is gone.
+        val reopened = ConnectionPathSettingsModel(store, active, states, backgroundScope)
+        runCurrent()
+        assertFalse(reopened.state.value.visible)
+
+        // Another account's row is its own.
+        store.setConnectionPath("account-1", CONNECTION_PATH_DIRECT_ONLY)
+        val switching = ConnectionPathSettingsModel(store, active, states, backgroundScope)
+        runCurrent()
+        assertTrue(switching.state.value.visible)
+        active.value = "account-2"
+        runCurrent()
+        assertFalse(switching.state.value.visible)
+    }
+
+    @Test
     fun `the device limit shows only for a direct_device_limit refusal`() {
         assertTrue(connectionPathUiState(direct(true, refusal = DIRECT_DEVICE_LIMIT), CONNECTION_PATH_AUTOMATIC).deviceLimit)
         assertFalse(connectionPathUiState(direct(true, refusal = "direct_node_key_conflict"), CONNECTION_PATH_AUTOMATIC).deviceLimit)

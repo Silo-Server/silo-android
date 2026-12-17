@@ -16,12 +16,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -137,6 +138,21 @@ internal fun directAccountOf(entry: ServerEntry?, account: AccountEntry?, device
 }
 
 /**
+ * This flow, subscribed again after each failure: [unreadable] is told, and
+ * the next read follows after a wait that doubles from one second to at
+ * most [CONNECTION_PATH_RETRY_MAX_MS]. A failed read must not end the
+ * collection, or no later change of the setting or the account would reach
+ * Silo Direct for the rest of the process.
+ */
+internal fun <T> Flow<T>.readAgainWhenUnreadable(unreadable: (Throwable) -> Unit): Flow<T> = retryWhen { cause, attempt ->
+    unreadable(cause)
+    delay((1_000L shl attempt.coerceAtMost(5).toInt()).coerceAtMost(CONNECTION_PATH_RETRY_MAX_MS))
+    true
+}
+
+internal const val CONNECTION_PATH_RETRY_MAX_MS = 30_000L
+
+/**
  * `playback.connection_path` of each active saved account in turn. The value
  * belongs to the device and the account: a profile switch or a new address
  * changes nothing, and no account reads `automatic`.
@@ -179,7 +195,7 @@ class SiloDirectStarter private constructor(
         }
         scope.launch {
             connectionPaths(registry.activeAccount.map { it?.localAccountId }, settings::connectionPathFlow)
-                .catch {
+                .readAgainWhenUnreadable {
                     Log.w(TAG, "connection path unreadable: ${it::class.simpleName}")
                     coordinator.connectionPathUnreadable()
                 }
