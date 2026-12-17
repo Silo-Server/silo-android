@@ -123,6 +123,11 @@ enum class SharedString(val key: String) {
     RequestTargetQueued("requests.target.queued"),
     RequestTargetPending("requests.target.pending"),
     RequestTargetFailed("requests.target.failed"),
+    RequestQualityProfile("requests.plan.qualityProfile"),
+    RequestLibraryFolder("requests.plan.libraryFolder"),
+    RequestFolderNumber("requests.plan.folderNumber"),
+    RequestDestinationNumber("requests.plan.destinationNumber"),
+    RequestTargetClosed("requests.target.closed"),
     RequestTargetJoin("requests.target.join"),
     // Requests: detail page actions, notices and errors.
     RequestActionRequest("requests.action.request"),

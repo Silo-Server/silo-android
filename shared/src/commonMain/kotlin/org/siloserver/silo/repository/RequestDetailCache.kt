@@ -60,14 +60,14 @@ class RequestDetailCache(
         if (details.size > DetailLimit) details.remove(details.keys.first())
     }
 
-    /** A complete `/requests/mine` read. Replaces what was known, so a cancelled request no longer seeds a page. */
+    /** A complete `/requests/mine` read. Replaces what was known, so a withdrawn request no longer seeds a page. */
     fun storeOwnRecords(records: List<MediaRequest>) {
         ownRecords = records.groupBy { it.cacheKey() }.mapNotNull { (key, list) -> currentRecord(list)?.let { key to it } }.toMap()
     }
 
     fun storeOwnRecord(record: MediaRequest) {
         val key = record.cacheKey()
-        ownRecords = if (record.outcome == RequestOutcome.Cancelled) ownRecords - key else ownRecords + (key to record)
+        ownRecords = if (record.isWithdrawn) ownRecords - key else ownRecords + (key to record)
     }
 
     /** The server deleted [record]: forget it, and leave its title requestable wherever the cache shows it. */
@@ -136,14 +136,14 @@ class RequestDetailCache(
         /**
          * The one of a title's requests that speaks for it: the newest active
          * one, otherwise the newest overall. Null when that newest one was
-         * cancelled, so an older decline or failure doesn't come back.
+         * withdrawn, so an older decline or failure doesn't come back.
          */
         fun currentRecord(records: List<MediaRequest>): MediaRequest? {
             records.filter { it.outcome == RequestOutcome.Active }
                 .maxByOrNull { it.createdAt.requestInstantKey() }
                 ?.let { return it }
             return records.maxByOrNull { it.createdAt.requestInstantKey() }
-                ?.takeIf { it.outcome != RequestOutcome.Cancelled }
+                ?.takeIf { !it.isWithdrawn }
         }
 
         fun provisionalDetail(result: RequestMediaResult): RequestMediaDetail = RequestMediaDetail(

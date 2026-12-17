@@ -89,7 +89,7 @@ import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.RequestMediaType
-import org.siloserver.silo.model.request.withoutLibraryTitles
+import org.siloserver.silo.model.request.visibleRequestResults
 import org.siloserver.silo.tv.ui.components.TvHideStockImeOnDispose
 import org.siloserver.silo.tv.ui.components.TvCatalogGrid
 import org.siloserver.silo.tv.ui.components.TvFilterChip
@@ -141,6 +141,7 @@ fun TvSearchScreen(
     val requestState by requestSearchViewModel.uiState.collectAsState()
     val requestsFeatureStore: RequestsFeatureStore = koinInject()
     val requestsEnabled by requestsFeatureStore.isEnabled.collectAsState()
+    val requestStatus by requestsFeatureStore.status.collectAsState()
     val firstResultFocusRequester = remember { FocusRequester() }
     val firstRequestResultFocusRequester = remember { FocusRequester() }
     val firstPersonFocusRequester = remember { FocusRequester() }
@@ -248,8 +249,8 @@ fun TvSearchScreen(
         .filterTvRequestResults()
         .filter { state.mediaType.allowsRequestResult(it) }
         .filter { state.showAudiobooks || it.mediaType != RequestMediaType.Audiobook }
-    val visibleRequestResults = matchingRequestResults.withoutLibraryTitles()
-    // Every match is already in the library results, so there is nothing to say here.
+    val visibleRequestResults = matchingRequestResults.visibleRequestResults(requestStatus)
+    // Hide the empty request section when every hit belongs only in the library row.
     val onlyLibraryRequestMatches = matchingRequestResults.isNotEmpty() && visibleRequestResults.isEmpty()
     val canSearchRequests = requestsEnabled && state.query.trim().length >= 2
     val shouldShowRequestSection = canSearchRequests &&
@@ -905,7 +906,7 @@ private fun TvRequestSearchSection(
     onOpenRequestDetail: (mediaType: String, tmdbId: Int) -> Unit,
     onOpenLibraryItem: (contentId: String) -> Unit,
 ) {
-    val router = rememberRequestRouter(org.koin.compose.koinInject(), onOpenLibraryItem, onOpenRequestDetail)
+    val router = rememberRequestRouter(org.koin.compose.koinInject(), onOpenLibraryItem, onOpenRequestDetail, org.koin.compose.koinInject())
     if (!requestsEnabled || query.trim().length < 2 || !shouldShow) return
 
     // This section is a full-span footer item inside TvCatalogGrid, so the

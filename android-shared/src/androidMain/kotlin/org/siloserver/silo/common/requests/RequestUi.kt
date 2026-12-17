@@ -139,6 +139,7 @@ object RequestRowCopy {
      * per-quality summary while in flight or the reason when stuck.
      */
     fun status(record: MediaRequest, progress: RequestProgress): UiText {
+        if (record.targets.any { it.closed }) RequestTargetSummary.text(record.targets)?.let { return it }
         val display = progress.display
         if (display is RequestDisplayState.NeedsAttention) {
             requestReasonText(display.reason)?.let { return requestStatusWithDetail(progress.longText, it) }

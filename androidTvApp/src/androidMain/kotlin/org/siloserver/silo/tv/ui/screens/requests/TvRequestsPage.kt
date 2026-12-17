@@ -193,7 +193,7 @@ fun TvRequestsPage(
     }
     val actionMessage = transientMessage
 
-    val router = rememberRequestRouter(repository, onOpenLibraryItem, onOpenRequestDetail)
+    val router = rememberRequestRouter(repository, onOpenLibraryItem, onOpenRequestDetail, org.koin.compose.koinInject())
     fun open(item: TvRequestItem) {
         when (item) {
             is TvRequestItem.Record -> router.openRecord(item.record)

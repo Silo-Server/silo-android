@@ -69,7 +69,7 @@ fun MyRequestsScreen(
     viewModel: MyRequestsViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
-    val router = rememberRequestRouter(koinInject(), onLibraryItemClick, onRequestDetailClick)
+    val router = rememberRequestRouter(koinInject(), onLibraryItemClick, onRequestDetailClick, org.koin.compose.koinInject())
     var filter by remember { mutableStateOf<MyRequestsBucket?>(null) }
     var removeTarget by remember { mutableStateOf<MediaRequest?>(null) }
     val context = LocalContext.current

@@ -61,6 +61,7 @@ sealed interface RequestDisplayState {
          * in `last_error` (sent to admins only).
          */
         fun of(record: MediaRequest): RequestDisplayState {
+            if (record.isClosed) return NeedsAttention(RequestAttention.Closed, record.outcomeReason.nonBlank())
             val closedByDecision = record.state == RequestUserState.Declined || record.state == RequestUserState.Cancelled ||
                 (record.state == null && (record.outcome == RequestOutcome.Declined || record.outcome == RequestOutcome.Cancelled))
             val reason = if (closedByDecision) record.outcomeReason else record.lastError.ifBlank { record.outcomeReason }
@@ -131,7 +132,7 @@ sealed interface RequestDisplayState {
 }
 
 /** Why a request needs attention. A declined request and a failed one need different things from the user. */
-enum class RequestAttention { Declined, Failed }
+enum class RequestAttention { Declined, Failed, Closed }
 
 /** The status color; the UI layer maps each to its theme color. */
 enum class RequestStatusTint { Amber, Sky, Emerald, Rose, Neutral }
@@ -164,6 +165,7 @@ enum class RequestProgressPhase(internal val short: SharedString, internal val l
     InLibrary(SharedString.RequestShortInLibrary, SharedString.RequestLongInLibrary),
     Declined(SharedString.RequestShortDeclined, SharedString.RequestLongDeclined),
     Failed(SharedString.RequestShortFailed, SharedString.RequestLongFailed),
+    Closed(SharedString.RequestTargetClosed, SharedString.RequestTargetClosed),
     Unavailable(SharedString.RequestShortUnavailable, null),
 }
 
@@ -215,6 +217,7 @@ data class RequestProgress(
             is RequestDisplayState.NeedsAttention -> when (display.attention) {
                 RequestAttention.Declined -> RequestProgress(display, 1, RequestStep.Approval, RequestProgressPhase.Declined)
                 RequestAttention.Failed -> RequestProgress(display, 2, RequestStep.Download, RequestProgressPhase.Failed)
+                RequestAttention.Closed -> RequestProgress(display, 2, RequestStep.Download, RequestProgressPhase.Closed)
             }
             is RequestDisplayState.Unavailable ->
                 RequestProgress(display, 0, null, RequestProgressPhase.Unavailable)
@@ -239,7 +242,7 @@ data class RequestProgress(
 
 /**
  * The My Requests sections (and filters), derived from [RequestDisplayState].
- * Requests that need the user sit above finished ones. Cancelled requests drop
+ * Requests that need the user sit above finished ones. Withdrawn requests drop
  * off the list.
  */
 enum class MyRequestsBucket(private val title: SharedString) {
@@ -277,8 +280,12 @@ object RequestTargetSummary {
      * request's own.
      */
     fun text(targets: List<RequestTarget>): UiText? {
-        if (targets.size <= 1) return null
+        if (targets.size <= 1 && targets.none { it.closed }) return null
         val parts = targets.mapNotNull { target ->
+            if (target.closed) {
+                val closed = UiText.Key(SharedString.RequestTargetClosed)
+                return@mapNotNull if (target.quality.isBlank()) closed else requestStatusWithDetail(UiText.Raw(target.quality), closed)
+            }
             val quality = target.quality.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val word = when (target.status) {
                 RequestStatus.Completed -> SharedString.RequestTargetDone

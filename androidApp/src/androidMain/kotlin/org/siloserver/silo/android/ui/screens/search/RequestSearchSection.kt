@@ -29,7 +29,8 @@ import org.siloserver.silo.common.requests.rememberRequestRouter
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.RequestMediaType
-import org.siloserver.silo.model.request.withoutLibraryTitles
+import org.siloserver.silo.model.request.visibleRequestResults
+import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.viewmodel.RequestSearchViewModel
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
@@ -45,14 +46,16 @@ fun RequestSearchSection(
     viewModel: RequestSearchViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
-    val router = rememberRequestRouter(koinInject(), onRequestLibraryItemClick, onRequestMediaClick)
+    val requestsFeatureStore = koinInject<RequestsFeatureStore>()
+    val requestStatus by requestsFeatureStore.status.collectAsState()
+    val router = rememberRequestRouter(koinInject(), onRequestLibraryItemClick, onRequestMediaClick, requestsFeatureStore)
     val trimmedQuery = query.trim()
     val requestMediaType = selectedMediaType.toRequestMediaType()
     val matchingResults = state.results.filter { result ->
         selectedMediaType.allowsRequestResult(result)
     }
-    val visibleResults = matchingResults.withoutLibraryTitles()
-    // Every match is already in the library results, so there is nothing to say here.
+    val visibleResults = matchingResults.visibleRequestResults(requestStatus)
+    // Hide the empty request section when every hit belongs only in the library row.
     val onlyLibraryMatches = matchingResults.isNotEmpty() && visibleResults.isEmpty()
 
     LaunchedEffect(requestsEnabled, trimmedQuery, requestMediaType) {
