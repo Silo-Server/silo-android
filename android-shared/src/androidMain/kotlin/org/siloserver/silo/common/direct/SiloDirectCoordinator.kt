@@ -273,6 +273,8 @@ class SiloDirectCoordinator(
     fun connectionPath(path: ConnectionPath, localAccountId: String?) {
         scope.launch {
             if (path != connectionPath) {
+                // Before the client hears of it: its status still tells what Direct only found.
+                if (isDirectOnly) search.leftDirectOnly()
                 connectionPath = path
                 client?.let { guarded("connection path") { it.setConnectionPath(path) } }
                 _state.value = _state.value.copy(directOnly = isDirectOnly)

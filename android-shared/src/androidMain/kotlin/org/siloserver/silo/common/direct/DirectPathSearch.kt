@@ -103,6 +103,19 @@ internal class DirectPathSearch(
         changes.value++
     }
 
+    /**
+     * The device left Direct only for Automatic. With no Direct advice at
+     * that moment, the search Direct only ran found no path, so starts do not
+     * wait for one until [rearm] or [reset]. The status cannot say so itself:
+     * the change makes the bundle read `not_enrolled` until it has enrolled
+     * again, whatever it had concluded, and that would bring the hold back,
+     * begin a search and hold the next start for the whole bound.
+     */
+    fun leftDirectOnly() {
+        val known = status ?: return
+        if (known.advice != "direct") foundNothing("left Direct only with no path")
+    }
+
     /** The client is gone: everything known about its engine goes with it. */
     fun reset() {
         end()
@@ -178,7 +191,7 @@ internal class DirectPathSearch(
         return at
     }
 
-    /** The search under way ran out with the engine looking and no path: starts do not wait until [rearm], and those waiting end now. */
+    /** No path was found (the search ran out with the engine looking, or the device left Direct only without one): starts do not wait until [rearm], and those waiting end now. */
     private fun foundNothing(how: String) {
         end()
         foundNothing = true

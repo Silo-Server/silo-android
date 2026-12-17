@@ -250,6 +250,66 @@ class SiloDirectDefaultTest {
     }
 
     @Test
+    fun `leaving Direct only after it found no path does not make the next start wait for one`() = runTest {
+        val direct = coordinator()
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        direct.foreground()
+        direct.update(account)
+        runCurrent()
+        // A Direct-only start failed for lack of a path, and the bundle remembers Direct as unavailable.
+        client.emit(status("off", "regular", "direct_unavailable"))
+
+        // Switch to Automatic. The bundle reads not_enrolled until it has enrolled again, the path is
+        // kept up again, and its first intent starts the engine: a new search, with the path still missing.
+        client.onPlay = searching
+        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
+        runCurrent()
+        client.emit(status("off", "regular", "not_enrolled"))
+        assertEquals("active", client.status().engine, "the engine was started again: $logs")
+        // The viewer's start follows the tap by a moment, far inside the new search's bound.
+        advanceTimeBy(200)
+
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+        assertTrue("direct wait: none (no_path_found)" in logs, "$logs")
+
+        // The finding clears like any other: once Direct is advised, a later search is waited on again.
+        client.emit(this@SiloDirectDefaultTest.direct)
+        assertTrue(logs.any { it.startsWith("direct wait: armed again") }, "$logs")
+    }
+
+    @Test
+    fun `leaving Direct only after its path was lost during a play does not make the retry wait`() = runTest {
+        val direct = coordinator()
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        direct.foreground()
+        direct.update(account)
+        runCurrent()
+        client.emit(this@SiloDirectDefaultTest.direct)
+        // The path goes during the play; the bundle stops the Direct-only session two seconds before the tap.
+        client.emit(searching)
+        advanceTimeBy(2_000)
+
+        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
+        runCurrent()
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+    }
+
+    @Test
+    fun `leaving Direct only while Direct is advised leaves no finding`() = runTest {
+        val direct = coordinator()
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        direct.foreground()
+        direct.update(account)
+        runCurrent()
+        client.emit(this@SiloDirectDefaultTest.direct)
+
+        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
+        runCurrent()
+        assertTrue(logs.none { "left Direct only" in it }, "$logs")
+        assertEquals("direct" to 0L, timed { direct.mediaTransport(own) })
+    }
+
+    @Test
     fun `before the first capability read ends a start waits for it, at most the limit, then for the path`() = runTest {
         val read = CompletableDeferred<CapabilityAnswer>()
         server.gate = read
