@@ -35,12 +35,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvFrameRelocationMaxAttempts
@@ -56,6 +58,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -75,6 +78,9 @@ import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.personMetadataBadges
+import org.siloserver.silo.model.request.PersonMissingTitle
+import org.siloserver.silo.viewmodel.PersonFilmographyView
+import org.siloserver.silo.viewmodel.PersonMissingTitlesState
 import org.siloserver.silo.tv.ui.components.TvCatalogEmptyState
 import org.siloserver.silo.tv.ui.components.TvCatalogGrid
 import org.siloserver.silo.tv.ui.components.TvDialogDefaults
@@ -85,8 +91,10 @@ import org.siloserver.silo.tv.ui.theme.DarkSurfaceElevated
 import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.tv.ui.theme.tvPresetGridColumns
 import java.time.LocalDate
+import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
+import org.siloserver.silo.common.requests.rememberRequestRouter
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.R as CommonR
 
@@ -105,12 +113,18 @@ fun TvPersonDetailScreen(
     personId: Long,
     onOpenItemDetail: (contentId: String) -> Unit,
     onBack: () -> Unit,
+    onOpenRequestDetail: (mediaType: String, tmdbId: Int) -> Unit = { _, _ -> },
     viewModel: TvPersonDetailViewModel = koinViewModel(
         key = "person-$personId",
         parameters = { parametersOf(personId) },
     ),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val missing by viewModel.missingState.collectAsState()
+    // As on every other request surface: a card opens its library item once
+    // the title is in the library, otherwise its request page, seeded with
+    // the card so the page's first frame isn't blank.
+    val requestRouter = rememberRequestRouter(koinInject(), onOpenItemDetail, onOpenRequestDetail)
 
     BackHandler(enabled = true) { onBack() }
 
@@ -125,7 +139,7 @@ fun TvPersonDetailScreen(
             )
             state.error != null && state.person == null -> TvErrorScreen(
                 message = state.error!!.text(),
-                onRetry = viewModel::reload,
+                onRetry = { viewModel.reload() },
                 modifier = Modifier.background(MaterialTheme.colorScheme.background),
             )
             state.person != null -> TvPersonDetailContent(
@@ -135,6 +149,12 @@ fun TvPersonDetailScreen(
                 onLoadMore = viewModel::loadMoreIfNeeded,
                 onRetryItems = viewModel::retryItems,
                 onOpenItemDetail = onOpenItemDetail,
+                missing = missing,
+                onViewSelected = viewModel::showView,
+                onRetryMissing = viewModel::retryMissing,
+                onRetryMissingRequests = viewModel::retryMissingRequests,
+                onLoadMoreMissing = viewModel::loadMoreMissing,
+                onOpenMissing = { requestRouter.openResult(it.result) },
             )
         }
     }
@@ -148,7 +168,17 @@ private fun TvPersonDetailContent(
     onLoadMore: () -> Unit,
     onRetryItems: () -> Unit,
     onOpenItemDetail: (contentId: String) -> Unit,
+    missing: PersonMissingTitlesState = PersonMissingTitlesState(),
+    onViewSelected: (PersonFilmographyView) -> Unit = {},
+    onRetryMissing: () -> Unit = {},
+    onRetryMissingRequests: () -> Unit = {},
+    onLoadMoreMissing: () -> Unit = {},
+    onOpenMissing: (PersonMissingTitle) -> Unit = {},
 ) {
+    val showsToggle = missing.showsToggle(person)
+    val showsMissing = showsToggle && missing.view == PersonFilmographyView.Missing
+    val selectedViewFocusRequester = remember { FocusRequester() }
+    var lastRefocusedView by remember { mutableStateOf(missing.view) }
     val selectedFilterFocusRequester = remember { FocusRequester() }
     var filterRowHasFocus by remember { mutableStateOf(false) }
     var lastRefocusedFilter by remember { mutableStateOf(state.selectedFilter) }
@@ -175,14 +205,25 @@ private fun TvPersonDetailContent(
     // Returns land on the poster the viewer opened. Entry does not: this page
     // opens on the filter row so the identity header stays visible, so on a
     // fresh arrival the restoration stands down and the effect below is
-    // untouched.
+    // untouched. The target belongs to the view and filter that showed: a
+    // return from a missing title's request page restores into the missing
+    // grid, by media type and TMDB ID, never the library grid's position.
     val restoration = rememberTvFlatReturnRestoration(
-        itemIds = state.items.map { it.contentId },
-        hasMore = state.hasMore,
-        isLoadingMore = state.isLoadingItems,
-        errorMessage = state.pagingError?.text(),
-        surfaceKey = "person-${person.id}-${state.selectedFilter.name}",
-        onLoadMore = onLoadMore,
+        itemIds = if (showsMissing) missing.items.map(PersonMissingTitlesState::key) else state.items.map { it.contentId },
+        hasMore = if (showsMissing) missing.hasMore else state.hasMore,
+        isLoadingMore = if (showsMissing) missing.isLoadingMore else state.isLoadingItems,
+        isReplacingContent = showsMissing && missing.isLoading,
+        errorMessage = if (showsMissing) {
+            stringResource(CommonR.string.person_missing_error).takeIf { missing.pagingFailed || missing.failed }
+        } else {
+            state.pagingError?.text()
+        },
+        surfaceKey = if (showsMissing) {
+            "person-${person.id}-missing-${missing.mediaType ?: "all"}"
+        } else {
+            "person-${person.id}-${state.selectedFilter.name}"
+        },
+        onLoadMore = if (showsMissing) onLoadMoreMissing else onLoadMore,
         // The header is one full-span slot ahead of the posters, so the grid's
         // own index runs one past the item index.
         scrollToItem = { itemIndex -> gridState.scrollToItem(itemIndex + PersonGridHeaderSlots) },
@@ -234,6 +275,173 @@ private fun TvPersonDetailContent(
         )
     }
 
+    // Switching views swaps the whole grid, header included, so the view
+    // chip the viewer pressed is recreated: put focus back on it. A list
+    // taken away (lost access) hides the view chips with it: the filter
+    // chips take focus then.
+    val viewChipsShown by rememberUpdatedState(showsToggle)
+    LaunchedEffect(missing.view) {
+        if (missing.view == lastRefocusedView) return@LaunchedEffect
+        lastRefocusedView = missing.view
+        // Both grids share [gridState]; the new one starts at the header so the chip is there to focus.
+        gridState.scrollToItem(0)
+        requestFocusUntilObserved(
+            maxAttempts = TvFrameRelocationMaxAttempts,
+            awaitAttempt = { withFrameNanos { } },
+            requestFocus = {
+                if (viewChipsShown) selectedViewFocusRequester.requestFocus() else selectedFilterFocusRequester.requestFocus()
+            },
+            isFocused = { filterRowHasFocus },
+        )
+    }
+
+    // Losing access hides the view chips; when one of them had focus, it
+    // would be stranded: the filter chips take it.
+    var viewChipsHadFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(showsToggle) {
+        if (showsToggle || !viewChipsHadFocus) return@LaunchedEffect
+        viewChipsHadFocus = false
+        requestFocusUntilObserved(
+            maxAttempts = TvFrameRelocationMaxAttempts,
+            awaitAttempt = { withFrameNanos { } },
+            requestFocus = selectedFilterFocusRequester::requestFocus,
+            isFocused = { filterRowHasFocus },
+        )
+    }
+
+    // A reload of the missing list (a refused cursor, a refresh)
+    // removes the card that had focus, and nothing else would take it: put it
+    // on the filter chips.
+    var missingCardFocused by remember { mutableStateOf(false) }
+    val missingCardsShown = showsMissing && !missing.isLoading && !missing.failed &&
+        missing.tmdbLinked == true && missing.items.isNotEmpty()
+    LaunchedEffect(missingCardsShown) {
+        if (missingCardsShown || !missingCardFocused) return@LaunchedEffect
+        missingCardFocused = false
+        requestFocusUntilObserved(
+            maxAttempts = TvFrameRelocationMaxAttempts,
+            awaitAttempt = { withFrameNanos { } },
+            requestFocus = selectedFilterFocusRequester::requestFocus,
+            isFocused = { filterRowHasFocus },
+        )
+    }
+
+    // Retry removes the Retry button that has focus, and nothing else would
+    // take it. A first-page retry hands focus to the selected filter chip,
+    // which stays through the reload; a later page's retry hands it to the
+    // poster above the button.
+    val focusManager = LocalFocusManager.current
+    val retryMissingList: () -> Unit = {
+        selectedFilterFocusRequester.claimFocusOrReport(target = "person_missing_filter", action = "retry")
+        onRetryMissing()
+    }
+    // The requests-status retry sits in the header too and goes away as it
+    // reads; the chips above it take focus.
+    val retryMissingRequests: () -> Unit = {
+        selectedFilterFocusRequester.claimFocusOrReport(target = "person_missing_filter", action = "retry_requests")
+        onRetryMissingRequests()
+    }
+    val retryMissingPage: () -> Unit = {
+        focusManager.moveFocus(FocusDirection.Up)
+        onRetryMissing()
+    }
+
+    val header: @Composable () -> Unit = {
+        // The chips live in this header and the flag belongs to the
+        // screen, so observe here: "focus is in the header" is the
+        // criterion the retries above are actually protecting.
+        Column(
+            modifier = Modifier.onFocusChanged {
+                filterRowHasFocus = it.hasFocus
+                if (it.hasFocus) missingCardFocused = false
+            },
+            verticalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            PersonHeader(person = person, bioFocusRequester = bioFocusRequester)
+            FilmographyHeader(
+                selected = if (showsMissing) missing.selectedFilter else state.selectedFilter,
+                availableFilters = if (showsMissing) TvPersonMissingFilters else state.availableFilters,
+                totalLoaded = if (showsMissing) missing.items.size else state.items.size,
+                // The missing list has no total: its count reads "50+" until the last page.
+                totalItems = if (showsMissing) 0 else state.totalItems,
+                hasMore = if (showsMissing) missing.hasMore else state.hasMore,
+                selectedFilterFocusRequester = selectedFilterFocusRequester,
+                onMoveUp = if (hasBio) focusBio else restoreHeaderTop,
+                onSelect = onFilterSelected,
+                view = if (showsToggle) missing.view else null,
+                selectedViewFocusRequester = selectedViewFocusRequester,
+                onViewSelected = onViewSelected,
+                onViewChipsFocused = { viewChipsHadFocus = it },
+            )
+            if (showsMissing) {
+                if (missing.showsTvStatus()) {
+                    TvPersonMissingStatus(state = missing, onRetry = retryMissingList, onRetryRequests = retryMissingRequests)
+                }
+            } else {
+                state.pagingError?.let { error ->
+                    Text(
+                        text = error.text(),
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 14.sp,
+                            lineHeight = 17.sp,
+                        ),
+                        color = Color.White.copy(alpha = 0.62f),
+                    )
+                    // A failed page-0 load leaves the grid with nothing
+                    // focusable below the chips. Keep retry in the scrolling
+                    // header instead of dead-ending on the empty state.
+                    run {
+                        Button(
+                            onClick = onRetryItems,
+                            contentPadding = PaddingValues(horizontal = 32.dp, vertical = 12.dp),
+                        ) {
+                            Text(stringResource(CommonR.string.common_retry), style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showsMissing) {
+        // The surface key changes with the missing filter, and the helper needs
+        // the cards recreated when it does: a new filter always reads from the
+        // first page, which empties the list in the same frame, so it holds
+        // without a key() that would also dispose the chip just pressed.
+        TvPersonMissingGrid(
+            state = missing,
+            columns = tvPresetGridColumns(PersonGridColumns),
+            contentPadding = PaddingValues(
+                start = Spacing.safeArea,
+                top = 24.dp,
+                end = Spacing.safeArea,
+                bottom = 36.dp,
+            ),
+            horizontalSpacing = PersonGridItemSpacing,
+            verticalSpacing = Spacing.sectionSpacing,
+            onOpen = { item ->
+                val key = PersonMissingTitlesState.key(item)
+                restoration.onItemClicked(itemId = key, index = missing.items.indexOfFirst { PersonMissingTitlesState.key(it) == key })
+                onOpenMissing(item)
+            },
+            onLoadMore = onLoadMoreMissing,
+            onRetryMore = retryMissingPage,
+            header = header,
+            gridState = gridState,
+            onCardFocused = {
+                missingCardFocused = true
+                viewChipsHadFocus = false
+            },
+            restoreItemIndex = restoration.requesterItemIndex,
+            restoreItemFocusRequester = restoreItemFocusRequester,
+            onRestoreRequesterAttached = restoration::onRequesterAttached,
+            onItemFocusedAtIndex = { key, index, focused ->
+                if (focused) restoration.onItemFocused(key, index) else restoration.onItemFocusLost(key)
+            },
+        )
+        return
+    }
+
     // The surface key includes the filter, and the helper requires item
     // content to be recreated when it changes. applyFilter usually empties
     // the list first, which disposes the cards anyway — but not on every
@@ -258,6 +466,7 @@ private fun TvPersonDetailContent(
             onRestoreRequesterAttached = restoration::onRequesterAttached,
             onItemFocusedAtIndex = { item, index, focused ->
                 if (focused) {
+                    viewChipsHadFocus = false
                     restoration.onItemFocused(item.contentId, index)
                 } else {
                     restoration.onItemFocusLost(item.contentId)
@@ -277,48 +486,7 @@ private fun TvPersonDetailContent(
             horizontalSpacing = PersonGridItemSpacing,
             verticalSpacing = Spacing.sectionSpacing,
             artworkAspectRatioForItem = ::personWorkCardAspectRatio,
-            header = {
-                // The chips live in this header and the flag belongs to the
-                // screen, so observe here: "focus is in the header" is the
-                // criterion the retries above are actually protecting.
-                Column(
-                    modifier = Modifier.onFocusChanged { filterRowHasFocus = it.hasFocus },
-                    verticalArrangement = Arrangement.spacedBy(24.dp),
-                ) {
-                    PersonHeader(person = person, bioFocusRequester = bioFocusRequester)
-                    FilmographyHeader(
-                        selected = state.selectedFilter,
-                        availableFilters = state.availableFilters,
-                        totalLoaded = state.items.size,
-                        totalItems = state.totalItems,
-                        hasMore = state.hasMore,
-                        selectedFilterFocusRequester = selectedFilterFocusRequester,
-                        onMoveUp = if (hasBio) focusBio else restoreHeaderTop,
-                        onSelect = onFilterSelected,
-                    )
-                    state.pagingError?.let { error ->
-                        Text(
-                            text = error.text(),
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = 14.sp,
-                                lineHeight = 17.sp,
-                            ),
-                            color = Color.White.copy(alpha = 0.62f),
-                        )
-                        // A failed page-0 load leaves the grid with nothing
-                        // focusable below the chips. Keep retry in the scrolling
-                        // header instead of dead-ending on the empty state.
-                        run {
-                            Button(
-                                onClick = onRetryItems,
-                                contentPadding = PaddingValues(horizontal = 32.dp, vertical = 12.dp),
-                            ) {
-                                Text(stringResource(CommonR.string.common_retry), style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
-                    }
-                }
-            },
+            header = header,
             emptyState = {
                 TvCatalogEmptyState(message = stringResource(CommonR.string.person_emptyGrid))
             },
@@ -618,6 +786,12 @@ private fun FilmographyHeader(
     selectedFilterFocusRequester: FocusRequester,
     onMoveUp: () -> Unit,
     onSelect: (TvPersonMediaFilter) -> Unit,
+    /** The In library / Not in library selection; null hides those two chips. */
+    view: PersonFilmographyView? = null,
+    selectedViewFocusRequester: FocusRequester? = null,
+    onViewSelected: (PersonFilmographyView) -> Unit = {},
+    /** Focus moved onto one of the view chips (true) or one of the filter chips (false). */
+    onViewChipsFocused: (Boolean) -> Unit = {},
 ) {
     // tvOS `filmographyHeader` at half scale: title-case 36pt semibold
     // headline with the count label sitting beside it at the baseline,
@@ -670,6 +844,36 @@ private fun FilmographyHeader(
             horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm),
         ) {
+            if (view != null) {
+                // In the filter row so Left/Right walk between the two groups
+                // and Up keeps its one handler; a rule sets the groups apart.
+                PersonFilmographyView.entries.forEach { option ->
+                    FilterChoiceChip(
+                        label = stringResource(
+                            when (option) {
+                                PersonFilmographyView.InLibrary -> CommonR.string.person_view_inLibrary
+                                PersonFilmographyView.Missing -> CommonR.string.person_view_missing
+                            },
+                        ),
+                        selected = option == view,
+                        onClick = { onViewSelected(option) },
+                        modifier = (
+                            if (option == view && selectedViewFocusRequester != null) {
+                                Modifier.focusRequester(selectedViewFocusRequester)
+                            } else {
+                                Modifier
+                            }
+                        ).onFocusChanged { if (it.hasFocus) onViewChipsFocused(true) },
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterVertically)
+                        .padding(horizontal = 6.dp)
+                        .size(width = 1.dp, height = 22.dp)
+                        .background(Color.White.copy(alpha = 0.18f)),
+                )
+            }
             availableFilters.forEachIndexed { index, filter ->
                 FilterChoiceChip(
                     label = stringResource(filter.title),
@@ -678,14 +882,16 @@ private fun FilmographyHeader(
                     // Falls back to the first chip when the selection is not
                     // among the available filters, so the requester is never
                     // left unattached.
-                    modifier = if (
-                        filter == selected ||
-                        (index == 0 && selected !in availableFilters)
-                    ) {
-                        Modifier.focusRequester(selectedFilterFocusRequester)
-                    } else {
-                        Modifier
-                    },
+                    modifier = (
+                        if (
+                            filter == selected ||
+                            (index == 0 && selected !in availableFilters)
+                        ) {
+                            Modifier.focusRequester(selectedFilterFocusRequester)
+                        } else {
+                            Modifier
+                        }
+                    ).onFocusChanged { if (it.hasFocus) onViewChipsFocused(false) },
                 )
             }
         }

@@ -393,7 +393,7 @@ fun TvCatalogGrid(
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun TvLoadMoreRetryFooter(onRetry: () -> Unit) {
+internal fun TvLoadMoreRetryFooter(onRetry: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxWidth()

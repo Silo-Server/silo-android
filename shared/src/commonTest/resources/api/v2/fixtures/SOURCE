@@ -1,7 +1,7 @@
 repository=https://github.com/Silo-Server/silo-server
 path=contracts/api/v2/fixtures
-commit=93794454b84aa818979bee19b8e192944395635a
-ref=main
+commit=4027bac7d1092ee0e2fcc9bff291fd6ce5fa09c7
+ref=feat/person-missing-credits
 snapshot=committed
 api_major=2
 

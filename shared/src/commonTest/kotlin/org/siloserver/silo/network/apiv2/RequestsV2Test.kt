@@ -74,4 +74,25 @@ class RequestsV2Test {
         assertEquals("processing", decoded.state)
         assertEquals("2026-09-06T00:00:00Z", decoded.approvedAt)
     }
+
+    @Test fun personMissingTitlesReadsThePersonPathWithTheMediaTypeAndCursor() = runTest {
+        data class Seen(val path: String, val mediaType: String?, val cursor: String?, val limit: String?)
+        val seen = mutableListOf<Seen>()
+        val client = HttpClient(MockEngine { request ->
+            val params = request.url.parameters
+            seen += Seen(request.url.encodedPath, params["media_type"], params["cursor"], params["limit"])
+            respond("""{"tmdb_linked":true,"items":[],"page":{"has_more":false}}""", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+        })
+        val api = DefaultRequestsApi(client, ApiV2Gate.Unrestricted)
+        assertIs<ApiResult.Success<*>>(api.personMissingTitles(personId = 155926338325398252L, mediaType = "series", cursor = null, limit = 50))
+        assertIs<ApiResult.Success<*>>(api.personMissingTitles(personId = 7L, mediaType = null, cursor = "opaque+/=", limit = 50))
+        assertEquals(
+            listOf(
+                Seen("/api/v2/catalog/people/155926338325398252/missing-titles", "series", null, "50"),
+                Seen("/api/v2/catalog/people/7/missing-titles", "all", "opaque+/=", "50"),
+            ),
+            seen,
+        )
+        client.close()
+    }
 }

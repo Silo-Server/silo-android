@@ -2258,6 +2258,9 @@ fun AppNavigation(
                     navController.navigate(Route.ItemDetail(contentId).route)
                 },
                 viewModel = personViewModel,
+                onRequestDetailClick = { mediaType, tmdbId ->
+                    navController.navigate(Route.RequestDetail(mediaType, tmdbId).route)
+                },
             )
         }
 

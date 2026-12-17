@@ -17,6 +17,12 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.repository.CatalogRepository
+import org.siloserver.silo.repository.RequestsRepository
+import org.siloserver.silo.model.feature.RequestsFeatureStore
+import org.siloserver.silo.model.request.PersonMissingTitle
+import org.siloserver.silo.viewmodel.PersonFilmographyView
+import org.siloserver.silo.viewmodel.PersonMissingTitlesController
+import org.siloserver.silo.viewmodel.PersonMissingTitlesState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,6 +54,14 @@ enum class PersonMediaFilter(
 private val MobilePersonMediaFilters: List<PersonMediaFilter> =
     personWorksFiltersForMobile().mapNotNull { PersonMediaFilter.fromKey(it.key) }
 
+/** The filters the Not in library list offers: it holds only movies and series. */
+val PersonMissingFilters: List<PersonMediaFilter> =
+    listOf(PersonMediaFilter.All, PersonMediaFilter.Movies, PersonMediaFilter.Series)
+
+/** The chip for the missing list's own filter, which the shared controller keeps. */
+val PersonMissingTitlesState.selectedFilter: PersonMediaFilter
+    get() = PersonMissingFilters.firstOrNull { PersonMissingTitlesController.mediaTypeFor(it.key) == mediaType } ?: PersonMediaFilter.All
+
 data class PersonDetailUiState(
     val isLoading: Boolean = true,
     val person: Person? = null,
@@ -71,6 +85,8 @@ class PersonDetailViewModel(
     private val catalogRepository: CatalogRepository,
     savedStateHandle: SavedStateHandle,
     private val tokenManager: TokenManager? = null,
+    requestsRepository: RequestsRepository? = null,
+    requestsFeature: RequestsFeatureStore? = null,
 ) : ViewModel() {
 
     private val personId: Long =
@@ -84,12 +100,37 @@ class PersonDetailViewModel(
     private val _uiState = MutableStateFlow(PersonDetailUiState())
     val uiState: StateFlow<PersonDetailUiState> = _uiState.asStateFlow()
 
+    /** The Not in library list; absent without a requests repository (tests). */
+    private val missing: PersonMissingTitlesController? = requestsRepository
+        ?.takeIf { personId > 0L }
+        ?.let { PersonMissingTitlesController(viewModelScope, it, personId, requestsFeature) }
+    val missingState: StateFlow<PersonMissingTitlesState> = missing?.state ?: MutableStateFlow(PersonMissingTitlesState())
+
+    /**
+     * Switches between the library filmography and the titles the library
+     * lacks. Each view keeps its own filter; the missing list knows only
+     * movies and series.
+     */
+    fun showView(view: PersonFilmographyView) {
+        missing?.show(view)
+    }
+
+    fun retryMissing() { missing?.retry() }
+    fun retryMissingRequests() { missing?.retryRequestsCheck() }
+
+    fun loadMoreMissing() { missing?.loadMore() }
+
+    fun requestMissing(item: PersonMissingTitle) { missing?.request(item) }
+
+    fun dismissMissingMessage() { missing?.dismissMessage() }
+
     private var metadataRefreshJob: kotlinx.coroutines.Job? = null
     private var detailJob: kotlinx.coroutines.Job? = null
     private var detailGeneration = 0L
     private var refreshRequestedForPerson = false
 
-    init { if (personId > 0L) reload() }
+    // The Not in library controller asks its own first questions as it starts.
+    init { if (personId > 0L) reload(refreshMissing = false) }
 
     private suspend fun current(run: Long, owner: AuthScopeSnapshot?): Boolean {
         val now = tokenManager?.snapshotCurrentScope()
@@ -100,7 +141,12 @@ class PersonDetailViewModel(
                 owner.profileToken == now?.profileToken && owner.credentialGenerationId == now?.credentialGenerationId)
     }
 
-    fun reload() {
+    /**
+     * Reads the person again, with the filmography and, with [refreshMissing]
+     * (pull to refresh, Retry), the Not in library list and its status.
+     */
+    fun reload(refreshMissing: Boolean = true) {
+        if (refreshMissing) missing?.refresh()
         val run = ++detailGeneration
         detailJob?.cancel()
         metadataRefreshJob?.cancel()
@@ -142,7 +188,15 @@ class PersonDetailViewModel(
         }
     }
 
+    /** A filter chip press: it filters the list in view and leaves the other alone. */
     fun applyFilter(filter: PersonMediaFilter) {
+        // The missing list takes the chip only while it shows: a person who
+        // lost the TMDB link falls back to the library, whatever view was picked.
+        val missingState = missing?.state?.value
+        if (missing != null && missingState?.view == PersonFilmographyView.Missing && missingState.showsToggle(_uiState.value.person)) {
+            missing.select(PersonMissingTitlesController.mediaTypeFor(filter.key))
+            return
+        }
         if (filter == _uiState.value.selectedFilter) return
         _uiState.update { it.copy(selectedFilter = filter, items = emptyList()) }
         loadItems(filter, reset = true)

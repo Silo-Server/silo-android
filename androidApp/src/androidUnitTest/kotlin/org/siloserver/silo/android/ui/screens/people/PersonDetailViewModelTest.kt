@@ -4,6 +4,10 @@ import androidx.lifecycle.SavedStateHandle
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.api.CatalogApi
 import org.siloserver.silo.repository.CatalogRepository
+import org.siloserver.silo.network.api.DefaultRequestsApi
+import org.siloserver.silo.network.apiv2.ApiV2Gate
+import org.siloserver.silo.repository.RequestsRepository
+import org.siloserver.silo.viewmodel.PersonFilmographyView
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
@@ -123,6 +127,22 @@ class PersonDetailViewModelTest {
         )
     }
 
+    @Test
+    fun pullToRefreshReloadsTheNotInLibraryList() = runPersonTest {
+        val missingReads = mutableListOf<String?>()
+        val viewModel = PersonDetailViewModel(
+            repositoryFor(mutableListOf()),
+            SavedStateHandle(mapOf("personId" to 7)),
+            requestsRepository = requestsFor(missingReads),
+        )
+        awaitState(viewModel) { !it.isLoading && !it.isLoadingItems && it.items.size == 60 }
+        viewModel.showView(PersonFilmographyView.Missing)
+        awaitCondition { missingReads.size == 1 }
+
+        viewModel.reload()
+        awaitCondition { missingReads.size == 2 }
+    }
+
     private fun runPersonTest(block: suspend () -> Unit) = runTest {
         Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
         try {
@@ -151,7 +171,7 @@ class PersonDetailViewModelTest {
         var allCalls = 0
         val client = HttpClient(
             MockEngine { request ->
-                queries += request.url.parameters.names().associateWith { request.url.parameters[it] }
+                synchronized(queries) { queries += request.url.parameters.names().associateWith { request.url.parameters[it] } }
                 when (request.url.encodedPath) {
                     // Metadata-complete on purpose: a blank bio/photo/birth date
                     // arms the metadata auto-refresh poll, whose background
@@ -227,6 +247,34 @@ class PersonDetailViewModelTest {
             install(ContentNegotiation) { json(SiloJson) }
         }
         return CatalogRepository(CatalogApi(client))
+    }
+
+    /** Serves the Not in library capability and list for person 7, logging each list read's media_type. */
+    private fun requestsFor(missingReads: MutableList<String?>): RequestsRepository {
+        val client = HttpClient(
+            MockEngine { request ->
+                when (request.url.encodedPath) {
+                    "/api/v2/capabilities/person-missing-titles" ->
+                        respondJson("""{"revision":"r1","state":"available","allowed":true}""")
+                    "/api/v2/catalog/people/7/missing-titles" -> {
+                        synchronized(missingReads) { missingReads += request.url.parameters["media_type"] }
+                        respondJson("""{"tmdb_linked":true,"items":[],"page":{"has_more":false}}""")
+                    }
+                    else -> error("Unexpected path ${request.url.encodedPath}")
+                }
+            },
+        ) {
+            install(ContentNegotiation) { json(SiloJson) }
+        }
+        return RequestsRepository(DefaultRequestsApi(client, ApiV2Gate.Unrestricted))
+    }
+
+    private suspend fun awaitCondition(condition: () -> Boolean) {
+        withContext(Dispatchers.IO) {
+            withTimeout(AWAIT_POLL_TIMEOUT_MS) {
+                while (!condition()) delay(10)
+            }
+        }
     }
 
     private fun MockRequestHandleScope.respondJson(body: String) = respond(

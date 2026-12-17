@@ -3,6 +3,7 @@ package org.siloserver.silo.model.catalog
 import org.siloserver.silo.common.i18n.SharedPlural
 import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.model.request.PersonMissingTitlesCapability
 import org.siloserver.silo.util.IsoDate
 
 data class PersonWorksFilter(
@@ -125,3 +126,13 @@ private fun parseIsoDateParts(value: String?): IsoDateParts? {
         IsoDateParts(parts[0].toInt(), parts[1].toInt(), parts[2].toInt())
     }.getOrNull()
 }
+
+/**
+ * Whether a person page offers the In library / Not in library toggle: the
+ * server advertises the read for this profile ([capability] `available` and
+ * `allowed`; older servers don't answer at all, and a profile blocked from
+ * requests reads `allowed: false` and would get `403`) and the person has a
+ * TMDB ID to list credits from.
+ */
+fun showsPersonMissingTitles(capability: PersonMissingTitlesCapability?, person: Person?): Boolean =
+    capability?.state == "available" && capability.allowed == true && !person?.tmdbId.isNullOrBlank()

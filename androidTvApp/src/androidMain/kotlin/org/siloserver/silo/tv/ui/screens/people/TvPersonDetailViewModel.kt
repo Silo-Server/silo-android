@@ -12,6 +12,11 @@ import org.siloserver.silo.model.catalog.personWorksFiltersForTv
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.repository.CatalogRepository
+import org.siloserver.silo.repository.RequestsRepository
+import org.siloserver.silo.model.feature.RequestsFeatureStore
+import org.siloserver.silo.viewmodel.PersonFilmographyView
+import org.siloserver.silo.viewmodel.PersonMissingTitlesController
+import org.siloserver.silo.viewmodel.PersonMissingTitlesState
 import org.siloserver.silo.tv.ui.util.visibleOnTv
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -40,6 +45,17 @@ enum class TvPersonMediaFilter(val key: String, @StringRes val title: Int, val m
 
 private val TvPersonMediaFilters: List<TvPersonMediaFilter> =
     personWorksFiltersForTv().mapNotNull { TvPersonMediaFilter.fromKey(it.key) }
+
+/**
+ * The filters the Not in library list offers: it holds only movies and
+ * series, and every one applies whatever the library holds.
+ */
+val TvPersonMissingFilters: List<TvPersonMediaFilter> =
+    listOf(TvPersonMediaFilter.All, TvPersonMediaFilter.Movies, TvPersonMediaFilter.Series)
+
+/** The chip for the missing list's own filter, which the shared controller keeps. */
+val PersonMissingTitlesState.selectedFilter: TvPersonMediaFilter
+    get() = TvPersonMissingFilters.firstOrNull { PersonMissingTitlesController.mediaTypeFor(it.key) == mediaType } ?: TvPersonMediaFilter.All
 
 data class TvPersonDetailUiState(
     val isLoading: Boolean = true,
@@ -71,10 +87,32 @@ class TvPersonDetailViewModel(
     private val personId: Long,
     private val personalDataRepository: org.siloserver.silo.repository.PersonalDataRepository? = null,
     private val showAudiobooksProvider: suspend () -> Boolean = { true },
+    requestsRepository: RequestsRepository? = null,
+    requestsFeature: RequestsFeatureStore? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(TvPersonDetailUiState())
     val uiState: StateFlow<TvPersonDetailUiState> = _uiState.asStateFlow()
+
+    /** The Not in library list; absent without a requests repository (tests). */
+    private val missing: PersonMissingTitlesController? = requestsRepository
+        ?.takeIf { personId > 0L }
+        ?.let { PersonMissingTitlesController(viewModelScope, it, personId, requestsFeature) }
+    val missingState: StateFlow<PersonMissingTitlesState> = missing?.state ?: MutableStateFlow(PersonMissingTitlesState())
+
+    /**
+     * Switches between the library filmography and the titles the library
+     * lacks. Each view keeps its own filter: the library offers only the
+     * filters it has works for, the missing list always Movies and Series.
+     */
+    fun showView(view: PersonFilmographyView) {
+        missing?.show(view)
+    }
+
+    fun retryMissing() { missing?.retry() }
+    fun retryMissingRequests() { missing?.retryRequestsCheck() }
+
+    fun loadMoreMissing() { missing?.loadMore() }
 
     // The chip row is the intersection of two independently-loaded gates;
     // either may resolve first, so each stores its result and recomputes.
@@ -155,10 +193,14 @@ class TvPersonDetailViewModel(
     }
 
     init {
-        if (personId > 0L) reload()
+        // The Not in library controller asks its own first questions as it starts.
+        if (personId > 0L) reload(refreshMissing = false)
     }
 
-    fun reload() {
+    fun reload(refreshMissing: Boolean = true) {
+        // As on the phone: a Retry after a failed first load also asks again
+        // for the Not in library capability, or the toggle stays hidden.
+        if (refreshMissing) missing?.refresh()
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             when (val result = catalogRepository.getPerson(personId)) {
@@ -188,7 +230,15 @@ class TvPersonDetailViewModel(
         }
     }
 
+    /** A filter chip press: it filters the list in view and leaves the other alone. */
     fun applyFilter(filter: TvPersonMediaFilter) {
+        // The missing list takes the chip only while it shows: a person who
+        // lost the TMDB link falls back to the library, whatever view was picked.
+        val missingState = missing?.state?.value
+        if (missing != null && missingState?.view == PersonFilmographyView.Missing && missingState.showsToggle(_uiState.value.person)) {
+            missing.select(PersonMissingTitlesController.mediaTypeFor(filter.key))
+            return
+        }
         // Re-selecting the active filter is a no-op — unless its load failed, in
         // which case the chip doubles as a retry so the grid can't dead-end.
         val state = _uiState.value

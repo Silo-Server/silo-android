@@ -71,7 +71,10 @@ data class RequestDetailUiState(
     val isLoading: Boolean = false,
     val error: UiText? = null,
     val isSubmitting: Boolean = false,
-    /** A create was sent but its outcome is unknown; the action stays held until a read shows a request, or the hold lapses. */
+    /**
+     * A create for this title, from this page or another surface, got no usable
+     * answer: the action stays held while [RequestsRepository.submissionHolds] holds it.
+     */
     val isSubmissionUnconfirmed: Boolean = false,
     val isCancelling: Boolean = false,
     /** A cancel was sent without a usable answer; Cancel stays hidden until the request changes, or the hold lapses. */
@@ -259,8 +262,6 @@ class RequestDetailViewModel(
     val uiState: StateFlow<RequestDetailUiState>
 
     private var cancelHold: RequestActionHold? = null
-    /** The lapse timer of an unconfirmed create; null when none is held. */
-    private var submissionHold: Job? = null
     private var reloadJob: Job? = null
     /** The broadcast of this page's own last create or cancel; that action re-reads itself. */
     private var ownEventSequence: Long? = null
@@ -275,6 +276,8 @@ class RequestDetailViewModel(
                 detail = detail,
                 record = cache.ownRecord(key),
                 isLoading = detail == null,
+                // Another surface (the person page's grid) may hold the title.
+                isSubmissionUnconfirmed = key in repository.submissionHolds.value.held,
                 followSupported = featureStore?.followSupported?.value == true,
             ),
         )
@@ -301,6 +304,31 @@ class RequestDetailViewModel(
             }
         }
         viewModelScope.launch {
+            // The repository holds an unconfirmed create, from this page or
+            // another surface, until its check settles it or the hold lapses.
+            // What the check read applies before Request can show again, so a
+            // failed refresh after it still shows the request.
+            repository.submissionHolds.collect { holds ->
+                val holding = key in holds.held
+                val wasHolding = _uiState.value.isSubmissionUnconfirmed
+                if (holding == wasHolding) return@collect
+                if (holding) {
+                    _uiState.update { it.copy(isSubmissionUnconfirmed = true) }
+                    return@collect
+                }
+                val settlement = holds.settled[key]
+                _uiState.update { state ->
+                    val request = settlement?.request ?: return@update state.releasingSubmissionHold()
+                    state.copy(
+                        detail = state.detail?.copy(request = request),
+                        record = settlement.record ?: state.record,
+                    ).releasingSubmissionHold()
+                }
+                reloadJob?.cancel()
+                reloadJob = viewModelScope.launch { fetch(ownMaxAge = Duration.ZERO) }
+            }
+        }
+        viewModelScope.launch {
             // Another surface mutated this title (a cancel from My Requests while
             // this page sits in the back stack).
             repository.lastUpdate.drop(1).filterNotNull().collect { event ->
@@ -310,8 +338,11 @@ class RequestDetailViewModel(
                 val record = event.record
                 val state = _uiState.value
                 if (record.mediaType != mediaType || record.tmdbId != tmdbId) return@collect
-                // This page's own action re-reads when it finishes.
-                if (state.isSubmitting || state.isCancelling) return@collect
+                // This page's own action re-reads when it finishes; a held
+                // create re-reads once its hold settles, and a record the
+                // page already shows needs no read, unless it was removed.
+                if (state.isSubmitting || state.isCancelling || state.isSubmissionUnconfirmed) return@collect
+                if (!event.removed && state.record == record) return@collect
                 reloadJob?.cancel()
                 reloadJob = viewModelScope.launch { fetch() }
             }
@@ -347,14 +378,6 @@ class RequestDetailViewModel(
                                 next = next.releasingCancelHold()
                             }
                         }
-                    }
-                    // A create still being processed reads as no request at all:
-                    // the hold ends only when the page no longer offers Request.
-                    val released = next.releasingSubmissionHold()
-                    if (next.isSubmissionUnconfirmed && released.primaryAction != RequestPrimaryAction.Request) {
-                        submissionHold?.cancel()
-                        submissionHold = null
-                        next = released
                     }
                     next.copy(isLoading = false)
                 }
@@ -399,13 +422,13 @@ class RequestDetailViewModel(
                     _uiState.update { it.copy(isSubmitting = false) }
                 }
                 RequestMutationFailure.isUncertain(result) -> {
-                    // Never resend: hold the action until a read shows the
-                    // request, or the hold lapses.
-                    holdSubmission()
+                    // Never resend: the repository holds the title, here and
+                    // on every other surface, until its check shows the
+                    // request or the hold lapses.
+                    repository.holdSubmission(key)
                     _uiState.update {
                         it.copy(isSubmitting = false, isSubmissionUnconfirmed = true, actionErrorMessage = RequestActionMessage.UnconfirmedSubmit)
                     }
-                    fetch(ownMaxAge = Duration.ZERO)
                 }
                 else -> _uiState.update {
                     it.copy(isSubmitting = false, actionErrorMessage = RequestActionMessage.failure(result, SharedString.RequestSubmitFailed))
@@ -487,16 +510,6 @@ class RequestDetailViewModel(
             if (cancelHold !== hold) return@launch
             cancelHold = null
             _uiState.update { it.releasingCancelHold() }
-            fetch(ownMaxAge = Duration.ZERO)
-        }
-    }
-
-    private fun holdSubmission() {
-        submissionHold?.cancel()
-        submissionHold = viewModelScope.launch {
-            delay(holdLifetime)
-            submissionHold = null
-            _uiState.update { it.releasingSubmissionHold() }
             fetch(ownMaxAge = Duration.ZERO)
         }
     }

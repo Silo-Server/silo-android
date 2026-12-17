@@ -2,7 +2,11 @@ package org.siloserver.silo.model.feature
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -33,6 +37,14 @@ class RequestsFeatureStore(
     private val repository: RequestsRepository,
     scope: CoroutineScope? = null,
 ) {
+    private val _access = MutableStateFlow(RequestsAccess.Unknown)
+    /**
+     * Whether this profile can use requests, as one value: a collector never
+     * sees half of a change. [isEnabled], [isKnownUnavailable] and
+     * [isSwitchedOff] follow it.
+     */
+    val access: StateFlow<RequestsAccess> = _access.asStateFlow()
+
     private val _isEnabled = MutableStateFlow(false)
     val isEnabled: StateFlow<Boolean> = _isEnabled.asStateFlow()
 
@@ -47,6 +59,13 @@ class RequestsFeatureStore(
      * the default before the first answer or on a failed probe.
      */
     val isKnownUnavailable: StateFlow<Boolean> = _isKnownUnavailable.asStateFlow()
+
+    private val _isSwitchedOff = MutableStateFlow(false)
+    /**
+     * The server answered, since the last [reset], that requests are turned
+     * off server-wide (`requests_enabled: false`), not just for this profile.
+     */
+    val isSwitchedOff: StateFlow<Boolean> = _isSwitchedOff.asStateFlow()
 
     private val _followSupported = MutableStateFlow(false)
     /** The server lets a viewer follow a title someone else requested (`follow_supported`). */
@@ -89,28 +108,36 @@ class RequestsFeatureStore(
         }
     }
 
-    suspend fun refresh() {
+    /** Reads the status; true when the server answered for this session. */
+    suspend fun refresh(): Boolean {
         val refreshGeneration = generation
         val ordinal = probeOrder.withLock { ++probesStarted }
         val status = repository.status()
         probeOrder.withLock {
-            if (refreshGeneration != generation) return
+            if (refreshGeneration != generation) return false
             if (status !is ApiResult.Success) {
                 // A transient failure shouldn't yank an already-visible entry point.
                 _isResolved.value = true
-                return
+                return false
             }
-            if (ordinal <= newestAnswer) return
+            // A newer probe has answered already; its answer stands.
+            if (ordinal <= newestAnswer) return true
             newestAnswer = ordinal
             val enabled = status.data.isAvailable
             // Follow and remove support first, so nothing that watches isEnabled reads a stale value of them.
             _followSupported.value = enabled && status.data.followSupported
             _removeFailedSupported.value = enabled && status.data.removeFailedSupported
             _missingSeasonsRequestable.value = enabled && status.data.missingSeasonsRequestable
-            _isEnabled.value = enabled
-            _isKnownUnavailable.value = !enabled
+            publish(
+                when {
+                    enabled -> RequestsAccess.On
+                    !status.data.requestsEnabled -> RequestsAccess.SwitchedOff
+                    else -> RequestsAccess.Denied
+                },
+            )
             _isResolved.value = true
         }
+        return true
     }
 
     /**
@@ -123,16 +150,52 @@ class RequestsFeatureStore(
      * turned off. The newer answer wins, and an answer from before a server or
      * profile switch is discarded.
      */
-    suspend fun refreshAfterReturnToForeground() = refresh()
+    suspend fun refreshAfterReturnToForeground() {
+        val before = _access.value
+        val answered = refresh()
+        // A changed status already sets off its own checks; a failed read tells nothing new.
+        if (answered && _access.value == before) _foregroundReturns.tryEmit(Unit)
+    }
+
+    private val _foregroundReturns = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    /**
+     * Emits when a [refreshAfterReturnToForeground] gets the server's answer
+     * and the status is unchanged, so other access checks can run again: a
+     * change made while the app was away (a profile blocked while the server
+     * switch stays off) may leave the status the same. A changed status sets
+     * off its own checks, and a failed or cancelled refresh emits nothing.
+     */
+    val foregroundReturns: SharedFlow<Unit> = _foregroundReturns.asSharedFlow()
+
+    /** Sets [access], then the flows that follow it. */
+    private fun publish(access: RequestsAccess) {
+        _access.value = access
+        _isSwitchedOff.value = access == RequestsAccess.SwitchedOff
+        _isEnabled.value = access == RequestsAccess.On
+        _isKnownUnavailable.value = access == RequestsAccess.SwitchedOff || access == RequestsAccess.Denied
+    }
 
     fun reset() {
         generation += 1
         repository.reset()
-        _isEnabled.value = false
-        _isKnownUnavailable.value = false
+        publish(RequestsAccess.Unknown)
         _followSupported.value = false
         _removeFailedSupported.value = false
         _missingSeasonsRequestable.value = false
         _isResolved.value = false
     }
+}
+
+/** Whether this profile can use requests, from the last `/api/v2/requests/status` answer. */
+enum class RequestsAccess {
+    /** No probe has answered since the last reset. */
+    Unknown,
+    On,
+    /** Requests are turned off server-wide (`requests_enabled: false`). */
+    SwitchedOff,
+    /** Requests are on for the server, but not for this profile. */
+    Denied,
 }

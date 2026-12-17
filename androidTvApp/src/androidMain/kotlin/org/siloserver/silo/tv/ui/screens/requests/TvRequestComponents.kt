@@ -81,6 +81,8 @@ fun TvRequestCard(
     onLongClick: (() -> Unit)? = null,
     focusRequester: FocusRequester? = null,
     width: Dp = tvRequestCardWidth(),
+    /** One more caption line under the year, such as a person's roles on the title. */
+    detail: String? = null,
 ) {
     TvRequestPosterCard(
         title = result.title,
@@ -94,6 +96,7 @@ fun TvRequestCard(
         modifier = modifier,
         cardModifier = cardModifier,
         width = width,
+        detail = detail,
     )
 }
 
@@ -135,12 +138,18 @@ private fun TvRequestPosterCard(
     modifier: Modifier,
     width: Dp,
     cardModifier: Modifier = Modifier,
+    detail: String? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val shape = RoundedCornerShape(8.dp)
     val focus = siloCardDefaults(shape = shape)
-    val label = listOfNotNull(title, year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }, progress?.shortText?.text()).joinToString(", ")
+    val label = listOfNotNull(
+        title,
+        year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) },
+        detail?.takeIf { it.isNotBlank() },
+        progress?.shortText?.text(),
+    ).joinToString(", ")
     Column(modifier = modifier.width(width)) {
         Card(
             onClick = onClick,
@@ -197,6 +206,15 @@ private fun TvRequestPosterCard(
                 text = LocaleFormat.integer(year, currentNumberLocale()),
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
                 color = Color.White.copy(alpha = 0.70f),
+            )
+        }
+        if (!detail.isNullOrBlank()) {
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
+                color = Color.White.copy(alpha = 0.70f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

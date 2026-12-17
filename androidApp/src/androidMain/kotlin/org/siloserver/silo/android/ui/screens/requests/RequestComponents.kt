@@ -106,9 +106,12 @@ internal fun RequestStatusTint.uiColor(): Color = color(neutral = SiloSecondaryT
 @Composable
 fun RequestMediaCard(
     item: RequestMediaResult,
-    onClick: () -> Unit,
+    /** Null leaves the card inert: not clickable and not announced as a button. */
+    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
     width: Dp = requestCardWidth(),
+    /** One more caption line under the year, such as a person's roles on the title. */
+    detail: String? = null,
 ) {
     RequestPosterCard(
         title = item.title,
@@ -119,6 +122,7 @@ fun RequestMediaCard(
         onClick = onClick,
         modifier = modifier,
         width = width,
+        detail = detail,
     )
 }
 
@@ -149,15 +153,16 @@ private fun RequestPosterCard(
     posterPath: String?,
     progress: RequestProgress?,
     showsStatusInCaption: Boolean,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
     modifier: Modifier,
     width: Dp,
+    detail: String? = null,
 ) {
-    val label = listOfNotNull(title, year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }, progress?.shortText?.text()).joinToString(", ")
+    val label = listOfNotNull(title, year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }, detail?.takeIf { it.isNotBlank() }, progress?.shortText?.text()).joinToString(", ")
     Column(
         modifier = modifier
             .width(width)
-            .clickable(onClick = onClick)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .semantics(mergeDescendants = true) { contentDescription = label },
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -215,6 +220,15 @@ private fun RequestPosterCard(
                 fontSize = 12.sp,
                 color = SiloSecondaryText,
                 maxLines = 1,
+            )
+        }
+        if (!detail.isNullOrBlank()) {
+            Text(
+                text = detail,
+                fontSize = 12.sp,
+                color = SiloSecondaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

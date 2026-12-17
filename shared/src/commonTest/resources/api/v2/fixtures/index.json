@@ -308,6 +308,28 @@
       "body_file": "get_oauth_handshake_capabilities_ok.json"
     },
     {
+      "name": "get_person_missing_titles_capability_ok",
+      "operation_id": "getPersonMissingTitlesCapability",
+      "scenario": "The person missing-titles capability document.",
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/capabilities/person-missing-titles",
+        "headers": {
+          "Authorization": "Bearer tok-member",
+          "X-Profile-Id": "p-owner"
+        }
+      },
+      "expected_status": 200,
+      "response_headers": {
+        "Cache-Control": "private, no-cache",
+        "Content-Type": "application/json",
+        "ETag": "W/\"f34389bf8b5d1fd8ca5a437243f53e1f262d768af1139895df346d2e12d413fc\""
+      },
+      "response_media_type": "application/json",
+      "schema": "#/components/schemas/PersonMissingTitlesCapability",
+      "body_file": "get_person_missing_titles_capability_ok.json"
+    },
+    {
       "name": "get_setup_status_ok",
       "operation_id": "getSetupStatus",
       "scenario": "First-run discovery before login: whether the server still needs its initial admin account.",
@@ -487,6 +509,48 @@
       "response_media_type": "application/json",
       "schema": "#/components/schemas/CatalogItemCollections",
       "body_file": "list_catalog_item_collections_single_preview.json"
+    },
+    {
+      "name": "list_person_missing_titles_not_found",
+      "operation_id": "listPersonMissingTitles",
+      "scenario": "A person the viewer cannot see.",
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/catalog/people/8/missing-titles",
+        "headers": {
+          "Authorization": "Bearer tok-member",
+          "X-Profile-Id": "p-owner"
+        }
+      },
+      "expected_status": 404,
+      "response_headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/problem+json"
+      },
+      "response_media_type": "application/problem+json",
+      "schema": "#/components/schemas/Problem",
+      "body_file": "list_person_missing_titles_not_found.json"
+    },
+    {
+      "name": "list_person_missing_titles_ok",
+      "operation_id": "listPersonMissingTitles",
+      "scenario": "A person's TMDB credits the library does not have, as request cards with the person's roles.",
+      "request": {
+        "method": "GET",
+        "path": "/api/v2/catalog/people/7/missing-titles",
+        "headers": {
+          "Authorization": "Bearer tok-member",
+          "X-Profile-Id": "p-owner"
+        }
+      },
+      "expected_status": 200,
+      "response_headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json"
+      },
+      "response_media_type": "application/json",
+      "schema": "#/components/schemas/PersonMissingTitles",
+      "body_file": "list_person_missing_titles_ok.json"
     },
     {
       "name": "list_progress_offset_rejected",
@@ -700,7 +764,7 @@
       "response_headers": {
         "Cache-Control": "private, no-cache",
         "Content-Type": "application/json",
-        "ETag": "\"f02d0bc389d7b11796f920283bb52592f5dd2c549318452808ce0f4fe3dfee6e\""
+        "ETag": "W/\"f02d0bc389d7b11796f920283bb52592f5dd2c549318452808ce0f4fe3dfee6e\""
       },
       "response_media_type": "application/json",
       "schema": "#/components/schemas/ServerConnectionsDocument",
@@ -797,7 +861,7 @@
       "response_headers": {
         "Cache-Control": "private, no-cache",
         "Content-Type": "application/json",
-        "ETag": "\"2926f95f749872122ec674143e41c217fc8d24f60d43c3907ac6fa5c567c4204\""
+        "ETag": "W/\"2926f95f749872122ec674143e41c217fc8d24f60d43c3907ac6fa5c567c4204\""
       },
       "response_media_type": "application/json",
       "schema": "#/components/schemas/ThemeSongsCapability",

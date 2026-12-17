@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.people
 import org.siloserver.silo.viewmodel.DetailSeeds
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.text
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -47,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -72,7 +74,12 @@ import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.personInitials
 import org.siloserver.silo.model.catalog.personMetadataBadges
 import org.siloserver.silo.model.catalog.personWorksCountLabel
+import org.siloserver.silo.model.request.PersonMissingTitle
+import org.siloserver.silo.viewmodel.PersonFilmographyView
+import org.siloserver.silo.viewmodel.PersonMissingTitlesState
 import java.time.LocalDate
+import org.koin.compose.koinInject
+import org.siloserver.silo.common.requests.rememberRequestRouter
 import org.siloserver.silo.common.R as CommonR
 
 private val SafePadding = 16.dp
@@ -91,8 +98,22 @@ fun PersonDetailScreen(
     onBackClick: () -> Unit,
     onItemClick: (String) -> Unit,
     viewModel: PersonDetailViewModel,
+    onRequestDetailClick: (mediaType: String, tmdbId: Int) -> Unit = { _, _ -> },
 ) {
     val state by viewModel.uiState.collectAsState()
+    val missing by viewModel.missingState.collectAsState()
+    // As on every other request surface: a card opens its library item once
+    // the title is in the library, otherwise its request page, seeded with
+    // the card so the page's first frame isn't blank.
+    val requestRouter = rememberRequestRouter(koinInject(), onItemClick, onRequestDetailClick)
+    val context = LocalContext.current
+    // A failed Request says so where the viewer is looking, as My Requests
+    // does, rather than above a grid they may have scrolled far down.
+    LaunchedEffect(missing.actionMessage) {
+        val message = missing.actionMessage ?: return@LaunchedEffect
+        Toast.makeText(context, message.text.text(context), Toast.LENGTH_SHORT).show()
+        viewModel.dismissMissingMessage()
+    }
 
     Box(
         modifier = Modifier
@@ -129,6 +150,13 @@ fun PersonDetailScreen(
                     onLoadMore = viewModel::loadMoreIfNeeded,
                     onRetryItems = viewModel::retryItems,
                     onItemClick = onItemClick,
+                    missing = missing,
+                    onViewSelected = viewModel::showView,
+                    onRetryMissing = viewModel::retryMissing,
+                    onRetryMissingRequests = viewModel::retryMissingRequests,
+                    onLoadMoreMissing = viewModel::loadMoreMissing,
+                    onRequestMissing = viewModel::requestMissing,
+                    onOpenMissing = { requestRouter.openResult(it.result) },
                 )
                 }
             }
@@ -169,8 +197,17 @@ private fun PersonDetailContent(
     onLoadMore: () -> Unit,
     onRetryItems: () -> Unit,
     onItemClick: (String) -> Unit,
+    missing: PersonMissingTitlesState = PersonMissingTitlesState(),
+    onViewSelected: (PersonFilmographyView) -> Unit = {},
+    onRetryMissing: () -> Unit = {},
+    onRetryMissingRequests: () -> Unit = {},
+    onLoadMoreMissing: () -> Unit = {},
+    onRequestMissing: (PersonMissingTitle) -> Unit = {},
+    onOpenMissing: (PersonMissingTitle) -> Unit = {},
 ) {
     val gridState = rememberLazyGridState()
+    val showsToggle = missing.showsToggle(person)
+    val showsMissing = showsToggle && missing.view == PersonFilmographyView.Missing
     DeferImagePresentationWhileScrolling(gridState) {
     LazyVerticalGrid(
         // Filmography cards only — the person portrait keeps its fixed size.
@@ -198,17 +235,29 @@ private fun PersonDetailContent(
             ) {
                 PersonHeader(person = person, isRefreshingMetadata = isRefreshingMetadata)
                 FilmographyHeader(
-                    selected = selectedFilter,
-                    availableFilters = availableFilters,
-                    totalLoaded = items.size,
-                    totalItems = totalItems,
-                    hasMore = hasMore,
+                    selected = if (showsMissing) missing.selectedFilter else selectedFilter,
+                    availableFilters = if (showsMissing) availableFilters.filter { it in PersonMissingFilters } else availableFilters,
+                    totalLoaded = if (showsMissing) missing.items.size else items.size,
+                    // The missing list has no total: its count reads "50+" until the last page.
+                    totalItems = if (showsMissing) 0 else totalItems,
+                    hasMore = if (showsMissing) missing.hasMore else hasMore,
                     onSelect = onFilterSelected,
+                    view = if (showsToggle) missing.view else null,
+                    onViewSelected = onViewSelected,
                 )
             }
         }
 
-        if (items.isEmpty() && isLoadingItems) {
+        if (showsMissing) {
+            personMissingTitles(
+                state = missing,
+                onRetry = onRetryMissing,
+                onRetryRequests = onRetryMissingRequests,
+                onLoadMore = onLoadMoreMissing,
+                onRequest = onRequestMissing,
+                onOpen = onOpenMissing,
+            )
+        } else if (items.isEmpty() && isLoadingItems) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Box(
                     modifier = Modifier
@@ -393,6 +442,9 @@ private fun FilmographyHeader(
     totalItems: Int,
     hasMore: Boolean,
     onSelect: (PersonMediaFilter) -> Unit,
+    /** The In library / Not in library toggle's selection; null hides the toggle. */
+    view: PersonFilmographyView? = null,
+    onViewSelected: (PersonFilmographyView) -> Unit = {},
 ) {
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -414,6 +466,9 @@ private fun FilmographyHeader(
                     color = SiloSecondaryText,
                 )
             }
+        }
+        if (view != null) {
+            FilmographyViewToggle(selected = view, onSelect = onViewSelected)
         }
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -487,7 +542,7 @@ private fun ExternalProfileSection(person: Person) {
 }
 
 @Composable
-private fun PagingFooter(
+internal fun PagingFooter(
     isLoading: Boolean,
     error: UiText?,
     onRetry: () -> Unit,

@@ -56,6 +56,7 @@ import org.siloserver.silo.tv.ui.screens.profiles.TvEditProfileScreen
 import org.siloserver.silo.tv.ui.screens.collections.TvCollectionDetailScreen
 import org.siloserver.silo.tv.ui.screens.detail.TvItemDetailScreen
 import org.siloserver.silo.tv.ui.screens.people.TvPersonDetailScreen
+import org.siloserver.silo.tv.ui.screens.requests.TvRequestDetailScreen
 import org.siloserver.silo.tv.ui.screens.library.TvLibraryCollectionDetailScreen
 import org.siloserver.silo.tv.ui.screens.library.TvSectionBrowseScreen
 import org.siloserver.silo.viewmodel.SectionBrowseArgs
@@ -105,6 +106,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.common.player.playbackDisplayId
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.qualifier.named
@@ -945,6 +947,21 @@ fun TvAppNavigation(
     LaunchedEffect(currentEntry?.destination?.route) {
         DiagnosticsLifecycleLogger.route(currentEntry?.destination?.route)
     }
+    // Request pages opened from a person page close once the server answers
+    // that requests are off, back to the page that opened them, as the shell
+    // does for its own (TvMainShell). Stacked pages ("More like this") share
+    // one route, so pop the whole run at once. They stay while the status is
+    // unknown or its read failed.
+    val requestsFeatureStore: RequestsFeatureStore = koinInject()
+    val requestsKnownUnavailable by requestsFeatureStore.isKnownUnavailable.collectAsState()
+    LaunchedEffect(currentEntry?.destination?.route, requestsKnownUnavailable) {
+        if (!requestsKnownUnavailable) return@LaunchedEffect
+        while (navController.currentDestination?.route == TvRoute.RequestDetail.ROUTE &&
+            navController.previousBackStackEntry != null
+        ) {
+            if (!navController.popBackStack()) break
+        }
+    }
     val overlaySessionKey by produceState<String?>(
         initialValue = null,
         currentEntry?.destination?.route,
@@ -1746,6 +1763,28 @@ fun TvAppNavigation(
                     navController.navigateToTvItemDetail(itemContentId)
                 },
                 onBack = { navController.popBackStack() },
+                onOpenRequestDetail = { mediaType, tmdbId ->
+                    navController.navigate(TvRoute.RequestDetail(mediaType, tmdbId).route)
+                },
+            )
+        }
+
+        composable(
+            route = TvRoute.RequestDetail.ROUTE,
+            arguments = listOf(
+                navArgument(TvRoute.RequestDetail.ARG_MEDIA_TYPE) { type = NavType.StringType },
+                navArgument(TvRoute.RequestDetail.ARG_TMDB_ID) { type = NavType.IntType },
+            ),
+        ) { backStack ->
+            TvRequestDetailScreen(
+                mediaType = backStack.arguments?.getString(TvRoute.RequestDetail.ARG_MEDIA_TYPE).orEmpty(),
+                tmdbId = backStack.arguments?.getInt(TvRoute.RequestDetail.ARG_TMDB_ID) ?: 0,
+                onBack = { navController.popBackStack() },
+                onOpenLibraryItem = { contentId -> navController.navigateToTvItemDetail(contentId) },
+                // "More like this" pushes another request page, each its own entry.
+                onOpenRequestDetail = { mediaType, tmdbId ->
+                    navController.navigate(TvRoute.RequestDetail(mediaType, tmdbId).route)
+                },
             )
         }
 
