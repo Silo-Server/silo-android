@@ -108,6 +108,7 @@ import org.siloserver.silo.model.catalog.TimeRange
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.playback.isCommittedAt
 import org.siloserver.silo.model.playback.PlayMethod
+import org.siloserver.silo.model.playback.authorizedMediaOriginSessionId
 import org.siloserver.silo.model.playback.SUBTITLE_HLS_RENDITION_FAILED_CLASSIFICATION
 import org.siloserver.silo.model.playback.PlaybackDelivery
 import org.siloserver.silo.model.playback.PlaybackExecutionPlan
@@ -639,6 +640,8 @@ class PlayerViewModel(
          */
         val sessionQualityPreference: String? = null,
         val requestHeaders: Map<String, String> = emptyMap(),
+        /** The plan's session when the stream may take the account header on a proxy origin; mounts with [requestHeaders]. */
+        val authorizedMediaOriginSessionId: String? = null,
         val delivery: PlaybackDelivery? = null,
         val streamUrl: String? = null,
         val container: String? = null,
@@ -2387,6 +2390,7 @@ class PlayerViewModel(
                 playMethod = playbackState.playMethod,
                 playbackPlan = playbackState.playbackPlan,
                 requestHeaders = playbackState.requestHeaders,
+                authorizedMediaOriginSessionId = playbackState.authorizedMediaOriginSessionId,
                 delivery = playbackState.delivery,
                 streamUrl = playbackState.streamUrl,
                 container = playbackState.container,
@@ -3265,6 +3269,7 @@ class PlayerViewModel(
                                 delivery = decision.plan.delivery,
                                 streamUrl = decision.plan.stream.url,
                                 requestHeaders = decision.plan.stream.effectiveRequestHeaders,
+                                authorizedMediaOriginSessionId = decision.plan.authorizedMediaOriginSessionId,
                                 container = decision.plan.stream.container
                                     ?: effectiveVersion?.container
                                     ?: current.container.takeIf { effectiveFileId == fileId },
@@ -4482,6 +4487,7 @@ class PlayerViewModel(
                 delivery = decision.plan.delivery,
                 streamUrl = decision.plan.stream.url,
                 requestHeaders = decision.plan.stream.effectiveRequestHeaders,
+                authorizedMediaOriginSessionId = decision.plan.authorizedMediaOriginSessionId,
                 container = decision.plan.stream.container ?: current.container,
                 startPosition = decision.plan.timeline.playerStartSeconds,
                 mediaMountGeneration = mountGeneration,
@@ -5490,6 +5496,7 @@ class PlayerViewModel(
                 delivery = ready.plan.delivery,
                 streamUrl = ready.plan.stream.url,
                 requestHeaders = ready.plan.stream.effectiveRequestHeaders,
+                authorizedMediaOriginSessionId = ready.plan.authorizedMediaOriginSessionId,
                 container = ready.plan.stream.container
                     ?: effectiveVersion.container
                     ?: current.container.takeIf { effectiveFileId == predecessorFileId },
@@ -7645,6 +7652,7 @@ class PlayerViewModel(
                 playMethod = org.siloserver.silo.model.playback.PlayMethod.DIRECT,
                 playbackPlan = null,
                 requestHeaders = emptyMap(),
+                authorizedMediaOriginSessionId = null,
                 delivery = null,
                 container = sidecar.container,
                 serverUrl = "",   // unused for local files

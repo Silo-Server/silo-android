@@ -35,6 +35,7 @@ import org.siloserver.silo.model.playback.buildPlaybackSubtitleChoices
 import org.siloserver.silo.model.playback.enrichAuthoritativePlaybackSubtitleChoices
 import org.siloserver.silo.model.playback.combinedSubtitleSelectionIndexes
 import org.siloserver.silo.model.playback.applyResumeRewind
+import org.siloserver.silo.model.playback.authorizedMediaOriginSessionId
 import org.siloserver.silo.model.playback.resolvePlaybackStartRequestPosition
 import org.siloserver.silo.model.playback.resolvedSelectedSubtitleIndex
 import org.siloserver.silo.model.playback.videoQualityPreference
@@ -453,6 +454,7 @@ internal class MobileVideoPlaybackStarter(
                     allowAlternateVersions = allowAlternateVersions,
                     allowsLocalRoute = allowsLocalRoute,
                     pausedTimeout = true,
+                    headerAuthenticatedMedia = true,
                     watchPartyPreparation = room?.preparation,
                 )
             ) {
@@ -587,6 +589,7 @@ internal class MobileVideoPlaybackStarter(
                 playbackPlan = resolved.playbackPlan,
                 playbackPlanV3 = readyV3.plan,
                 requestHeaders = readyV3.plan.stream.effectiveRequestHeaders,
+                authorizedMediaOriginSessionId = readyV3.plan.authorizedMediaOriginSessionId,
                 delivery = resolvedDelivery,
                 container = readyV3.plan.stream.container ?: effectiveVersion?.container,
                 title = watchDetail.title,

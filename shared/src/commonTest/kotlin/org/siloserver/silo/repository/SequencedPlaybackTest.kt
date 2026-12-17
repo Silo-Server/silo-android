@@ -509,6 +509,97 @@ class SequencedPlaybackTest {
         assertFalse(HLS_REMUX_SUBTITLE_RENDITIONS_V1_FEATURE in castReplan.features())
     }
 
+    private val mediaAuthentication = listOf(HEADER_AUTHENTICATED_MEDIA_V1_FEATURE, AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE)
+
+    private class MediaAuthenticationExchange(
+        val start: JsonObject,
+        val replans: List<JsonObject>,
+        /** The start's decision, the replan's, and the same replan answered again from the journal. */
+        val decisions: List<PlaybackDecisionResponseV3>,
+        val journaledStart: JsonObject,
+    )
+
+    /** One start listing [startFeatures] and one replan listing [replanFeatures], sent twice, against [serverFeatures]. */
+    private suspend fun mediaAuthenticationExchange(
+        serverFeatures: List<String>,
+        startFeatures: List<String>,
+        replanFeatures: List<String> = PLAYBACK_START_CLIENT_FEATURES_V3,
+    ): MediaAuthenticationExchange {
+        val identity = Identity(); val store = Store(); val bodies = mutableListOf<JsonObject>()
+        val advertised = serverFeatures.joinToString("") { ",\"$it\"" }
+        val c = client { req -> when (req.url.encodedPath) {
+            "/api/v2/playback/capabilities" -> reply(caps("\"sequenced_progress_v1\"$advertised"))
+            "/api/v2/account/me" -> reply(account)
+            "/api/v2/playback/start" -> { bodies += SiloJson.parseToJsonElement(req.body.toByteArray().decodeToString()).jsonObject; reply(adoptedDecision, HttpStatusCode.Created) }
+            "/api/v2/playback/session-1/replan" -> { bodies += SiloJson.parseToJsonElement(req.body.toByteArray().decodeToString()).jsonObject; reply(adoptedDecision) }
+            else -> error("Unexpected request ${req.url}")
+        } }
+        try {
+            val runtime = SequencedPlayback(PlaybackV2Api(c, ApiV2Gate.Unrestricted), identity, identity, store) { stopId }
+            val replan = replanRequest().copy(clientFeatures = replanFeatures)
+            val decisions = listOf(
+                runtime.start(request().copy(clientFeatures = startFeatures)),
+                runtime.replan("session-1", replan),
+                runtime.replan("session-1", replan),
+            ).map { assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(it).data }
+            return MediaAuthenticationExchange(bodies.first(), bodies.drop(1), decisions, store.entries.single().start)
+        } finally { c.close() }
+    }
+    private fun MediaAuthenticationExchange.originSessions() = decisions.map { it.playbackPlan!!.authorizedMediaOriginSessionId }
+
+    @Test fun credentialFreeMediaIsRequestedOnlyFromAServerThatAdvertisesIt() = runTest {
+        val asking = PLAYBACK_START_CLIENT_FEATURES_V3 + mediaAuthentication
+        val header = HEADER_AUTHENTICATED_MEDIA_V1_FEATURE
+
+        // An older server: the attempt stays on signed URLs, start and replan alike.
+        val older = mediaAuthenticationExchange(emptyList(), asking)
+        assertEquals(PLAYBACK_START_CLIENT_FEATURES_V3, older.start.features())
+        assertEquals(PLAYBACK_START_CLIENT_FEATURES_V3, older.replans.single().features())
+        assertEquals(listOf(null, null, null), older.originSessions())
+
+        // Header authentication without proxy origins: the bearer never leaves the server's origin.
+        val headerOnly = mediaAuthenticationExchange(listOf(header), asking)
+        assertEquals(PLAYBACK_START_CLIENT_FEATURES_V3 + header, headerOnly.start.features())
+        assertEquals(PLAYBACK_START_CLIENT_FEATURES_V3 + header, headerOnly.replans.single().features())
+        assertEquals(listOf(null, null, null), headerOnly.originSessions())
+
+        val both = mediaAuthenticationExchange(mediaAuthentication, asking)
+        assertEquals(asking, both.start.features())
+        assertEquals(both.start, both.journaledStart)
+        // The repeated replan was answered from the journal, so one reached the wire.
+        assertEquals(asking, both.replans.single().features())
+        assertEquals(listOf("session-1", "session-1", "session-1"), both.originSessions())
+        // The mark is the player's alone: nothing serialized carries it.
+        assertFalse(SiloJson.encodeToString(both.decisions).contains("authorizedMediaOrigins"))
+
+        // Proxy origins mean nothing to a server without header authentication.
+        val originsOnly = mediaAuthenticationExchange(listOf(AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE), asking)
+        assertEquals(PLAYBACK_START_CLIENT_FEATURES_V3, originsOnly.start.features())
+        assertEquals(listOf(null, null, null), originsOnly.originSessions())
+    }
+
+    @Test fun aReplanRepeatsTheStartsMediaAuthenticationWhateverItLists() = runTest {
+        val asking = PLAYBACK_START_CLIENT_FEATURES_V3 + mediaAuthentication
+        for (listed in listOf(
+            PLAYBACK_START_CLIENT_FEATURES_V3,
+            PLAYBACK_START_CLIENT_FEATURES_V3 + AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE,
+            mediaAuthentication.reversed() + PLAYBACK_START_CLIENT_FEATURES_V3,
+        )) {
+            val exchange = mediaAuthenticationExchange(mediaAuthentication, asking, replanFeatures = listed)
+            assertEquals(asking, exchange.replans.single().features(), "replan listing $listed")
+        }
+
+        // An attempt that did not ask (Cast, audiobooks) sends what it sent before the features
+        // existed, to any server, and no replan adds them.
+        val today = mediaAuthenticationExchange(emptyList(), PLAYBACK_START_CLIENT_FEATURES_V3)
+        val signed = mediaAuthenticationExchange(mediaAuthentication, PLAYBACK_START_CLIENT_FEATURES_V3,
+            replanFeatures = PLAYBACK_START_CLIENT_FEATURES_V3 + mediaAuthentication)
+        assertEquals(today.start.toString(), signed.start.toString())
+        assertEquals(today.replans.single().toString(), signed.replans.single().toString())
+        assertEquals(PLAYBACK_START_CLIENT_FEATURES_V3, signed.replans.single().features())
+        assertEquals(listOf(null, null, null), signed.originSessions())
+    }
+
     @Test fun uncertainReplanIsDurableResendsOnlyItsOwnBodyAndCannotRebase() = runTest {
         val identity = Identity(); val store = Store(); var replans = 0
         // A terminal outcome names no session.

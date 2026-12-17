@@ -71,6 +71,33 @@ const val PLAN_ACTIVE_QUALITY_V1_FEATURE = "plan_active_quality_v1"
 const val PAUSED_TIMEOUT_V1_FEATURE = "paused_timeout_v1"
 
 /**
+ * The attempt's media URLs carry no credential: no `st` query, no `/st/{st}/`
+ * path segment, no token in a node path. Progressive is
+ * `/api/v2/stream/{session_id}`, HLS is
+ * `/api/v2/playback/transcode/{session_id}/master.m3u8` with relative segment
+ * URIs, and every media request carries the account's `Authorization` header.
+ * Sent only to a server that advertises it ([gatedForHeaderAuthenticatedMedia])
+ * and attempt-sticky: every replan repeats the start's choice
+ * ([echoingStartMediaAuthentication]). Phone and TV video starts send it
+ * ([playbackClientFeaturesV3]). Cast and audiobook starts do not: a Cast
+ * receiver gets only a URL, and the audiobook player mounts no per-stream
+ * header scope.
+ */
+const val HEADER_AUTHENTICATED_MEDIA_V1_FEATURE = "header_authenticated_media_v1"
+
+/**
+ * Extends [HEADER_AUTHENTICATED_MEDIA_V1_FEATURE], which it requires: the plan
+ * may name an absolute, credential-free URL on a proxy origin the server
+ * designates, `{proxy}/stream/v3/{session_id}` or
+ * `{proxy}/stream/v3/{session_id}/master.m3u8`, and the client sends the same
+ * `Authorization` header there
+ * ([org.siloserver.silo.network.apiv2.AuthorizedMediaOrigin]). Without it a
+ * header-authenticated attempt is served by the API origin alone. Sent and
+ * repeated under the same rules.
+ */
+const val AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE = "authorized_media_origins_v1"
+
+/**
  * The server keeps learned bandwidth limits and accepts
  * `bandwidth_estimate_source` and `learned_limit` on start and replan. The
  * server advertises it in the `/api/v2` capability `features`; only then does
@@ -206,9 +233,17 @@ fun playbackClientFeaturesV3(
     context: ClientPlaybackContext,
     /** Whether to send [PAUSED_TIMEOUT_V1_FEATURE]: true only for this device's own video player. */
     pausedTimeout: Boolean = false,
+    /**
+     * Whether to ask for credential-free media URLs
+     * ([HEADER_AUTHENTICATED_MEDIA_V1_FEATURE] and
+     * [AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE]): true only for this device's own
+     * video player, whose every media request can carry the account header.
+     */
+    headerAuthenticatedMedia: Boolean = false,
 ): List<String> = buildList {
     addAll(PLAYBACK_START_CLIENT_FEATURES_V3)
     if (pausedTimeout) add(PAUSED_TIMEOUT_V1_FEATURE)
+    if (headerAuthenticatedMedia) addAll(MEDIA_AUTHENTICATION_FEATURES)
     if (!context.deliveries[DELIVERY_CLASS_ORIGINAL_HTTP]?.subtitles?.nativeEmbedded.isNullOrEmpty()) {
         add(EMBEDDED_SUBTITLES_V1_FEATURE)
     }
@@ -254,6 +289,50 @@ private fun List<String>.gatedForHlsSubtitleRenditions(serverFeatures: Collectio
     val wanted = HLS_SUBTITLE_RENDITION_EXTENSIONS.filter { renditions && it in serverFeatures }
     val gated = kept + wanted
     return if (gated == this) this else gated
+}
+
+/** In the order the client lists them: the second requires the first. */
+private val MEDIA_AUTHENTICATION_FEATURES = listOf(
+    HEADER_AUTHENTICATED_MEDIA_V1_FEATURE,
+    AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE,
+)
+
+/**
+ * The start request to send to a server advertising [serverFeatures]: it lists
+ * [HEADER_AUTHENTICATED_MEDIA_V1_FEATURE] only when the server advertises it,
+ * and [AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE] only when the server advertises
+ * that too and the request keeps the first. Against any other server the
+ * attempt stays on signed URLs. Pure and idempotent.
+ */
+fun PlaybackStartRequestV3.gatedForHeaderAuthenticatedMedia(
+    serverFeatures: Collection<String>,
+): PlaybackStartRequestV3 {
+    val negotiated = MEDIA_AUTHENTICATION_FEATURES
+        .filter { it in clientFeatures && it in serverFeatures }
+        .takeIf { HEADER_AUTHENTICATED_MEDIA_V1_FEATURE in it }
+        .orEmpty()
+    return copy(clientFeatures = clientFeatures.withMediaAuthentication(negotiated))
+}
+
+/**
+ * The replan request for an attempt whose start sent [startClientFeatures]: it
+ * lists each of [HEADER_AUTHENTICATED_MEDIA_V1_FEATURE] and
+ * [AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE] exactly when the start did, whatever
+ * this request listed. The server holds the start's choice for the whole
+ * attempt and a replan must repeat it. Pure and idempotent.
+ */
+fun PlaybackReplanRequestV3.echoingStartMediaAuthentication(
+    startClientFeatures: Collection<String>,
+): PlaybackReplanRequestV3 = copy(
+    clientFeatures = clientFeatures.withMediaAuthentication(
+        MEDIA_AUTHENTICATION_FEATURES.filter { it in startClientFeatures },
+    ),
+)
+
+/** This list with exactly [negotiated] of the media authentication features, last and in their own order. */
+private fun List<String>.withMediaAuthentication(negotiated: List<String>): List<String> {
+    val result = filterNot { it in MEDIA_AUTHENTICATION_FEATURES } + negotiated
+    return if (result == this) this else result
 }
 
 @Serializable
@@ -454,9 +533,26 @@ data class PlaybackStreamV3(
     @SerialName("header_refresh") val headerRefresh: PlaybackHeaderRefreshMode = PlaybackHeaderRefreshMode.SESSION,
     @SerialName("header_refresh_url") val headerRefreshUrl: String? = null,
     @kotlinx.serialization.Transient val auxiliaryRequestHeaders: org.siloserver.silo.network.apiv2.ProxyAuxiliaryRequestHeaders? = null,
+    /**
+     * Whether the attempt's start negotiated
+     * [AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE], so [url] may be on a proxy origin
+     * that takes the account's `Authorization` header. Not on the wire:
+     * [org.siloserver.silo.repository.SequencedPlayback] sets it on every
+     * decision it returns for the attempt.
+     */
+    @kotlinx.serialization.Transient val authorizedMediaOrigins: Boolean = false,
 ) {
     val effectiveRequestHeaders: Map<String, String> get() = auxiliaryRequestHeaders ?: headers
 }
+
+/**
+ * The session a proxy-origin stream URL of this plan must name before the
+ * player sends the account's `Authorization` header to it, or null when the
+ * attempt did not negotiate [AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE] and the
+ * header stays on the server's own origin.
+ */
+val PlaybackPlanV3.authorizedMediaOriginSessionId: String?
+    get() = sessionId?.takeIf { stream.authorizedMediaOrigins && it.isNotBlank() }
 
 @Serializable
 data class PlaybackTimelineV3(

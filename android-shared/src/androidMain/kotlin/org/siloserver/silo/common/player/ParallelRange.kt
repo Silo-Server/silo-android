@@ -56,11 +56,26 @@ private val openRange = Regex("bytes=([0-9]+)-")
 private val contentRange = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)")
 private val strongTag = Regex("\"[^\"]*\"")
 
-internal fun parallelRangeFactory(base: OkHttpClient): HttpDataSource.Factory =
-    OkHttpDataSource.Factory(auxiliaryAwareCallFactory(parallelRangeClient(base)))
+internal fun parallelRangeFactory(
+    base: OkHttpClient,
+    sessionAuthorization: (requestUrl: String) -> String? = { null },
+): HttpDataSource.Factory =
+    OkHttpDataSource.Factory(auxiliaryAwareCallFactory(parallelRangeClient(base, sessionAuthorization)))
 
-/** HTTP/2 would put all requests on one TCP connection. Keep the player's network interceptors. */
-internal fun parallelRangeClient(base: OkHttpClient): OkHttpClient {
+/**
+ * HTTP/2 would put all requests on one TCP connection. Keep the player's network interceptors.
+ *
+ * A slice copies the headers of the request that opened the stream, and one
+ * open can outlive the access token it carried. [sessionAuthorization] answers
+ * the `Authorization` header the session would send to a URL now, or null when
+ * its bearer does not belong there. A stream opened with exactly that header
+ * takes the current answer on each later slice. Any other `Authorization`, such
+ * as a credential the plan supplied, is copied unchanged.
+ */
+internal fun parallelRangeClient(
+    base: OkHttpClient,
+    sessionAuthorization: (requestUrl: String) -> String? = { null },
+): OkHttpClient {
     val transport = base.newBuilder()
         .protocols(listOf(Protocol.HTTP_1_1))
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = CONNECTIONS })
@@ -93,7 +108,9 @@ internal fun parallelRangeClient(base: OkHttpClient): OkHttpClient {
 
             // The extractor sees the complete requested suffix, never an artificial EOF at a chunk boundary.
             val body = checkNotNull(first.body)
-            val source = RangeSource(transport, original, body, start, size, tag).buffer()
+            val sent = original.header(AUTHORIZATION_HEADER)
+            val refreshed = sessionAuthorization.takeIf { sent != null && it.currentFor(original) == sent }
+            val source = RangeSource(transport, original, body, start, size, tag, refreshed).buffer()
             first.newBuilder()
                 .request(original)
                 .header("Content-Length", (size - start).toString())
@@ -107,10 +124,19 @@ internal fun parallelRangeClient(base: OkHttpClient): OkHttpClient {
     }.build()
 }
 
-private fun Request.slice(start: Long, end: Long, tag: String?) = newBuilder()
+/** The session's `Authorization` for [request]'s URL now. A cancelled read ends as the I/O failure its caller expects. */
+private fun ((requestUrl: String) -> String?).currentFor(request: Request): String? = try {
+    this(request.url.toString())
+} catch (_: InterruptedException) {
+    Thread.currentThread().interrupt()
+    throw InterruptedIOException("Range read interrupted")
+}
+
+private fun Request.slice(start: Long, end: Long, tag: String?, authorization: String? = null) = newBuilder()
     .header("Range", "bytes=$start-$end")
     .header("Accept-Encoding", "identity")
     .apply { if (tag != null) header("If-Range", tag) }
+    .apply { if (authorization != null) header(AUTHORIZATION_HEADER, authorization) }
     .build()
 
 private fun Response.matchesRange(original: Request, start: Long, end: Long, size: Long, tag: String) =
@@ -126,6 +152,8 @@ private class RangeSource(
     start: Long,
     private val size: Long,
     private val tag: String,
+    /** The session's current `Authorization` for a URL, when the stream was opened with the session's own. */
+    private val sessionAuthorization: ((requestUrl: String) -> String?)?,
 ) : Source {
     private val queue = ArrayDeque<Piece>()
     private var next = start + CHUNK
@@ -135,8 +163,8 @@ private class RangeSource(
     private var current = Buffer()
     private var closed = false
 
-    private inner class Piece(private val offset: Long, private val end: Long) : Callback {
-        val call = client.newCall(original.slice(offset, end, tag))
+    private inner class Piece(private val offset: Long, private val end: Long, authorization: String?) : Callback {
+        val call = client.newCall(original.slice(offset, end, tag, authorization))
         val data = Buffer()
         private val done = CountDownLatch(1)
         private var failure: IOException? = null
@@ -177,9 +205,12 @@ private class RangeSource(
     }
 
     private fun fill(limit: Int) {
+        if (queue.size >= limit || next >= size) return
+        // Null keeps the header the stream was opened with.
+        val authorization = sessionAuthorization?.currentFor(original)
         while (queue.size < limit && next < size) {
             val end = next + minOf(CHUNK.toLong(), size - next) - 1
-            val piece = Piece(next, end)
+            val piece = Piece(next, end, authorization)
             queue.addLast(piece)
             next = end + 1
             piece.call.enqueue(piece)

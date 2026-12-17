@@ -78,7 +78,11 @@ internal fun buildPlayerOkHttpClient(
             // either origin is the call's own.
             val sameOrigin = isSameHttpOrigin(callUrl.toString(), networkUrl) ||
                 isSameHttpOrigin(callUrl.asRoutedFor(networkRequest).toString(), networkUrl)
-            val safeRequest = if (sameOrigin) {
+            // A proxy's header-authenticated route gets the account's bearer for
+            // that one session path. A redirect from it, even one that stays on
+            // the proxy, names a URL no plan issued, so the bearer stops there.
+            val redirectedFromProxyGrant = callUrl.isProxyGrantRoute() && networkRequest.url != callUrl
+            val safeRequest = if (sameOrigin && !redirectedFromProxyGrant) {
                 networkRequest
             } else {
                 networkRequest.withoutCrossOriginCredentials()
@@ -103,6 +107,9 @@ internal class CleartextConsentNetworkInterceptor(
         return chain.proceed(chain.request())
     }
 }
+
+/** `/stream/v3/...`: the routes a proxy serves to a bearer alone (`authorized_media_origins_v1`). */
+private fun okhttp3.HttpUrl.isProxyGrantRoute(): Boolean = encodedPath.startsWith("/stream/v3/")
 
 private fun Request.withoutCrossOriginCredentials(): Request =
     newBuilder()

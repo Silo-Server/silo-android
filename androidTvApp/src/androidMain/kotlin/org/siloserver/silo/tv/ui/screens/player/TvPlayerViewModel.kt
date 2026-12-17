@@ -142,6 +142,7 @@ import org.siloserver.silo.model.playback.activePlaybackQualityId
 import org.siloserver.silo.model.playback.playbackQualityMenu
 import org.siloserver.silo.model.playback.reportedQuality
 import org.siloserver.silo.model.playback.PlayMethod
+import org.siloserver.silo.model.playback.authorizedMediaOriginSessionId
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.PlaybackExecutionPlan
@@ -1370,6 +1371,8 @@ class TvPlayerViewModel(
          */
         val effectiveFrameRate: Float? = null,
         val requestHeaders: Map<String, String> = emptyMap(),
+        /** The plan's session when the stream may take the account header on a proxy origin; mounts with [requestHeaders]. */
+        val authorizedMediaOriginSessionId: String? = null,
         val delivery: PlaybackDelivery? = null,
         val streamUrl: String? = null,
         /**
@@ -2650,6 +2653,7 @@ class TvPlayerViewModel(
                 streamUrl = ready.plan.stream.url,
                 transportMountNonce = mountNonce,
                 requestHeaders = ready.plan.stream.effectiveRequestHeaders,
+                authorizedMediaOriginSessionId = ready.plan.authorizedMediaOriginSessionId,
                 selectedFileId = fileId,
                 mediaFileId = fileId,
                 selectedFileResolution = version?.resolution
@@ -3268,6 +3272,7 @@ class TvPlayerViewModel(
                                     ?.takeIf { frameRate -> frameRate.isFinite() && frameRate > 0.0 }
                                     ?.toFloat(),
                                 requestHeaders = result.requestHeaders,
+                                authorizedMediaOriginSessionId = result.authorizedMediaOriginSessionId,
                                 delivery = result.delivery,
                                 streamUrl = result.streamUrl,
                                 transportMountNonce = transportMountNonce,
@@ -3868,6 +3873,7 @@ class TvPlayerViewModel(
                                 streamUrl = decision.plan.stream.url,
                                 transportMountNonce = transportMountNonce,
                                 requestHeaders = decision.plan.stream.effectiveRequestHeaders,
+                                authorizedMediaOriginSessionId = decision.plan.authorizedMediaOriginSessionId,
                                 selectedFileId = effectiveFileId,
                                 mediaFileId = effectiveFileId,
                                 selectedFileResolution = effectiveResolution,
@@ -5141,6 +5147,7 @@ class TvPlayerViewModel(
                 streamUrl = decision.plan.stream.url,
                 transportMountNonce = transportMountNonce,
                 requestHeaders = decision.plan.stream.effectiveRequestHeaders,
+                authorizedMediaOriginSessionId = decision.plan.authorizedMediaOriginSessionId,
                 container = decision.plan.stream.container ?: it.container,
                 // A recovered seek can land on another recipe (an HEVC encode
                 // falling back to H.264), so the lit row follows its plan.
