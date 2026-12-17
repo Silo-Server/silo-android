@@ -108,9 +108,22 @@ class SiloDirectPlanActionsTest {
         var failure: Throwable? = null
         val calls = mutableListOf<String>()
         override fun isPlaying(route: PlaybackRoute) = playing
+        /** Held until completed, as an order the manager keeps waiting; [cancelled] once its caller gave up. */
+        var hold: CompletableDeferred<DirectReplanOutcome>? = null
+        var cancelled = false
+        val routes = mutableListOf<PlaybackRoute>()
         override suspend fun replanForDirect(route: PlaybackRoute, mediaTransport: String, requireHttp11: Boolean): DirectReplanOutcome {
             failure?.let { throw it }
             calls += "replan $mediaTransport http11=$requireHttp11"
+            routes += route
+            hold?.let {
+                try {
+                    return it.await()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    cancelled = true
+                    throw e
+                }
+            }
             return outcome
         }
         override suspend fun stopForDirect(route: PlaybackRoute): Boolean {
@@ -171,7 +184,7 @@ class SiloDirectPlanActionsTest {
     private suspend fun TestScope.open(): RouteOpening.Opened {
         val binding = (playback.advise(own) as MediaTransportAdvice.Send).binding
         val decoded = SiloJson.decodeFromString<PlaybackPlanV3>(serverPlan.replace("\"42\"", "42"))
-        val opened = assertIs<RouteOpening.Opened>(playback.open(decoded.copy(directSource = DirectPlanSource(serverPlan, binding, own))))
+        val opened = assertIs<RouteOpening.Opened>(playback.open(decoded.copy(directSource = DirectPlanSource(serverPlan, binding, own)), "s1"))
         runCurrent()
         return opened
     }
@@ -200,17 +213,60 @@ class SiloDirectPlanActionsTest {
     }
 
     @Test
-    fun `a replan that fails, finds one running or finds no screen is dismissed, once`() = runTest {
-        for (outcome in listOf(DirectReplanOutcome.FAILED, DirectReplanOutcome.BUSY, DirectReplanOutcome.DECLINED)) {
+    fun `a replan is dismissed only when the replan that carried it failed for good`() = runTest {
+        val expected = mapOf(
+            DirectReplanOutcome.FAILED to listOf("dismiss p1"),
+            // Answered by its successor's open, by its route's close, or by the order already kept.
+            DirectReplanOutcome.OPENED to emptyList(),
+            DirectReplanOutcome.ENDED to emptyList(),
+            DirectReplanOutcome.BUSY to emptyList(),
+        )
+        for ((outcome, answers) in expected) {
             clients.clear()
             sessions.calls.clear()
             sessions.outcome = outcome
             val client = playing()
             client.raise(replan)
             runCurrent()
-            assertEquals(listOf("dismiss p1"), client.answers(), "$outcome")
-            assertTrue(client.actions.isEmpty())
+            assertEquals(answers, client.answers(), "$outcome")
         }
+    }
+
+    @Test
+    fun `a replan whose order waits is never dismissed, and ends without an answer when its client goes away`() = runTest {
+        val client = playing()
+        sessions.hold = CompletableDeferred()
+        client.raise(replan)
+        runCurrent()
+        assertEquals(listOf("replan regular http11=true"), sessions.calls)
+        assertEquals(emptyList(), client.answers())
+        // The client closes (another server): the wait ends, and nothing goes to either client.
+        coordinator.update(account.copy(baseUrl = "https://other.example"))
+        runCurrent()
+        assertTrue(sessions.cancelled)
+        assertEquals(emptyList(), client.answers())
+        assertEquals(emptyList(), clients.last().answers())
+        assertTrue(logs.any { "replan p1 dropped: its client is gone" in it })
+    }
+
+    @Test
+    fun `an action's route is looked up among its own client's routes only`() = runTest {
+        val old = playing()
+        val oldBinding = (playback.advise(own) as MediaTransportAdvice.Send).binding as DirectBinding
+        val oldRoute = checkNotNull(playback.routeFor("plan-1", oldBinding))
+        coordinator.update(account.copy(baseUrl = "https://other.example"))
+        runCurrent()
+        // The newer client opens the same plan ID: the newest open of plan-1 is now its.
+        open()
+        val newer = clients.last()
+        assertTrue(newer !== old)
+        val newerBinding = (playback.advise(own) as MediaTransportAdvice.Send).binding as DirectBinding
+        assertTrue(playback.routeFor("plan-1", oldBinding) === oldRoute)
+        assertTrue(playback.routeFor("plan-1", newerBinding) !== oldRoute)
+        // The newer client's replan reaches the session through its own route, never the old one.
+        newer.raise(DirectPlanAction.Replan("p2", "plan-1", MediaTransport.REGULAR, false, FailureReason.PATH_LOST))
+        runCurrent()
+        assertTrue(sessions.routes.single() === playback.routeFor("plan-1", newerBinding))
     }
 
     @Test
@@ -313,6 +369,37 @@ class SiloDirectPlanActionsTest {
         taking.cancel()
         runCurrent()
         assertEquals(listOf("sampleFailed sample-2"), client.answers())
+    }
+
+    @Test
+    fun `a playlist plan is never sampled - a few kilobytes of playlist is no reading of the link`() = runTest {
+        val client = playing()
+        clients.clear()
+        playback.close(checkNotNull(playback.routeFor("plan-1", (playback.advise(own) as MediaTransportAdvice.Send).binding as DirectBinding)))
+        val hls = serverPlan.replace("\"protocol\":\"http_progressive\"", "\"protocol\":\"hls\",\"mime_type\":\"application/x-mpegURL\"")
+        val binding = (playback.advise(own) as MediaTransportAdvice.Send).binding
+        val decoded = SiloJson.decodeFromString<PlaybackPlanV3>(hls.replace("\"42\"", "42"))
+        assertIs<RouteOpening.Opened>(playback.open(decoded.copy(directSource = DirectPlanSource(hls, binding, own)), "s1"))
+        runCurrent()
+        client.raise(sample)
+        runCurrent()
+        assertEquals(emptyList(), sampler.requests)
+        assertEquals(listOf("sampleFailed sample-1"), client.answers())
+        assertTrue(isPlaylist(hls))
+        assertTrue(!isPlaylist(serverPlan))
+    }
+
+    @Test
+    fun `a sample of a route that closes meanwhile is cancelled and failed`() = runTest {
+        val client = playing()
+        sampler.gate = CompletableDeferred()
+        client.raise(sample)
+        runCurrent()
+        assertEquals(1, sampler.requests.size)
+        assertEquals(emptyList(), client.answers())
+        playback.close(checkNotNull(playback.routeFor("plan-1", (playback.advise(own) as MediaTransportAdvice.Send).binding as DirectBinding)))
+        runCurrent()
+        assertEquals(listOf("sampleFailed sample-1"), client.answers())
     }
 
     // reopen_plans

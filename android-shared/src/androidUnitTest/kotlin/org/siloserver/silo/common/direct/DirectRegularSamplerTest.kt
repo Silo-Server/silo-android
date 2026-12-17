@@ -63,6 +63,27 @@ class DirectRegularSamplerTest {
     }
 
     @Test
+    fun `a sample is timed from the first body byte, so the wait for it does not lower the reading`() = runBlocking {
+        val origin = start()
+        server.enqueue(MockResponse().setBody(bytes(20_000)).setBodyDelay(600, TimeUnit.MILLISECONDS))
+        val sample = assertNotNull(DirectRegularSampler(OkHttpClient()).sample("$origin/s", emptyMap(), 20_000, 5_000, false))
+        assertEquals(20_000, sample.bytes)
+        assertTrue(sample.ms < 400, "timed from the first byte, not the request: ${sample.ms} ms")
+    }
+
+    @Test
+    fun `a sample uses a connection of its own, never the player's pool`() {
+        val player = OkHttpClient()
+        val sampler = DirectRegularSampler(player)
+        for (http11 in listOf(false, true)) {
+            val client = sampler.clientFor(maxMs = 1_000, http11 = http11)
+            assertTrue(client.connectionPool !== player.connectionPool)
+            assertTrue(!client.retryOnConnectionFailure)
+        }
+        assertEquals(listOf(Protocol.HTTP_1_1), sampler.clientFor(1_000, http11 = true).protocols)
+    }
+
+    @Test
     fun `a sample stops at max_ms and keeps what arrived in it`() = runBlocking {
         val origin = start()
         server.enqueue(MockResponse().setBody(bytes(1_000_000)).throttleBody(16_384, 100, TimeUnit.MILLISECONDS))

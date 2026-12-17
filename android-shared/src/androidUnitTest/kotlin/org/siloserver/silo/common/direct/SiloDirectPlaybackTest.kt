@@ -112,7 +112,7 @@ class SiloDirectPlaybackTest {
     @Test
     fun `a gateway route mounts its loopback plan, is approved while open and closes once`() = runTest {
         val (playback, client, _) = setUp()
-        val opened = assertIs<RouteOpening.Opened>(playback.open(playback.plan()))
+        val opened = assertIs<RouteOpening.Opened>(playback.open(playback.plan(), "s1"))
         assertEquals("http://127.0.0.1:41234/d/TOKEN/api/v2/stream/s1", opened.plan.stream.url)
         assertEquals("gateway", opened.route.executor)
         assertEquals("direct", opened.route.mediaTransport)
@@ -133,7 +133,7 @@ class SiloDirectPlaybackTest {
         val (playback, client, _) = setUp()
         client.executor = PlanRoute.Executor.APP
         val plan = playback.plan()
-        val opened = assertIs<RouteOpening.Opened>(playback.open(plan))
+        val opened = assertIs<RouteOpening.Opened>(playback.open(plan, "s1"))
         assertEquals(plan, opened.plan)
         assertFalse(DirectGatewayRoutes.approves("http://127.0.0.1:41234/"))
     }
@@ -142,16 +142,16 @@ class SiloDirectPlaybackTest {
     fun `the bundle's refusal reaches the player as a failure, plan_not_runnable marked`() = runTest {
         val (playback, client, _) = setUp()
         client.openFailure = SiloDirectException(ErrorCode.PLAN_NOT_RUNNABLE)
-        assertEquals(RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable"), playback.open(playback.plan()))
+        assertEquals(RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable"), playback.open(playback.plan(), "s1"))
         client.openFailure = IllegalStateException("bundle bug")
-        assertEquals(RouteOpening.Failed(notRunnable = false, reason = "IllegalStateException"), playback.open(playback.plan()))
-        assertEquals(RouteOpening.NotOpened, playback.open(playback.plan().copy(directSource = null)))
+        assertEquals(RouteOpening.Failed(notRunnable = false, reason = "IllegalStateException"), playback.open(playback.plan(), "s1"))
+        assertEquals(RouteOpening.NotOpened, playback.open(playback.plan().copy(directSource = null), "s1"))
     }
 
     @Test
     fun `every token save hands each open gateway route the identity's bearer`() = runTest {
         val (playback, client, tokens) = setUp()
-        val opened = assertIs<RouteOpening.Opened>(playback.open(playback.plan()))
+        val opened = assertIs<RouteOpening.Opened>(playback.open(playback.plan(), "s1"))
         tokens.bearer = "bearer-2"
         tokens.saved.emit(Unit)
         runCurrent()
@@ -170,7 +170,7 @@ class SiloDirectPlaybackTest {
         val other = own.copy(profileId = "profile-2")
         tokens.scope = other
         tokens.others[other] = "other-bearer"
-        val opened = assertIs<RouteOpening.Opened>(playback.open(plan))
+        val opened = assertIs<RouteOpening.Opened>(playback.open(plan, "s1"))
         tokens.saved.emit(Unit)
         runCurrent()
         // And a 401 on the route reauthorizes with the same identity.
@@ -181,7 +181,7 @@ class SiloDirectPlaybackTest {
     @Test
     fun `a route close is logged once, without its URL`() = runTest {
         val (playback, _, _) = setUp()
-        val opened = assertIs<RouteOpening.Opened>(playback.open(playback.plan()))
+        val opened = assertIs<RouteOpening.Opened>(playback.open(playback.plan(), "s1"))
         playback.close(opened.route)
         playback.close(opened.route)
         assertEquals(listOf("plan closed executor=gateway transport=direct"), logs.filter { it.startsWith("plan closed") })
@@ -191,12 +191,12 @@ class SiloDirectPlaybackTest {
     @Test
     fun `a route a newer open replaced is remembered as retired, one closed at its end is not`() = runTest {
         val (playback, _, _) = setUp()
-        val first = assertIs<RouteOpening.Opened>(playback.open(playback.plan()))
+        val first = assertIs<RouteOpening.Opened>(playback.open(playback.plan(), "s1"))
         assertFalse(DirectGatewayRoutes.isRetired(first.plan.stream.url))
         playback.close(first.route, replaced = true)
         assertTrue(DirectGatewayRoutes.isRetired(first.plan.stream.url))
         DirectGatewayRoutes.clearForTest()
-        val second = assertIs<RouteOpening.Opened>(playback.open(playback.plan()))
+        val second = assertIs<RouteOpening.Opened>(playback.open(playback.plan(), "s1"))
         playback.close(second.route)
         assertFalse(DirectGatewayRoutes.isRetired(second.plan.stream.url))
     }
@@ -213,8 +213,8 @@ class SiloDirectPlaybackTest {
     @Test
     fun `the debug status describes the route still playing when a newer one closes`() = runTest {
         val (playback, _, _) = setUp()
-        val playing = assertIs<RouteOpening.Opened>(playback.open(playback.plan()))
-        val nextUp = assertIs<RouteOpening.Opened>(playback.open(playback.plan()))
+        val playing = assertIs<RouteOpening.Opened>(playback.open(playback.plan(), "s1"))
+        val nextUp = assertIs<RouteOpening.Opened>(playback.open(playback.plan(), "s1"))
         assertEquals(nextUp.route, SiloDirect.playing)
         playback.close(nextUp.route)
         assertEquals(playing.route, SiloDirect.playing)
@@ -223,7 +223,7 @@ class SiloDirectPlaybackTest {
     @Test
     fun `a route whose client is gone leaves the cleartext allowlist`() = runTest {
         val (playback, _, _) = setUp()
-        val opened = assertIs<RouteOpening.Opened>(playback.open(playback.plan()))
+        val opened = assertIs<RouteOpening.Opened>(playback.open(playback.plan(), "s1"))
         assertTrue(DirectGatewayRoutes.approves(opened.plan.stream.url))
         coordinator!!.update(account.copy(baseUrl = "https://other.example"))
         runCurrent()

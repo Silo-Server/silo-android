@@ -1,0 +1,51 @@
+package org.siloserver.silo.common.player
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import org.siloserver.silo.common.player.seek.forcedSeekMountPosition
+import org.siloserver.silo.model.playback.PlaybackTimelineV3
+
+/** The rules the phone and TV screens share for Silo Direct's fallback, outside their view models. */
+class DirectScreenRulesTest {
+    @Test
+    fun `a replan action's recovery starts only on the screen's own session with nothing in its way`() {
+        assertEquals(DirectRecoveryDecision.START, directRecoveryDecision(showsSession = true, showsError = false, recoveryRunning = false, seekInFlight = false))
+        // Each of these waits: the manager asks again when the work ends, or the session's end answers it.
+        assertEquals(DirectRecoveryDecision.WAIT, directRecoveryDecision(showsSession = true, showsError = false, recoveryRunning = true, seekInFlight = false))
+        assertEquals(DirectRecoveryDecision.WAIT, directRecoveryDecision(showsSession = true, showsError = false, recoveryRunning = false, seekInFlight = true))
+        assertEquals(DirectRecoveryDecision.WAIT, directRecoveryDecision(showsSession = true, showsError = true, recoveryRunning = false, seekInFlight = false))
+        assertEquals(DirectRecoveryDecision.WAIT, directRecoveryDecision(showsSession = false, showsError = false, recoveryRunning = false, seekInFlight = false))
+    }
+
+    @Test
+    fun `a forced mount of a superseded seek lands where the viewer asked last, when the plan reaches it`() {
+        val timeline = PlaybackTimelineV3(sourceStartSeconds = 100.0, playerStartSeconds = 0.0, timelineOffsetSeconds = 100.0)
+        // The viewer asked for 250 last: the plan's timeline reaches it.
+        val latest = timeline.forcedSeekMountPosition(plannedSourceSeconds = 100.0, latestAskedSourceSeconds = 250.0)
+        assertEquals(150.0, latest.playerPositionSeconds)
+        assertEquals(250.0, latest.sourcePositionSeconds)
+        // Before the plan's origin, or nothing asked since: where the plan starts.
+        val before = timeline.forcedSeekMountPosition(plannedSourceSeconds = 100.0, latestAskedSourceSeconds = 40.0)
+        assertEquals(0.0, before.playerPositionSeconds)
+        assertEquals(100.0, before.sourcePositionSeconds)
+        val none = timeline.forcedSeekMountPosition(plannedSourceSeconds = 100.0, latestAskedSourceSeconds = null)
+        assertEquals(0.0, none.playerPositionSeconds)
+        assertEquals(100.0, none.sourcePositionSeconds)
+    }
+
+    @Test
+    fun `replacement_required restarts once per failure, and again after the restarted attempt played`() {
+        val gate = ReplacementRestartGate()
+        assertTrue(gate.take("movie-1"))
+        // The restarted attempt failed the same way before it played: the error shows.
+        assertFalse(gate.take("movie-1"))
+        // It played; a later failure on the same title gets its own restart.
+        gate.played()
+        assertTrue(gate.take("movie-1"))
+        assertFalse(gate.take("movie-1"))
+        // Another title is another failure.
+        assertTrue(gate.take("movie-2"))
+    }
+}

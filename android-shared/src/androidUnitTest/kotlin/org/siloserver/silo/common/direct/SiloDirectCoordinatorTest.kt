@@ -892,9 +892,23 @@ class SiloDirectCoordinatorTest {
         opening.cancel()
         gate.complete(Unit)
         runCurrent()
-        assertTrue(outcome is kotlinx.coroutines.CancellationException)
+        // Said so: the plan had gone live, so the bundle closed the route it replaced.
+        assertTrue(outcome is org.siloserver.silo.common.player.LiveRouteCancellation)
         assertEquals(listOf("open plan-json bearer", "closePlan gateway:plan-json"),
             client.calls.filter { it.startsWith("open") || it.startsWith("closePlan") })
+    }
+
+    @Test
+    fun `an open cancelled before its plan went live is an ordinary cancellation and closes nothing`() = runTest {
+        val direct = started()
+        val binding = (direct.mediaTransport(own) as org.siloserver.silo.repository.MediaTransportAdvice.Send).binding
+        val client = clients.single()
+        // The bundle ends a staged open's wait with a cancellation, changing nothing.
+        client.openFailure = kotlinx.coroutines.CancellationException("cancelled while staged")
+        val outcome = runCatching { direct.openPlan(binding, "plan-json", "bearer") }.exceptionOrNull()
+        assertTrue(outcome is kotlinx.coroutines.CancellationException)
+        assertTrue(outcome !is org.siloserver.silo.common.player.LiveRouteCancellation)
+        assertEquals(emptyList(), client.calls.filter { it.startsWith("closePlan") })
     }
 
     @Test

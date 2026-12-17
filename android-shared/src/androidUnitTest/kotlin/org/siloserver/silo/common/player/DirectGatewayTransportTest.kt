@@ -45,7 +45,7 @@ class DirectGatewayTransportTest {
     /** The identity the route was opened for: the route reads its bearer, never the request's. */
     private var routeTokens: TokenManagerImpl? = null
 
-    private fun register() = DirectGatewayRoutes.register("route", gatewayStream) {
+    private fun register() = DirectGatewayRoutes.register("route", gatewayStream, sessionId = "session-1") {
         authorized += routeTokens?.getAccessToken().orEmpty()
         authorizes
     }
@@ -183,11 +183,13 @@ class DirectGatewayTransportTest {
         DirectGatewayRoutes.notReplacing("route")
         assertFalse(isRetiredDirectRouteError(notFound(gatewayStream), null))
 
-        // Replaced: ignored until the successor mounts.
+        // Replaced: ignored until the successor mounts, its own session's only.
         DirectGatewayRoutes.replacing("route")
         DirectGatewayRoutes.unregister("route", replaced = true)
         assertTrue(isRetiredDirectRouteError(notFound(gatewayStream), null))
-        DirectGatewayRoutes.mounted()
+        DirectGatewayRoutes.mounted("session-2")
+        assertTrue(isRetiredDirectRouteError(notFound(gatewayStream), null), "another session's mount ends no grace")
+        DirectGatewayRoutes.mounted("session-1")
         assertFalse(isRetiredDirectRouteError(notFound(gatewayStream), null))
 
         // Or until no mount came in time.
