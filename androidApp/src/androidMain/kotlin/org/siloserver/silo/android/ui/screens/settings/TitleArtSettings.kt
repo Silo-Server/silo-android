@@ -8,11 +8,6 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.settings.TitleArtStore
 import org.siloserver.silo.common.settings.text
 
-/**
- * Appearance → Title pages: "Show title art" toggle. Always writes at `profile`
- * scope (which outranks `profile_device` by contract — `gpt-1`), with no
- * companion "Apply to all devices" toggle.
- */
 @Composable
 internal fun TitleArtSettingsRow(
     store: TitleArtStore,
@@ -27,6 +22,12 @@ internal fun TitleArtSettingsRow(
         description = stringResource(CommonR.string.settings_titleArt_footer),
         checked = state.showTitleArt,
         onCheckedChange = store::setShowTitleArt,
+        enabled = state.canEdit,
+    )
+    SettingsSwitchRow(
+        label = stringResource(CommonR.string.settings_titleArt_applyToAll),
+        checked = state.appliesToAllDevices,
+        onCheckedChange = store::setAppliesToAllDevices,
         enabled = state.canEdit,
         showDivider = showDivider,
     )

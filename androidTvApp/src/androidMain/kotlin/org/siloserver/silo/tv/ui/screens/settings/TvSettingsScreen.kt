@@ -1289,6 +1289,12 @@ private fun TvAppearanceSettingsPane(
                         enabled = titleArtState.canEdit,
                         caption = stringResource(CommonR.string.settings_titleArt_footer),
                     )
+                    SettingsToggleRow(
+                        label = stringResource(CommonR.string.settings_titleArt_applyToAll),
+                        checked = titleArtState.appliesToAllDevices,
+                        onCheckedChange = titleArtStore::setAppliesToAllDevices,
+                        enabled = titleArtState.canEdit,
+                    )
                     titleArtSaveError?.let { SettingsFooterText(text = it.text()) }
                 }
                 TvSettingsSegmentedRow(
