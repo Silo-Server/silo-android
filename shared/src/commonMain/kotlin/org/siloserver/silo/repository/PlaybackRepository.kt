@@ -26,7 +26,10 @@ class PlaybackRepository(private val sequenced: SequencedPlayback) {
         request: PlaybackStartRequestV3,
         expectedMetadataOwner: AuthScopeSnapshot? = null,
         allowsLocalRoute: Boolean = false,
-    ): ApiResult<PlaybackDecisionResponseV3> = guarded { sequenced.start(request, expectedMetadataOwner, allowsLocalRoute) }
+        /** See [SequencedPlayback.start]. */
+        regularTransport: Boolean = false,
+    ): ApiResult<PlaybackDecisionResponseV3> =
+        guarded { sequenced.start(request, expectedMetadataOwner, allowsLocalRoute, regularTransport) }
 
     /** Requests a replacement protocol-v3 plan for an active [sessionId]. */
     suspend fun replanPlaybackV3(

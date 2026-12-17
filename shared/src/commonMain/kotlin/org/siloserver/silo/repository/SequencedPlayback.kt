@@ -12,7 +12,11 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import org.siloserver.silo.model.playback.AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE
 import org.siloserver.silo.model.playback.BUFFERING_QUALITY_V1_FEATURE
+import org.siloserver.silo.model.playback.DirectPlanSource
 import org.siloserver.silo.model.playback.HEADER_AUTHENTICATED_MEDIA_V1_FEATURE
+import org.siloserver.silo.model.playback.INTENT_V3_OPERATIONS
+import org.siloserver.silo.model.playback.MEDIA_TRANSPORT_REGULAR
+import org.siloserver.silo.model.playback.MediaTransportBinding
 import org.siloserver.silo.model.playback.PlaybackDecisionResponseV3
 import org.siloserver.silo.model.playback.PlaybackPlanV3
 import org.siloserver.silo.model.playback.PlaybackStartRequestV3
@@ -22,6 +26,7 @@ import org.siloserver.silo.model.playback.echoingStartMediaAuthentication
 import org.siloserver.silo.model.playback.gatedForBufferingQuality
 import org.siloserver.silo.model.playback.gatedForHeaderAuthenticatedMedia
 import org.siloserver.silo.model.playback.gatedForHlsSubtitleRenditions
+import org.siloserver.silo.model.playback.withMediaTransport
 import org.siloserver.silo.network.*
 import org.siloserver.silo.network.apiv2.*
 import org.siloserver.silo.util.wallClockMillis
@@ -88,6 +93,8 @@ class SequencedPlayback(
     private val wallClockMs: () -> Long = ::wallClockMillis,
     /** Ages the cached startup metadata; a wall-clock step never stretches it. */
     private val monotonicTime: TimeSource = TimeSource.Monotonic,
+    /** Silo Direct's transport advice (contract v1 step 6); [PlaybackMediaTransport.None] without it. */
+    private val mediaTransport: PlaybackMediaTransport = PlaybackMediaTransport.None,
     private val newId: () -> String,
 ) {
     private companion object {
@@ -154,6 +161,16 @@ class SequencedPlayback(
     @kotlin.concurrent.Volatile private var attemptFeatures: Map<String, Set<String>> = emptyMap()
 
     /**
+     * An attempt whose start asked Silo Direct for its transport: the client
+     * that answered last, and the `media_transport` of the session's current
+     * plan, which a replan the app starts itself sends again. In memory beside
+     * the journal; written only under the mutex.
+     */
+    private data class AttemptTransport(val binding: MediaTransportBinding, val current: String)
+
+    private val transports = mutableMapOf<String, AttemptTransport>()
+
+    /**
      * Everything the server advertised for [attemptId]: the `/api/v2` capability
      * `features` fetched for its start, plus the `server_features` of every
      * decision it returned since. A feature named by either source counts.
@@ -215,6 +232,7 @@ class SequencedPlayback(
         auxiliaryHeaders.remove(attemptId)
         auxiliaryGenerations = auxiliaryGenerations - attemptId
         attemptFeatures = attemptFeatures - attemptId
+        transports.remove(attemptId)
     }
 
     /**
@@ -412,7 +430,12 @@ class SequencedPlayback(
      * [allowsLocalRoute]: see [PlaybackV2Api.start].
      */
     suspend fun start(request: PlaybackStartRequestV3, expectedMetadataOwner: AuthScopeSnapshot? = null,
-        allowsLocalRoute: Boolean = false): ApiResult<PlaybackDecisionResponseV3> = mutex.withLock {
+        allowsLocalRoute: Boolean = false,
+        /**
+         * Send `media_transport: regular` whatever Silo Direct advises: the
+         * retry of a start whose Direct plan the bundle could not run.
+         */
+        regularTransport: Boolean = false): ApiResult<PlaybackDecisionResponseV3> = mutex.withLock {
         withStableIdentity(null, expectedMetadataOwner, request.profileId) { guard ->
             val current = tokens.snapshotCurrentScope()
                 ?: return@withStableIdentity failure("identity_unavailable", "Playback needs an authenticated profile.")
@@ -468,8 +491,21 @@ class SequencedPlayback(
             guard()
             // The server rejects fields it does not know, so the journaled body is the gated one.
             val features = capability.features.toSet()
-            val gated = request.gatedForBufferingQuality(features).gatedForHlsSubtitleRenditions(features)
+            val negotiated = request.gatedForBufferingQuality(features).gatedForHlsSubtitleRenditions(features)
                 .gatedForHeaderAuthenticatedMedia(features)
+            // Contract v1 step 6: Silo Direct chooses the transport here, as the body is encoded.
+            var binding: MediaTransportBinding? = null
+            val gated = if (!canUseDirect(negotiated, current)) negotiated else {
+                when (val advice = mediaTransport.advise(current)) {
+                    MediaTransportAdvice.NotEligible -> negotiated
+                    MediaTransportAdvice.Stop -> return@withStableIdentity directUnavailable()
+                    is MediaTransportAdvice.Send -> {
+                        binding = advice.binding
+                        negotiated.withMediaTransport(if (regularTransport) MEDIA_TRANSPORT_REGULAR else advice.transport)
+                    }
+                }
+            }
+            guard()
             val entry = PlaybackJournalEntry(current.serverId, current.serverUrl, loginId, accountId,
                 request.profileId, capability.installationId, request.playbackAttemptId, gated.v2Body(capability.installationId))
             save(entry)
@@ -477,6 +513,8 @@ class SequencedPlayback(
             if (load().any { it.attemptId == entry.attemptId }) {
                 scopes[entry.attemptId] = current
                 attemptFeatures = attemptFeatures + (entry.attemptId to features)
+                val transport = gated.mediaTransport
+                if (binding != null && transport != null) transports[entry.attemptId] = AttemptTransport(binding, transport)
             }
             log("start_request quality_preference=${gated.qualityPreference} learned_limit=${gated.learnedLimit} " +
                 "bandwidth_cap_kbps=${gated.bandwidthCapKbps} " +
@@ -484,7 +522,8 @@ class SequencedPlayback(
                 "bandwidth_estimate_source=${gated.bandwidthEstimateSource} " +
                 "client_features_has_bq=${BUFFERING_QUALITY_V1_FEATURE in gated.clientFeatures} " +
                 "header_authenticated_media=${HEADER_AUTHENTICATED_MEDIA_V1_FEATURE in gated.clientFeatures} " +
-                "authorized_media_origins=${AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE in gated.clientFeatures}")
+                "authorized_media_origins=${AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE in gated.clientFeatures} " +
+                "media_transport=${gated.mediaTransport}")
             // A saved attempt is uncertainty, even if its owner changes before send.
             guard()
             sendStart(entry, current, expectedMetadataOwner, allowsLocalRoute)
@@ -520,6 +559,7 @@ class SequencedPlayback(
                         recordFeatures(entry.attemptId, decision.serverFeatures)
                         guard()
                         val ready = withAuxiliaryAuthority(decision, entry, captured, sentHeaders)
+                            .withDirectSource(entry.attemptId, result.data)
                         adopted += entry.attemptId
                         publish()
                         ApiResult.Success(ready)
@@ -592,6 +632,33 @@ class SequencedPlayback(
         return decision.copy(playbackPlan = plan.copy(stream = plan.stream.copy(auxiliaryRequestHeaders = ephemeral)))
     }
 
+    /**
+     * Whether [request], sent by [scope], may ask Silo Direct for a transport:
+     * a header-authenticated start (so not Cast, an audiobook or a server
+     * without the feature) that is not a Watch Party start and does not run
+     * under a borrowed identity. The advice itself checks that a client exists
+     * for [scope]'s account.
+     */
+    private fun canUseDirect(request: PlaybackStartRequestV3, scope: AuthScopeSnapshot): Boolean =
+        HEADER_AUTHENTICATED_MEDIA_V1_FEATURE in request.clientFeatures &&
+            request.watchPartyPreparation == null &&
+            scope.credentialGenerationId == null
+
+    private fun directUnavailable() = failure(DIRECT_UNAVAILABLE_ERROR, "Direct connection is unavailable.")
+
+    /**
+     * This decision with its plan's server JSON from [body] attached, for an
+     * attempt whose start asked Silo Direct, and the attempt's current
+     * transport moved to the plan's.
+     */
+    private fun PlaybackDecisionResponseV3.withDirectSource(attemptId: String, body: JsonObject): PlaybackDecisionResponseV3 {
+        val known = transports[attemptId] ?: return this
+        val plan = playbackPlan ?: return this
+        val json = body["playback_plan"] as? JsonObject ?: return this
+        transports[attemptId] = known.copy(current = plan.mediaTransport ?: MEDIA_TRANSPORT_REGULAR)
+        return copy(playbackPlan = plan.copy(directSource = DirectPlanSource(json.toString(), known.binding)))
+    }
+
     /** Socket authority comes only from the admitted session, never from a fresh capability probe. */
     suspend fun controlOwner(sessionId: String): Pair<AuthScopeSnapshot, String>? = mutex.withLock {
         val entry = load().find { it.sessionId == sessionId && !it.terminal && it.stop == null && it.attemptId in adopted } ?: return@withLock null
@@ -607,11 +674,33 @@ class SequencedPlayback(
         if (request.playbackAttemptId != entry.attemptId) return@withLock failure("identity_changed", "The playback attempt changed.")
         // Every replan passes here, so this is where the server-feature wire gates hold.
         val features = serverFeatures(entry.attemptId)
-        val body = request.gatedForBufferingQuality(features).gatedForHlsSubtitleRenditions(features)
+        val previous = entry.replans.find { it.body["replan_request_id"] == JsonPrimitive(request.replanRequestId) }
+        val known = transports[entry.attemptId]
+        // The `media_transport` this replan sends: none for an attempt whose start did not ask Silo
+        // Direct, the first send's for a request sent again, a fresh answer for a user-intent replan,
+        // and the current plan's for any replan the app starts itself.
+        val transport = when {
+            known == null -> null
+            previous != null -> (previous.body["media_transport"] as? JsonPrimitive)?.contentOrNull
+            request.operation !in INTENT_V3_OPERATIONS -> known.current
+            else -> {
+                val chosen = when (val advice = mediaTransport.advise(captured)) {
+                    // The client is gone: this attempt still names its transport, and regular needs none.
+                    MediaTransportAdvice.NotEligible -> MEDIA_TRANSPORT_REGULAR
+                    MediaTransportAdvice.Stop -> return@withLock directUnavailable()
+                    is MediaTransportAdvice.Send -> {
+                        transports[entry.attemptId] = known.copy(binding = advice.binding)
+                        advice.transport
+                    }
+                }
+                if (scope(entry) == null) return@withLock authorityChanged()
+                chosen
+            }
+        }
+        val gated = request.gatedForBufferingQuality(features).gatedForHlsSubtitleRenditions(features)
             // Not gated on the server's features: the attempt keeps what its start negotiated.
             .echoingStartMediaAuthentication(entry.startClientFeatures)
-            .v2Body(entry.installationId)
-        val previous = entry.replans.find { it.body["replan_request_id"] == body["replan_request_id"] }
+        val body = (if (transport != null) gated.withMediaTransport(transport) else gated).v2Body(entry.installationId)
         if (previous != null) {
             if (previous.body != body) return@withLock failure("replan_conflict", "A replan identity cannot be reused with a different request.")
             previous.response?.let {
@@ -624,9 +713,12 @@ class SequencedPlayback(
                 if (hasProxyAuxiliary && plan != null) {
                     val headers = auxiliaryHeaders[entry.attemptId]
                         ?: return@withLock failure("playback_unavailable", "The retained plan has no live auxiliary request authority.")
-                    return@withLock ApiResult.Success(decision.copy(playbackPlan = plan.copy(stream = plan.stream.copy(auxiliaryRequestHeaders = headers))))
+                    return@withLock ApiResult.Success(
+                        decision.copy(playbackPlan = plan.copy(stream = plan.stream.copy(auxiliaryRequestHeaders = headers)))
+                            .withDirectSource(entry.attemptId, it),
+                    )
                 }
-                return@withLock ApiResult.Success(decision)
+                return@withLock ApiResult.Success(decision.withDirectSource(entry.attemptId, it))
             }
             previous.rejectedCode?.let { return@withLock ApiResult.Error(it, "replan_rejected", previous.rejectedMessage ?: "Replan is unavailable.") }
             // The same request again after it got no response: resend its exact body, which the
@@ -682,7 +774,7 @@ class SequencedPlayback(
                     }
                 }
                 if (scope(entry) == null) return authorityChanged()
-                ApiResult.Success(withAuxiliaryAuthority(decision, entry, captured, sentHeaders))
+                ApiResult.Success(withAuxiliaryAuthority(decision, entry, captured, sentHeaders).withDirectSource(entry.attemptId, result.data))
             }
             is ApiResult.Error -> {
                 // A documented unsupported operation is pre-admission. Other errors remain uncertain.
@@ -1064,4 +1156,24 @@ internal fun decodePlaybackDecisionV2(body: JsonObject): PlaybackDecisionRespons
     }
     return SiloJson.decodeFromJsonElement<PlaybackDecisionResponseV3>(JsonObject(body + ("playback_plan" to JsonObject(fields))))
         .also { require(it.playbackPlan != null) { "Invalid playback v2 plan" } }
+}
+
+/**
+ * This plan as Silo Direct serves it: [routePlanJson] is the plan the bundle
+ * returned when it opened [PlaybackPlanV3.directSource], with its media URLs
+ * moved to the loopback gateway. Decoded as the server's plan is, keeping the
+ * fields that are not on the wire. A gateway plan never names a proxy, so the
+ * proxy subtitle headers stay behind. Throws when the JSON is not a plan.
+ */
+fun PlaybackPlanV3.withRoutePlan(routePlanJson: String): PlaybackPlanV3 {
+    val body = buildMap {
+        put("playback_plan", SiloJson.parseToJsonElement(routePlanJson).jsonObject)
+        sessionId?.let { put("session_id", JsonPrimitive(it)) }
+    }
+    val routed = requireNotNull(decodePlaybackDecisionV2(JsonObject(body)).playbackPlan)
+    return routed.copy(
+        activeQualityReported = activeQualityReported,
+        directSource = directSource,
+        stream = routed.stream.copy(authorizedMediaOrigins = stream.authorizedMediaOrigins),
+    )
 }
