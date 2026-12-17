@@ -35,7 +35,9 @@ class PlaybackRepository(private val sequenced: SequencedPlayback) {
     suspend fun replanPlaybackV3(
         sessionId: String,
         request: PlaybackReplanRequestV3,
-    ): ApiResult<PlaybackDecisionResponseV3> = guarded { sequenced.replan(sessionId, request) }
+        /** See [SequencedPlayback.replan]. */
+        transport: ReplanTransportContext? = null,
+    ): ApiResult<PlaybackDecisionResponseV3> = guarded { sequenced.replan(sessionId, request, transport) }
 
     /** Re-dispatches an unresolved journaled replan for [sessionId] verbatim, or null if none is pending. */
     suspend fun settlePendingReplanV3(

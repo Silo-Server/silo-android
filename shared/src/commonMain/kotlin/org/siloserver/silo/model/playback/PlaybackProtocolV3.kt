@@ -476,11 +476,18 @@ data class PlaybackPlanV3(
 )
 
 /**
- * A plan's `playback_plan` object exactly as the server sent it ([json]), and
- * the Silo Direct client whose transport advice its attempt used ([binding]).
- * The player side opens it through that client when it adopts the plan.
+ * A plan's `playback_plan` object exactly as the server sent it ([json]), the
+ * Silo Direct client whose transport advice its attempt used ([binding]), and
+ * the identity that sent the attempt ([scope]), whose bearer alone authorizes
+ * the plan's route. The player side opens it through that client when it
+ * adopts the plan, and again when it returns to it after a newer plan of the
+ * session replaced its route.
  */
-data class DirectPlanSource(val json: String, val binding: MediaTransportBinding) {
+data class DirectPlanSource(
+    val json: String,
+    val binding: MediaTransportBinding,
+    val scope: org.siloserver.silo.network.AuthScopeSnapshot,
+) {
     // The JSON holds the media URLs; no log line shows it.
     override fun toString(): String = "DirectPlanSource(<redacted>)"
 }
@@ -490,7 +497,14 @@ data class DirectPlanSource(val json: String, val binding: MediaTransportBinding
  * this module: the player side hands it back to open a plan through that
  * client and no other.
  */
-interface MediaTransportBinding
+interface MediaTransportBinding {
+    /**
+     * Whether that client is still the one served. Once it is not (sign-out,
+     * a change of address, device ID or `server_id`), its routes are gone and
+     * nothing opens through it again: the next replan asks for a transport.
+     */
+    val isLive: Boolean
+}
 
 /** `media_transport` values (contract v1 step 6). */
 const val MEDIA_TRANSPORT_DIRECT = "direct"
@@ -870,6 +884,12 @@ data class PlaybackStartRequestV3(
     @SerialName("watch_party_preparation") val watchPartyPreparation: WatchPartyPreparation? = null,
     /** Set only by [withMediaTransport], at encode; absent otherwise. */
     @SerialName("media_transport") val mediaTransport: String? = null,
+    /**
+     * A Watch Party start, with or without a [watchPartyPreparation]: it never
+     * asks Silo Direct for a transport, so it and its replans go out as they
+     * did before Silo Direct. Not on the wire.
+     */
+    @Transient val watchParty: Boolean = false,
 )
 
 @Serializable

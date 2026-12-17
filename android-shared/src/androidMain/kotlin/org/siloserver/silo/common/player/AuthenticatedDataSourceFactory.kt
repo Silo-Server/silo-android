@@ -126,10 +126,11 @@ internal class RefreshingHttpDataSource(
             val gateway = DirectGatewayRoutes.routeFor(dataSpec.uri.toString())?.takeIf { error.responseCode == 401 }
             if (gateway != null) {
                 // The gateway sends the bearer its route holds, never this
-                // request's: refresh, hand the route the new one, retry once.
+                // request's: refresh, hand the route its own identity's new
+                // bearer, retry once. Stream and sidecar subtitles alike, since
+                // both are opened through this source.
                 val authorized = runBlocking {
-                    authSession.refreshIfStale(failedSnapshot) &&
-                        authSession.snapshot().accessToken?.takeIf(String::isNotBlank)?.let { gateway.authorize(it) } == true
+                    authSession.refreshIfStale(failedSnapshot) && gateway.reauthorize()
                 }
                 if (!authorized) throw error
                 first.close()

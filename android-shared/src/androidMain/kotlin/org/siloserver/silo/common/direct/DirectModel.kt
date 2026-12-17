@@ -252,10 +252,15 @@ data class DirectState(
 
 /**
  * The client a transport answer came from, at the [generation] it was served
- * in. Honored only while that client is still the one served.
+ * in. Honored only while that client is still the one served: [isLive] asks
+ * [served], the coordinator that served it.
  */
-class DirectBinding internal constructor(internal val client: DirectClient, internal val generation: Long) :
-    MediaTransportBinding {
+class DirectBinding internal constructor(
+    internal val client: DirectClient,
+    internal val generation: Long,
+    private val served: (DirectBinding) -> Boolean,
+) : MediaTransportBinding {
+    override val isLive: Boolean get() = served(this)
     override fun toString(): String = "DirectBinding(generation=$generation)"
 }
 

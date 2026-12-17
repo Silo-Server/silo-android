@@ -6,7 +6,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,7 +81,11 @@ class SiloDirectCoordinator(
      * starts on the previous account's value; the setting that follows
      * corrects it, and the bundle enrolls again with it.
      */
+    @Volatile
     private var connectionPath = ConnectionPath.AUTOMATIC
+
+    /** Whether this device's connection path is `direct_only`, as last set. Read from any thread. */
+    val isDirectOnly: Boolean get() = connectionPath == ConnectionPath.DIRECT_ONLY
     private var localRouteEntryId: String? = null
     /**
      * The server entry and account signing out: no client for them until the
@@ -102,10 +108,13 @@ class SiloDirectCoordinator(
 
     // The account served and its client
     private val lifecycle = Mutex()
+    // Written only on [scope]; volatile so [isServed] can be read off it without a suspension.
+    @Volatile
     private var generation = 0L
     /** The account that may get a client; its document decides. */
     private var target: DirectAccount? = null
     private var targetKey: DirectClientKey? = null
+    @Volatile
     private var client: DirectClient? = null
     private var localRouteActive = false
     private var observer: Job? = null
@@ -195,7 +204,7 @@ class SiloDirectCoordinator(
         if (current == null || account == null || !isAccountLogin(scope, account)) {
             return@withContext MediaTransportAdvice.NotEligible
         }
-        val binding = DirectBinding(current, generation)
+        val binding = DirectBinding(current, generation, ::isServed)
         val advice = try {
             current.mediaTransport()
         } catch (e: CancellationException) {
@@ -210,15 +219,34 @@ class SiloDirectCoordinator(
     /**
      * Opens [plan], the server's `playback_plan` JSON, on the client
      * [binding] names, with [bearer] as its media authorization. Throws
-     * [SiloDirectException] with [ErrorCode.CLOSED] once that client is no
-     * longer the one served, and whatever the bundle throws; neither changes
-     * anything here.
+     * [SiloDirectException] with [ErrorCode.CLOSED] when that client is not
+     * the one served, before the call or once it returns, and whatever the
+     * bundle throws.
+     *
+     * Contract v1 step 7 item 8: the bundle's `openPlan` runs off the calling
+     * thread by itself, so it is called directly, never inside a dispatch of
+     * this coordinator's own. A route that went live is always returned to
+     * the caller or closed here: when the client changed while it opened, or
+     * the caller was cancelled as it returned, it is closed and the call
+     * throws. Nothing here suspends between the route's return and this
+     * function's, so a caller that registers the handle without suspending
+     * first has it registered or closed, never neither.
      */
-    suspend fun openPlan(binding: MediaTransportBinding, plan: String, bearer: String): DirectPlanHandle =
-        withContext(confined) {
-            val bound = (binding as? DirectBinding)?.takeIf(::isServed) ?: throw SiloDirectException(ErrorCode.CLOSED)
-            DirectPlanHandle(bound.client.openPlan(plan, bearer), bound)
+    suspend fun openPlan(binding: MediaTransportBinding, plan: String, bearer: String): DirectPlanHandle {
+        val bound = withContext(confined) { (binding as? DirectBinding)?.takeIf(::isServed) }
+            ?: throw SiloDirectException(ErrorCode.CLOSED)
+        val handle = DirectPlanHandle(bound.client.openPlan(plan, bearer), bound)
+        if (!isServed(bound)) {
+            // The client closed or was replaced while the plan opened: its routes are gone already.
+            closePlan(handle)
+            throw SiloDirectException(ErrorCode.CLOSED)
         }
+        if (!currentCoroutineContext().isActive) {
+            closePlan(handle)
+            throw CancellationException("the caller was cancelled as its plan went live")
+        }
+        return handle
+    }
 
     /** Closes [handle]'s route, once its client is still the one served; a closed client closed it already. */
     fun closePlan(handle: DirectPlanHandle) {

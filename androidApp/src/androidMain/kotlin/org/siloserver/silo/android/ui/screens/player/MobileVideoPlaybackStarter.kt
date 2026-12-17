@@ -458,12 +458,21 @@ internal class MobileVideoPlaybackStarter(
                     pausedTimeout = true,
                     headerAuthenticatedMedia = true,
                     watchPartyPreparation = room?.preparation,
+                    // A room member's start has no preparation without an up-next
+                    // transition; it is a Watch Party start all the same.
+                    watchParty = room != null || !request.roomId.isNullOrBlank(),
                 )
             ) {
                 is ApiResult.Success -> r.data
                 is ApiResult.Error -> return failure(
                     request.contentId,
-                    MobilePlayerStartErrors.START_FAILED_PREFIX + r.message,
+                    // Until a screen renders direct_unavailable with its own string, the
+                    // catalog's "Playback is unavailable right now." stands in, translated.
+                    if (r.error == org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR) {
+                        SERVER_TERMINAL_FALLBACK_MESSAGE
+                    } else {
+                        MobilePlayerStartErrors.START_FAILED_PREFIX + r.message
+                    },
                     diagnosticsCode = PlaybackDiagnosticsCode.START_REQUEST,
                 )
                 is ApiResult.NetworkError -> return failure(

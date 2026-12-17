@@ -30,9 +30,10 @@ import org.siloserver.silo.repository.withRoutePlan
  * steps 6 and 7). Every call goes to the process's coordinator; without one
  * nothing is eligible and nothing opens.
  *
- * A gateway route gets the account's bearer when it opens and again after
- * every token save, and is listed in [DirectGatewayRoutes] while it is open,
- * so the player may reach its loopback origin and nothing else on loopback.
+ * A gateway route gets the bearer of the identity that sent its attempt when
+ * it opens and again after every token save and every `401`, never another
+ * identity's, and is listed in [DirectGatewayRoutes] while it is open, so the
+ * player may reach its loopback origin and nothing else on loopback.
  */
 class SiloDirectPlayback(
     private val tokenManager: TokenManager,
@@ -65,27 +66,31 @@ class SiloDirectPlayback(
     override suspend fun open(plan: PlaybackPlanV3): RouteOpening {
         val source = plan.directSource ?: return RouteOpening.NotOpened
         val owner = coordinator() ?: return RouteOpening.Failed(notRunnable = false, reason = "no_coordinator")
-        val identity = tokenManager.snapshotCurrentScope()
-            ?: return RouteOpening.Failed(notRunnable = false, reason = "no_identity")
-        val bearer = tokenManager.getAccessTokenForScope(identity)?.takeIf(String::isNotBlank)
-            ?: return RouteOpening.Failed(notRunnable = false, reason = "no_bearer")
+        // The attempt's own identity, captured when its start was sent: a scope
+        // that became current since never lends this route its bearer.
+        val identity = source.scope
+        val bearer = bearerFor(identity) ?: return RouteOpening.Failed(notRunnable = false, reason = "no_bearer")
         val handle = try {
             owner.openPlan(source.binding, source.json, bearer)
         } catch (e: CancellationException) {
             throw e
         } catch (e: SiloDirectException) {
             log("plan not opened: ${e.code.wire}")
-            return RouteOpening.Failed(notRunnable = e.code == ErrorCode.PLAN_NOT_RUNNABLE, reason = e.code.wire)
+            return RouteOpening.Failed(
+                notRunnable = e.code == ErrorCode.PLAN_NOT_RUNNABLE,
+                reason = e.code.wire,
+                directOnly = owner.isDirectOnly,
+            )
         } catch (e: Throwable) {
             log("plan not opened: ${e::class.simpleName}")
             return RouteOpening.Failed(notRunnable = false, reason = e::class.simpleName ?: "error")
         }
+        // From here to the return nothing suspends: the caller registers the
+        // route as soon as this returns, or it was closed (contract v1 step 7.8).
         val route = Open(handle, identity, owner)
         val mounted = if (route.isGateway) {
             val routed = runCatching { plan.withRoutePlan(handle.route.plan) }.getOrNull()
-            val listed = routed?.let {
-                DirectGatewayRoutes.register(route, it.stream.url) { fresh -> owner.updateAuthorization(handle, fresh) }
-            }
+            val listed = routed?.let { DirectGatewayRoutes.register(route, it.stream.url) { reauthorize(route) } }
             if (routed == null || listed == null) {
                 owner.closePlan(handle)
                 log("plan not opened: unreadable gateway route")
@@ -102,12 +107,13 @@ class SiloDirectPlayback(
         return RouteOpening.Opened(route, mounted)
     }
 
-    override fun close(route: PlaybackRoute) {
+    override fun close(route: PlaybackRoute, replaced: Boolean) {
         val closing = route as? Open ?: return
         if (!open.remove(closing)) return
-        DirectGatewayRoutes.unregister(closing)
+        DirectGatewayRoutes.unregister(closing, replaced)
         SiloDirect.clearPlaying(closing)
         closing.owner.closePlan(closing.handle)
+        log("plan closed executor=${closing.executor} transport=${closing.mediaTransport}")
     }
 
     override suspend fun dismissPlanActions(plan: PlaybackPlanV3) {
@@ -118,16 +124,22 @@ class SiloDirectPlayback(
     /** Gives every open gateway route the bearer its identity holds now. */
     private suspend fun reauthorize() {
         for (route in open.toList()) {
-            if (!route.isGateway) continue
-            val bearer = try {
-                tokenManager.getAccessTokenForScope(route.identity)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                null
-            }
-            if (!bearer.isNullOrBlank()) route.owner.updateAuthorization(route.handle, bearer)
+            if (route.isGateway) reauthorize(route)
         }
+    }
+
+    /** Gives [route] the bearer its own identity holds now; false without one or when the bundle refused. */
+    private suspend fun reauthorize(route: Open): Boolean {
+        val bearer = bearerFor(route.identity) ?: return false
+        return route.owner.updateAuthorization(route.handle, bearer)
+    }
+
+    private suspend fun bearerFor(identity: AuthScopeSnapshot): String? = try {
+        tokenManager.getAccessTokenForScope(identity)?.takeIf(String::isNotBlank)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
     }
 
     private companion object {

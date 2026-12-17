@@ -111,6 +111,12 @@ internal data class TvSubtitleStageRequest(
      * request like a menu pick. Null for every viewer change.
      */
     val bufferingQuality: BufferingQualityReplan? = null,
+    /**
+     * A change the viewer made rides this request: it asks Silo Direct for a
+     * transport again. False only for the buffering controller's own replan
+     * with nothing of the viewer's merged into it.
+     */
+    val userIntent: Boolean = bufferingQuality == null,
 )
 
 internal data class TvSubtitleManagerStageInput(
@@ -1425,6 +1431,10 @@ internal class TvSubtitleTransactionAdapter(
             },
             qualityChanged = qualityChanged,
             bufferingQuality = bufferingQuality?.replan,
+            userIntent = bufferingQuality == null ||
+                desiredOutputRouteGeneration != committedOutputRouteGeneration ||
+                requested.audioTrackIndex != transition.committed.audioTrackIndex ||
+                requested.identity != transition.committed.identity,
         )
         val staged = try {
             stagedPort.stage(request)
@@ -2702,6 +2712,7 @@ internal class PlaybackSessionManagerTvSubtitleStagedReplanPort(
                 clientPlaybackContext = input.clientPlaybackContext,
                 qualityPair = if (request.qualityChanged) inPlayerQuality(request.qualityPreference) else null,
                 bufferingQuality = request.bufferingQuality,
+                userIntent = request.userIntent,
             )
         ) {
             is ApiResult.Success -> {

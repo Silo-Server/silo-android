@@ -42,8 +42,11 @@ class DirectGatewayTransportTest {
         clients.forEach { it.dispatcher.executorService.shutdown(); it.connectionPool.evictAll() }
     }
 
-    private fun register() = DirectGatewayRoutes.register("route", gatewayStream) { bearer ->
-        authorized += bearer
+    /** The identity the route was opened for: the route reads its bearer, never the request's. */
+    private var routeTokens: TokenManagerImpl? = null
+
+    private fun register() = DirectGatewayRoutes.register("route", gatewayStream) {
+        authorized += routeTokens?.getAccessToken().orEmpty()
         authorizes
     }
 
@@ -145,6 +148,26 @@ class DirectGatewayTransportTest {
         assertEquals(emptyList(), authorized)
     }
 
+    @Test
+    fun `a load error from a replaced route starts no recovery, a live or ended route's still does`() {
+        fun notFound(url: String) = HttpDataSource.InvalidResponseCodeException(
+            404, "Not Found", null, emptyMap(), DataSpec(Uri.parse(url)), byteArrayOf(),
+        )
+        assertNotNull(register())
+        assertFalse(isRetiredDirectRouteError(notFound(gatewayStream), gatewayStream))
+        // A newer open of the session replaced it: the player reads it only until the newer plan mounts.
+        DirectGatewayRoutes.unregister("route", replaced = true)
+        assertTrue(isRetiredDirectRouteError(notFound(gatewayStream), mountedStreamUrl = null))
+        assertTrue(isRetiredDirectRouteError(IllegalStateException("wrapped", notFound(gatewayStream)), null))
+        assertTrue(isRetiredDirectRouteError(IllegalStateException("no request"), gatewayStream))
+        assertFalse(isRetiredDirectRouteError(notFound("https://silo.example/api/v2/stream/session-1"), null))
+        // A route closed because its playback ended is a failure as before.
+        DirectGatewayRoutes.clearForTest()
+        assertNotNull(register())
+        DirectGatewayRoutes.unregister("route")
+        assertFalse(isRetiredDirectRouteError(notFound(gatewayStream), gatewayStream))
+    }
+
     private fun refreshingGateway(
         consent: CleartextOriginConsent? = refusesEveryOrigin,
     ): Triple<TokenManagerImpl, RefreshingHttpDataSource, List<FakeHttpDataSource>> {
@@ -153,6 +176,7 @@ class DirectGatewayTransportTest {
             tokens.setServerUrl("https://silo.example")
             tokens.saveTokens("expired-access", "refresh-token", 3_600)
         }
+        routeTokens = tokens
         val unauthorized = FakeHttpDataSource { spec ->
             throw HttpDataSource.InvalidResponseCodeException(401, "Unauthorized", null, emptyMap(), spec, byteArrayOf())
         }

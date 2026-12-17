@@ -162,11 +162,16 @@ class SequencedPlayback(
 
     /**
      * An attempt whose start asked Silo Direct for its transport: the client
-     * that answered last, and the `media_transport` of the session's current
-     * plan, which a replan the app starts itself sends again. In memory beside
-     * the journal; written only under the mutex.
+     * that answered last, the `media_transport` its start sent (what a replan
+     * the app starts itself sends when its caller names no rendered plan), and
+     * the identity that sent it, whose bearer alone authorizes its routes. In
+     * memory beside the journal; written only under the mutex.
      */
-    private data class AttemptTransport(val binding: MediaTransportBinding, val current: String)
+    private data class AttemptTransport(
+        val binding: MediaTransportBinding,
+        val started: String,
+        val scope: AuthScopeSnapshot,
+    )
 
     private val transports = mutableMapOf<String, AttemptTransport>()
 
@@ -514,7 +519,9 @@ class SequencedPlayback(
                 scopes[entry.attemptId] = current
                 attemptFeatures = attemptFeatures + (entry.attemptId to features)
                 val transport = gated.mediaTransport
-                if (binding != null && transport != null) transports[entry.attemptId] = AttemptTransport(binding, transport)
+                if (binding != null && transport != null) {
+                    transports[entry.attemptId] = AttemptTransport(binding, transport, current)
+                }
             }
             log("start_request quality_preference=${gated.qualityPreference} learned_limit=${gated.learnedLimit} " +
                 "bandwidth_cap_kbps=${gated.bandwidthCapKbps} " +
@@ -635,28 +642,33 @@ class SequencedPlayback(
     /**
      * Whether [request], sent by [scope], may ask Silo Direct for a transport:
      * a header-authenticated start (so not Cast, an audiobook or a server
-     * without the feature) that is not a Watch Party start and does not run
-     * under a borrowed identity. The advice itself checks that a client exists
-     * for [scope]'s account.
+     * without the feature) that is no Watch Party start, with or without a
+     * preparation, and does not run under a borrowed identity. The advice
+     * itself checks that a client exists for [scope]'s account. An attempt
+     * that did not ask never sends `media_transport`, on its start or on any
+     * replan.
      */
     private fun canUseDirect(request: PlaybackStartRequestV3, scope: AuthScopeSnapshot): Boolean =
         HEADER_AUTHENTICATED_MEDIA_V1_FEATURE in request.clientFeatures &&
+            !request.watchParty &&
             request.watchPartyPreparation == null &&
             scope.credentialGenerationId == null
 
-    private fun directUnavailable() = failure(DIRECT_UNAVAILABLE_ERROR, "Direct connection is unavailable.")
+    // The code names the cause for a later screen to render; the message is
+    // one the apps already show, translated, for an unavailable playback.
+    private fun directUnavailable() = failure(DIRECT_UNAVAILABLE_ERROR, PLAYBACK_UNAVAILABLE_MESSAGE)
 
     /**
      * This decision with its plan's server JSON from [body] attached, for an
-     * attempt whose start asked Silo Direct, and the attempt's current
-     * transport moved to the plan's.
+     * attempt whose start asked Silo Direct, with the client that answered
+     * last and the attempt's own identity. The plan the player is on, not
+     * this one, decides what later replans send: see [replan].
      */
     private fun PlaybackDecisionResponseV3.withDirectSource(attemptId: String, body: JsonObject): PlaybackDecisionResponseV3 {
         val known = transports[attemptId] ?: return this
         val plan = playbackPlan ?: return this
         val json = body["playback_plan"] as? JsonObject ?: return this
-        transports[attemptId] = known.copy(current = plan.mediaTransport ?: MEDIA_TRANSPORT_REGULAR)
-        return copy(playbackPlan = plan.copy(directSource = DirectPlanSource(json.toString(), known.binding)))
+        return copy(playbackPlan = plan.copy(directSource = DirectPlanSource(json.toString(), known.binding, known.scope)))
     }
 
     /** Socket authority comes only from the admitted session, never from a fresh capability probe. */
@@ -666,7 +678,17 @@ class SequencedPlayback(
         captured to entry.installationId
     }
 
-    suspend fun replan(sessionId: String, request: PlaybackReplanRequestV3): ApiResult<PlaybackDecisionResponseV3> = mutex.withLock {
+    /**
+     * Sends [request] for [sessionId]. [context] says whether the user asked
+     * for it and which `media_transport` the plan the player is on carries;
+     * see the transport rule below. Without one, its operation decides
+     * whether the user asked, and an app-started one sends the start's.
+     */
+    suspend fun replan(
+        sessionId: String,
+        request: PlaybackReplanRequestV3,
+        context: ReplanTransportContext? = null,
+    ): ApiResult<PlaybackDecisionResponseV3> = mutex.withLock {
         var entry = load().find { it.sessionId == sessionId }
             ?: return@withLock failure("playback_unavailable", "This session has no v2 playback authority. Start playback again.")
         val captured = scope(entry) ?: return@withLock authorityChanged()
@@ -676,16 +698,19 @@ class SequencedPlayback(
         val features = serverFeatures(entry.attemptId)
         val previous = entry.replans.find { it.body["replan_request_id"] == JsonPrimitive(request.replanRequestId) }
         val known = transports[entry.attemptId]
-        // The `media_transport` this replan sends: none for an attempt whose start did not ask Silo
-        // Direct, the first send's for a request sent again, a fresh answer for a user-intent replan,
-        // and the current plan's for any replan the app starts itself.
+        // The `media_transport` this replan sends (contract v1 step 6): none for an attempt whose
+        // start did not ask Silo Direct (a Watch Party start among them), the first send's for a
+        // request sent again, a fresh answer for a user-intent replan (track, quality or output
+        // change the user made) and for any replan whose client is gone, and otherwise, for a
+        // replan the app starts itself, the transport of the plan the player is on.
+        val userIntent = context?.userIntent ?: (request.operation in INTENT_V3_OPERATIONS)
         val transport = when {
             known == null -> null
             previous != null -> (previous.body["media_transport"] as? JsonPrimitive)?.contentOrNull
-            request.operation !in INTENT_V3_OPERATIONS -> known.current
+            !userIntent && known.binding.isLive -> context?.renderedTransport ?: known.started
             else -> {
                 val chosen = when (val advice = mediaTransport.advise(captured)) {
-                    // The client is gone: this attempt still names its transport, and regular needs none.
+                    // No client for this identity: this attempt still names its transport, and regular needs none.
                     MediaTransportAdvice.NotEligible -> MEDIA_TRANSPORT_REGULAR
                     MediaTransportAdvice.Stop -> return@withLock directUnavailable()
                     is MediaTransportAdvice.Send -> {

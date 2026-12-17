@@ -118,7 +118,7 @@ fun serverTerminalUserMessage(message: String): String =
     message.trim().ifEmpty { SERVER_TERMINAL_FALLBACK_MESSAGE }
 
 /** English of [R.string.player_error_playbackUnavailable], kept for logs and tests. */
-const val SERVER_TERMINAL_FALLBACK_MESSAGE: String = "Playback is unavailable right now."
+const val SERVER_TERMINAL_FALLBACK_MESSAGE: String = org.siloserver.silo.repository.PLAYBACK_UNAVAILABLE_MESSAGE
 
 /**
  * The catalog string to show in place of [serverTerminalUserMessage] when the

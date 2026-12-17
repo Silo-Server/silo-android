@@ -33,5 +33,24 @@ sealed interface MediaTransportAdvice {
     data object Stop : MediaTransportAdvice
 }
 
-/** The error code a start or replan answers when [MediaTransportAdvice.Stop] held it back. */
+/**
+ * What the app knows about a replan it sends, for its `media_transport`
+ * (contract v1 step 6): whether the user asked for it (a track, quality or
+ * output change the user made, which asks Silo Direct again), and the
+ * `media_transport` of the plan the player is on, which every replan the app
+ * starts itself sends.
+ */
+data class ReplanTransportContext(val userIntent: Boolean, val renderedTransport: String?)
+
+/**
+ * The error code a start or replan answers when Silo Direct held it back: a
+ * stop advice, or a Direct-only device whose plan the bundle cannot run.
+ */
 const val DIRECT_UNAVAILABLE_ERROR = "direct_unavailable"
+
+/**
+ * The message that goes with [DIRECT_UNAVAILABLE_ERROR] until a screen
+ * renders that code with its own string: the text the apps already show, and
+ * translate, when playback is unavailable, so no new English reaches a screen.
+ */
+const val PLAYBACK_UNAVAILABLE_MESSAGE = "Playback is unavailable right now."

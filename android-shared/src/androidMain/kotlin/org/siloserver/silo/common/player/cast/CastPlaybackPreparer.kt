@@ -828,7 +828,7 @@ internal fun requireCastUrlCredentialCompatibility(url: String) {
         "This playback route requires headers that the Cast receiver cannot supply."
     }
     // A Silo Direct gateway URL is this device's loopback: a receiver cannot reach it (contract v1 step 9).
-    require(!(url.startsWith("http", ignoreCase = true) && parsed.host.let { it.startsWith("127.") || it == "localhost" || it == "::1" })) {
+    require(!org.siloserver.silo.common.player.isLoopbackMediaUrl(url)) {
         "A loopback playback URL cannot be handed to a Cast receiver."
     }
 }

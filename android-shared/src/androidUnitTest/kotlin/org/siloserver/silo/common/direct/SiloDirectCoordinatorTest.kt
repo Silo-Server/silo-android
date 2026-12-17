@@ -779,9 +779,15 @@ class SiloDirectCoordinatorTest {
             adviceFailure?.let { throw it }
             return advice
         }
+        /**
+         * Held open until completed, as a plan that goes live after its caller
+         * was cancelled: like the bundle, the route is returned all the same.
+         */
+        var openGate: CompletableDeferred<Unit>? = null
         override suspend fun openPlan(plan: String, bearer: String): DirectRoute {
             if (closed) throw SiloDirectException(ErrorCode.CLOSED)
             openFailure?.let { throw it }
+            openGate?.let { gate -> kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { gate.await() } }
             calls += "open $plan $bearer"
             return DirectRoute("gateway:$plan", "plan-1", org.siloserver.direct.PlanRoute.Executor.GATEWAY, MediaTransport.DIRECT, false)
                 .also { routes += it }
@@ -860,6 +866,62 @@ class SiloDirectCoordinatorTest {
         runCurrent()
         assertTrue(second.calls.none { it.startsWith("open") || it.startsWith("authorize") || it.startsWith("closePlan") || it.startsWith("dismiss") })
         assertEquals(1, first.calls.count { it.startsWith("closePlan") })
+    }
+
+    @Test
+    fun `a route that goes live after its caller was cancelled is closed, never dropped`() = runTest {
+        val direct = started()
+        val binding = (direct.mediaTransport(own) as org.siloserver.silo.repository.MediaTransportAdvice.Send).binding
+        val client = clients.single()
+        val gate = CompletableDeferred<Unit>()
+        client.openGate = gate
+        var outcome: Throwable? = null
+        val opening = launch { outcome = runCatching { direct.openPlan(binding, "plan-json", "bearer") }.exceptionOrNull() }
+        runCurrent()
+        opening.cancel()
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(outcome is kotlinx.coroutines.CancellationException)
+        assertEquals(listOf("open plan-json bearer", "closePlan gateway:plan-json"),
+            client.calls.filter { it.startsWith("open") || it.startsWith("closePlan") })
+    }
+
+    @Test
+    fun `a route that goes live after its client was replaced is refused`() = runTest {
+        val direct = started()
+        val binding = (direct.mediaTransport(own) as org.siloserver.silo.repository.MediaTransportAdvice.Send).binding
+        val first = clients.single()
+        val gate = CompletableDeferred<Unit>()
+        first.openGate = gate
+        var outcome: Throwable? = null
+        launch { outcome = runCatching { direct.openPlan(binding, "plan-json", "bearer") }.exceptionOrNull() }
+        runCurrent()
+        direct.update(account.copy(serverId = "server-2"))
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(ErrorCode.CLOSED, (outcome as SiloDirectException).code)
+    }
+
+    @Test
+    fun `a binding is live only while its client is the one served`() = runTest {
+        val direct = started()
+        val binding = (direct.mediaTransport(own) as org.siloserver.silo.repository.MediaTransportAdvice.Send).binding
+        assertTrue(binding.isLive)
+        direct.update(account.copy(baseUrl = "https://other.example"))
+        runCurrent()
+        assertFalse(binding.isLive)
+        val newer = (direct.mediaTransport(own.copy(serverUrl = "https://other.example")) as? org.siloserver.silo.repository.MediaTransportAdvice.Send)?.binding
+        newer?.let { assertTrue(it.isLive) }
+    }
+
+    @Test
+    fun `the device's direct-only setting is readable for a start that cannot fall back`() = runTest {
+        val direct = started()
+        assertFalse(direct.isDirectOnly)
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY)
+        runCurrent()
+        assertTrue(direct.isDirectOnly)
     }
 
     @Test

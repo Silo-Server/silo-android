@@ -2704,6 +2704,13 @@ class PlayerViewModel(
         if (state.isNextUpTransitioning && (state.isLoading || mediaMountGeneration == null)) {
             return
         }
+        // The player is still reading a Silo Direct route that a newer open of
+        // its session replaced (a local 404); the plan that replaced it is on its
+        // way to the player, so this is no playback failure.
+        if (org.siloserver.silo.common.player.isRetiredDirectRouteError(error, state.streamUrl)) {
+            Log.i(TAG, "player_error ignored: retired Direct route error=${error.errorCodeName}")
+            return
+        }
         // The recovery request reports this to the server; it is never shown.
         val message = error.localizedMessage?.takeIf { msg -> msg.isNotBlank() }
             ?: "Playback failed. Please try again."
@@ -3075,6 +3082,10 @@ class PlayerViewModel(
                 clientPlaybackContext = playbackContext,
                 qualityPair = qualityPair,
                 bufferingQuality = bufferingQuality,
+                // A network move of the quality pair is not the user's change: it
+                // sends the playing plan's transport instead of asking Silo Direct.
+                userIntent = qualityPair == null &&
+                    PlaybackSessionManager.isUserIntentReplan(classification, bufferingQuality),
             )
             // Returning on a stale generation is not enough on its own. By the
             // time this call returns, the manager has already committed and
@@ -4176,12 +4187,15 @@ class PlayerViewModel(
                 }
                 var failureMessage: PlayerMessage? = null
 
+                val seekRequest = request
                 if (request.mode == ServerSeekRecoveryMode.REANCHOR) {
                     val result = playbackSessionManager.reanchorActiveVideoSession(
                         positionSeconds = request.targetSourceSec,
                         diagnostics = operationDiagnostics,
+                        isCurrent = { isCurrentServerSeek(seekRequest, recoveryGeneration) },
                     )
                     if (recoveryGeneration != playbackRecoveryGeneration) return
+                    mountOpenedDirectResultIfDropped(result, before, request, recoveryGeneration)
                     val latestAfterReanchor = queuedServerSeek
                     if (latestAfterReanchor != null) {
                         queuedServerSeek = null
@@ -4282,8 +4296,10 @@ class PlayerViewModel(
                     diagnostics = fallback.diagnostics,
                     capabilities = refreshedCapabilities,
                     clientPlaybackContext = refreshedContext,
+                    isCurrent = { isCurrentServerSeek(seekRequest, recoveryGeneration) },
                 )
                 if (recoveryGeneration != playbackRecoveryGeneration) return
+                mountOpenedDirectResultIfDropped(fallbackResult, before, request, recoveryGeneration)
                 val latestAfterFallback = queuedServerSeek
                 if (latestAfterFallback != null) {
                     queuedServerSeek = null
@@ -4408,12 +4424,39 @@ class PlayerViewModel(
         activeSeekId == request.seekId &&
         queuedServerSeek == null
 
+    /**
+     * Mounts a seek result whose Silo Direct plan the manager already opened
+     * when the seek it answers is no longer current. The open retired the
+     * route the player is reading, so dropping the result would leave the
+     * player on dead URLs: the result is mounted, and a newer seek then runs
+     * from it. The manager opens nothing for a seek already superseded when
+     * its result arrives, so this covers only a change during the open.
+     */
+    private suspend fun mountOpenedDirectResultIfDropped(
+        result: ApiResult<VideoSessionStartV3>,
+        before: PlayerUiState,
+        request: ServerSeekRecoveryRequest,
+        recoveryGeneration: Long,
+    ) {
+        val decision = (result as? ApiResult.Success)?.data as? VideoSessionStartV3.Ready ?: return
+        if (decision.plan.directSource == null || isCurrentServerSeek(request, recoveryGeneration)) return
+        adoptSeekRecoveryDecision(decision, before, request, recoveryGeneration, force = true)
+    }
+
     private suspend fun adoptSeekRecoveryDecision(
         decision: VideoSessionStartV3.Ready,
         before: PlayerUiState,
         request: ServerSeekRecoveryRequest,
         recoveryGeneration: Long,
+        /** Mount even though the seek moved on: see [mountOpenedDirectResultIfDropped]. */
+        force: Boolean = false,
     ) {
+        fun isCurrentServerSeek(request: ServerSeekRecoveryRequest, recoveryGeneration: Long): Boolean =
+            if (force) {
+                recoveryGeneration == playbackRecoveryGeneration
+            } else {
+                this@PlayerViewModel.isCurrentServerSeek(request, recoveryGeneration)
+            }
         if (!isCurrentServerSeek(request, recoveryGeneration)) return
         val fileId = before.versions.getOrNull(before.selectedVersionIndex)?.fileId ?: return
         val expectedFileId = before.playbackPlan?.effectiveMediaFileId ?: fileId
