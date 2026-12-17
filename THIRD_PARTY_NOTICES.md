@@ -24,6 +24,14 @@ The Dolby Vision bridge AAR is built from the `dolby_vision` crate in [`quietvoi
 
 The packaged AAR uses the lock recorded in `outputs.packagedCargoLockSha256`. The current lock in `source.cargoLockSha256` updates serde_json to 1.0.157 to address RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. Only the benchmark harness depends on it for this build.
 
+## Silo Direct
+
+Both apps package the Silo Direct Android bundle, `org.siloserver:direct-android`: Kotlin classes over a Go library, `libgojni.so`, for arm64-v8a, armeabi-v7a and x86_64. It is built from [`Silo-Server/silo-direct`](https://github.com/Silo-Server/silo-direct/tree/a108008edf44dca9faa3c4a4f96c05e2929efde0) at commit `a108008edf44dca9faa3c4a4f96c05e2929efde0` with `scripts/build-silo-direct-aar.sh`, and is not checked in. Build and source instructions are in [scripts/README-silo-direct-aar.md](scripts/README-silo-direct-aar.md).
+
+At that commit silo-direct has no license file and no release. Its engine is [`github.com/darthShadow/shunpike` v0.2.2](https://github.com/darthShadow/shunpike/tree/v0.2.2), whose Go code is linked into the library and whose Android Kotlin glue is compiled into the bundle. shunpike is distributed under the BSD-3-Clause license, Copyright (c) 2026, darthShadow.
+
+The library also links the other Go modules in silo-direct's `go.mod` and the Go runtime. Their notices are not listed here yet: a silo-direct release owes its own license and the notice list for that module graph, and this section must carry both before a build with the bundle is distributed.
+
 ## TMDB Logo
 
 `android-shared/src/androidMain/res/drawable/tmdb_logo.xml` is TMDB's approved "alt short" logo from <https://www.themoviedb.org/about/logos-attribution>, converted to a VectorDrawable without changing its shape or colours. It is a trademark of TMDB and is not covered by this repository's license. Silo shows it next to TMDB scores; keep it unmodified and less prominent than Silo's own branding.
