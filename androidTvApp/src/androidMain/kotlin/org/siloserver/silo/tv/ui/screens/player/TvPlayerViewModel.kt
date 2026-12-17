@@ -5,18 +5,25 @@ package org.siloserver.silo.tv.ui.screens.player
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsSeekEvent
+import org.siloserver.silo.common.direct.SiloDirect
+import org.siloserver.silo.common.i18n.EnglishText
 import org.siloserver.silo.common.player.AudioOutput
 import org.siloserver.silo.common.player.AudioOutputPath
+import org.siloserver.silo.common.player.directUnavailableMessageRes
 import org.siloserver.silo.common.player.failedRendererTrackType
 import org.siloserver.silo.common.player.failureDiagnostics
 import org.siloserver.silo.common.player.failureClassification
 import org.siloserver.silo.common.player.hasDamagedVideoSample
 import org.siloserver.silo.common.player.DamagedVideoRecovery
+import org.siloserver.silo.common.player.isDirectUnavailable
 import org.siloserver.silo.common.player.renderedVideoFrames
 import org.siloserver.silo.common.player.claimDamagedVideoSample
 import org.siloserver.silo.common.player.damagedSampleSeconds
 import org.siloserver.silo.common.player.failedDamageSkip
 import org.siloserver.silo.common.player.resolveInProcessError
+import org.siloserver.silo.common.player.switchConnectionPathToAutomatic
+import org.siloserver.silo.common.settings.activeAccountIds
+import org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR
 import org.siloserver.silo.tv.BuildConfig
 import android.os.SystemClock
 import android.util.Log
@@ -1027,6 +1034,8 @@ class TvPlayerViewModel(
     trickplayManifests: org.siloserver.silo.playback.trickplay.TrickplayManifestSource? = null,
     /** Stamps the series return with the identity generation it was recorded under. */
     private val identityTransitions: org.siloserver.silo.network.IdentityTransitionBarrier? = null,
+    /** The active saved account, whose connection path Switch to Automatic sets. Optional for tests. */
+    private val serverRegistry: org.siloserver.silo.network.ServerRegistry? = null,
 ) : ViewModel() {
 
     companion object {
@@ -1361,6 +1370,11 @@ class TvPlayerViewModel(
          * (fresh probe + reload) plus Try Anyway, rather than a generic failure.
          */
         val serverUnreachable: Boolean = false,
+        /**
+         * The [error] the Direct-unavailable stop set: while [error] still is
+         * this text, the error screen offers Switch to Automatic.
+         */
+        val directUnavailableStop: String? = null,
         val title: String = "",
         val seriesTitle: String? = null,
         val year: Int? = null,
@@ -1648,9 +1662,12 @@ class TvPlayerViewModel(
             )
             if (!current) return@launch
             lastAdoptedSessionId = null
+            val stop = directUnavailableError()
             _uiState.update {
                 it.copy(
-                    error = SERVER_TERMINAL_FALLBACK_MESSAGE,
+                    error = stop.message,
+                    errorRes = stop,
+                    directUnavailableStop = stop.message,
                     isLoading = false,
                     isBuffering = false,
                     isPlaying = false,
@@ -1664,6 +1681,33 @@ class TvPlayerViewModel(
             }
         }
         return true
+    }
+
+    /** The Direct-unavailable stop's text: the device limit when that is why, else that Direct is unavailable. */
+    private fun directUnavailableError(): TvPlayerErrorRes {
+        val res = directUnavailableMessageRes(SiloDirect.coordinator?.state?.value)
+        return TvPlayerErrorRes(EnglishText.string(res) ?: DIRECT_UNAVAILABLE_ERROR, res)
+    }
+
+    /** A start that ended in `direct_unavailable`: the Direct-unavailable stop, with nothing to stop. */
+    private fun failDirectUnavailable() {
+        val stop = directUnavailableError()
+        fail(stop.message, stop.res)
+        _uiState.update { it.copy(directUnavailableStop = stop.message) }
+    }
+
+    /**
+     * The Direct-unavailable stop's Switch to Automatic: sets the active
+     * account's connection path to Automatic, then plays again from where the
+     * stopped session had got to ([retry]). Back and Retry stay as they were.
+     */
+    fun switchToAutomatic() {
+        val state = _uiState.value
+        if (state.error == null || state.error != state.directUnavailableStop) return
+        val accounts = serverRegistry?.activeAccountIds() ?: return
+        viewModelScope.launch {
+            if (switchConnectionPathToAutomatic(playerSettingsStore, accounts, SiloDirect.states)) retry()
+        }
     }
 
     /** `replacement_required` starts a new attempt once per failure. */
@@ -1783,6 +1827,7 @@ class TvPlayerViewModel(
                 // must not end the playback that replaced it.
                 if (_uiState.value.sessionId == sessionId) leaveServerEndedSession(PlaybackServerEnd.PAUSED_TIMEOUT)
             },
+            onDirectUnavailable = { _uiState.value.sessionId?.let(::stopDirectUnavailable) },
         ),
         settlementScope = TvSubtitleSettlementOwner.scope,
         persistencePort = object : TvSubtitlePersistencePort {
@@ -2519,6 +2564,11 @@ class TvPlayerViewModel(
             // start solo playback first.
             loadContent(startPositionOverride = resumePositionOverride, playIntent = true)
         }
+    }
+
+    /** The mounted stream's network path, for the stats' Connection path row. */
+    fun onConnectionPath(path: org.siloserver.silo.common.player.ConnectionPathLabel?) {
+        _uiState.update { it.copy(stats = it.stats.copy(connectionPath = path)) }
     }
 
     fun onBackendCapabilities(capabilities: VideoBackendCapabilities) {
@@ -3585,6 +3635,8 @@ class TvPlayerViewModel(
                                 message = result.message,
                                 messageRes = result.messageRes,
                             )
+                        } else if (result.directUnavailable) {
+                            failDirectUnavailable()
                         } else if (preserveCurrentPlaybackOnFailure) {
                             failReplacementLoad(result.message, result.messageRes)
                         } else {
@@ -4153,7 +4205,9 @@ class TvPlayerViewModel(
                 is ApiResult.Error -> {
                     cancelPendingCatalogSubtitle()
                     val serverEnd = result.playbackServerEnd()
-                    if (serverEnd != null) {
+                    if (result.isDirectUnavailable()) {
+                        state.sessionId?.let(::stopDirectUnavailable)
+                    } else if (serverEnd != null) {
                         leaveServerEndedSession(serverEnd)
                     } else {
                         onReplanRequestFailed(classification, notice, result.message)
@@ -5128,6 +5182,9 @@ class TvPlayerViewModel(
                         if (result.playbackServerEnd() == PlaybackServerEnd.PAUSED_TIMEOUT) {
                             // The session is over; a pinned recovery would get the same answer.
                             leaveServerEndedSession(PlaybackServerEnd.PAUSED_TIMEOUT)
+                        } else if (result.isDirectUnavailable()) {
+                            // A Direct-only device: no recovery over the regular path.
+                            _uiState.value.sessionId?.let(::stopDirectUnavailable)
                         } else if (result.error == "seek_reanchor_not_supported") {
                             handleSeekRecoveryFailure(
                                 request,
@@ -5237,6 +5294,10 @@ class TvPlayerViewModel(
                 if (!isCurrentSeekRecovery(request)) return
                 if (result.playbackServerEnd() == PlaybackServerEnd.PAUSED_TIMEOUT) {
                     leaveServerEndedSession(PlaybackServerEnd.PAUSED_TIMEOUT)
+                    return
+                }
+                if (result.isDirectUnavailable()) {
+                    _uiState.value.sessionId?.let(::stopDirectUnavailable)
                     return
                 }
                 val message = if (result.error == "seek_reanchor_not_supported") {

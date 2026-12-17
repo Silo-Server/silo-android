@@ -259,7 +259,11 @@ class PlaybackSessionManagerDirectRouteTest {
                 override fun freshEstimateKbps(serverId: String?, allowsLocalRoute: Boolean): Int? = probeEstimate
             },
             routes = opener,
+            localRoute = { localRoute },
         )
+
+        /** The app's active Local route. */
+        var localRoute: org.siloserver.silo.network.localroute.LocalRoute? = null
 
         suspend fun start(deferPublication: Boolean = false, watchParty: Boolean = false): ApiResult<VideoSessionStartV3> = manager.startVideoSessionV3(
             fileId = 42,
@@ -1332,6 +1336,118 @@ class PlaybackSessionManagerDirectRouteTest {
         val refused = assertIs<ApiResult.Error>(directOnly.manager.reanchorActiveVideoSession(positionSeconds = 45.0))
         assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, refused.error)
         assertEquals(1, directOnly.replanBodies.size)
+    }
+
+    /** A Local route for the harness's saved address, and one for another server's. */
+    private val coveringRoute = org.siloserver.silo.network.localroute.LocalRoute(
+        serverId = "server-1",
+        savedOrigin = checkNotNull(org.siloserver.silo.network.httpOrigin("https://example.invalid")),
+        localOrigin = org.siloserver.silo.network.HttpOrigin("https", "192.168.1.10", 443),
+        generation = 1,
+    )
+    private val otherRoute = coveringRoute.copy(savedOrigin = checkNotNull(org.siloserver.silo.network.httpOrigin("https://other.invalid")))
+
+    /**
+     * Contract v1 step 7 item 5 on each path that adopts a plan: on a
+     * Direct-only device a regular plan the server answered to a Direct
+     * attempt plays only on the active Local route, else it is never opened
+     * and the call answers direct_unavailable.
+     */
+    private suspend fun regularPlanOnDirectOnly(
+        route: org.siloserver.silo.network.localroute.LocalRoute?,
+        path: AdoptionPath,
+    ): Pair<Harness, ApiResult<*>> {
+        val harness = Harness(
+            ArrayDeque(listOf(decision(plan("s1"), seek = true))),
+            replans = ArrayDeque(listOf(decision(plan("s1", planId = path.planId, transport = MEDIA_TRANSPORT_REGULAR), seek = true))),
+        )
+        harness.ready()
+        harness.opener.directOnly = true
+        harness.localRoute = route
+        harness.opener.answers += { app(it) }
+        return harness to path.adopt(harness)
+    }
+
+    /** One way a plan is adopted after the start; a re-anchor keeps the plan ID, only moving its transport. */
+    private class AdoptionPath(val name: String, val planId: String, val adopt: suspend Harness.() -> ApiResult<*>)
+
+    private val adoptionPaths = listOf(
+        AdoptionPath("replan", "plan-r1") { manager.commitStagedVideoReplan(stage()) },
+        AdoptionPath("seek re-anchor", "plan-s1") { manager.reanchorActiveVideoSession(positionSeconds = 45.0) },
+        AdoptionPath("seek recovery", "plan-r1") {
+            manager.recoverActiveVideoSessionAfterSeek(positionSeconds = 30.0, classification = "seek_reanchor_failed")
+        },
+    )
+
+    @Test
+    fun `a Direct-only device refuses a regular plan off its Local route on every adoption path`() = runTest {
+        // The start.
+        for (route in listOf(null, otherRoute)) {
+            val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)))
+            harness.opener.directOnly = true
+            harness.localRoute = route
+            val refused = assertIs<ApiResult.Error>(harness.start(), "$route")
+            assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, refused.error)
+            assertEquals(emptyList(), harness.opener.opened, "never opened")
+            assertEquals(listOf("s1"), harness.stopped, "its session stopped")
+            assertEquals(1, harness.startBodies.size, "no second start over regular")
+        }
+        // The replan and both seeks: refused before opening; the Direct route playing now stays live.
+        for (path in adoptionPaths) {
+            val name = path.name
+            for (route in listOf(null, otherRoute)) {
+                val (harness, result) = regularPlanOnDirectOnly(route, path)
+                assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(result, name).error, name)
+                assertEquals(listOf("plan-s1"), harness.opener.opened, name)
+                assertEquals("plan-s1", harness.opener.live.getValue("s1").name, name)
+                assertEquals(1, harness.replanBodies.size, "$name sends nothing more")
+            }
+        }
+    }
+
+    @Test
+    fun `a Direct-only device plays a regular plan its Local route covers on every adoption path`() = runTest {
+        val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)))
+        harness.opener.directOnly = true
+        harness.localRoute = coveringRoute
+        harness.opener.answers += { app(it) }
+        assertEquals("plan-s1", harness.ready().plan.planId)
+        for (path in adoptionPaths) {
+            val (adopted, result) = regularPlanOnDirectOnly(coveringRoute, path)
+            val ready = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<*>>(result, path.name).data, path.name)
+            assertEquals(path.planId, ready.plan.planId, path.name)
+            assertEquals(MEDIA_TRANSPORT_REGULAR, ready.plan.mediaTransport, path.name)
+            assertEquals(listOf("plan-s1", path.planId), adopted.opener.opened, path.name)
+        }
+    }
+
+    @Test
+    fun `the Direct-only rule refuses only a non-Direct plan whose attempt asked Silo Direct, off the Local route`() {
+        val scope = AuthScopeSnapshot("server-1", "profile-1", "https://example.invalid", "proof")
+        val asked = org.siloserver.silo.model.playback.DirectPlanSource("{}", Binding, scope, MEDIA_TRANSPORT_DIRECT)
+        val regular = plan("s1", transport = MEDIA_TRANSPORT_REGULAR)
+        assertTrue(directOnlyRefuses(true, regular.copy(directSource = asked), null))
+        assertTrue(directOnlyRefuses(true, regular.copy(directSource = asked, mediaTransport = null), otherRoute))
+        assertFalse(directOnlyRefuses(true, regular.copy(directSource = asked), coveringRoute))
+        assertFalse(directOnlyRefuses(true, plan("s1").copy(directSource = asked), null), "a Direct plan")
+        assertFalse(directOnlyRefuses(false, regular.copy(directSource = asked), null), "an automatic device")
+        assertFalse(directOnlyRefuses(true, regular, null), "an attempt that never asked")
+        // An absolute URL on another origin, or off /api/, is not the route's.
+        assertTrue(directOnlyRefuses(true, regular.copy(directSource = asked, stream = regular.stream.copy(url = "https://cdn.invalid/api/v2/x.m3u8")), coveringRoute))
+        assertTrue(directOnlyRefuses(true, regular.copy(directSource = asked, stream = regular.stream.copy(url = "/stream/v3/x.m3u8")), coveringRoute))
+    }
+
+    @Test
+    fun `an automatic device and an attempt that never asked Silo Direct play a regular plan anywhere`() = runTest {
+        // Automatic: no Local route needed.
+        val automatic = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)))
+        automatic.opener.answers += { app(it) }
+        automatic.ready()
+        // Direct-only, but the attempt never asked Silo Direct (no client, a borrowed identity, Watch Party).
+        val unasked = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.NotEligible)
+        unasked.opener.directOnly = true
+        unasked.ready()
+        assertEquals(emptyList(), unasked.opener.opened)
     }
 
     @Test

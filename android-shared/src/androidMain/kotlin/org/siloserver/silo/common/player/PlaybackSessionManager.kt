@@ -56,6 +56,8 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.acceptsMetadataOwner
+import org.siloserver.silo.network.localroute.LocalRoute
+import org.siloserver.silo.network.localroute.LocalRoutes
 import org.siloserver.silo.repository.PlaybackRepository
 import org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR
 import org.siloserver.silo.repository.PLAYBACK_UNAVAILABLE_MESSAGE
@@ -214,6 +216,12 @@ open class PlaybackSessionManager(
      * [PlaybackRouteOpener.None], and their attempts never ask Silo Direct.
      */
     private val routes: PlaybackRouteOpener = PlaybackRouteOpener.None,
+    /**
+     * The app's active Local route, read as each plan is adopted: on a
+     * Direct-only device a plan that is not Direct plays only on a URL it
+     * covers (contract v1 step 7 item 5).
+     */
+    private val localRoute: () -> LocalRoute? = { LocalRoutes.state.active.value },
 ) : DirectSessionControl {
     private data class ActiveVideoAttempt(
         val fileId: Int,
@@ -464,6 +472,12 @@ open class PlaybackSessionManager(
         val source = plan.directSource ?: return RouteOpening.NotOpened
         // Already the session's route (a route adoption with no server call): it plays on as mounted.
         if (sessionRoutes[sessionId]?.source === source) return RouteOpening.NotOpened
+        // Contract v1 step 7 item 5: the bundle raises nothing for a regular plan, so the app stops it
+        // here, before it is opened, and the route playing now stays as it is.
+        if (directOnlyRefuses(routes.isDirectOnly, plan, localRoute())) {
+            Log.w(TAG, "direct_only_refused transport=${plan.mediaTransport}")
+            return RouteOpening.Failed(notRunnable = false, reason = "regular_on_direct_only", refused = true)
+        }
         // Marked before the open, which closes it inside the bundle once its successor is live.
         val replaced = sessionRoutes[sessionId]?.also { routes.replacing(it.route) }
         val opening = try {
@@ -806,12 +820,13 @@ open class PlaybackSessionManager(
 
     /**
      * The plan the player mounts after [opening]: the route's, or this one when
-     * nothing opened. Null for a Direct plan the bundle could not open, which
-     * must not play.
+     * nothing opened. Null for a Direct plan the bundle could not open, and
+     * for a plan a Direct-only device refused ([directOnlyRefuses]): neither
+     * may play.
      */
     private fun PlaybackPlanV3.mountedAfter(opening: RouteOpening): PlaybackPlanV3? = when (opening) {
         is RouteOpening.Opened -> opening.plan
-        is RouteOpening.Failed -> takeUnless { mediaTransport == MEDIA_TRANSPORT_DIRECT }
+        is RouteOpening.Failed -> takeUnless { mediaTransport == MEDIA_TRANSPORT_DIRECT || opening.refused }
         RouteOpening.NotOpened -> this
     }
 

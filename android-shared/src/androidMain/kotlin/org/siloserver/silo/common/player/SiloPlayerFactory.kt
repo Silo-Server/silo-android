@@ -42,6 +42,7 @@ import androidx.media3.extractor.text.SubtitleExtractor
 import androidx.media3.extractor.text.SubtitleParser
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.extractor.ts.TsExtractor
+import kotlinx.coroutines.flow.Flow
 import org.siloserver.silo.network.apiv2.AuthorizedMediaOrigin
 import org.siloserver.silo.network.httpOrigin
 import org.siloserver.silo.network.localroute.LocalRouteHeaders
@@ -183,6 +184,11 @@ class SiloPlayerFactory(
     )
 
     @Volatile private var mediaRouteScope: MediaRouteScope? = null
+
+    private val mountedPath = MutableStateFlow<MountedStreamPath?>(null)
+
+    /** The path the mounted video stream travels, for the stats (contract v1 step 11): see [connectionPathLabels]. */
+    val connectionPath: Flow<ConnectionPathLabel?> = connectionPathLabels(mountedPath, LocalRoutes.state.active)
 
     /** Set while solo video plays at a speed other than 1x; see [PlaybackSpeedAudioPolicy]. */
     @Volatile private var decodedAudioForSpeed: Boolean = false
@@ -762,6 +768,7 @@ class SiloPlayerFactory(
             allowsLocalRoute = allowsLocalRoute,
             isPlaylist = mimeType == MimeTypes.APPLICATION_M3U8,
         )
+        mountedPath.value = MountedStreamPath(mountInstanceId, isLoopbackMediaUrl(absoluteUrl), mediaRouteScope?.generation)
         val subtitleConfigurations =
             subtitleManager.buildSubtitleConfigurations(subtitles, serverUrl)
 
@@ -846,9 +853,8 @@ class SiloPlayerFactory(
             ?.let { return it }
         val route = LocalRoutes.state.active.value?.takeIf { route ->
             allowsLocalRoute &&
-                streamUri.path.orEmpty().startsWith("/api/") &&
                 httpOrigin(serverUrl) == route.savedOrigin &&
-                httpOrigin(streamUri.toString()) == route.savedOrigin
+                localRouteCarries(route, streamUri.toString())
         }
         return MediaRouteScope(streamUri, route?.generation, isPlaylist)
     }

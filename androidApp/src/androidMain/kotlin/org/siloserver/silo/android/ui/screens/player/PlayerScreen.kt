@@ -782,6 +782,10 @@ fun PlayerScreen(
             viewModel.onBackendCapabilities(backend.capabilities)
         }
     }
+    // The stats' Connection path row follows each mount and the Local route.
+    LaunchedEffect(videoBackend) {
+        videoBackend?.connectionPath?.collect(viewModel::onConnectionPath)
+    }
 
     DisposableEffect(context) {
         val sessionToken = SessionToken(
@@ -1959,6 +1963,12 @@ fun PlayerScreen(
                         }
                         OutlinedButton(onClick = { viewModel.playIgnoringServerReachability() }) {
                             Text(stringResource(CommonR.string.player_tryAnyway))
+                        }
+                    }
+                    // Silo rule 5: a Direct-only device that cannot play offers the one-tap switch.
+                    if (uiState.error is PlayerMessage.DirectUnavailable) {
+                        Button(onClick = { viewModel.switchToAutomatic() }) {
+                            Text(stringResource(CommonR.string.player_error_switchToAutomatic))
                         }
                     }
                 }

@@ -1,9 +1,13 @@
 package org.siloserver.silo.common.player
 
 import java.util.concurrent.ConcurrentHashMap
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.siloserver.silo.model.playback.MEDIA_TRANSPORT_DIRECT
 import org.siloserver.silo.model.playback.MEDIA_TRANSPORT_REGULAR
 import org.siloserver.silo.model.playback.PlaybackPlanV3
 import org.siloserver.silo.network.canonicalHttpOrigin
+import org.siloserver.silo.network.httpOrigin
+import org.siloserver.silo.network.localroute.LocalRoute
 
 /**
  * Opens the plans the player adopts through Silo Direct and closes them
@@ -90,8 +94,41 @@ sealed interface RouteOpening {
      * been closed again (its client closed, or its caller was cancelled), so
      * the route it was to replace is closed too. What follows is decided by
      * the session manager alone, from [PlaybackRouteOpener.isDirectOnly].
+     * [refused]: never opened, because a Direct-only device may not play the
+     * plan ([directOnlyRefuses]).
      */
-    data class Failed(val notRunnable: Boolean, val reason: String, val routeLost: Boolean = false) : RouteOpening
+    data class Failed(
+        val notRunnable: Boolean,
+        val reason: String,
+        val routeLost: Boolean = false,
+        val refused: Boolean = false,
+    ) : RouteOpening
+}
+
+/**
+ * Whether a Direct-only device ([directOnly]) refuses [plan] (contract v1
+ * step 7 item 5, Silo rule 5): a plan whose attempt asked Silo Direct, that is
+ * not Direct, and whose stream the active Local route ([localRoute]) does not
+ * carry. A plan whose attempt never asked Silo Direct (Cast, Watch Party, a
+ * borrowed identity, no client for the account) is not refused.
+ */
+fun directOnlyRefuses(directOnly: Boolean, plan: PlaybackPlanV3, localRoute: LocalRoute?): Boolean {
+    val source = plan.directSource ?: return false
+    if (!directOnly || plan.mediaTransport == MEDIA_TRANSPORT_DIRECT) return false
+    // A relative stream URL is on the saved address of the identity that sent the attempt.
+    return !localRouteCarries(localRoute, resolvePlaybackStreamUrl(source.scope.serverUrl, plan.stream.url))
+}
+
+/**
+ * Whether the player sends a stream at [streamUrl] over [route], as
+ * [SiloPlayerFactory] decides when it mounts one: video on the saved
+ * address under `/api/`. The player also keeps Watch Party streams off the
+ * route; those never ask Silo Direct.
+ */
+fun localRouteCarries(route: LocalRoute?, streamUrl: String): Boolean {
+    route ?: return false
+    val path = streamUrl.toHttpUrlOrNull()?.encodedPath ?: return false
+    return path.startsWith("/api/") && httpOrigin(streamUrl) == route.savedOrigin
 }
 
 /**
