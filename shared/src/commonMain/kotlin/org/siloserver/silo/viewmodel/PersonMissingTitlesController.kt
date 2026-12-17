@@ -221,13 +221,24 @@ class PersonMissingTitlesController(
                     } else if (!first && !wasOff && available == false) {
                         capabilityProbe?.cancel()
                         capabilityResolved = false
+                    } else if (!first && wasDenied && switchedOff && capabilityRefused()) {
+                        // No longer denied, only switched off: a capability
+                        // that refused this profile may allow browsing again.
+                        capabilityProbe?.cancel()
+                        capabilityResolved = false
                     }
                     if (!capabilityResolved) probeCapability()
                 }
             }
             // Back from the background: the profile may have been blocked or
-            // unblocked meanwhile without the status showing it.
-            scope.launch { requestsFeature.foregroundReturns.collect { recheckCapability() } }
+            // unblocked meanwhile without the status showing it. The status
+            // did answer, so a failed check of this page's is settled too.
+            scope.launch {
+                requestsFeature.foregroundReturns.collect {
+                    endRequestsCheck()
+                    recheckCapability()
+                }
+            }
             // The shell probes at start; a page opened before it answered, or
             // after it failed, asks again rather than staying inert.
             probeRequestsIfUnknown()
@@ -453,6 +464,7 @@ class PersonMissingTitlesController(
         }
         val run = generation
         val since = lastHeardSequence
+        val settledSince = settlementsSeen
         _state.update { it.copy(isLoadingMore = true) }
         loadJob = scope.launch {
             val result = repository.personMissingTitles(personId, mediaType, cursor, PageSize)
@@ -475,7 +487,7 @@ class PersonMissingTitlesController(
             _state.update {
                 when (result) {
                     is ApiResult.Success -> {
-                        val items = (it.items + result.data.items.withEventsAfter(since)).distinctBy(PersonMissingTitlesState::key)
+                        val items = (it.items + result.data.items.withChangesAfter(since, settledSince)).distinctBy(PersonMissingTitlesState::key)
                         emptyPages = if (items.size == it.items.size) emptyPages + 1 else 0
                         val hasMore = result.data.page.hasMore && nextCursor != null
                         // A cursor that names itself, or page after page of
@@ -505,6 +517,7 @@ class PersonMissingTitlesController(
         listStale = false
         val run = ++generation
         val since = lastHeardSequence
+        val settledSince = settlementsSeen
         loadJob?.cancel()
         _state.update {
             it.copy(
@@ -530,7 +543,7 @@ class PersonMissingTitlesController(
                     is ApiResult.Success -> it.copy(
                         isLoading = false,
                         tmdbLinked = result.data.tmdbLinked,
-                        items = result.data.items.withEventsAfter(since).distinctBy(PersonMissingTitlesState::key),
+                        items = result.data.items.withChangesAfter(since, settledSince).distinctBy(PersonMissingTitlesState::key),
                         hasMore = result.data.page.hasMore && nextCursor != null,
                         pagesRead = it.pagesRead + 1,
                     )
@@ -545,10 +558,27 @@ class PersonMissingTitlesController(
         _state.update { it.copy(actionMessage = null) }
     }
 
-    /** These titles with the request events heard after [since], which the read could not include. */
-    private fun List<PersonMissingTitle>.withEventsAfter(since: Long): List<PersonMissingTitle> = map { title ->
-        val event = heard[PersonMissingTitlesState.key(title)]?.takeIf { it.sequence > since }
-        if (event == null) title else title.copy(result = title.result.applyingRequestEvent(event))
+    /**
+     * These titles with what landed after the read began, which it could not
+     * include: request events heard after [since], and hold settlements newer
+     * than [settledSince] that read a request. A settlement can carry no
+     * record (someone else's request), so no event replays it; without this
+     * a read that was out when it landed would offer Request again.
+     */
+    private fun List<PersonMissingTitle>.withChangesAfter(since: Long, settledSince: Long): List<PersonMissingTitle> {
+        val settled = repository.submissionHolds.value.settled
+        return map { title ->
+            val event = heard[PersonMissingTitlesState.key(title)]?.takeIf { it.sequence > since }
+            val settlement = settled[RequestDetailCache.Key(title.result.mediaType, title.result.tmdbId)]
+                ?.takeIf { it.sequence > settledSince }
+            val settledRequest = settlement?.request
+            when {
+                settledRequest != null && (event == null || settlement.sequence > event.sequence) ->
+                    title.copy(result = title.result.copy(request = settledRequest))
+                event != null -> title.copy(result = title.result.applyingRequestEvent(event))
+                else -> title
+            }
+        }
     }
 
     /**

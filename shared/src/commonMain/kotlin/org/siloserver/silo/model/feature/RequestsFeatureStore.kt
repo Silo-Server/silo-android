@@ -152,9 +152,9 @@ class RequestsFeatureStore(
      */
     suspend fun refreshAfterReturnToForeground() {
         val before = _access.value
-        refresh()
-        // A changed status already sets off its own checks.
-        if (_access.value == before) _foregroundReturns.tryEmit(Unit)
+        val answered = refresh()
+        // A changed status already sets off its own checks; a failed read tells nothing new.
+        if (answered && _access.value == before) _foregroundReturns.tryEmit(Unit)
     }
 
     private val _foregroundReturns = MutableSharedFlow<Unit>(
@@ -162,11 +162,11 @@ class RequestsFeatureStore(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     /**
-     * Emits when a [refreshAfterReturnToForeground] finishes with the status
-     * unchanged, so other access checks can run again: a change made while
-     * the app was away (a profile blocked while the server switch stays off)
-     * may leave the status the same. A changed status sets off its own
-     * checks, and a cancelled refresh emits nothing.
+     * Emits when a [refreshAfterReturnToForeground] gets the server's answer
+     * and the status is unchanged, so other access checks can run again: a
+     * change made while the app was away (a profile blocked while the server
+     * switch stays off) may leave the status the same. A changed status sets
+     * off its own checks, and a failed or cancelled refresh emits nothing.
      */
     val foregroundReturns: SharedFlow<Unit> = _foregroundReturns.asSharedFlow()
 

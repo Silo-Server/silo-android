@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.siloserver.silo.model.catalog.Person
+import org.siloserver.silo.model.feature.RequestsAccess
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.MediaRequest
@@ -81,8 +82,9 @@ class PersonMissingTitlesControllerTest {
         /** Answers the capability probe in place of [capability] while set. */
         var capabilityAnswer: ApiResult<PersonMissingTitlesCapability>? = null
         var capabilityReads = 0
-        /** Later pages answer `403 forbidden`: the profile lost access. */
+        /** Later pages answer `403` with [forbidError]: the profile lost access. */
         var forbidCursors = false
+        var forbidError = "forbidden"
         var mineReads = 0
         /** Holds every read of a title's request detail until completed. */
         var detailGate: CompletableDeferred<Unit>? = null
@@ -123,7 +125,7 @@ class PersonMissingTitlesControllerTest {
                 failNext = false
                 return ApiResult.NetworkError(IllegalStateException("offline"))
             }
-            if (cursor != null && forbidCursors) return ApiResult.Error(403, "forbidden", "Requests are blocked for this profile.")
+            if (cursor != null && forbidCursors) return ApiResult.Error(403, forbidError, "Requests are blocked for this profile.")
             if (cursor != null && refuseCursors > 0) {
                 refuseCursors -= 1
                 return ApiResult.Error(400, "invalid_cursor", "The cursor no longer applies.")
@@ -775,6 +777,63 @@ class PersonMissingTitlesControllerTest {
     }
 
     @Test
+    fun aHoldThatSettlesWhileTheListReloadsStaysOnItsCard() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        api.createAnswer = ApiResult.NetworkError(IllegalStateException("timeout"))
+        missing.request(missing.state.value.items.single())
+        runCurrent()
+
+        // A refresh goes out and answers late, with the title as it read before the request.
+        api.listGate = CompletableDeferred()
+        missing.refresh()
+        runCurrent()
+        // Meanwhile the check finds another account's request, which names no record to this viewer.
+        api.detailAnswer = ApiResult.Success(
+            RequestMediaDetail(
+                mediaType = "movie", tmdbId = 1, title = "T1",
+                request = RequestState(status = RequestStatus.Pending, requestable = false, reason = RequestReason.AlreadyRequested),
+            ),
+        )
+        advanceTimeBy(2.seconds)
+        runCurrent()
+        api.listGate!!.complete(Unit)
+        runCurrent()
+
+        val card = missing.state.value.items.single()
+        assertFalse(card.result.request.requestable)
+        assertEquals(RequestReason.AlreadyRequested, card.result.request.reason)
+        assertFalse(missing.state.value.isRequesting(card))
+    }
+
+    @Test
+    fun aHoldSettledBeforeAReadDoesNotOverrideWhatTheReadShows() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val missing = controller(api, RequestsFeatureStore(RequestsRepository(api)))
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        api.createAnswer = ApiResult.NetworkError(IllegalStateException("timeout"))
+        missing.request(missing.state.value.items.single())
+        runCurrent()
+        api.detailAnswer = ApiResult.Success(
+            RequestMediaDetail(
+                mediaType = "movie", tmdbId = 1, title = "T1",
+                request = RequestState(status = RequestStatus.Pending, requestable = false, reason = RequestReason.AlreadyRequested),
+            ),
+        )
+        advanceTimeBy(2.seconds)
+        runCurrent()
+        assertFalse(missing.state.value.items.single().result.request.requestable)
+
+        // That request was declined since: a refresh started after the settlement shows Request again.
+        missing.refresh()
+        runCurrent()
+        assertTrue(missing.state.value.items.single().result.request.requestable)
+    }
+
+    @Test
     fun aRequestPageReadsAgainWhenItsOwnRecordIsRemoved() = runTest {
         val api = PagedApi(mapOf(null to listOf(listOf(1))))
         val repository = RequestsRepository(api)
@@ -1192,6 +1251,78 @@ class PersonMissingTitlesControllerTest {
         assertEquals(PersonFilmographyView.InLibrary, missing.state.value.view)
         assertFalse(missing.state.value.requestsCheckFailed)
         assertFalse(missing.state.value.requestsChecking)
+    }
+
+    @Test
+    fun aReturnToTheAppThatReadsTheStatusClearsAFailedStatusCheck() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        feature.refresh()
+        val missing = reopenedWithAFailedStatusCheck(api, feature)
+
+        // Back online on return, with requests still on: the status answers unchanged.
+        feature.refreshAfterReturnToForeground()
+        runCurrent()
+        assertFalse(missing.state.value.requestsCheckFailed)
+        assertTrue(missing.state.value.requestsOn)
+    }
+
+    @Test
+    fun aReturnToTheAppWhoseStatusReadFailsAsksForNothingMore() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        feature.refresh()
+        controller(api, feature)
+        runCurrent()
+        val probes = api.capabilityReads
+
+        api.statusFails = true
+        feature.refreshAfterReturnToForeground()
+        runCurrent()
+        assertEquals(probes, api.capabilityReads)
+    }
+
+    @Test
+    fun goingFromBlockedToRequestsSwitchedOffAsksARefusingCapabilityAgain() = runTest {
+        val linked = Person(id = 7, name = "Emilia Clarke", tmdbId = "1223786")
+        val api = PagedApi(mapOf(null to listOf(listOf(1))))
+        api.allowed = false
+        api.capability = PersonMissingTitlesCapability(state = "available", allowed = false)
+        val feature = RequestsFeatureStore(RequestsRepository(api))
+        feature.refresh()
+        val missing = controller(api, feature)
+        runCurrent()
+        assertFalse(missing.state.value.showsToggle(linked))
+
+        // Unblocked while the server switch went off: the list is browsable again.
+        api.allowed = true
+        api.requestsEnabled = false
+        api.capability = PersonMissingTitlesCapability(state = "available", allowed = true)
+        feature.refreshAfterReturnToForeground()
+        runCurrent()
+        assertTrue(missing.state.value.showsToggle(linked))
+        assertTrue(missing.state.value.requestsOff)
+    }
+
+    @Test
+    fun aListRefusedForThisProfileReadsTheRequestsStatusAgain() = runTest {
+        val api = PagedApi(mapOf(null to listOf(listOf(1), listOf(2))))
+        val repository = RequestsRepository(api)
+        val feature = RequestsFeatureStore(repository, backgroundScope)
+        feature.refresh()
+        val missing = PersonMissingTitlesController(backgroundScope, repository, personId = 7L, requestsFeature = feature)
+        missing.show(PersonFilmographyView.Missing)
+        runCurrent()
+        assertEquals(RequestsAccess.On, feature.access.value)
+
+        // Blocked meanwhile: the next page is refused, which the profile menu and search hear about too.
+        api.allowed = false
+        api.forbidCursors = true
+        api.forbidError = "permission_denied"
+        missing.loadMore()
+        runCurrent()
+        assertEquals(RequestsAccess.Denied, feature.access.value)
+        assertEquals(PersonFilmographyView.InLibrary, missing.state.value.view)
     }
 
     @Test

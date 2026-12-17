@@ -317,14 +317,19 @@ class RequestsRepository(
     suspend fun personMissingTitlesCapability(): ApiResult<PersonMissingTitlesCapability> =
         read({ api.personMissingTitlesCapability() })
 
-    /** One page of a person's movies and series the library lacks, each with its request state. */
+    /**
+     * One page of a person's movies and series the library lacks, each with
+     * its request state. A profile blocked from requests is refused
+     * (`permission_denied`), which re-reads the requests status like any
+     * other requests call, so the other entry points close too.
+     */
     suspend fun personMissingTitles(
         personId: Long,
         mediaType: String?,
         cursor: String? = null,
         limit: Int? = null,
     ): ApiResult<PersonMissingTitles> =
-        read({ api.personMissingTitles(personId, mediaType, cursor, limit) })
+        read({ watched { api.personMissingTitles(personId, mediaType, cursor, limit) } })
 
     /** Warms the first rows' details so opening them lands on a finished page. */
     fun prefetch(records: List<MediaRequest>) {
