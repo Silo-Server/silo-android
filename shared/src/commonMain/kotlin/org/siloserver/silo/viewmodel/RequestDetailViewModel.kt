@@ -286,8 +286,21 @@ class RequestDetailViewModel(
     val uiState: StateFlow<RequestDetailUiState>
 
     private var cancelHold: RequestActionHold? = null
-    /** The lapse timer of an unconfirmed create; null when none is held. */
     private var submissionHold: Job? = null
+    private var pendingSelection: PendingSelection? = null
+
+    // A playable title or another active request can keep the same primary action
+    // both before and after submission. Only a new matching record confirms it.
+    private data class PendingSelection(
+        val previousIds: Set<String>,
+        val version: String?,
+        val seasons: List<Int>?,
+    ) {
+        fun confirmedBy(records: List<MediaRequest>): Boolean = records.any {
+            it.id !in previousIds && it.requestedVersion == version && (seasons == null || it.seasons == seasons)
+        }
+    }
+
     private var reloadJob: Job? = null
     /** The broadcast of this page's own last create or cancel; that action re-reads itself. */
     private var ownEventSequence: Long? = null
@@ -387,13 +400,16 @@ class RequestDetailViewModel(
                             }
                         }
                     }
-                    // A create still being processed reads as no request at all:
-                    // the hold ends only when the page no longer offers Request.
-                    val released = next.releasingSubmissionHold()
-                    if (next.isSubmissionUnconfirmed && released.primaryAction != RequestPrimaryAction.Request) {
-                        submissionHold?.cancel()
-                        submissionHold = null
-                        next = released
+                    if (next.isSubmissionUnconfirmed) {
+                        val released = next.releasingSubmissionHold()
+                        val confirmed = pendingSelection?.confirmedBy(next.records)
+                            ?: (released.primaryAction != RequestPrimaryAction.Request)
+                        if (confirmed) {
+                            submissionHold?.cancel()
+                            submissionHold = null
+                            pendingSelection = null
+                            next = released
+                        }
                     }
                     next.copy(isLoading = false)
                 }
@@ -591,6 +607,7 @@ class RequestDetailViewModel(
     }
 
     private fun submit(request: CreateMediaRequest, editingId: String? = null) {
+        val before = _uiState.value
         _uiState.update { it.copy(isSubmitting = true, optionsLoading = false, actionErrorMessage = null) }
         viewModelScope.launch {
             val result = if (editingId == null) repository.create(request) else repository.updateOptions(
@@ -615,6 +632,13 @@ class RequestDetailViewModel(
                 RequestMutationFailure.isUncertain(result) -> {
                     // Never resend: hold the action until a read shows the
                     // request, or the hold lapses.
+                    if (editingId == null && before.primaryAction != RequestPrimaryAction.Request) {
+                        pendingSelection = PendingSelection(
+                            before.records.map { it.id }.toSet(),
+                            request.intent?.selection,
+                            request.seasons,
+                        )
+                    }
                     holdSubmission()
                     _uiState.update {
                         it.copy(isSubmitting = false, isSubmissionUnconfirmed = true, optionsOpen = false, draft = null, actionErrorMessage = RequestActionMessage.UnconfirmedSubmit)
@@ -709,6 +733,7 @@ class RequestDetailViewModel(
         submissionHold = viewModelScope.launch {
             delay(holdLifetime)
             submissionHold = null
+            pendingSelection = null
             _uiState.update { it.releasingSubmissionHold() }
             fetch(ownMaxAge = Duration.ZERO)
         }

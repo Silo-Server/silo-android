@@ -21,6 +21,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.siloserver.silo.model.feature.RequestsFeatureStore
@@ -72,7 +73,7 @@ class RequestDetailFollowTest {
         val plans: Boolean = false,
         val versions: Boolean = plans,
         val type: String = RequestMediaType.Series,
-        val mine: String = "",
+        var mine: String = "",
         var respondTo: suspend (HttpRequestData) -> Pair<HttpStatusCode, String>,
     ) {
         val calls = mutableListOf<String>()
@@ -127,6 +128,44 @@ class RequestDetailFollowTest {
 
     private val movie = """{"media_type":"movie","tmdb_id":1399,"title":"Film","request":{"requestable":true}}"""
     private val accepted = """{"id":"r1","media_type":"movie","tmdb_id":1399,"title":"Film","status":"pending","outcome":"active","created_at":"now","updated_at":"now"}"""
+
+    @Test
+    fun timedOutUpgradeStaysHeldUntilTheNewVersionAppears() = runTest {
+        val playable = """{"media_type":"movie","tmdb_id":1399,"title":"Film","availability":"available","library_content_id":"lib","request":{"requestable":false}}"""
+        val server = Server(detail = playable, plans = true, type = "movie", mine = accepted) { request ->
+            if (request.method == HttpMethod.Get) {
+                HttpStatusCode.OK to """{"upgrade":true,"offer":"","options":[],"versions":[{"version":"uhd","offer":"exact","options":[]}]}"""
+            } else {
+                HttpStatusCode.GatewayTimeout to "{}"
+            }
+        }
+        val (repository, _, vm) = ready(server)
+        vm.openOptions()
+        runCurrent()
+        vm.chooseVersion("uhd")
+        vm.confirmOptions()
+        runCurrent()
+        assertTrue(vm.uiState.value.isSubmissionUnconfirmed)
+        assertEquals(RequestActionMessage.UnconfirmedSubmit, vm.uiState.value.actionErrorMessage)
+        vm.openOptions()
+        runCurrent()
+        assertFalse(vm.uiState.value.optionsOpen)
+
+        // An unrelated Standard request for this movie is not confirmation.
+        server.mine += "," + accepted.replace("r1", "r2").replaceFirst("{", """{"requested_version":"standard",""")
+        repository.refreshMine()
+        vm.load()
+        runCurrent()
+        assertTrue(vm.uiState.value.isSubmissionUnconfirmed)
+
+        server.mine += "," + accepted.replace("r1", "r3").replaceFirst("{", """{"requested_version":"uhd",""")
+        repository.refreshMine()
+        vm.load()
+        runCurrent()
+        assertFalse(vm.uiState.value.isSubmissionUnconfirmed)
+        assertNull(vm.uiState.value.actionErrorMessage)
+        assertEquals(1, server.calls.count { it.startsWith("POST") })
+    }
 
     @Test
     fun seriesUpgradeRequiresAnExplicitVersionAndNamedSeasonEvenWhenSettingsAreEmpty() = runTest {
