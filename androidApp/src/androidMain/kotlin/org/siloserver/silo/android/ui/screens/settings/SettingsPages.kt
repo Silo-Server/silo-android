@@ -424,7 +424,7 @@ private fun SettingsAppearanceHost(
     }
 
     if (showHomeSectionsEditor) {
-        HomeSectionsEditor(onDismiss = { showHomeSectionsEditor = false })
+        HomeSectionsEditor(onDismiss = { showHomeSectionsEditor = false }, activeProfile = activeProfile)
     }
 }
 

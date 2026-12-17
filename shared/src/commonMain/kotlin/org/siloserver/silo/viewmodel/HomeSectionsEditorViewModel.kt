@@ -3,6 +3,7 @@ package org.siloserver.silo.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.serialization.json.JsonPrimitive
 import org.siloserver.silo.model.settings.SettingKeys
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -20,6 +21,8 @@ import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
 import org.siloserver.silo.model.section.ProfileSectionSetting
+import org.siloserver.silo.model.section.ResolvedSection
+import org.siloserver.silo.repository.port.HomeCachePort
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.HomeSectionEdit
 import org.siloserver.silo.repository.ProfileHomeLayout
@@ -33,6 +36,7 @@ data class HomeSectionsEditorState(
     val loadError: UiText? = null,
     val pendingSaves: Int = 0,
     val separateNextUp: Boolean? = null,
+    val previews: Map<String, ResolvedSection> = emptyMap(),
     val excludedIds: Set<String> = emptySet(),
     /** The last change that could not be saved; unless a later change carries it, the rows are back as the server has them. */
     val saveError: UiText? = null,
@@ -48,6 +52,7 @@ data class HomeSectionsEditorState(
 class HomeSectionsEditorViewModel(
     private val repository: ProfileHomeLayoutRepository,
     private val settings: SettingsRepository? = null,
+    private val homeCache: HomeCachePort? = null,
     private val rowFilter: (suspend () -> ((ProfileSectionSetting) -> Boolean))? = null,
 ) : ViewModel() {
     private val _state = MutableStateFlow(HomeSectionsEditorState())
@@ -107,6 +112,13 @@ class HomeSectionsEditorViewModel(
                         )
                     }
                 }
+            }
+            // Artwork is optional. Read the active profile's last Home outside
+            // the save lock, and never hold up editing for a second Home fetch.
+            val owner = layout?.owner ?: return@launch
+            val cached = homeCache?.getCachedHomeV2(owner) ?: return@launch
+            if (layout?.owner == owner && isActive) {
+                _state.update { it.copy(previews = cached.sections.associateBy { section -> section.id }) }
             }
         }
     }

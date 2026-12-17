@@ -536,7 +536,7 @@ val androidModule = module {
     single<org.siloserver.silo.repository.LegacyHomeLayoutStore> {
         org.siloserver.silo.android.ui.screens.home.LegacyPhoneHomeLayout(androidContext())
     }
-    viewModel { org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel(get(), get()) }
+    viewModel { org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel(get(), get(), homeCache = get()) }
     viewModel { params ->
         BrowseViewModel(
             get(),

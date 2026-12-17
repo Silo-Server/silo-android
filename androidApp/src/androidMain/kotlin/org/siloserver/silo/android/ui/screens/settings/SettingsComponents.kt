@@ -1,7 +1,6 @@
 package org.siloserver.silo.android.ui.screens.settings
 
 import androidx.compose.foundation.BorderStroke
-import org.siloserver.silo.android.ui.theme.SiloAccent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +32,7 @@ import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SubdirectoryArrowRight
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,12 +50,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -76,6 +78,7 @@ import org.siloserver.silo.android.ui.components.SiloDropdownMenu
 import org.siloserver.silo.android.ui.theme.MenuDimens
 import org.siloserver.silo.android.ui.theme.SettingsDimens
 import org.siloserver.silo.android.ui.theme.SettingsTextStyles
+import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.android.ui.theme.SiloDestructive
 import org.siloserver.silo.android.ui.theme.SiloForeground
 import org.siloserver.silo.android.ui.theme.SiloOnSurface
@@ -270,6 +273,7 @@ fun SettingsRow(
     onClick: (() -> Unit)? = null,
     showDivider: Boolean = true,
     iconTint: Color = SiloAccent.Blue,
+    nested: Boolean = false,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
@@ -297,6 +301,17 @@ fun SettingsRow(
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (nested) {
+            Icon(
+                Icons.Filled.SubdirectoryArrowRight, contentDescription = null,
+                tint = TheatreGlassColors.SecondaryText,
+                modifier = Modifier.size(18.dp).scale(
+                    scaleX = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f,
+                    scaleY = 1f,
+                ),
+            )
+            Spacer(Modifier.width(8.dp))
+        }
         if (icon != null) {
             SettingsIconTile(icon, iconTint, enabled)
             Spacer(modifier = Modifier.width(SettingsDimens.iconTileGap))
@@ -312,7 +327,7 @@ fun SettingsRow(
                 ) {
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = if (nested) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium,
                         color = labelColor.copy(alpha = labelColor.alpha * contentAlpha),
                     )
@@ -461,9 +476,12 @@ fun SettingsSwitchRow(
     enabled: Boolean = true,
     overridden: Boolean = false,
     showDivider: Boolean = true,
+    nested: Boolean = false,
 ) {
     SettingsRow(
         label = label,
+        nested = nested,
+        labelColor = if (nested) TheatreGlassColors.SecondaryText else MaterialTheme.colorScheme.onSurface,
         description = description,
         icon = icon,
         enabled = enabled,

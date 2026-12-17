@@ -1,9 +1,12 @@
 package org.siloserver.silo.android.ui.screens.settings
 
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.settings.TitleArtStore
 import org.siloserver.silo.common.settings.text
@@ -22,6 +25,7 @@ internal fun TitleArtSettingsRow(
         description = stringResource(CommonR.string.settings_titleArt_footer),
         checked = state.showTitleArt,
         onCheckedChange = store::setShowTitleArt,
+        showDivider = showDivider,
         enabled = state.canEdit,
     )
     SettingsSwitchRow(
@@ -29,7 +33,9 @@ internal fun TitleArtSettingsRow(
         checked = state.appliesToAllDevices,
         onCheckedChange = store::setAppliesToAllDevices,
         enabled = state.canEdit,
-        showDivider = showDivider,
+        modifier = Modifier.padding(start = 10.dp),
+        showDivider = false,
+        nested = true,
     )
     saveError?.let { SettingsProse(body = it.text()) }
 }
