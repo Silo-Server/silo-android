@@ -47,11 +47,8 @@ jsoup = "1.24.1"
 play-services-cast-framework = "21.5.0"
 androidx-mediarouter = "1.7.0"
 androidx-window = "1.4.0"
-# Silo Direct bundle. It has no release yet, so this version is a local build
-# of the silo-direct commit on the next line: scripts/build-silo-direct-aar.sh
-# reads both. See scripts/README-silo-direct-aar.md before changing either.
-silo-direct = "0.0.0-a108008"
-silo-direct-commit = "a108008edf44dca9faa3c4a4f96c05e2929efde0"
+# Silo Direct bundle, from its GitHub release (settings.gradle.kts).
+silo-direct = "0.1.0"
 
 [libraries]
 # BouncyCastle — TLS-PSK server for the LAN companion-pairing receiver
@@ -157,8 +154,8 @@ androidx-mediarouter = { module = "androidx.mediarouter:mediarouter", version.re
 androidx-window = { module = "androidx.window:window", version.ref = "androidx-window" }
 
 # Silo Direct — carries media over a Direct connection (a Go library behind
-# Kotlin's SiloDirectClient). Resolved only from the siloDirectMavenRepo
-# repository in settings.gradle.kts.
+# Kotlin's SiloDirectClient). Resolved only from the SiloDirect repository in
+# settings.gradle.kts: the files of the silo-direct GitHub release.
 silo-direct = { module = "org.siloserver:direct-android", version.ref = "silo-direct" }
 
 [plugins]
