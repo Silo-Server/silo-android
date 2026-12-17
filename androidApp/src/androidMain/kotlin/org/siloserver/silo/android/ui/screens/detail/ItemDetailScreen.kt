@@ -811,7 +811,7 @@ fun ItemDetailScreen(
                                 .coerceIn(0, selectedEpisodeVersions.lastIndex.coerceAtLeast(0))
                                 .takeIf { state.hasExplicitVersionSelection },
                             editionId = state.selectedEditionId,
-                            userData = selectedEpisodeDetail?.userData,
+                            userData = selectedEpisode?.userData,
                             preferredQuality = preferredQuality,
                             fallbackIndex = 0,
                         )
@@ -820,7 +820,7 @@ fun ItemDetailScreen(
                             displayed = selectedEpisodeDisplayed,
                             pinned = state.hasExplicitVersionSelection,
                             tracksPicked = state.hasExplicitAudioSelection || state.hasExplicitSubtitleSelection,
-                            lastFileId = selectedEpisodeDetail?.userData?.lastFileId,
+                            lastFileId = selectedEpisode?.userData?.lastFileId,
                         )
                         val selectedEpisodeVersion = selectedEpisodeDetail?.versions
                             ?.getOrNull(selectedEpisodeVersionIndex)
