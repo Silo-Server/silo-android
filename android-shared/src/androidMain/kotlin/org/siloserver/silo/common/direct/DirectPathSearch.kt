@@ -20,7 +20,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * either its reason is one it can still change ([WAITABLE]) or it is on
  * Direct only. A fact the bundle found about the network (`udp_blocked`,
  * `udp_slow`, `direct_unavailable`) ends any wait, whatever the reason reads:
- * `not_enrolled` hides it from the reason until the bundle has enrolled.
+ * `not_enrolled` hides it from the reason until the bundle has enrolled. It
+ * does not end the search: only a reason that rules Direct out does.
  *
  * A search begins when the engine starts, when a path is lost while the
  * engine may still find it again, or when the network changes with the engine
@@ -36,7 +37,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * only's status reads the same without one. Then starts do not wait until a
  * path shows, the network changes, the client changes ([reset]), a capability
  * read changes whether Direct is offered ([rearm]), or [FINDING_MS] have
- * passed. Every other end (the engine stopped, it never got a ticket, the
+ * passed since the last search that ran out that way. Every other end (the engine stopped, it never got a ticket, the
  * Local route came up, a reason or a fact ruled Direct out, the bound passed
  * while the process could not run) ends the search and the starts waiting on
  * it at once, and the next start waits on a search again. A start waits only
@@ -75,7 +76,7 @@ internal class DirectPathSearch(
     private var timer: Job? = null
     /** Counts the searches that ended with none taking their place: a start waiting on one ends with it. */
     private var endings = 0L
-    /** When the last search ran out with no path ([now]); null with no such finding. */
+    /** When a search last ran out with no path ([now]); null with no such finding. */
     private var foundNothingAt: Long? = null
     /** Moves on every change a waiting start must look at again, a search's end among them. */
     private val changes = MutableStateFlow(0L)
@@ -106,10 +107,14 @@ internal class DirectPathSearch(
             !running(before) -> begin("engine start")
             // Only a path that was there can be lost: Direct only's advice with none is not one,
             // and a change of connection path alone begins nothing and ends nothing.
-            before != null && hasPath(before) && searchable(next) && finding(next) == null -> begin("path lost")
+            before != null && hasPath(before) && searchable(next) -> begin("path lost")
         }
-        val verdict = verdict()
-        if (verdict is Verdict.NotLooking) ended(verdict.reason)
+        // A reason that rules Direct out ends the search. A fact alone does not: it ends the waits
+        // ([verdict]), and the search runs on to its finding where the engine is still looking.
+        when {
+            localRoute -> ended("local_route")
+            !hasPath(next) && !searchable(next) -> ended(next.adviceReason)
+        }
         changes.value++
     }
 
@@ -213,7 +218,8 @@ internal class DirectPathSearch(
             when {
                 // The timer fired well after the bound: the process was frozen for part of the search, and the engine with it.
                 late > LATE_MS -> ended("bound passed $late ms late")
-                running(status) && status != null && looking(status) && verdict() == Verdict.Searching ->
+                // Each search that runs out is fresh evidence: a finding that holds is stamped again.
+                status != null && running(status) && looking(status) ->
                     foundNothing("no path within $boundMs ms ($why)")
                 else -> ended("bound passed, ${status?.adviceReason ?: "no_status"}, engine ${status?.engine ?: "unknown"}")
             }

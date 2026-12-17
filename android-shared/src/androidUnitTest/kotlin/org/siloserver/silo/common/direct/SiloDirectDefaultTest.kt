@@ -399,20 +399,36 @@ class SiloDirectDefaultTest {
     }
 
     @Test
-    fun `a path lost during a play on Direct only leaves a fact, and the retry on Automatic does not wait`() = runTest {
-        val direct = onDirectOnly(this@SiloDirectDefaultTest.direct)
-        // The path goes under the play's reads; a second later the bundle notes the fact and stops the play.
-        client.emit(strictNoPath)
-        advanceTimeBy(1_000)
-        client.emit(status("active", "regular", "", facts = listOf("direct_unavailable")))
-        assertTrue("direct search: ended (direct_unavailable)" in logs, "$logs")
-        advanceTimeBy(2_000)
+    fun `a path lost during a play on Direct only leaves a fact and then a finding, and the retry on Automatic does not wait`() = runTest {
+        // The tap comes while the fact holds, and after it has run out (it lasts a minute).
+        for (tapAfter in listOf(3_000L, 65_000L)) {
+            logs.clear()
+            clients.clear()
+            val direct = onDirectOnly(this@SiloDirectDefaultTest.direct)
+            // The path goes under the play's reads; a second later the bundle notes the fact and stops the play.
+            client.emit(strictNoPath)
+            advanceTimeBy(1_000)
+            val stopped = status("active", "regular", "", facts = listOf("direct_unavailable"))
+            client.emit(stopped)
+            assertTrue(logs.none { it.startsWith("direct search: ended") }, "the fact does not end the search: $logs")
 
-        // The reason reads not_enrolled after the switch; the fact is still there.
-        toAutomatic(direct, status("active", "regular", "not_enrolled", facts = listOf("direct_unavailable")))
-        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
-        assertTrue("direct wait: none (direct_unavailable)" in logs, "$logs")
-        assertTrue(logs.none { it.contains("starts do not wait") }, "$logs")
+            if (tapAfter < 60_000) {
+                advanceTimeBy(tapAfter - 1_000)
+                // The reason reads not_enrolled after the switch; the fact is still there.
+                toAutomatic(direct, status("active", "regular", "not_enrolled", facts = listOf("direct_unavailable")))
+                assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+                assertTrue("direct wait: none (direct_unavailable)" in logs, "$logs")
+            } else {
+                // Still on Direct only when the search runs out: this network found nothing.
+                advanceTimeBy(60_000)
+                assertTrue(logs.any { it.startsWith("direct search: no path within $search ms (path lost); starts do not wait") }, "$logs")
+                client.emit(strictNoPath) // the fact ran out
+                advanceTimeBy(tapAfter - 61_000)
+                toAutomatic(direct)
+                assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+                assertTrue("direct wait: none (no_path_found)" in logs, "$logs")
+            }
+        }
     }
 
     @Test
@@ -487,7 +503,7 @@ class SiloDirectDefaultTest {
     }
 
     @Test
-    fun `a search that runs out while a finding holds does not make the finding last longer`() = runTest {
+    fun `a search that runs out while a finding holds stamps the finding again`() = runTest {
         val direct = started(searching)
         advanceTimeBy(search + 1) // the finding
         client.emit(idle)
@@ -495,12 +511,17 @@ class SiloDirectDefaultTest {
         advanceTimeBy(300_000)
         client.emit(searching)
         advanceTimeBy(search + 1)
-        assertEquals(1, logs.count { it.contains("starts do not wait") }, "$logs")
+        assertEquals(2, logs.count { it.contains("starts do not wait") }, "$logs")
         client.emit(idle)
         client.onPlay = searching
 
-        // Ten minutes after the first finding a start waits again, not ten minutes after the second search.
-        advanceTimeBy(DirectPathSearch.FINDING_MS - 300_000 - search)
+        // Ten minutes after the first finding the second still holds: a start wakes nothing.
+        advanceTimeBy(DirectPathSearch.FINDING_MS - 300_000)
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+        assertTrue(client.intents.isEmpty(), "$logs")
+
+        // Ten minutes after the second a start waits again.
+        advanceTimeBy(300_000)
         val answer = async { timed { direct.mediaTransport(own) } }
         advanceTimeBy(1_000)
         assertFalse(answer.isCompleted, "$logs")
@@ -565,10 +586,10 @@ class SiloDirectDefaultTest {
 
     @Test
     fun `the switch from Direct only with no path and no search under way begins none`() = runTest {
-        val direct = onDirectOnly(this@SiloDirectDefaultTest.direct)
-        client.emit(status("active", "regular", "", facts = listOf("direct_unavailable")))
-        advanceTimeBy(60_000)
-        client.emit(strictNoPath) // the fact ran out; Direct only still advises Direct, with no path
+        // No ticket, so the search that ran out left no finding either: nothing is under way at the switch.
+        val direct = onDirectOnly(strictNoPath, ticket = false)
+        advanceTimeBy(search + 1)
+        assertTrue(logs.none { it.contains("starts do not wait") }, "$logs")
 
         toAutomatic(direct)
         assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
