@@ -85,6 +85,7 @@ import androidx.navigation.NavHostController
 import org.siloserver.silo.common.player.ActivePlayerHolder
 import org.siloserver.silo.common.player.AudioCapabilityManager
 import org.siloserver.silo.common.player.SiloPlaybackService
+import org.siloserver.silo.common.player.stopSessionPlayerOnScreenExit
 import org.siloserver.silo.common.player.DisplayHdrProbe
 import org.siloserver.silo.common.player.playbackDisplayId
 import org.siloserver.silo.common.player.plannedVideoRouteFor
@@ -787,6 +788,7 @@ fun PlayerScreen(
         videoBackend?.connectionPath?.collect(viewModel::onConnectionPath)
     }
 
+    val latestVideoBackend by rememberUpdatedState(videoBackend)
     DisposableEffect(context) {
         val sessionToken = SessionToken(
             context,
@@ -807,17 +809,16 @@ fun PlayerScreen(
             )
             // A configuration recreation releases only this controller connection;
             // the retained ViewModel and service player keep the active session.
-            // A real destination exit still clears Media3 before releasing.
-            mediaController?.let { controller ->
-                if (shouldClearPlayback) {
-                    runCatching {
-                        controller.pause()
-                        controller.stop()
-                        controller.clearMediaItems()
-                    }
-                }
-                controller.release()
+            // A real destination exit still clears Media3 before releasing,
+            // unless a player screen that replaced this one has already mounted
+            // its stream.
+            if (shouldClearPlayback) {
+                stopSessionPlayerOnScreenExit(
+                    player = activePlayerHolder.player.value,
+                    ownMountInstanceId = latestVideoBackend?.activeMountInstanceId,
+                )
             }
+            mediaController?.release()
             mediaController = null
             if (!future.isDone) future.cancel(true)
         }

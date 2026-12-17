@@ -1,0 +1,53 @@
+package org.siloserver.silo.common.player
+
+import androidx.media3.common.Player
+
+/**
+ * Stops and clears the shared session [player] for a video player screen that
+ * is going away, unless the player now holds another screen's mount. Returns
+ * whether it stopped.
+ *
+ * One session player serves every player screen, and a screen replaced by
+ * another (a play link over an open player, an Up Next pick) is disposed some
+ * time after its successor composes. When the successor has mounted first, the
+ * stream on the player is the successor's and must keep playing. When it has
+ * not, the stream is still this screen's and stops here, so nothing plays on
+ * behind a successor that is slow, fails or never mounts.
+ *
+ * [ownMountInstanceId] is the mount the screen last put on the player (its
+ * backend's [org.siloserver.silo.common.player.backend.VideoPlaybackBackend.activeMountInstanceId]).
+ * Ownership is read from the in-process player's current item, which changes
+ * in the same main-thread call that mounts it; a MediaController's view of the
+ * item can lag behind. Mount ids are unique per process, so a replacement by
+ * the same title (another version, quality or track) is told apart too. The
+ * stop runs on the player directly for the same reason: a controller command
+ * is delivered later and could land on a mount made in between.
+ */
+fun stopSessionPlayerOnScreenExit(player: Player?, ownMountInstanceId: Long?): Boolean {
+    if (player == null) return false
+    val current = player.currentMediaItem
+    val owned = ownsSessionPlayerOnExit(
+        ownMountInstanceId = ownMountInstanceId,
+        sessionHoldsItem = current != null,
+        sessionMountInstanceId = current?.siloMountInstanceId(),
+    )
+    if (!owned) return false
+    runCatching {
+        player.pause()
+        player.stop()
+        player.clearMediaItems()
+    }
+    return true
+}
+
+/**
+ * A screen owns the session player on exit when the player holds nothing or
+ * holds the screen's own mount. Any other item belongs to the screen that put
+ * it there: another video mount ([sessionMountInstanceId]), or an item no video
+ * screen mounted, such as an audiobook's, which carries no mount id.
+ */
+internal fun ownsSessionPlayerOnExit(
+    ownMountInstanceId: Long?,
+    sessionHoldsItem: Boolean,
+    sessionMountInstanceId: Long?,
+): Boolean = !sessionHoldsItem || (sessionMountInstanceId != null && sessionMountInstanceId == ownMountInstanceId)
