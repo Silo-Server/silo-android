@@ -181,8 +181,7 @@ class SiloDirectStarter private constructor(
             connectionPaths(registry.activeAccount.map { it?.localAccountId }, settings::connectionPathFlow)
                 .catch {
                     Log.w(TAG, "connection path unreadable: ${it::class.simpleName}")
-                    // What the coordinator holds already; a start waiting for the stored value goes on.
-                    emit(ConnectionPath.AUTOMATIC)
+                    coordinator.connectionPathUnreadable()
                 }
                 .collect { coordinator.connectionPath(it) }
         }

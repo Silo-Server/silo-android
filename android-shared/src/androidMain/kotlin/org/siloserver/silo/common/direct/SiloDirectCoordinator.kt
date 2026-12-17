@@ -182,6 +182,15 @@ class SiloDirectCoordinator(
         }
     }
 
+    /**
+     * The stored setting cannot be read. The path held stays, a known
+     * `direct_only` included, so a failed read never moves a device to the
+     * regular path; a start waiting for the stored value goes on with it.
+     */
+    fun connectionPathUnreadable() {
+        scope.launch { pathKnown.value = true }
+    }
+
     /** The server entry ID of the published local route, or null with none. */
     fun localRoute(entryId: String?) {
         scope.launch {

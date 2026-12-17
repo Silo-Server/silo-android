@@ -979,6 +979,30 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
+    fun `a stored connection path that cannot be read ends the wait and keeps the path held`() = runTest {
+        // Never read: the start goes on with the default.
+        val unread = coordinator(awaitsConnectionPath = true)
+        unread.update(account.copy(baseUrl = "http://silo.lan"))
+        runCurrent()
+        val answered = async { unread.mediaTransport(own) }
+        runCurrent()
+        assertFalse(answered.isCompleted)
+        unread.connectionPathUnreadable()
+        runCurrent()
+        // At once, not at the wait's limit.
+        assertTrue(answered.isCompleted)
+        assertEquals(notEligible, answered.await())
+        // Read as Direct only before the failure: it stays Direct only.
+        val known = coordinator(awaitsConnectionPath = true)
+        known.update(account.copy(baseUrl = "http://silo.lan", deviceId = "device-2"))
+        known.connectionPath(ConnectionPath.DIRECT_ONLY)
+        known.connectionPathUnreadable()
+        runCurrent()
+        assertTrue(known.isDirectOnly)
+        assertEquals(stop, known.mediaTransport(own))
+    }
+
+    @Test
     fun `a Direct-only device with no client answers LocalOnly on its account's Local route, else Stop`() = runTest {
         // A plain-HTTP server: decided, with no client.
         val direct = started(account.copy(baseUrl = "http://silo.lan"))
