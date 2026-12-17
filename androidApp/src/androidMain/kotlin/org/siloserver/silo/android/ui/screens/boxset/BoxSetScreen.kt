@@ -37,6 +37,7 @@ import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.MediaCard
 import org.siloserver.silo.android.ui.components.MediaGridDefaults
+import org.siloserver.silo.android.ui.components.pullDownToDismiss
 import org.siloserver.silo.android.ui.components.rememberBrowseItemCardActions
 import org.siloserver.silo.android.ui.screens.detail.AdaptiveDetailHero
 import org.siloserver.silo.android.ui.screens.detail.DetailLoadingSkeleton
@@ -77,6 +78,8 @@ import org.siloserver.silo.viewmodel.BoxSetViewModel
 fun BoxSetScreen(
     viewModel: BoxSetViewModel,
     onBackClick: () -> Unit,
+    onPullDismiss: (() -> Boolean)? = { onBackClick(); true },
+    onPullProgress: (Float) -> Unit = {},
     onPlayMovie: (contentId: String, resumePositionSeconds: Double?) -> Unit,
     onMovieClick: (contentId: String) -> Unit,
 ) {
@@ -99,6 +102,11 @@ fun BoxSetScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .pullDownToDismiss(
+                onDismiss = onPullDismiss,
+                atTop = { detailScroll.parallaxDp == 0f },
+                onPullProgress = onPullProgress,
+            )
             .background(MaterialTheme.colorScheme.background),
     ) {
         when {

@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import org.siloserver.silo.android.downloads.LEGACY_PUBLIC_DOWNLOAD_PERMISSION
 import org.siloserver.silo.android.downloads.hasLegacyPublicDownloadPermission
 import org.siloserver.silo.android.ui.components.ErrorView
+import org.siloserver.silo.android.ui.components.pullDownToDismiss
 import org.siloserver.silo.android.ui.theme.SiloOverlayPillSurface
 import org.siloserver.silo.android.ui.theme.SiloNavPillSurface
 import org.siloserver.silo.android.ui.theme.SiloNavPillBorder
@@ -175,6 +176,8 @@ fun ItemDetailScreen(
     openingArtworkUrl: String? = null,
     openingArtworkThumbhash: String? = null,
     onBackClick: () -> Unit,
+    onPullDismiss: (() -> Boolean)? = { onBackClick(); true },
+    onPullProgress: (Float) -> Unit = {},
     /** Content, file, whether the viewer picked that file's version, audio, subtitle, resume position. */
     onPlayClick: (String, Int?, Boolean, Int?, Int?, Double?) -> Unit,
     /** A title picked from the "More like this" rail. */
@@ -484,15 +487,15 @@ fun ItemDetailScreen(
     val resources = localizedResources()
     val displayDetail = state.detail?.withSeasonDisplayTitle(resources)
     val detailScroll = remember { DetailScrollState() }
+    val canDismiss = displayDetail?.type == "movie" || displayDetail?.type == "series"
     Box(
         modifier = modifier
             .fillMaxSize()
-            // A full-screen page, not a card: the hero runs edge to edge under
-            // the status bar. This used to be inset below the safe area with
-            // rounded top corners, a drop shadow, and its own swipe-back and
-            // pull-down dismissals. Back is the platform's job now — the
-            // manifest opts into predictive back, so the system draws the page
-            // behind while the user drags the edge gesture.
+            .pullDownToDismiss(
+                onDismiss = if (canDismiss) onPullDismiss else null,
+                atTop = { detailScroll.parallaxDp == 0f },
+                onPullProgress = onPullProgress,
+            )
             .background(MaterialTheme.colorScheme.background),
     ) {
         CompositionLocalProvider(

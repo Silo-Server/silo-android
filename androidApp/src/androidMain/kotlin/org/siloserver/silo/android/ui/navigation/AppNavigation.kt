@@ -7,6 +7,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
@@ -837,6 +838,7 @@ fun AppNavigation(
     ) {
         MarqueeBackdrop()
     }
+    val detailPull = rememberDetailPullNavigation(navController)
     NavHost(
         navController = navController,
         startDestination = startDestination,
@@ -844,14 +846,16 @@ fun AppNavigation(
         // this the host wraps to content, leaking unbounded height into screens
         // like the reader whose WebView paginates against the viewport height.
         modifier = Modifier.fillMaxSize(),
-        // Item detail is an ordinary full-screen page, so every route shares the
-        // same short fade. It used to be presented as a rounded card rising
-        // from the bottom, which needed the source page held underneath and
-        // then cross-dissolved to hide the seam.
+        // A title pull already animates the departing page. Keep the source
+        // visible underneath it, and use the usual fades for other navigation.
         enterTransition = { fadeIn(tween(PageFadeDurationMs)) },
         exitTransition = { fadeOut(tween(PageFadeDurationMs)) },
-        popEnterTransition = { fadeIn(tween(PageFadeDurationMs)) },
-        popExitTransition = { fadeOut(tween(PageFadeDurationMs)) },
+        popEnterTransition = {
+            if (detailPull?.owns(initialState) == true) EnterTransition.None else fadeIn(tween(PageFadeDurationMs))
+        },
+        popExitTransition = {
+            if (detailPull?.owns(initialState) == true) ExitTransition.None else fadeOut(tween(PageFadeDurationMs))
+        },
     ) {
         // ---- Auth flow ----
         composable(Route.ServerSetup.route) {
@@ -1885,6 +1889,10 @@ fun AppNavigation(
             val libraryId = boxSetLibraryId.toIntOrNull()
             BoxSetScreen(
                 viewModel = koinViewModel { parametersOf(boxSetId, boxSetLibraryId) },
+                onPullDismiss = detailPull?.takeIf { navController.previousBackStackEntry != null }?.let { input ->
+                    { input.finish(backStackEntry) }
+                },
+                onPullProgress = { detailPull?.progress(backStackEntry, it) },
                 onBackClick = { navController.popBackStack() },
                 onPlayMovie = { contentId, resumePositionSeconds ->
                     val launchedRemotely = siloCastController.launchOnConnectedTarget(
@@ -2003,6 +2011,10 @@ fun AppNavigation(
                 remoteVisible = visibleEntry?.destination?.route == Route.SiloCastRemote.route,
                 openingArtworkUrl = openingArtworkUrl,
                 openingArtworkThumbhash = openingArtworkThumbhash,
+                onPullDismiss = detailPull?.takeIf { navController.previousBackStackEntry != null }?.let { input ->
+                    { input.finish(backStackEntry) }
+                },
+                onPullProgress = { detailPull?.progress(backStackEntry, it) },
                 onBackClick = { navController.popBackStack() },
                 onPlayClick = {
                         contentId, fileId, versionChosen, audioTrackIndex, subtitleTrackIndex, resumePositionSeconds ->
