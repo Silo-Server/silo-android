@@ -6,6 +6,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
+import org.siloserver.silo.domain.player.SpeedTestLimits
 import org.siloserver.silo.domain.player.SpeedTestMeter
 import org.siloserver.silo.domain.player.SpeedTestMode
 import org.siloserver.silo.domain.player.SpeedTestResult
@@ -48,14 +49,16 @@ class BandwidthProbeTest {
         1_000_000
     }
 
-    /** A body whose reads follow [chunks]: each is a delay and a byte count; then it hangs or ends. */
-    private fun body(chunks: List<Pair<Long, Int>>, hangAfter: Boolean): BandwidthProbeResponseV2.Body {
+    /** A body whose reads follow [chunks]: each is a delay and a byte count; then it fails with [cut], hangs or ends. */
+    private fun body(chunks: List<Pair<Long, Int>>, hangAfter: Boolean, cut: IOException? = null): BandwidthProbeResponseV2.Body {
         val iterator = chunks.iterator()
         return BandwidthProbeResponseV2.Body {
             if (iterator.hasNext()) {
                 val (wait, count) = iterator.next()
                 delay(wait)
                 count
+            } else if (cut != null) {
+                throw cut
             } else if (hangAfter) {
                 awaitCancellation()
             } else {
@@ -156,6 +159,26 @@ class BandwidthProbeTest {
             BandwidthProbeResult.Unavailable(503),
             probe().measure(SpeedTestMode.QUICK, null) { read -> read(BandwidthProbeResponseV2.Unavailable(503)) },
         )
+    }
+
+    @Test
+    fun aRegularBodyCutAfterAWindowIsAFailureEvenWithLimits() = runTest {
+        // Cut 1.2 s after the first byte, after window 1 closed: only a URL with a lifetime treats a cut as an early end.
+        val result = probe().measure(SpeedTestMode.ACCURATE, null, SpeedTestLimits(SpeedTestMode.ACCURATE.requestBytes, 8_000)) { read ->
+            read(body(List(13) { 100L to 1_000_000 }, hangAfter = false, cut = IOException("reset")))
+        }
+        // The cut itself, or the copy coroutine stack-trace recovery makes of it.
+        assertEquals("reset", assertIs<IOException>(assertIs<BandwidthProbeResult.NetworkError>(result).cause).message)
+    }
+
+    @Test
+    fun aBodyWithALifetimeCutBeforeACountedWindowIsAFailure() = runTest {
+        // Bytes to 500 ms after the first byte, then cut before window 1 closes: a failure, not too little data.
+        val result = probe().measure(SpeedTestMode.ACCURATE, null, SpeedTestLimits(500_000_000, 8_000), urlLifetimeMs = 9_000) { read ->
+            read(body(List(6) { 100L to 1_000_000 }, hangAfter = false, cut = IOException("reset")))
+        }
+        // The cut itself, or the copy coroutine stack-trace recovery makes of it.
+        assertEquals("reset", assertIs<IOException>(assertIs<BandwidthProbeResult.NetworkError>(result).cause).message)
     }
 
     @Test

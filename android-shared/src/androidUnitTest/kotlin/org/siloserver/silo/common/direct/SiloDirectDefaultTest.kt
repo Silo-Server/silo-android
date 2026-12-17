@@ -804,6 +804,9 @@ class SiloDirectDefaultTest {
         override fun dismissAction(actionId: String, planId: String?) = Unit
         override fun sampleFailed(sampleId: String) = Unit
         override fun recordReading(reading: Reading) = Unit
+        // The speed test's calls: nothing here asks for them.
+        override suspend fun openProbe(sizeBytes: Long, bearer: String): DirectProbeUrl = error("no probe in these tests")
+        override fun speedComparison(): DirectSpeedComparison = DirectSpeedComparison(null, null)
         override fun status(): DirectStatus = current
         override suspend fun close() = Unit
     }

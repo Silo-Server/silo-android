@@ -87,6 +87,8 @@ class SiloDirectPlanActionsTest {
                 "protocol=${reading.protocol} lowerBound=${reading.lowerBound}"
             answer(actions.firstOrNull { it is DirectPlanAction.RegularSample && it.sampleId == reading.sampleId }?.id)
         }
+        override suspend fun openProbe(sizeBytes: Long, bearer: String) = error("no probe here")
+        override fun speedComparison() = DirectSpeedComparison(null, null)
         override fun status() = DirectStatus("active", "direct", "direct", "", emptyList(), actions)
         override suspend fun close() = Unit
 

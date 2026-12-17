@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.siloserver.direct.Action
+import org.siloserver.direct.ComparedReading
 import org.siloserver.direct.ConnectionPath
 import org.siloserver.direct.Intent
 import org.siloserver.direct.MediaAuthorization
@@ -31,6 +32,11 @@ internal class BundleDirectClient(private val client: SiloDirectClient) : Direct
     override fun dismissAction(actionId: String, planId: String?) = client.dismissAction(actionId, planId)
     override fun sampleFailed(sampleId: String) = client.sampleFailed(sampleId)
     override fun recordReading(reading: Reading) = client.recordReading(reading)
+    override suspend fun openProbe(sizeBytes: Long, bearer: String): DirectProbeUrl =
+        DirectProbeUrl(client.openProbe(sizeBytes, MediaAuthorization(bearer)).url)
+    override fun speedComparison(): DirectSpeedComparison = client.speedComparison().let { pair ->
+        DirectSpeedComparison(pair.direct?.toDirectSpeedReading(), pair.regular?.toDirectSpeedReading())
+    }
     override fun status(): DirectStatus = client.status().toDirectStatus()
     override suspend fun close() = client.close()
 
@@ -40,6 +46,9 @@ internal class BundleDirectClient(private val client: SiloDirectClient) : Direct
         }
     }
 }
+
+private fun ComparedReading.toDirectSpeedReading() =
+    DirectSpeedReading(reading.kbps, reading.lowerBound, reading.startedUnixMs, ageSeconds)
 
 internal fun Status.toDirectStatus() = DirectStatus(
     engine = engine.wire,

@@ -13,12 +13,14 @@ import org.siloserver.silo.common.settings.connectionRateLabel
 import org.siloserver.silo.common.settings.connectionSpeedLabel
 import org.siloserver.silo.common.settings.connectionSpeedMessageLabel
 import org.siloserver.silo.common.settings.connectionSpeedSkipLabel
+import org.siloserver.silo.common.settings.directSpeedLabel
 import org.siloserver.silo.common.settings.rememberMinuteClock
 
 /**
  * Playback → Connection (the buffering-quality spec's *Reporting and
  * display*, phase 2): the Silo Direct connection path when [path] shows it,
- * then the measured speed with **Test speed**, and Auto's budget in the
+ * then the measured speed with **Test speed**, the Silo Direct connection
+ * speed under it while the account has a Direct client, and Auto's budget in the
  * footer, when [speed] is given (the server measures speed). On cellular and
  * metered networks the speed row says speed tests are skipped and offers no
  * test. The copy is the spec's.
@@ -68,6 +70,12 @@ fun PlaybackConnectionSection(
                     )
                 }
             }
+        }
+        speed.direct?.let { direct ->
+            SettingsRow(
+                label = stringResource(R.string.settings_connection_directSpeed),
+                description = directSpeedLabel(direct, now),
+            )
         }
         speed.message?.takeIf { skipped == null }?.let { SettingsProse(body = connectionSpeedMessageLabel(it)) }
     }

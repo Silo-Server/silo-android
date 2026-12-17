@@ -29,6 +29,18 @@ private const val CONNECTION_RECEIPT = "Silo-Connection-Receipt"
 /** The longest `connection_receipt` the server accepts. */
 private const val MAX_CONNECTION_RECEIPT_CHARS = 2_048
 
+/**
+ * A probe response's `Silo-Connection-Receipt` as the result returns it, or
+ * null without one. One too long for the result is dropped: the server would
+ * refuse the whole result for it.
+ */
+fun probeConnectionReceipt(header: String?): String? =
+    header?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_CONNECTION_RECEIPT_CHARS }
+
+/** A probe 429's `Retry-After` in seconds; a value under 1 second waits 1 second. */
+fun probeRetryAfterSeconds(header: String?): Int =
+    header?.trim()?.toLongOrNull()?.coerceIn(1L, Int.MAX_VALUE.toLong())?.toInt() ?: DEFAULT_PROBE_RETRY_AFTER_SECONDS
+
 /** Reopens the exact endpoint that served the baseline, with the same credential policy. */
 fun interface ParallelProbeDownload {
     suspend fun download(group: String, consume: suspend (BandwidthProbeResponseV2) -> Unit)
@@ -126,8 +138,23 @@ sealed interface BandwidthProbeResponseV2 {
         val parallel: ParallelProbeDownload? = null,
         /** The `Silo-Connection-Receipt` of the host that serves these bytes, to return with the result; null without one. */
         val connectionReceipt: String? = null,
+        /** The HTTP version the request negotiated; null when the stack names none of [ProbeHttpProtocol]. */
+        val protocol: ProbeHttpProtocol? = null,
         val read: suspend (ByteArray) -> Int,
     ) : BandwidthProbeResponseV2
+}
+
+/** The HTTP version a probe download negotiated, as Silo Direct readings name it. */
+enum class ProbeHttpProtocol { H1, H2, H3 }
+
+/** This response's [ProbeHttpProtocol], or null for a version that is none of them (SPDY). */
+internal fun HttpProtocolVersion.probeProtocol(): ProbeHttpProtocol? = when {
+    name == "QUIC" -> ProbeHttpProtocol.H3
+    name != "HTTP" -> null
+    major == 1 -> ProbeHttpProtocol.H1
+    major == 2 -> ProbeHttpProtocol.H2
+    major == 3 -> ProbeHttpProtocol.H3
+    else -> null
 }
 
 /**
@@ -334,18 +361,15 @@ class PlaybackV2Api(
             HttpStatusCode.OK -> {
                 val body = response.bodyAsChannel()
                 val supported = parallel?.takeIf { response.headers[PROBE_GROUP] == "supported" }
-                // One too long for the result is dropped: the server would refuse the whole result for it.
-                val receipt = response.headers[CONNECTION_RECEIPT]?.trim()
-                    ?.takeIf { it.isNotEmpty() && it.length <= MAX_CONNECTION_RECEIPT_CHARS }
-                read(BandwidthProbeResponseV2.Body(supported, receipt) { buffer -> body.readAvailable(buffer, 0, buffer.size) })
+                val receipt = probeConnectionReceipt(response.headers[CONNECTION_RECEIPT])
+                read(
+                    BandwidthProbeResponseV2.Body(supported, receipt, response.version.probeProtocol()) { buffer ->
+                        body.readAvailable(buffer, 0, buffer.size)
+                    },
+                )
             }
-            // A value under 1 second waits 1 second.
             HttpStatusCode.TooManyRequests -> read(
-                BandwidthProbeResponseV2.RateLimited(
-                    response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()
-                        ?.coerceIn(1L, Int.MAX_VALUE.toLong())?.toInt()
-                        ?: DEFAULT_PROBE_RETRY_AFTER_SECONDS,
-                ),
+                BandwidthProbeResponseV2.RateLimited(probeRetryAfterSeconds(response.headers[HttpHeaders.RetryAfter])),
             )
             else -> read(BandwidthProbeResponseV2.Unavailable(response.status.value))
         }
