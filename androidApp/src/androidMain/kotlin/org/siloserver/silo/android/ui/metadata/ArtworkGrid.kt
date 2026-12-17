@@ -84,7 +84,7 @@ internal fun ColumnScope.ArtworkGrid(panel: Panel) {
     val scope = rememberCoroutineScope()
     val api = panel.api
     val slots = panel.target.slots(panel.management.stills)
-    val slot = panel.artworkSlot ?: return
+    val slot = panel.artworkSlot ?: slots.firstOrNull() ?: return
     val resolver = LocalContext.current.contentResolver
     val picked: (Uri?) -> Unit = { uri ->
         val destination = panel.pendingUploadSlot
@@ -105,6 +105,7 @@ internal fun ColumnScope.ArtworkGrid(panel: Panel) {
             panel.artworkDetail = try {
                 api.detail(panel.target.id, panel.target.library)
             } catch (_: CurationException) { null }
+            panel.management.awaitCapabilities()
             panel.images = result
         }
     }
@@ -155,7 +156,7 @@ internal fun ColumnScope.ArtworkGrid(panel: Panel) {
                 if (preview != null && cards.size > 1) {
                     Preview(preview, api.owner.serverUrl, Modifier.fillMaxWidth().height(150.dp))
                 }
-                Text(stringResource(if (api.capabilities?.slotLocks == true) S.curation_artworkNotice else S.curation_artworkLegacy),
+                Text(stringResource(if (panel.management.capabilities?.slotLocks == true) S.curation_artworkNotice else S.curation_artworkLegacy),
                     style = MaterialTheme.typography.bodySmall)
                 if (data.errors.isNotEmpty()) Text(stringResource(S.curation_providersFailed, data.errors.keys.joinToString()))
                 val languages = mapOf("" to stringResource(S.curation_anyLanguage), "*" to stringResource(S.curation_textlessOnlyLabel)) +
