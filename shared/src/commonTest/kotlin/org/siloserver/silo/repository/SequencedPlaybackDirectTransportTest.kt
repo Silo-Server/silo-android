@@ -12,6 +12,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -50,6 +51,14 @@ class SequencedPlaybackDirectTransportTest {
         val askedWithoutDirect = mutableListOf<AuthScopeSnapshot>()
         /** The asks, among [asked], that must not wait for Silo Direct. */
         val askedWithoutWait = mutableListOf<AuthScopeSnapshot>()
+        /** The starts that waited for Silo Direct before the journal's lock. */
+        val awaited = mutableListOf<AuthScopeSnapshot>()
+        /** Holds the next wait for Silo Direct until completed, as an engine still looking for a path. */
+        var waitGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        override suspend fun awaitDirect(scope: AuthScopeSnapshot) {
+            awaited += scope
+            waitGate?.also { waitGate = null }?.await()
+        }
         override suspend fun advise(scope: AuthScopeSnapshot): MediaTransportAdvice {
             asked += scope
             return answer
@@ -99,6 +108,7 @@ class SequencedPlaybackDirectTransportTest {
         val replanRefusals = ArrayDeque<Pair<HttpStatusCode, String?>>()
         val starts = mutableListOf<JsonObject>()
         val replans = mutableListOf<JsonObject>()
+        var progress = 0
     }
 
     private fun MockRequestHandleScope.reply(body: String, status: HttpStatusCode = HttpStatusCode.OK) =
@@ -113,6 +123,10 @@ class SequencedPlaybackDirectTransportTest {
                 server.starts += body()
                 server.startRefusals.removeFirstOrNull()?.let { (status, after) -> return refuse(status, after) }
                 reply(server.startDecision, HttpStatusCode.Created)
+            }
+            "/api/v2/playback/session-1/progress" -> {
+                server.progress++
+                reply("""{"outcome":"accepted"}""")
             }
             "/api/v2/playback/session-1/replan" -> {
                 server.replans += body()
@@ -179,6 +193,39 @@ class SequencedPlaybackDirectTransportTest {
         } finally { c.close() }
     }
 
+    @Test fun aStartWaitsForDirectOutsideTheJournalLockSoAnotherSessionGoesOn() = runTest {
+        val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding("a")))
+        val server = Server().apply { startDecision = decision("direct") }
+        val (runtime, c) = runtime(server, advisor)
+        try {
+            // The session playing now: the previous episode.
+            assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(runtime.start(request()))
+            assertEquals(1, advisor.awaited.size)
+
+            // The next episode's start waits for a path.
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            advisor.waitGate = gate
+            val next = async { runtime.start(request().copy(playbackAttemptId = "attempt-2")) }
+            testScheduler.runCurrent()
+            assertEquals(2, advisor.awaited.size)
+            assertFalse(next.isCompleted)
+
+            // The previous session's progress and stop go through meanwhile; no advice was asked yet.
+            assertNotNull(runtime.progress("session-1", 12.0, paused = false))
+            assertEquals(1, server.progress)
+            assertIs<ApiResult.Success<Unit>>(runtime.journalStop("session-1", finalPosition = 12.0))
+            assertEquals(1, advisor.asked.size)
+            assertFalse(next.isCompleted)
+
+            // A start cancelled while it waits sends nothing.
+            next.cancel()
+            testScheduler.runCurrent()
+            assertTrue(next.isCancelled)
+            assertEquals(1, server.starts.size)
+            assertEquals(1, advisor.asked.size)
+        } finally { c.close() }
+    }
+
     @Test fun aForcedRegularRetrySendsRegularWhateverTheAdvice() = runTest {
         val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding("a")))
         val server = Server().apply { startDecision = decision("regular") }
@@ -188,6 +235,7 @@ class SequencedPlaybackDirectTransportTest {
             assertEquals("regular", server.starts.single().transport())
             // The retry after a Direct plan the bundle could not run does not wait for Direct.
             assertEquals(1, advisor.askedWithoutWait.size)
+            assertEquals(emptyList(), advisor.awaited)
             assertEquals(mediaAuthentication, server.starts.single().mediaFeatures())
         } finally { c.close() }
     }

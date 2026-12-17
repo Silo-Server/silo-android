@@ -169,9 +169,6 @@ class SiloDirectCoordinator(
     /** The served client's search for a path, which an Automatic start waits on ([awaitDirect]). */
     private val search = DirectPathSearch(scope, directSearchMs, now, log)
 
-    /** The bundle's reason for the last advice [askClient] took, for the log. */
-    private var lastReason = ""
-
     private var inForeground = false
     /** Why [presence] is released, or null while it is held: logged on change only. */
     private var released: String? = "not_started"
@@ -223,6 +220,14 @@ class SiloDirectCoordinator(
      * Releases it otherwise. Runs on every change of those.
      */
     private suspend fun followPresence() {
+        // The one suspension first: every other condition is read after it, with
+        // none between the reading and the hold, so a change meanwhile is not lost.
+        var checked: DirectAccount?
+        var ownLogin: Boolean
+        do {
+            checked = target
+            ownLogin = ownLoginOf(checked)
+        } while (checked !== target)
         val current = client
         val status = latest
         val why = when {
@@ -231,11 +236,9 @@ class SiloDirectCoordinator(
             localRouteActive -> "local_route"
             status?.lowPower == true -> "low_power"
             status != null && status.adviceReason in RULED_OUT -> status.adviceReason
-            !ownLoginOf(target) -> "not_own_login"
+            !ownLogin -> "not_own_login"
             else -> null
         }
-        // Changed while the login was checked: that change runs this again.
-        if (current !== client) return
         if (why == null && current != null) {
             presence.hold(current)
             if (released != null) log("direct presence: held")
@@ -312,27 +315,57 @@ class SiloDirectCoordinator(
      * ([awaitDirect]) unless [waitForDirect] is false: a retry or a replan
      * the app starts itself, which must not be held up.
      */
-    suspend fun mediaTransport(scope: AuthScopeSnapshot, waitForDirect: Boolean = true): MediaTransportAdvice =
-        withContext(confined) {
-            val asking = now()
-            log("direct transport: asked (${if (waitForDirect) "start" else "no wait"})")
-            val answer = adviceFor(scope, waitForDirect)
-            val why = if (answer is MediaTransportAdvice.Send && lastReason.isNotEmpty()) " ($lastReason)" else ""
-            log("direct transport: ${answer.label()} after ${now() - asking} ms$why")
-            answer
-        }
+    suspend fun mediaTransport(scope: AuthScopeSnapshot, waitForDirect: Boolean = true): MediaTransportAdvice {
+        if (!waitForDirect) return answer(scope, "no wait", decided = false)
+        val asking = now()
+        awaitDirect(scope)
+        return answer(scope, null, decided = true, since = asking)
+    }
 
-    private suspend fun adviceFor(scope: AuthScopeSnapshot, waitForDirect: Boolean): MediaTransportAdvice {
-        lastReason = ""
+    /**
+     * The first half of a start's [mediaTransport], which a caller holding a
+     * lock runs before it takes it: the waits for the start's account and
+     * its client to be decided ([awaitDecision]) and, on an Automatic device,
+     * for Direct ([awaitDirectPath]). No advice is asked; [adviseAfterWait]
+     * asks it, at once.
+     */
+    suspend fun awaitDirect(scope: AuthScopeSnapshot): Unit = withContext(confined) {
+        log("direct transport: asked (start)")
         awaitDecision(scope)
-        if (!pathHeldFor(scope)) return unknownPath()
-        if (waitForDirect && !isDirectOnly) awaitDirect(scope)
+        if (pathHeldFor(scope) && !isDirectOnly) awaitDirectPath(scope)
+    }
+
+    /**
+     * The second half of a start's [mediaTransport], after [awaitDirect]: it
+     * waits for nothing, so what [awaitDirect] waited for is not waited for twice.
+     */
+    suspend fun adviseAfterWait(scope: AuthScopeSnapshot): MediaTransportAdvice = answer(scope, null, decided = true)
+
+    /**
+     * Asks for the advice, without waiting for Direct, and logs it; [asked]
+     * names the ask when [awaitDirect] did not. [decided]: [awaitDecision]
+     * already ran for this start.
+     */
+    private suspend fun answer(scope: AuthScopeSnapshot, asked: String?, decided: Boolean, since: Long? = null): MediaTransportAdvice = withContext(confined) {
+        val asking = since ?: now()
+        if (asked != null) log("direct transport: asked ($asked)")
+        if (!decided) awaitDecision(scope)
+        val (answer, reason) = adviceFor(scope)
+        val why = if (answer is MediaTransportAdvice.Send && reason.isNotEmpty()) " ($reason)" else ""
+        log("direct transport: ${answer.label()} after ${now() - asking} ms$why")
+        answer
+    }
+
+    /** The advice and the bundle's reason for it (empty with none), each start its own. */
+    private suspend fun adviceFor(scope: AuthScopeSnapshot): Pair<MediaTransportAdvice, String> {
+        if (!pathHeldFor(scope)) return unknownPath() to ""
         val asked = client
         askClient(scope)?.let { return it }
         // The wait for the route also ends when a client is made meanwhile (a fetch that
         // outlasted the decision wait): that client answers after all.
         val answer = withoutClient(scope) { client != null && client !== asked }
-        return if (answer == MediaTransportAdvice.Stop && client !== asked) askClient(scope) ?: answer else answer
+        if (answer == MediaTransportAdvice.Stop && client !== asked) askClient(scope)?.let { return it }
+        return answer to ""
     }
 
     private fun MediaTransportAdvice.label(): String = when (this) {
@@ -349,7 +382,7 @@ class SiloDirectCoordinator(
      * that client's search for a path ([DirectPathSearch.await]). The client
      * is asked after, as before: it says regular when no path came.
      */
-    private suspend fun awaitDirect(scope: AuthScopeSnapshot) {
+    private suspend fun awaitDirectPath(scope: AuthScopeSnapshot) {
         if (account?.let { isAccountLogin(scope, it) } != true) return
         if (_state.value.reason in UNDECIDED) {
             log("direct wait: waiting for the capability read")
@@ -369,7 +402,7 @@ class SiloDirectCoordinator(
      * with no client for it, or when the client's call failed. The check and
      * the call run with no suspension between them.
      */
-    private suspend fun askClient(scope: AuthScopeSnapshot): MediaTransportAdvice? {
+    private suspend fun askClient(scope: AuthScopeSnapshot): Pair<MediaTransportAdvice, String>? {
         val current = client ?: return null
         val served = target ?: return null
         if (!isAccountLogin(scope, served)) return null
@@ -382,8 +415,8 @@ class SiloDirectCoordinator(
             log("media transport not taken: ${nameOf(e)}")
             return null
         }
-        lastReason = advice.reason.orEmpty()
-        return if (advice.stop) MediaTransportAdvice.Stop else MediaTransportAdvice.Send(advice.mediaTransport.wire, binding)
+        val sent = if (advice.stop) MediaTransportAdvice.Stop else MediaTransportAdvice.Send(advice.mediaTransport.wire, binding)
+        return sent to advice.reason.orEmpty()
     }
 
     /**
@@ -874,9 +907,13 @@ class SiloDirectCoordinator(
                             if (fetching != generation) return@launch
                             val current = client
                             val refusal = capabilityRefusal(answer.body)
+                            val wasOffered = allowedFor == targetKey
                             allowedFor = targetKey.takeIf { refusal == null }
                             if (current != null) {
                                 handOver(current, answer.body)
+                                // Only a read that changed whether Direct is offered: one arrives on every
+                                // return to the foreground, and a network without Direct must not pay again.
+                                if (wasOffered != (refusal == null)) search.rearm("capability offer changed")
                                 publish(reason = null)
                             } else {
                                 if (refusal == null) create(account, answer.body) else publish(refusal)
@@ -921,7 +958,6 @@ class SiloDirectCoordinator(
     private suspend fun handOver(to: DirectClient, document: String) = guarded("capability") {
         to.setCapability(document)
         log("capability handed over")
-        search.rearm("capability read")
     }
 
     // Status and actions

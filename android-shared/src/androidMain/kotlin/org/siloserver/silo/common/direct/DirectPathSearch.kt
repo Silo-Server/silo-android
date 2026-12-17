@@ -14,9 +14,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  *
  * A search begins when the engine starts or loses a path it had, and runs
  * for [boundMs]. It ends with a path, or with none when the bound passes;
- * then starts do not wait until a path shows, the network changes or a
- * capability read is handed over ([rearm]). A start waits only for what is
- * left of the search it finds.
+ * then starts do not wait until a path shows, the network changes, the
+ * client changes ([reset]) or a capability read changes whether Direct is
+ * offered ([rearm]). A start waits only for what is left of the search
+ * it finds.
  *
  * The bundle's Automatic advice answers at once from what it knows now; a
  * bundle whose advice waited the same way would replace [await], and its
@@ -70,10 +71,9 @@ internal class DirectPathSearch(
                 end()
                 rearm("path direct")
             }
-            !running(next) -> {
-                if (began != null) log("direct search: ended (engine parked)")
-                end()
-            }
+            // An engine that stops while it looks found nothing: starts waiting on it end now. One a
+            // start woke that has not come up yet keeps that start's search.
+            !running(next) -> if (running(before) && began != null) foundNothing("engine stopped")
             !running(before) -> begin("engine start")
             before?.path == "direct" -> begin("path lost")
         }
@@ -90,7 +90,7 @@ internal class DirectPathSearch(
         changes.value++
     }
 
-    /** Starts may wait again after a search that found nothing: the network changed, or a capability read was handed over. */
+    /** Starts may wait again after a search that found nothing: a path showed, the network changed, or a capability read changed the offer. */
     fun rearm(why: String) {
         if (!foundNothing) return
         foundNothing = false
@@ -109,10 +109,11 @@ internal class DirectPathSearch(
 
     /**
      * Waits for a [Verdict] other than [Verdict.Searching], at most until
-     * [boundMs] after the search began. With no search under way one begins
-     * now, and [wake] asks the engine to start when it is not running.
+     * [boundMs] after the search began. A start begins a search only when it
+     * has to wake the engine ([wake]); a running engine with no search under
+     * way has nothing to wait for, and the start is answered at once.
      * Returns the verdict it ends on; [Verdict.Searching] when the time ran
-     * out, or when [stillCurrent] turned false.
+     * out, there was no search, or [stillCurrent] turned false.
      */
     suspend fun await(wake: () -> Unit, stillCurrent: () -> Boolean): Verdict {
         val first = verdict()
@@ -121,8 +122,13 @@ internal class DirectPathSearch(
             return first
         }
         val engine = status?.engine ?: "unknown"
-        if (engine != "starting" && engine != "active") wake()
-        val start = began ?: begin("start")
+        val start = began ?: if (engine == "starting" || engine == "active") {
+            log("direct wait: none (engine running, no search)")
+            return Verdict.Searching
+        } else {
+            wake()
+            begin("start")
+        }
         val left = start + boundMs - now()
         if (left <= 0) {
             log("direct wait: none (search over)")
@@ -147,14 +153,19 @@ internal class DirectPathSearch(
         timer = scope.launch {
             delay(boundMs)
             if (began != at) return@launch
-            began = null
-            if (verdict() != Verdict.Searching) return@launch
-            foundNothing = true
-            log("direct search: no path within $boundMs ms ($why); starts do not wait until a path, a network change or a capability read")
-            changes.value++
+            if (verdict() != Verdict.Searching) return@launch end()
+            foundNothing("no path within $boundMs ms ($why)")
         }
         log("direct search: began ($why)")
         return at
+    }
+
+    /** The search under way ended with no path: starts do not wait until [rearm], and those waiting end now. */
+    private fun foundNothing(how: String) {
+        end()
+        foundNothing = true
+        log("direct search: $how; starts do not wait until a path, a network change, a client change or a changed offer")
+        changes.value++
     }
 
     private fun end() {

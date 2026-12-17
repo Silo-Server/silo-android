@@ -1182,6 +1182,9 @@ class TvPlayerViewModel(
     /** The newest content load, until it ends: it owns the session's source until it commits. */
     private var contentLoadJob: Job? = null
 
+    /** The start a content load is making: a newer load or an exit cancels it ([TvStartInFlight]). */
+    private val startInFlight = TvStartInFlight()
+
     /** The mount [outageRecoveryJob] waits to reopen. */
     private var outageMount: Long? = null
 
@@ -3223,6 +3226,9 @@ class TvPlayerViewModel(
         // Capture this pipeline's generation; a later loadContent bump makes
         // this one inert before it can touch _uiState.
         val generation = ++contentLoadGeneration
+        // A start the previous load still makes (waiting for Silo Direct, or for the server)
+        // sends nothing now, and this one does not queue behind it.
+        startInFlight.cancel()
         // The previous load's AI job poll goes inert with the generation, so
         // its phase (progress or failure) must not carry into this content.
         _aiTranslate.update { it.copy(phase = AiJobPhase.Idle) }
@@ -3340,7 +3346,7 @@ class TvPlayerViewModel(
                 val loadTrackChoiceOwner = catalogRepository.captureWatchAuthority()
                 if (!loadOwners.owns(loadOwner)) return@launch
                 val result = loadOwners.withOwner(loadOwner) {
-                    videoPlaybackCoordinator.start(request)
+                    startInFlight.run { videoPlaybackCoordinator.start(request) }
                 }
                 // A newer loadContent superseded this pipeline while start()
                 // was in flight — its results must not clobber the newer
@@ -8432,6 +8438,7 @@ class TvPlayerViewModel(
 
     private fun prepareSessionExit() {
         contentLoadGeneration++
+        startInFlight.cancel()
         nextUpTransitionGate.cancel()
         resolveNextEpisodeJob?.cancel()
         episodeSelectionHandoffSlot.invalidate()

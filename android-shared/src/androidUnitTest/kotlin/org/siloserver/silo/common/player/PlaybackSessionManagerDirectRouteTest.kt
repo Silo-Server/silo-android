@@ -17,6 +17,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
@@ -181,6 +182,10 @@ class PlaybackSessionManagerDirectRouteTest {
     ) {
         val opener = Opener()
         var asked = 0
+        /** Starts that waited for Silo Direct; [directWait] holds the next one until completed. */
+        var awaited = 0
+        @Volatile
+        var directWait: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         /** The manager's clock. */
         @Volatile
         var nowMs = 1_700_000_000_000L
@@ -255,7 +260,13 @@ class PlaybackSessionManagerDirectRouteTest {
         val localRoutes = kotlinx.coroutines.flow.MutableStateFlow<org.siloserver.silo.network.localroute.LocalRoute?>(null)
         private val sequenced = SequencedPlayback(
             PlaybackV2Api(client, ApiV2Gate.Unrestricted), identity, identity, journal,
-            mediaTransport = PlaybackMediaTransport { asked++; advice },
+            mediaTransport = object : PlaybackMediaTransport {
+                override suspend fun awaitDirect(scope: AuthScopeSnapshot) {
+                    awaited++
+                    directWait?.also { directWait = null }?.await()
+                }
+                override suspend fun advise(scope: AuthScopeSnapshot): MediaTransportAdvice { asked++; return advice }
+            },
         ) { java.util.UUID.randomUUID().toString() }
         val manager = PlaybackSessionManager(
             playbackRepository = PlaybackRepository(sequenced),
@@ -358,6 +369,25 @@ class PlaybackSessionManagerDirectRouteTest {
             }
             return wire(SiloJson.parseToJsonElement(SiloJson.encodeToString(response))).toString()
         }
+    }
+
+    @Test
+    fun `a start cancelled while it waits for Direct sends nothing, and the next start does not queue behind it`() = runTest {
+        val harness = Harness(decisions(plan("s1")))
+        harness.directWait = kotlinx.coroutines.CompletableDeferred() // never found: the wait would run to its bound
+        val first = async { harness.start() }
+        runCurrent()
+        assertEquals(1, harness.awaited)
+        assertFalse(first.isCompleted)
+
+        // Back, a second tap or another title: the screen cancels the start it was making.
+        first.cancel()
+        val ready = harness.ready()
+        assertTrue(first.isCancelled)
+        assertEquals(1, harness.startBodies.size, "only the second start went out")
+        assertEquals(1, harness.asked, "the cancelled start asked no advice")
+        assertEquals("s1", ready.plan.sessionId)
+        assertEquals(emptyList(), harness.stopped, "nothing was allocated for the cancelled start")
     }
 
     @Test

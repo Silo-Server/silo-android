@@ -132,7 +132,7 @@ class SiloDirectDefaultTest {
     }
 
     @Test
-    fun `a second start on a network without Direct does not wait, until a path, the network or a capability read`() = runTest {
+    fun `a second start on a network without Direct does not wait, until a path, the network or a changed offer`() = runTest {
         val direct = started()
         assertEquals("regular" to search, timed { direct.mediaTransport(own) })
         assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
@@ -140,15 +140,53 @@ class SiloDirectDefaultTest {
 
         direct.networkAvailable()
         runCurrent()
+        assertEquals("direct wait: armed again (network change)", logs.last { it.startsWith("direct wait: armed again") })
+        client.emit(idle) // the engine parked meanwhile: the start wakes it
         assertEquals("regular" to search, timed { direct.mediaTransport(own) }, "a network change: one more search")
         assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
 
-        direct.foreground() // reads the capability again
+        // A return to the foreground reads the capability again: the same offer arms nothing.
+        direct.foreground()
         runCurrent()
-        assertEquals("regular" to search, timed { direct.mediaTransport(own) }, "a capability read: one more search")
+        direct.background()
+        runCurrent()
+        assertTrue(logs.none { it.startsWith("direct wait: armed again (capability") }, "$logs")
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) }, "a capability read that changed nothing")
+
+        // A read that withdraws the offer changed it, and so does one that turns it on again.
+        server.capability = CapabilityAnswer.Document("""{"state":"unavailable","allowed":false}""")
+        direct.invalidateCapability()
+        runCurrent()
+        assertEquals("regular" to search, timed { direct.mediaTransport(own) }, "the offer withdrawn: one more search")
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+        val armed = logs.count { it == "direct wait: armed again (capability offer changed)" }
+        server.capability = CapabilityAnswer.Document(AVAILABLE)
+        direct.invalidateCapability()
+        runCurrent()
+        assertEquals(armed + 1, logs.count { it == "direct wait: armed again (capability offer changed)" })
+        assertEquals("regular" to search, timed { direct.mediaTransport(own) }, "the offer turned on: one more search")
 
         client.emit(this@SiloDirectDefaultTest.direct)
         assertEquals("direct wait: armed again (path direct)", logs.last { it.startsWith("direct wait: armed again") })
+    }
+
+    @Test
+    fun `an account or client change arms the wait again`() = runTest {
+        val direct = started()
+        assertEquals("regular" to search, timed { direct.mediaTransport(own) })
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+
+        // A replaced client (a new client identity for the same account).
+        direct.update(account.copy(deviceId = "device-2"))
+        runCurrent()
+        assertEquals("regular" to search, timed { direct.mediaTransport(own) }, "a replaced client: one more search")
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+
+        // An account switch.
+        val other = account.copy(localAccountId = "local-2", userId = "user-2", deviceId = "device-3")
+        direct.update(other)
+        runCurrent()
+        assertEquals("regular" to search, timed { direct.mediaTransport(own.copy(accountId = "local-2")) }, "an account switch: one more search")
     }
 
     @Test
@@ -234,7 +272,134 @@ class SiloDirectDefaultTest {
         assertEquals("direct" to 0L, timed { direct.mediaTransport(own, waitForDirect = false) })
     }
 
+    @Test
+    fun `a start with the engine running and no search under way does not begin a search, after the wait is armed again`() = runTest {
+        val direct = started(searching) // the keep-up started the engine: its search began then
+        advanceTimeBy(search + 1)
+        assertTrue(logs.any { it.startsWith("direct search: no path within $search ms (engine start)") }, "$logs")
+
+        // Within a minute the wait is armed again (here by a network change) while the engine never parked.
+        direct.networkAvailable()
+        runCurrent()
+        assertTrue("direct wait: armed again (network change)" in logs, "$logs")
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+        assertTrue("direct wait: none (engine running, no search)" in logs, "$logs")
+        assertTrue(logs.none { it == "direct search: began (start)" }, "$logs")
+
+        // An engine that parked is woken by the start, and that search is waited for.
+        client.emit(idle)
+        assertEquals("regular" to search, timed { direct.mediaTransport(own) })
+        assertTrue("direct search: began (start)" in logs, "$logs")
+    }
+
+    @Test
+    fun `a search that ends because the engine stopped found nothing, and ends the starts waiting on it`() = runTest {
+        val direct = started(searching)
+        advanceTimeBy(1_000)
+        val waiting = async { timed { direct.mediaTransport(own) } }
+        runCurrent()
+        advanceTimeBy(2_000)
+        assertFalse(waiting.isCompleted)
+        client.emit(idle) // the engine parked before it found a path
+        assertEquals("regular" to 2_000L, waiting.await())
+        assertTrue(logs.any { it.startsWith("direct search: engine stopped; starts do not wait") }, "$logs")
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) }, "the next start does not wait either")
+        assertTrue(client.intents.isEmpty(), "and wakes nothing")
+    }
+
+    @Test
+    fun `a waiting start that is cancelled answers nothing, and the search it waited on goes on`() = runTest {
+        val direct = started(searching)
+        val first = async { direct.mediaTransport(own) }
+        runCurrent()
+        advanceTimeBy(3_000)
+        first.cancel()
+        runCurrent()
+        assertTrue(first.isCancelled)
+        assertEquals(0, client.asked, "no advice asked")
+        assertTrue(logs.none { it.startsWith("direct transport: regular") || it.startsWith("direct transport: direct") }, "$logs")
+        // A second start waits only for what is left of the same search.
+        assertEquals("regular" to search - 3_000, timed { direct.mediaTransport(own) })
+    }
+
+    @Test
+    fun `a waiting start ends when the client changes, and goes regular`() = runTest {
+        val direct = started(searching)
+        val waiting = async { timed { direct.mediaTransport(own) } }
+        runCurrent()
+        advanceTimeBy(2_000)
+        direct.update(account.copy(deviceId = "device-2")) // a new client identity replaces the client
+        runCurrent()
+        // No client at that moment: the start goes out on the regular path with no `media_transport`.
+        assertEquals("NotEligible" to 2_000L, waiting.await())
+        assertTrue(logs.any { it == "direct wait: ended after 2000 ms: client_changed" }, "$logs")
+        assertEquals(2, clients.size)
+    }
+
     // Presence
+
+    @Test
+    fun `the keep-up starts when the capability read gives the account a client, before any detail page or start`() = runTest {
+        val direct = coordinator()
+        direct.foreground()
+        runCurrent()
+        direct.update(account)
+        runCurrent()
+        assertEquals(listOf(Intent.DETAIL, Intent.PLAY), client.intents, "held as soon as the client is made")
+        assertTrue("direct presence: held" in logs, "$logs")
+    }
+
+    @Test
+    fun `a return to the background while the login is checked is not lost`() = runTest {
+        val direct = started(searching)
+        val check = CompletableDeferred<Unit>()
+        server.loginChecks += check
+        direct.foreground() // its login check is held
+        runCurrent()
+        direct.background()
+        runCurrent()
+        check.complete(Unit)
+        runCurrent()
+        client.intents.clear()
+        advanceTimeBy(RepeatedIntentPresence.EVERY_MS * 3)
+        runCurrent()
+        assertEquals(emptyList(), client.intents, "no keep-up in the background")
+    }
+
+    @Test
+    fun `the keep-up is released by a sign-out, an account switch and a replaced client`() = runTest {
+        fun TestScope.keeps(client: Client): Boolean {
+            client.intents.clear()
+            advanceTimeBy(RepeatedIntentPresence.EVERY_MS)
+            runCurrent()
+            return client.intents.isNotEmpty()
+        }
+        val direct = coordinator()
+        direct.foreground()
+        direct.update(account)
+        runCurrent()
+        val first = clients.last()
+        assertTrue(keeps(first))
+
+        // A replaced client: the hold moves to the new one.
+        direct.update(account.copy(deviceId = "device-2"))
+        runCurrent()
+        val second = clients.last()
+        assertFalse(keeps(first), "the replaced client")
+        assertTrue(keeps(second))
+
+        // An account switch.
+        direct.update(account.copy(localAccountId = "local-2", userId = "user-2", deviceId = "device-3"))
+        runCurrent()
+        val third = clients.last()
+        assertFalse(keeps(second), "the previous account's client")
+        assertTrue(keeps(third))
+
+        // A sign-out.
+        direct.signingOut("entry-1", "local-2") { }
+        runCurrent()
+        assertFalse(keeps(third), "signed out")
+    }
 
     @Test
     fun `the path is kept up while the app is open and Direct usable, and released otherwise`() = runTest {
@@ -332,6 +497,8 @@ class SiloDirectDefaultTest {
         var capability: CapabilityAnswer = CapabilityAnswer.Document(AVAILABLE)
         var gate: CompletableDeferred<CapabilityAnswer>? = null
         var ownLogin = true
+        /** Each holds one login check, in turn, until completed. */
+        val loginChecks = ArrayDeque<CompletableDeferred<Unit>>()
 
         override suspend fun capability(account: DirectAccount): CapabilityAnswer {
             gate?.let { return it.await() }
@@ -340,7 +507,10 @@ class SiloDirectDefaultTest {
         override suspend fun enroll(account: DirectAccount, nodeKey: String, connectionPath: ConnectionPath): EnrollAnswer = EnrollAnswer.NoResponse
         override suspend fun withdraw(account: DirectAccount): WithdrawAnswer = WithdrawAnswer.DONE
         override suspend fun identify(account: DirectAccount): IdentityAnswer = IdentityAnswer.UNKNOWN
-        override suspend fun isOwnLogin(account: DirectAccount): Boolean = ownLogin
+        override suspend fun isOwnLogin(account: DirectAccount): Boolean {
+            loginChecks.removeFirstOrNull()?.await()
+            return ownLogin
+        }
     }
 
     private companion object {

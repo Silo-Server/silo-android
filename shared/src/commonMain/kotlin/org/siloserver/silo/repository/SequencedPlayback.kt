@@ -452,7 +452,16 @@ class SequencedPlayback(
          * Send `media_transport: regular` whatever Silo Direct advises: the
          * retry of a start whose Direct plan the bundle could not run.
          */
-        regularTransport: Boolean = false): ApiResult<PlaybackDecisionResponseV3> = mutex.withLock {
+        regularTransport: Boolean = false): ApiResult<PlaybackDecisionResponseV3> {
+        // Contract v1 step 6: the wait for Silo Direct to find a path runs before the journal's
+        // lock, so another session's stop, progress or replan never waits behind it. The advice
+        // itself is still taken under the lock, as the body is encoded, and answers at once then.
+        if (!regularTransport) tokens.snapshotCurrentScope()?.takeIf { canUseDirect(request, it) }?.let { mediaTransport.awaitDirect(it) }
+        return mutex.withLock { startLocked(request, expectedMetadataOwner, allowsLocalRoute, regularTransport) }
+    }
+
+    private suspend fun startLocked(request: PlaybackStartRequestV3, expectedMetadataOwner: AuthScopeSnapshot?,
+        allowsLocalRoute: Boolean, regularTransport: Boolean): ApiResult<PlaybackDecisionResponseV3> =
         withStableIdentity(null, expectedMetadataOwner, request.profileId) { guard ->
             val current = tokens.snapshotCurrentScope()
                 ?: return@withStableIdentity failure("identity_unavailable", "Playback needs an authenticated profile.")
@@ -568,7 +577,6 @@ class SequencedPlayback(
             guard()
             sendStart(entry, current, expectedMetadataOwner, allowsLocalRoute)
         }
-    }
 
     private suspend fun sendStart(entry: PlaybackJournalEntry, captured: AuthScopeSnapshot,
         expectedMetadataOwner: AuthScopeSnapshot?, allowsLocalRoute: Boolean): ApiResult<PlaybackDecisionResponseV3> =
