@@ -929,6 +929,21 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
+    fun `waiting for a client to go ends when it is replaced`() = runTest {
+        val direct = started()
+        val binding = (direct.mediaTransport(own) as org.siloserver.silo.repository.MediaTransportAdvice.Send).binding as DirectBinding
+        var gone = false
+        val waiting = launch { direct.awaitGone(binding); gone = true }
+        runCurrent()
+        assertFalse(gone)
+
+        direct.update(account.copy(baseUrl = "https://other.example"))
+        runCurrent()
+        assertTrue(gone)
+        waiting.join()
+    }
+
+    @Test
     fun `a binding is live only while its client is the one served`() = runTest {
         val direct = started()
         val binding = (direct.mediaTransport(own) as org.siloserver.silo.repository.MediaTransportAdvice.Send).binding

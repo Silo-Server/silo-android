@@ -478,8 +478,10 @@ open class PlaybackSessionManager(
         }
         when (opening) {
             // The bundle closed the replaced route when this one opened; this only retires it here.
-            is RouteOpening.Opened -> sessionRoutes.put(sessionId, SessionRoute(opening.route, source))
-                ?.let { routes.close(it.route, replaced = true) }
+            is RouteOpening.Opened -> sessionRoutes.put(sessionId, SessionRoute(opening.route, source))?.let {
+                routes.close(it.route, replaced = true)
+                directReplanAnswered(sessionId, it.route)
+            }
             is RouteOpening.Failed -> {
                 Log.w(TAG, "direct_open_failed reason=${opening.reason} transport=${plan.mediaTransport}")
                 replaced?.let { if (opening.routeLost) dropRoute(sessionId, it) else routes.notReplacing(it.route) }
@@ -591,7 +593,8 @@ open class PlaybackSessionManager(
      * [sessionId]'s next failure-recovery replan sends [transport], pinning
      * its media to HTTP/1.1 when [requireHttp11]. The engine raises the
      * action once for a route and never again, so the order is kept until
-     * one of: a failure recovery carried it and its plan was adopted
+     * one of: a successor plan opened in the route's place, which answers
+     * the action whichever replan brought the plan
      * ([DirectReplanOutcome.OPENED]); the session ended or lost its route,
      * whose close answered the action ([DirectReplanOutcome.ENDED]); a
      * recovery that carried it failed for good ([DirectReplanOutcome.FAILED]);
@@ -654,7 +657,15 @@ open class PlaybackSessionManager(
         var started = false
         try {
             if (order.outcome.isCompleted || order.carried.get()) return
-            started = directRecoveryTarget?.recoverForDirect(order.sessionId) == true
+            started = try {
+                directRecoveryTarget?.recoverForDirect(order.sessionId) == true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A screen that fails here has started nothing: the order waits, as for one that is busy.
+                Log.w(TAG, "direct_recovery_offer_failed error=${e::class.simpleName}")
+                false
+            }
         } finally {
             if (!started && !order.outcome.isCompleted && !order.carried.get()) order.startOwed.set(true)
         }
@@ -670,10 +681,20 @@ open class PlaybackSessionManager(
     }
 
     /**
+     * A successor plan opened in place of [replaced], [sessionId]'s route:
+     * that open answered the `replan` action raised for it (contract v1 step
+     * 8), whether a failure recovery carrying the order brought the plan or a
+     * track or quality change did. The session plays a route the bundle
+     * opened, so the manager owes it no recovery of its own.
+     */
+    private fun directReplanAnswered(sessionId: String, replaced: PlaybackRoute) {
+        directReplanOrders[sessionId]?.takeIf { it.route === replaced }?.outcome?.complete(DirectReplanOutcome.OPENED)
+    }
+
+    /**
      * [sessionId] may have lost its route: its playback ended, or its client
      * closed it. Its waiting order ends then, the close having answered the
-     * action. A newer open of the session (a track change) keeps the order:
-     * its next failure recovery still carries it.
+     * action.
      */
     private fun directSessionRouteGone(sessionId: String) {
         val order = directReplanOrders[sessionId] ?: return
@@ -698,8 +719,12 @@ open class PlaybackSessionManager(
     /**
      * Settles [order] after the replan that carried it ended with [outcome]:
      * adopted, or failed for good (a terminal answer, which ends the
-     * session's attempt), or else waiting again for the next failure
-     * recovery, the screen's own retry, unless the session ended meanwhile.
+     * session's attempt), or else waiting again, unless the session ended
+     * meanwhile. The manager owes it no second start: after a replan that
+     * ended with no decision the journal holds that replan's outcome as
+     * uncertain and refuses another (`replan_pending`), so only the screen's
+     * error path, which stops the session and starts again, moves it on, and
+     * that stop ends the order.
      */
     private fun settleCarriedOrder(order: DirectReplanOrder, outcome: ApiResult<VideoSessionStartV3>?) {
         val decision = (outcome as? ApiResult.Success)?.data
@@ -4373,13 +4398,13 @@ open class PlaybackSessionManager(
         /** The retryable terminal that sends a client to a new attempt (Silo rule 5). */
         const val REPLACEMENT_REQUIRED_REASON = "replacement_required"
 
+        /** What a seek re-anchor's fallback reports: the classification the apps send for a lost network. */
+        private const val SEEK_REANCHOR_NETWORK_FAILURE_CLASSIFICATION = "seek_reanchor_network_failure"
+
         /**
          * Whether a replan of [operation] carries a waiting Silo Direct
          * `replan` order: only a failure recovery the app starts itself.
          */
-        /** What a seek re-anchor's fallback reports: the classification the apps send for a lost network. */
-        private const val SEEK_REANCHOR_NETWORK_FAILURE_CLASSIFICATION = "seek_reanchor_network_failure"
-
         internal fun carriesDirectReplanOrder(operation: String, userIntent: Boolean): Boolean =
             !userIntent && operation == FAILURE_RECOVERY_V3_OPERATION
 

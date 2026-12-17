@@ -5057,23 +5057,27 @@ class TvPlayerViewModel(
     }
 
     private suspend fun drainSeekRecoveryQueue(first: TvSeekRecoveryRequest) {
-        var request: TvSeekRecoveryRequest? = first
-        while (request != null) {
-            try {
-                runSeekRecoveryRequest(request)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.e(
-                    TAG,
-                    "Seek recovery failed unexpectedly for seek_id=${request.seekId}",
-                    error,
-                )
-                handleSeekRecoveryFailure(request, SEEK_FAILED_MESSAGE)
+        try {
+            var request: TvSeekRecoveryRequest? = first
+            while (request != null) {
+                try {
+                    runSeekRecoveryRequest(request)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Log.e(
+                        TAG,
+                        "Seek recovery failed unexpectedly for seek_id=${request.seekId}",
+                        error,
+                    )
+                    handleSeekRecoveryFailure(request, SEEK_FAILED_MESSAGE)
+                }
+                request = seekRecoveryQueue.complete(request)
             }
-            request = seekRecoveryQueue.complete(request)
+        } finally {
+            // The seek work ended, cancelled or not: a Silo Direct recovery that waited for it may start.
+            playbackSessionManager.directRecoveryMayStart()
         }
-        playbackSessionManager.directRecoveryMayStart()
     }
 
     private suspend fun runSeekRecoveryRequest(request: TvSeekRecoveryRequest) {

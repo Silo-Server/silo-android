@@ -113,6 +113,9 @@ class SiloDirectCoordinator(
     // Written only on [scope]; volatile so [isServed] can be read off it without a suspension.
     @Volatile
     private var generation = 0L
+
+    /** The generation as of the last stop: it only grows, so each stop is a new value ([awaitGone]). */
+    private val stopped = MutableStateFlow(0L)
     /** The account that may get a client; its document decides. */
     private var target: DirectAccount? = null
     private var targetKey: DirectClientKey? = null
@@ -303,9 +306,14 @@ class SiloDirectCoordinator(
     suspend fun recordReading(from: DirectBinding, reading: Reading): Boolean =
         answer(from, "reading") { it.recordReading(reading) }
 
-    /** Returns once [binding]'s client is no longer the one served: closed, or replaced by another. */
+    /**
+     * Returns once [binding]'s client is no longer the one served: closed, or
+     * replaced by another. It waits on [stopped] and not on [state], whose
+     * value after a stop and a new client can equal the one before, which a
+     * state flow does not deliver.
+     */
     suspend fun awaitGone(binding: DirectBinding) {
-        state.first { !isServed(binding) }
+        stopped.first { !isServed(binding) }
     }
 
     /** One answer to an action, made only while [from]'s client is the one served, so it never reaches a newer client. */
@@ -472,6 +480,7 @@ class SiloDirectCoordinator(
      */
     private fun stopActing(reason: String): DirectClient? {
         generation++
+        stopped.value = generation
         observer?.cancel()
         capabilityJob?.cancel()
         actionJobs.values.forEach { it.cancel() }
