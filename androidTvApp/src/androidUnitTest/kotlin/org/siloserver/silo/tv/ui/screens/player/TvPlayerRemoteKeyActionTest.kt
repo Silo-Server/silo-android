@@ -81,14 +81,14 @@ class TvPlayerRemoteKeyActionTest {
     }
 
     @Test
-    fun `down opens the playback hud from clean playback`() {
+    fun `down opens info from clean playback`() {
         assertEquals(
-            TvPlayerRemoteKeyAction.OpenPlaybackHud,
+            TvPlayerRemoteKeyAction.OpenInfo,
             tvPlayerRemoteKeyAction(
                 keyCode = KeyEvent.KEYCODE_DPAD_DOWN,
                 action = KeyEvent.ACTION_DOWN,
                 repeatCount = 0,
-                dpadDownOpensHud = true,
+                dpadDownOpensInfo = true,
             ),
         )
     }
@@ -96,7 +96,7 @@ class TvPlayerRemoteKeyActionTest {
     @Test
     fun `down still reaches the transport once the overlay is up`() {
         // With chrome visible Down is the press that moves focus into the
-        // button row under the scrubber; taking it for the HUD would strand
+        // button row under the scrubber; taking it for Info would strand
         // the transport.
         assertEquals(
             TvPlayerRemoteKeyAction.FocusTransport,
@@ -117,10 +117,10 @@ class TvPlayerRemoteKeyActionTest {
     }
 
     @Test
-    fun `menu and settings keys open the settings hud`() {
+    fun `menu and settings keys open the playback menu`() {
         listOf(KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS).forEach { keyCode ->
             assertEquals(
-                TvPlayerRemoteKeyAction.OpenSettingsHud,
+                TvPlayerRemoteKeyAction.OpenPlaybackMenu,
                 tvPlayerRemoteKeyAction(
                     keyCode = keyCode,
                     action = KeyEvent.ACTION_UP,
@@ -140,15 +140,15 @@ class TvPlayerRemoteKeyActionTest {
                 repeatCount = 1,
             ),
         )
-        // Auto-repeat must not reopen the HUD either — a held Down would
-        // otherwise fire OpenPlaybackHud on every repeat.
+        // Auto-repeat must not reopen Info either — a held Down would
+        // otherwise fire OpenInfo on every repeat.
         assertEquals(
             TvPlayerRemoteKeyAction.ConsumeOnly,
             tvPlayerRemoteKeyAction(
                 keyCode = KeyEvent.KEYCODE_DPAD_DOWN,
                 action = KeyEvent.ACTION_DOWN,
                 repeatCount = 1,
-                dpadDownOpensHud = true,
+                dpadDownOpensInfo = true,
             ),
         )
     }
@@ -337,7 +337,7 @@ class TvPlayerRemoteKeyActionTest {
     }
 
     @Test
-    fun idleOverlayStillHandlesTransportAndHudKeys() {
+    fun idleOverlayStillHandlesTransportAndMenuKeys() {
         assertEquals(
             TvPlayerRemoteKeyAction.PlayPause,
             tvPlayerIdleOverlayRemoteKeyAction(
@@ -347,28 +347,12 @@ class TvPlayerRemoteKeyActionTest {
             ),
         )
         assertEquals(
-            TvPlayerRemoteKeyAction.OpenSettingsHud,
+            TvPlayerRemoteKeyAction.OpenPlaybackMenu,
             tvPlayerIdleOverlayRemoteKeyAction(
                 keyCode = KeyEvent.KEYCODE_MENU,
                 action = KeyEvent.ACTION_UP,
                 repeatCount = 0,
             ),
-        )
-    }
-
-    @Test
-    fun `playback entry point prefers audio then subtitles then video`() {
-        assertEquals(
-            HudTab.Audio,
-            preferredPlaybackHudTab(hasAudioTracks = true, hasSubtitleTracks = true),
-        )
-        assertEquals(
-            HudTab.Subtitles,
-            preferredPlaybackHudTab(hasAudioTracks = false, hasSubtitleTracks = true),
-        )
-        assertEquals(
-            HudTab.Video,
-            preferredPlaybackHudTab(hasAudioTracks = false, hasSubtitleTracks = false),
         )
     }
 
