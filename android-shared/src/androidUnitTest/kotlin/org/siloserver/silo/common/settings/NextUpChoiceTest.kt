@@ -20,9 +20,9 @@ class NextUpChoiceTest {
     fun aTimeIsAChoiceOfBothKeys() = runTest {
         // On already (inherited from the profile, or not yet known from the
         // manifest): the time still writes On, so this device's choice survives
-        // the profile turning Next Up off later.
-        assertEquals(listOf("enabled=true", "seconds=10"), writes(10))
-        assertEquals(listOf("enabled=true", "seconds=0"), writes(0))
+        // the profile turning Next Up off later. The time is written first.
+        assertEquals(listOf("seconds=10", "enabled=true"), writes(10))
+        assertEquals(listOf("seconds=0", "enabled=true"), writes(0))
         assertEquals(listOf("enabled=false"), writes(null))
     }
 

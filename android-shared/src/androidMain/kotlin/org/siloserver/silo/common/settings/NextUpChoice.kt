@@ -29,15 +29,17 @@ object NextUpChoice {
      * later profile change to Off, including one the server reports only after
      * its manifest is read. The flusher holds the key while the manifest is
      * unknown and drops it for a server that lacks it, so that server is never
-     * sent it.
+     * sent it. The time goes first: a refresh between the two writes would
+     * otherwise find a held On with no time of this device's beside it, and
+     * drop it as a choice cleared elsewhere.
      */
     suspend fun apply(store: PlayerSettingsStore, choice: Int?) {
         if (choice == null) {
             store.setNextUpEnabled(false)
             return
         }
-        store.setNextUpEnabled(true)
         store.setNextUpPromptSeconds(choice)
+        store.setNextUpEnabled(true)
     }
 }
 

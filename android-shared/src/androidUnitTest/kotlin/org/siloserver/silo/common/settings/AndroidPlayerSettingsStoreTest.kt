@@ -1820,6 +1820,148 @@ class AndroidPlayerSettingsStoreTest {
     }
 
     @Test
+    fun `a refresh between a Next Up time's two writes keeps its On for when the server stores Off`() = runTest {
+        var keys: Set<String> = setOf(PlaybackSettingsKeys.PreferredQuality)
+        var contract = capabilitiesAt(31)
+        // This device has no time of its own: the profile's applies.
+        val api = FakeSettingsApi(
+            effective = mapOf(
+                stored(PlaybackSettingsKeys.NextUpPromptSeconds, JsonPrimitive(30), scope = SettingScope.PROFILE.wire),
+            ),
+        )
+        val store = AndroidPlayerSettingsStore(
+            context = mockContextStub(),
+            legacyCache = fakeLegacyCache,
+            getActiveProfileId = { activeProfileId },
+            getServerUrl = { serverUrl },
+            serverSettingsFlusher = fakeFlusher,
+            settingsRepository = SettingsRepository(api),
+            getDeviceId = { null },
+            contractRevision = SettingsContractRevision({ contract }, { serverUrl }, { ApiResult.Success(keys) }),
+            dataStoreFactory = { _, id ->
+                PreferenceDataStoreFactory.create(produceFile = { File(tempFolder.root, "ds_nu_race_$id.preferences_pb") })
+            },
+        )
+        store.refreshFromServer()
+
+        // A refresh (a resume, say) lands after the choice's first write and before its second.
+        var refreshed = false
+        val racing = object : PlayerSettingsStore by store {
+            override suspend fun setNextUpEnabled(value: Boolean) {
+                store.setNextUpEnabled(value)
+                if (!refreshed) { refreshed = true; store.refreshFromServer() }
+            }
+            override suspend fun setNextUpPromptSeconds(value: Int) {
+                store.setNextUpPromptSeconds(value)
+                if (!refreshed) { refreshed = true; store.refreshFromServer() }
+            }
+        }
+        NextUpChoice.apply(racing, 10)
+        assertTrue(refreshed)
+
+        // The time lands on the server, which then upgrades; the profile has turned Next Up off.
+        api.effective = mapOf(stored(PlaybackSettingsKeys.NextUpPromptSeconds, JsonPrimitive(10)))
+        store.refreshFromServer()
+        keys = keys + PlaybackSettingsKeys.NextUpEnabled
+        contract = capabilitiesAt(33)
+        api.effective = api.effective + stored(
+            PlaybackSettingsKeys.NextUpEnabled,
+            JsonPrimitive(false),
+            scope = SettingScope.PROFILE.wire,
+        )
+        fakeFlusher.calls.clear()
+        store.refreshFromServer()
+        assertTrue(
+            fakeFlusher.calls.any { it.key == PlaybackSettingsKeys.NextUpEnabled && it.value == "true" },
+            "this device's time choice keeps Next Up on: ${fakeFlusher.calls}",
+        )
+    }
+
+    @Test
+    fun `a Next Up time cleared elsewhere while the server upgrades is not sent as On`() = runTest {
+        var keys: Set<String> = setOf(PlaybackSettingsKeys.PreferredQuality)
+        var contract = capabilitiesAt(31)
+        val api = FakeSettingsApi(
+            effective = mapOf(stored(PlaybackSettingsKeys.NextUpPromptSeconds, JsonPrimitive(10))),
+        )
+        val store = AndroidPlayerSettingsStore(
+            context = mockContextStub(),
+            legacyCache = fakeLegacyCache,
+            getActiveProfileId = { activeProfileId },
+            getServerUrl = { serverUrl },
+            serverSettingsFlusher = fakeFlusher,
+            settingsRepository = SettingsRepository(api),
+            getDeviceId = { null },
+            contractRevision = SettingsContractRevision({ contract }, { serverUrl }, { ApiResult.Success(keys) }),
+            dataStoreFactory = { _, id ->
+                PreferenceDataStoreFactory.create(produceFile = { File(tempFolder.root, "ds_nu_upgrade_$id.preferences_pb") })
+            },
+        )
+        NextUpChoice.apply(store, 10)
+        store.refreshFromServer()
+        assertTrue(PlaybackSettingsKeys.NextUpPromptSeconds in store.deviceOverrideKeysFlow.first())
+
+        // Before this device refreshes again, the web admin clears its time and
+        // the server upgrades; the profile has turned Next Up off.
+        keys = keys + PlaybackSettingsKeys.NextUpEnabled
+        contract = capabilitiesAt(33)
+        api.effective = mapOf(
+            stored(PlaybackSettingsKeys.NextUpPromptSeconds, JsonPrimitive(30), scope = SettingScope.PROFILE.wire),
+            stored(PlaybackSettingsKeys.NextUpEnabled, JsonPrimitive(false), scope = SettingScope.PROFILE.wire),
+        )
+        fakeFlusher.calls.clear()
+        store.refreshFromServer()
+        assertTrue(
+            fakeFlusher.calls.none { it.key == PlaybackSettingsKeys.NextUpEnabled },
+            "the held On must not override the profile's Off: ${fakeFlusher.calls}",
+        )
+        assertFalse(store.nextUpEnabledFlow.first())
+    }
+
+    @Test
+    fun `a held Next Up Off is still sent once the server stores it`() = runTest {
+        var keys: Set<String> = setOf(PlaybackSettingsKeys.PreferredQuality)
+        var contract = capabilitiesAt(31)
+        val api = FakeSettingsApi(
+            effective = mapOf(
+                stored(PlaybackSettingsKeys.NextUpPromptSeconds, JsonPrimitive(30), scope = SettingScope.PROFILE.wire),
+            ),
+        )
+        val store = AndroidPlayerSettingsStore(
+            context = mockContextStub(),
+            legacyCache = fakeLegacyCache,
+            getActiveProfileId = { activeProfileId },
+            getServerUrl = { serverUrl },
+            serverSettingsFlusher = fakeFlusher,
+            settingsRepository = SettingsRepository(api),
+            getDeviceId = { null },
+            contractRevision = SettingsContractRevision({ contract }, { serverUrl }, { ApiResult.Success(keys) }),
+            dataStoreFactory = { _, id ->
+                PreferenceDataStoreFactory.create(produceFile = { File(tempFolder.root, "ds_nu_off_$id.preferences_pb") })
+            },
+        )
+        // Off chosen before the manifest is read, on a server that turns out to lack the setting.
+        NextUpChoice.apply(store, null)
+        store.refreshFromServer()
+
+        // The server upgrades; the profile still has Next Up on.
+        keys = keys + PlaybackSettingsKeys.NextUpEnabled
+        contract = capabilitiesAt(33)
+        api.effective = api.effective + stored(
+            PlaybackSettingsKeys.NextUpEnabled,
+            JsonPrimitive(true),
+            scope = SettingScope.PROFILE.wire,
+        )
+        fakeFlusher.calls.clear()
+        store.refreshFromServer()
+        assertTrue(
+            fakeFlusher.calls.any { it.key == PlaybackSettingsKeys.NextUpEnabled && it.value == "false" },
+            "this device's Off is sent once the server can store it: ${fakeFlusher.calls}",
+        )
+        assertFalse(store.nextUpEnabledFlow.first())
+    }
+
+    @Test
     fun `cellular quality is left out of the batch while the server revision is unknown`() = runTest {
         val contractRevision = SettingsContractRevision(
             { ApiResult.NetworkError(IllegalStateException("offline")) },
