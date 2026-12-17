@@ -2,9 +2,13 @@ package org.siloserver.silo.android.ui.components
 
 import org.siloserver.silo.common.R as CommonR
 import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,27 +31,22 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import org.siloserver.silo.android.ui.theme.SiloDestructive
+import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.android.ui.theme.SiloForeground
+import org.siloserver.silo.android.ui.theme.SiloSurfaceContainerHigh
 
 /**
  * How a dialog button reads: the safe default, the one recommended action, a
@@ -65,25 +64,14 @@ data class SiloDialogAction(
     val focusedByDefault: Boolean = false,
 )
 
-/** The dialog card's palette: one raised surface over a dim, Paper and red for actions. */
 internal object SiloDialogColors {
-    val Surface = Color(0xFF1C1C1F)
-    val Stroke = Color.White.copy(alpha = 0.06f)
-    val Body = SiloForeground.copy(alpha = 0.62f)
+    val Surface = SiloSurfaceContainerHigh
     val DefaultButton = Color.White.copy(alpha = 0.08f)
-    val Paper = Color(0xFFEDEDED)
-    val Ink = Color(0xFF0B0B0C)
 }
 
 /**
- * The one dialog. A 28dp card with an optional tinted icon, a title, a body,
- * and full-width buttons stacked in the order given — the recommended or
- * destructive action first, the safe way out last. Stock M3 puts small text
- * buttons in the bottom corner; these are easy to reach with a thumb and say
- * how dangerous they are by their fill.
- *
- * [content] carries anything beyond a sentence of body copy: text fields, a
- * short list. It scrolls when a small window cannot fit it.
+ * Confirmations center the prompt over the actions. Forms keep the heading
+ * aligned with the fields. The whole card can scroll on a short display.
  */
 @Composable
 fun SiloDialog(
@@ -96,55 +84,67 @@ fun SiloDialog(
     iconTint: Color = SiloForeground,
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
-    Dialog(
+    val confirmation = content == null
+    SiloDialogWindow(
         onDismissRequest = onDismissRequest,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        compact = confirmation,
+        press = if (confirmation) rememberMenuPress() else null,
+        verticalMargin = 24.dp,
     ) {
         val shape = RoundedCornerShape(28.dp)
+        val colors = MaterialTheme.colorScheme
+        val alignment = if (confirmation) Alignment.CenterHorizontally else Alignment.Start
+        val textAlignment = if (confirmation) TextAlign.Center else TextAlign.Start
+        val tint = when (iconTint) {
+            SiloDestructive -> SiloAccent.Red
+            SiloForeground -> SiloAccent.Blue
+            else -> iconTint
+        }
         val initialFocus = remember { FocusRequester() }
         Column(
             modifier = modifier
-                .padding(horizontal = 22.dp, vertical = 24.dp)
+                .then(if (confirmation) Modifier else Modifier.padding(horizontal = 22.dp, vertical = 24.dp))
                 .widthIn(max = 420.dp)
                 .fillMaxWidth()
                 .clip(shape)
-                .background(SiloDialogColors.Surface)
-                .border(1.dp, SiloDialogColors.Stroke, shape)
+                .background(colors.surfaceContainerHigh)
+                .border(1.dp, colors.outlineVariant, shape)
                 .verticalScroll(rememberScrollState())
-                .padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 20.dp),
+                .padding(horizontal = 22.dp, vertical = 24.dp),
+            horizontalAlignment = alignment,
         ) {
             if (icon != null) {
                 Box(
                     modifier = Modifier
                         .padding(bottom = 16.dp)
-                        .size(44.dp)
+                        .size(52.dp)
                         .clip(CircleShape)
-                        .background(iconTint.copy(alpha = 0.16f)),
+                        .background(tint.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(imageVector = icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(24.dp))
+                    Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(26.dp))
                 }
             }
             Text(
                 text = title,
-                color = SiloForeground,
-                fontSize = 22.sp,
-                lineHeight = 28.sp,
-                fontWeight = FontWeight.Medium,
+                color = colors.onSurface,
+                textAlign = textAlignment,
+                style = MaterialTheme.typography.headlineLarge,
+                fontWeight = FontWeight.SemiBold,
             )
             if (!message.isNullOrBlank()) {
                 Text(
                     text = message,
-                    color = SiloDialogColors.Body,
-                    fontSize = 15.sp,
-                    lineHeight = 22.sp,
+                    color = colors.onSurface.copy(alpha = 0.76f),
+                    textAlign = textAlignment,
+                    style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.padding(top = 10.dp),
                 )
             }
             if (content != null) {
                 CompositionLocalProvider(
-                    LocalContentColor provides SiloDialogColors.Body,
-                    LocalTextStyle provides TextStyle(fontSize = 15.sp, lineHeight = 22.sp),
+                    LocalContentColor provides colors.onSurface.copy(alpha = 0.76f),
+                    LocalTextStyle provides MaterialTheme.typography.bodyLarge,
                 ) {
                     Column(
                         modifier = Modifier.padding(top = 12.dp),
@@ -172,40 +172,31 @@ fun SiloDialog(
 
 @Composable
 private fun SiloDialogButton(action: SiloDialogAction, focusRequester: FocusRequester?) {
+    val colors = MaterialTheme.colorScheme
     val (fill, textColor) = when (action.style) {
-        SiloDialogActionStyle.Primary -> SiloDialogColors.Paper to SiloDialogColors.Ink
-        SiloDialogActionStyle.Destructive -> SiloDestructive to Color.White
-        SiloDialogActionStyle.DestructiveQuiet -> SiloDialogColors.DefaultButton to SiloDestructive
-        SiloDialogActionStyle.Default -> SiloDialogColors.DefaultButton to SiloForeground
+        SiloDialogActionStyle.Primary -> SiloAccent.Blue to colors.onPrimary
+        SiloDialogActionStyle.Destructive -> SiloAccent.Red to Color(0xFF530C0C)
+        SiloDialogActionStyle.DestructiveQuiet -> SiloAccent.Red.copy(alpha = 0.1f) to SiloAccent.Red
+        SiloDialogActionStyle.Default -> SiloDialogColors.DefaultButton to colors.onSurface
     }
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(24.dp)
-    Box(
+    Button(
+        onClick = action.onClick,
+        enabled = action.enabled,
+        interactionSource = interaction,
+        shape = RoundedCornerShape(16.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = fill, contentColor = textColor),
+        border = if (focused) BorderStroke(2.dp, colors.onSurface) else null,
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            // Before the fill, so a disabled button dims as a whole, not just its label.
-            .alpha(if (action.enabled) 1f else 0.4f)
-            .clip(shape)
-            .background(fill)
-            .then(if (focused) Modifier.border(2.dp, SiloForeground, shape) else Modifier)
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .clickable(
-                enabled = action.enabled,
-                role = Role.Button,
-                interactionSource = interaction,
-                indication = LocalIndication.current,
-                onClick = action.onClick,
-            )
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        contentAlignment = Alignment.Center,
+            .heightIn(min = 50.dp)
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     ) {
         Text(
             text = action.label,
-            color = textColor,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
+            style = MaterialTheme.typography.titleMedium,
             textAlign = TextAlign.Center,
         )
     }
@@ -215,7 +206,7 @@ private fun SiloDialogButton(action: SiloDialogAction, focusRequester: FocusRequ
  * The one confirmation dialog: a question, what it does, and two buttons.
  *
  * Cancel is the safe choice and sits last, under the action. The action is
- * filled red when it destroys or discards something, Paper otherwise.
+ * tinted red when it destroys or discards something.
  */
 @Composable
 fun SiloConfirmDialog(
