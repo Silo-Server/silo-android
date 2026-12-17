@@ -82,6 +82,7 @@ import org.siloserver.silo.tv.ui.components.TvErrorScreen
 import org.siloserver.silo.tv.ui.components.TvFilterChip
 import org.siloserver.silo.tv.ui.components.TvMediaCard
 import org.siloserver.silo.tv.ui.components.TvSkylineSectionFeed
+import org.siloserver.silo.tv.ui.screens.home.tvSectionCardActions
 import org.siloserver.silo.tv.ui.shell.TvTopMenuLayout
 import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.tv.ui.theme.SubtleSurface
@@ -95,6 +96,10 @@ import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
 import org.siloserver.silo.common.ui.OnViewerAccessChanged
 import org.siloserver.silo.network.AccessChangeSignals
+import org.siloserver.silo.repository.HomeRealtimeCoordinator
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 
 /**
  * Android TV library detail surface, with tvOS as the master.
@@ -110,6 +115,7 @@ fun TvLibraryDetailScreen(
     libraryId: Int,
     libraryTitle: String,
     libraryType: String,
+    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?, libraryId: Int?) -> Unit,
     mediaScope: String? = null,
     onItemClick: (contentId: String) -> Unit,
     onCollectionClick: (collectionId: String, title: String, isUserCollection: Boolean) -> Unit,
@@ -172,7 +178,8 @@ fun TvLibraryDetailScreen(
                 surfaceKey = "library-$libraryId-${mediaScope.orEmpty()}",
                 state = state,
                 onItemClick = onItemClick,
-                onRetry = viewModel::retryRecommended,
+                viewModel = viewModel,
+                onPlayItem = { id, type, position, _ -> onPlayItem(id, type, position, libraryId) },
                 onInitialContentFocus = onInitialContentFocus,
                 focusRequest = sectionRequestNonce,
                 onContentUpFallbackChanged = onContentUpFallbackChanged,
@@ -296,13 +303,22 @@ private fun RecommendedTab(
     surfaceKey: String,
     state: TvLibraryDetailViewModel.UiState,
     onItemClick: (String) -> Unit,
-    onRetry: () -> Unit,
+    viewModel: TvLibraryDetailViewModel,
+    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?, libraryId: Int?) -> Unit,
     onInitialContentFocus: () -> Unit,
     focusRequest: Int,
     onContentUpFallbackChanged: ((((Boolean) -> Boolean)?) -> Unit)?,
     onExploreSection: ((ResolvedSection) -> Unit)?,
     onCollectionClick: (SectionCollectionCard) -> Unit,
 ) {
+    val lifecycle = LocalLifecycleOwner.current
+    val realtime = koinInject<HomeRealtimeCoordinator>()
+    LaunchedEffect(viewModel, lifecycle, realtime) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            viewModel.onRecommendedShown()
+            realtime.refreshSignals.collect { viewModel.retryRecommended() }
+        }
+    }
     val rows = remember(state.sections) {
         state.sections.filter { (!it.featured || it.isCollectionRow) && it.hasCards }
     }
@@ -316,7 +332,7 @@ private fun RecommendedTab(
         state.recommendedError != null && state.sections.isEmpty() -> {
             TvErrorScreen(
                 message = state.recommendedError.text(),
-                onRetry = onRetry,
+                onRetry = viewModel::retryRecommended,
                 modifier = Modifier.padding(
                     start = Spacing.safeArea,
                     top = TvTopMenuLayout.contentTopInset,
@@ -336,6 +352,13 @@ private fun RecommendedTab(
                     surfaceKey = surfaceKey,
                     sections = rows,
                     onItemClick = onItemClick,
+                    cardActions = tvSectionCardActions(
+                        onPlayItem = onPlayItem,
+                        onSetWatched = viewModel::setWatched,
+                        onToggleFavorite = viewModel::toggleFavorite,
+                        onToggleWatchlist = viewModel::toggleWatchlist,
+                        onRemoveFromHome = viewModel::dismissFromRecommended,
+                    ),
                     focusRequest = focusRequest,
                     onInitialContentFocus = onInitialContentFocus,
                     onContentUpFallbackChanged = onContentUpFallbackChanged,
@@ -354,7 +377,7 @@ private fun RecommendedTab(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(message.text(), modifier = Modifier.weight(1f))
-                        Button(onClick = onRetry) { Text(stringResource(CommonR.string.common_retry)) }
+                        Button(onClick = viewModel::retryRecommended) { Text(stringResource(CommonR.string.common_retry)) }
                     }
                 }
             }

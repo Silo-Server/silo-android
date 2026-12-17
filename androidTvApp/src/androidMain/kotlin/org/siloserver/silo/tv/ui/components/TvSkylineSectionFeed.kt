@@ -288,6 +288,7 @@ fun TvSkylineSectionFeed(
     // the new bounds below in case rows were added/removed.
     var focusedRowIndex by remember { mutableIntStateOf(-1) }
     var focusedItemIndex by remember { mutableIntStateOf(-1) }
+    var focusedSectionId by remember { mutableStateOf<String?>(null) }
     var focusedContentId by remember { mutableStateOf<String?>(null) }
     // The focused card's return identity (see tvReturnItemId). Differs from
     // focusedContentId on progress rows, where it names the show, not the episode.
@@ -426,16 +427,18 @@ fun TvSkylineSectionFeed(
     LaunchedEffect(rows) {
         val previousContentId = focusedContentId
         val previousReturnItemId = focusedReturnItemId
-        // The "Explore all" card is still there while its row still offers it.
+        // Dismissing a progress card removes its focus node even when the
+        // same title remains in a different row. Follow its own row by id.
+        val rowIndex = rows.indexOfFirst { it.id == focusedSectionId }
+        val previousRow = rows.getOrNull(rowIndex)
+        if (rowIndex >= 0) focusedRowIndex = rowIndex
         val focusedItemWasRemoved = previousContentId != null &&
             if (previousContentId == TvExploreAllItemId) {
-                rows.getOrNull(focusedRowIndex)?.showsExploreAll() != true
+                previousRow?.showsExploreAll() != true
             } else if (isTvCollectionMarqueeId(previousContentId)) {
-                rows.none { row ->
-                    row.collections.any { TvCollectionMarqueeIdPrefix + it.rowKey == previousContentId }
-                }
+                previousRow?.collections.orEmpty().none { TvCollectionMarqueeIdPrefix + it.rowKey == previousContentId }
             } else {
-                rows.none { row -> row.items.any { it.contentId == previousContentId } }
+                previousRow?.items.orEmpty().none { it.contentId == previousContentId }
             }
         if (focusedRowIndex >= rows.size) {
             focusedRowIndex = (rows.size - 1).coerceAtLeast(-1)
@@ -478,6 +481,7 @@ fun TvSkylineSectionFeed(
         { item, returnItemId, section, rowIndex, itemIndex ->
         marquee.preview(item, section.title, section.id)
         focusedRowIndex = rowIndex
+        focusedSectionId = section.id
         focusedItemIndex = itemIndex
         focusedContentId = item.contentId
         focusedReturnItemId = returnItemId
@@ -519,6 +523,7 @@ fun TvSkylineSectionFeed(
     // marquee on the last card previewed.
     val onExploreAllFocused: (ResolvedSection, Int) -> Unit = { section, rowIndex ->
         focusedRowIndex = rowIndex
+        focusedSectionId = section.id
         focusedItemIndex = section.items.size
         focusedContentId = TvExploreAllItemId
         focusedReturnItemId = TvExploreAllItemId
@@ -778,7 +783,8 @@ fun TvSkylineSectionFeed(
     // index-only check reports success for whatever now occupies the slot.
     fun hasLandedOnReturnTarget(): Boolean {
         val located = currentResolution as? TvReturnResolution.Located ?: return false
-        return focusedRowIndex == located.sectionIndex && focusedReturnItemId == located.itemId
+        return focusedSectionId == located.sectionId && focusedRowIndex == located.sectionIndex &&
+            focusedReturnItemId == located.itemId
     }
 
     val detailReturnRowContainerFocusRequester = remember { FocusRequester() }

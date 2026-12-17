@@ -14,17 +14,31 @@ import org.siloserver.silo.common.catalog.directionLabelRes
 import org.siloserver.silo.common.catalog.labelRes
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.settings.BrowsePrefsStore
+import org.siloserver.silo.domain.MediaActionsCoordinator
 import org.siloserver.silo.model.catalog.AudiobookGroup
+import org.siloserver.silo.model.catalog.MediaItemUserState
+import org.siloserver.silo.model.catalog.isEpisodeItemType
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CatalogQueryGroup
 import org.siloserver.silo.model.catalog.CatalogQueryRule
 import org.siloserver.silo.model.section.LibraryCollection
 import org.siloserver.silo.model.section.LibraryCollectionsResponse
 import org.siloserver.silo.model.section.ResolvedSection
+import org.siloserver.silo.model.section.SectionItem
+import org.siloserver.silo.model.section.showsWholeList
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.repository.CatalogRepository
+import org.siloserver.silo.repository.MembershipActions
 import org.siloserver.silo.repository.SectionRepository
+import org.siloserver.silo.repository.port.MembershipPort
+import org.siloserver.silo.repository.port.NoOpUserItemStatePort
+import org.siloserver.silo.repository.port.PersonalWriteIntent
+import org.siloserver.silo.repository.port.UserItemStatePort
+import org.siloserver.silo.tv.ui.components.isTvProgressRow
+import org.siloserver.silo.viewmodel.HomeDismissal
+import org.siloserver.silo.viewmodel.applyLocalStateOverlay
 import org.siloserver.silo.tv.ui.util.tvCatalogMediaTypeFor
 import org.siloserver.silo.tv.ui.util.visibleOnTv
 import kotlinx.coroutines.Job
@@ -33,7 +47,10 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -225,6 +242,8 @@ class TvLibraryDetailViewModel(
     private val mediaScope: String? = null,
     private val browsePrefs: BrowsePrefsStore? = null,
     catalogLanguage: org.siloserver.silo.domain.settings.CatalogLanguageRevision? = null,
+    private val mediaActions: MediaActionsCoordinator? = null,
+    private val userItemState: UserItemStatePort = NoOpUserItemStatePort,
 ) : ViewModel() {
     /** Access changes this ViewModel has applied, kept while its screen is away. */
     val accessChanges = org.siloserver.silo.network.AccessChangeCursor()
@@ -236,6 +255,7 @@ class TvLibraryDetailViewModel(
         val mediaScope: String? = null,
         val selectedTab: TvLibraryTab = TvLibraryTab.Recommended,
         val sections: List<ResolvedSection> = emptyList(),
+        val membershipReadWitnesses: Set<MembershipActions.Intent> = emptySet(),
         val recommendedLoading: Boolean = true,
         val recommendedError: UiText? = null,
         val genres: List<String> = emptyList(),
@@ -272,7 +292,39 @@ class TvLibraryDetailViewModel(
             preserveFilters = browsePrefs?.preserveEnabled(libraryId, mediaScope) ?: true,
         ),
     )
-    val uiState: StateFlow<UiState> = _uiState.asStateFlow()
+    private var recommendedOwner: AuthScopeSnapshot? = null
+    private data class WatchedChange(val intent: PersonalWriteIntent, val watched: Boolean)
+    private val pendingWatched = MutableStateFlow<Map<String, WatchedChange>>(emptyMap())
+    private val pendingDismissals = mutableSetOf<String>()
+    private val confirmedDismissals = mutableMapOf<String, SectionItem>()
+    private var hasShownRecommended = false
+
+    // Keep the server rows intact while a write is pending. A failed watched
+    // change then reveals the latest read without undoing any other card.
+    val uiState: StateFlow<UiState> = mediaActions?.let { coordinator ->
+        val memberships = coordinator.memberships
+        combine(_uiState, pendingWatched, memberships.actions, memberships.generation) { state, watched, actions, generation ->
+            if (state.sections.isEmpty()) return@combine state
+            if (recommendedOwner?.identityGeneration != generation) return@combine state.copy(sections = emptyList())
+            if (state.selectedTab != TvLibraryTab.Recommended) return@combine state
+            val changes = actions.values.mapNotNull { action ->
+                action.baseline?.takeIf { it !in state.membershipReadWitnesses && memberships.current(action.intent) }
+            }.groupBy { it.key.itemId }
+            if (watched.isEmpty() && changes.isEmpty()) return@combine state
+            state.copy(sections = state.sections.mapCards { item ->
+                val pending = watched[item.contentId]?.takeIf { coordinator.isCurrent(it.intent) }
+                val updated = pending?.let { item.withWatched(it.watched) } ?: item
+                changes[item.contentId].orEmpty().fold(updated) { card, change ->
+                    val userState = card.userState ?: MediaItemUserState()
+                    when (change.key.kind) {
+                        MembershipPort.Kind.FAVORITE -> card.copy(userState = userState.copy(isFavorite = change.present))
+                        MembershipPort.Kind.WATCHLIST -> card.copy(userState = userState.copy(inWatchlist = change.present))
+                        else -> card
+                    }
+                }
+            })
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value)
+    } ?: _uiState.asStateFlow()
 
     private val pageSize = 100
     private var loadedRecommended = false
@@ -470,6 +522,73 @@ class TvLibraryDetailViewModel(
         }
     }
 
+    /** The first entry already has the eager read. Returning from playback or detail needs a fresh one. */
+    fun onRecommendedShown() {
+        if (hasShownRecommended && !_uiState.value.recommendedLoading) loadRecommended()
+        hasShownRecommended = true
+    }
+
+    private fun cardOwner(itemId: String): AuthScopeSnapshot? {
+        val owner = recommendedOwner ?: return null
+        val state = _uiState.value
+        if (state.selectedTab != TvLibraryTab.Recommended ||
+            owner.identityGeneration != mediaActions?.memberships?.generation?.value ||
+            state.sections.none { row -> row.items.any { it.contentId == itemId } }
+        ) return null
+        return owner
+    }
+
+    fun setWatched(itemId: String, watched: Boolean) {
+        val owner = cardOwner(itemId) ?: return
+        val coordinator = checkNotNull(mediaActions)
+        val intent = coordinator.beginWatched(itemId, watched)
+        pendingWatched.update { it + (itemId to WatchedChange(intent, watched)) }
+        viewModelScope.launch {
+            val result = coordinator.performPersonalWrite(intent)
+            if (pendingWatched.value[itemId]?.intent != intent) return@launch
+            if (result is ApiResult.Success && coordinator.isCurrent(intent) && recommendedOwner == owner) {
+                _uiState.update { state ->
+                    state.copy(sections = state.sections.mapCards { if (it.contentId == itemId) it.withWatched(watched) else it })
+                }
+                // The server also advances Next Up and recalculates series counts.
+                loadRecommended()
+            }
+            pendingWatched.update { it - itemId }
+        }
+    }
+
+    fun toggleFavorite(itemId: String, favorite: Boolean) =
+        setMembership(itemId, MembershipPort.Kind.FAVORITE, favorite)
+
+    fun toggleWatchlist(itemId: String, inWatchlist: Boolean) =
+        setMembership(itemId, MembershipPort.Kind.WATCHLIST, inWatchlist)
+
+    private fun setMembership(itemId: String, kind: MembershipPort.Kind, present: Boolean) {
+        cardOwner(itemId) ?: return
+        val memberships = checkNotNull(mediaActions).memberships
+        val intent = memberships.begin(itemId, kind, present)
+        viewModelScope.launch { memberships.perform(intent) }
+    }
+
+    fun dismissFromRecommended(item: SectionItem) {
+        val owner = cardOwner(item.contentId) ?: return
+        val dismissal = HomeDismissal.of(item) ?: return
+        if (!_uiState.value.sections.hasProgressCard(item) || !pendingDismissals.add(item.contentId)) return
+        viewModelScope.launch {
+            try {
+                val result = sectionRepository.dismissHomeItem(dismissal.surface, item.contentId, dismissal.anchor, owner)
+                if (result !is ApiResult.Success || recommendedOwner != owner) return@launch
+                if (_uiState.value.sections.hasProgressCard(item)) {
+                    confirmedDismissals[item.contentId] = item
+                    _uiState.update { it.copy(sections = it.sections.withoutProgressCard(item)) }
+                }
+                loadRecommended()
+            } finally {
+                pendingDismissals.remove(item.contentId)
+            }
+        }
+    }
+
     fun retryRecommended() {
         loadRecommended()
     }
@@ -584,6 +703,13 @@ class TvLibraryDetailViewModel(
         browsePrefs?.saveState(libraryId, state.browseFilter.toSavedState(), mediaScope)
     }
 
+    private fun clearRecommendedOwner() {
+        recommendedOwner = null
+        pendingWatched.value = emptyMap()
+        confirmedDismissals.clear()
+        _uiState.update { it.copy(sections = emptyList(), membershipReadWitnesses = emptySet()) }
+    }
+
     private fun loadRecommended() {
         val run = ++recommendedGeneration
         loadedRecommended = true
@@ -595,6 +721,7 @@ class TvLibraryDetailViewModel(
 
             val owner = sectionRepository.captureLibrarySectionAuthority()
             if (run != recommendedGeneration || !kotlinx.coroutines.currentCoroutineContext().isActive) return@launch
+            if (owner != recommendedOwner) clearRecommendedOwner()
             if (owner == null) {
                 loadedRecommended = false
                 _uiState.update { it.copy(sections = emptyList(), recommendedLoading = false, recommendedError = UiText.Res(CommonR.string.library_error_signInForSections)) }
@@ -604,12 +731,17 @@ class TvLibraryDetailViewModel(
                 val valid = sectionRepository.isLibrarySectionAuthorityCurrent(owner)
                 if (run != recommendedGeneration || !kotlinx.coroutines.currentCoroutineContext().isActive) return false
                 if (!valid) {
+                    clearRecommendedOwner()
                     loadedRecommended = false
-                    _uiState.update { it.copy(sections = emptyList(), recommendedLoading = false) }
+                    _uiState.update { it.copy(recommendedLoading = false) }
                 }
                 return valid
             }
-            val layoutResult = sectionRepository.getLibrarySections(libraryId, owner)
+            var membershipWitnesses = mediaActions?.memberships?.readWitnesses().orEmpty()
+            val layoutResult = sectionRepository.getLibrarySections(libraryId, owner) {
+                // The offline layout can predate a confirmed change.
+                membershipWitnesses = emptySet()
+            }
             if (!mayPublish()) return@launch
             val layout = when (layoutResult) {
                 is ApiResult.Success -> layoutResult.data
@@ -682,10 +814,23 @@ class TvLibraryDetailViewModel(
                     }
                 }
             }.awaitAll()
+            val rows = scoped.map { it.section }.visibleOnTv()
+            val ids = rows.flatMap { row -> row.items.map { it.contentId } }.distinct()
+            val displayed = if (ids.isEmpty()) rows else applyLocalStateOverlay(
+                rows, userItemState.localContentStates(ids), userItemState.localPlaybackProgressForContent(ids),
+            )
             if (!mayPublish()) return@launch
+            recommendedOwner = owner
+            // An offline fallback can still contain the card just removed.
+            // Forget the dismissal once a read drops it or playback advances.
+            confirmedDismissals.values.removeAll { !displayed.hasProgressCard(it) }
+            val current = confirmedDismissals.values.fold(displayed) { sections, item ->
+                sections.withoutProgressCard(item)
+            }
             _uiState.update {
                 it.copy(
-                    sections = scoped.map { it.section }.visibleOnTv(),
+                    sections = current,
+                    membershipReadWitnesses = membershipWitnesses,
                     recommendedLoading = false,
                     recommendedError = if (scoped.any { it.incomplete }) {
                         UiText.Res(CommonR.string.library_error_someShelvesForType)
@@ -1077,3 +1222,31 @@ private val TvLibraryTab.audiobookCatalogField: String?
         TvLibraryTab.Series -> "series"
         else -> null
     }
+
+private fun List<ResolvedSection>.mapCards(transform: (SectionItem) -> SectionItem): List<ResolvedSection> =
+    map { row -> row.copy(items = row.items.map(transform)) }
+
+private fun SectionItem.withWatched(watched: Boolean): SectionItem =
+    copy(userState = (userState ?: MediaItemUserState()).withPlayed(watched), positionSeconds = 0.0)
+
+private fun List<ResolvedSection>.hasProgressCard(item: SectionItem): Boolean = any { row ->
+    row.isTvProgressRow() && row.items.any {
+        it.contentId == item.contentId && it.progressUpdatedAt == item.progressUpdatedAt && it.seriesId == item.seriesId
+    }
+}
+
+/** A video episode dismissal removes the show from every progress row. Books leave individually. */
+private fun List<ResolvedSection>.withoutProgressCard(item: SectionItem): List<ResolvedSection> {
+    val series = when {
+        item.type.trim().equals("series", ignoreCase = true) -> item.contentId
+        isEpisodeItemType(item.type) -> item.seriesId?.takeIf { it.isNotBlank() }
+        else -> null
+    }
+    return mapNotNull { row ->
+        if (!row.isTvProgressRow()) return@mapNotNull row
+        val kept = row.items.filterNot {
+            it.contentId == item.contentId || (series != null && (it.seriesId == series || it.contentId == series))
+        }
+        row.copy(items = kept, totalCount = if (row.showsWholeList) kept.size else row.totalCount).takeIf { it.hasCards }
+    }
+}
