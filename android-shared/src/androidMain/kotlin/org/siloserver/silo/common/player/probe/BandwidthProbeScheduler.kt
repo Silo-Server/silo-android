@@ -932,7 +932,7 @@ class BandwidthProbeScheduler(
                     }
                 }
             }
-            reportBaseline(target, networkKey, manual, estimate, measured)
+            reportBaseline(target, networkKey, manual, estimate, measured, readings.connectionReceipt)
         }
         run.reporting = false
         SiloLog.i(
@@ -959,6 +959,7 @@ class BandwidthProbeScheduler(
         manual: Boolean,
         estimate: BandwidthEstimate,
         measured: SpeedTestResult,
+        connectionReceipt: String?,
     ): ProbeReport {
         val report = try {
             server.report(
@@ -970,6 +971,7 @@ class BandwidthProbeScheduler(
                     transport = estimate.transport,
                     lowerBound = true.takeIf { estimate.lowerBound },
                     manual = true.takeIf { manual },
+                    connectionReceipt = connectionReceipt,
                 ),
             )
         } catch (cancellation: CancellationException) {

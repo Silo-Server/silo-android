@@ -154,6 +154,18 @@ class BandwidthProbeSchedulerTest {
     }
 
     @Test
+    fun aProbeReturnsTheReceiptItsDownloadCarried() = runTest {
+        val harness = Harness(this)
+        harness.server.answer = { read ->
+            read(BandwidthProbeResponseV2.Body(connectionReceipt = "receipt-1") { delay(100); 1_000_000 })
+        }
+        harness.foreground()
+        advanceThrough(PROBE_START_DELAY_MS + QUICK_TEST_MS)
+
+        assertEquals("receipt-1", harness.server.reports.single().connectionReceipt)
+    }
+
+    @Test
     fun aBackgroundProbeRunsAfterTheStartDelayAndIsReported() = runTest {
         val harness = Harness(this)
         harness.server.serve(probeTarget(parallel = true))

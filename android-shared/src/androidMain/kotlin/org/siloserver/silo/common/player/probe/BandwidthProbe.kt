@@ -35,6 +35,8 @@ sealed interface BandwidthProbeResult {
     data class Measured(
         val measurement: SpeedTestResult,
         val comparison: ParallelProbeDownload? = null,
+        /** The download's `Silo-Connection-Receipt`, which the report returns to the server. */
+        val connectionReceipt: String? = null,
     ) : BandwidthProbeResult
 
     /** HTTP 429: the server allows another probe after [retryAfterSeconds]. */
@@ -192,7 +194,8 @@ class BandwidthProbe(private val clock: () -> Long = { SystemClock.elapsedRealti
         is BandwidthProbeResponseV2.Unavailable -> BandwidthProbeResult.Unavailable(response.status)
         is BandwidthProbeResponseV2.Body -> {
             time(response.read, meter, firstByte)
-            meter.result()?.let { BandwidthProbeResult.Measured(it, response.parallel) } ?: BandwidthProbeResult.TooLittleData
+            meter.result()?.let { BandwidthProbeResult.Measured(it, response.parallel, response.connectionReceipt) }
+                ?: BandwidthProbeResult.TooLittleData
         }
     }
 
