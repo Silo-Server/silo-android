@@ -391,10 +391,14 @@ class AndroidPlayerSettingsStore(
             ).wire
         }
 
+    // Before the first refresh after an upgrade, brightness may be the only
+    // device override. Turning off the unified switch clears this marker too.
+    private fun Preferences.usesDeviceSubtitleSettings(scope: Scope): Boolean =
+        boolFor(scope, PlaybackSettingsKeys.SubtitleUsesDeviceOverride, false) ||
+            PlaybackSettingsKeys.SubtitleBrightness in this[deviceOverridesKey(scope)].orEmpty()
+
     override val subtitleUsesDeviceOverrideFlow: Flow<Boolean> =
-        profileScopedFlow(false) { p, s ->
-            p.boolFor(s, PlaybackSettingsKeys.SubtitleUsesDeviceOverride, false)
-        }
+        profileScopedFlow(false) { prefs, scope -> prefs.usesDeviceSubtitleSettings(scope) }
 
     // ---- Doubles -------------------------------------------------------
     override val playbackSpeedFlow: Flow<Double> =
@@ -757,7 +761,7 @@ class AndroidPlayerSettingsStore(
         value: String,
         deviceOnly: Boolean = false,
     ) {
-        val usesDevice = deviceOnly || prefs.boolFor(scope, PlaybackSettingsKeys.SubtitleUsesDeviceOverride, false)
+        val usesDevice = deviceOnly || prefs.usesDeviceSubtitleSettings(scope)
         if (usesDevice) {
             markDeviceOverride(prefs, scope, key)
             serverSettingsFlusher.enqueue(scope.profileId, key, value, scope.serverUrl, scope.authority, SettingWriteScope.Device)

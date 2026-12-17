@@ -6,8 +6,10 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import org.siloserver.silo.domain.player.IntroSkipMode
 import org.siloserver.silo.model.settings.EffectiveSettingValue
 import org.siloserver.silo.model.settings.EffectiveSettingValuesResponse
@@ -784,7 +786,7 @@ class AndroidPlayerSettingsStoreTest {
         // The server says this device still holds its own appearance, but the
         // toggle is off locally (e.g. it was switched off while offline).
         val store = newStoreSeededWith { prefs ->
-            prefs[androidx.datastore.preferences.core.stringSetPreferencesKey("device_override_keys")] =
+            prefs[stringSetPreferencesKey("device_override_keys")] =
                 setOf(PlaybackSettingsKeys.SubtitleAppearance)
         }
 
@@ -1516,6 +1518,28 @@ class AndroidPlayerSettingsStoreTest {
         assertTrue(PlaybackSettingsKeys.SubtitleAppearance in deletedKeys)
         assertTrue(PlaybackSettingsKeys.SubtitleBrightness in deletedKeys)
         assertTrue(PlaybackSettingsKeys.SubtitleSyncMs in deletedKeys)
+    }
+
+    @Test
+    fun `a legacy brightness override stays local before the first refresh`() = runTest {
+        val key = PlaybackSettingsKeys.SubtitleBrightness
+        val store = newStoreSeededWith { prefs ->
+            prefs[stringSetPreferencesKey("device_override_keys")] = setOf(key)
+            prefs[booleanPreferencesKey(PlaybackSettingsKeys.SubtitleUsesDeviceOverride)] = false
+            prefs[stringPreferencesKey(key)] = SubtitleBrightness(sdr = 90, hdr = 70, dolbyVision = 60).toJsonString()
+        }
+
+        store.updateSubtitleBrightness { it.withRange(SubtitleDynamicRange.Hdr, 50) }
+
+        val edit = fakeFlusher.calls.single { it.key == key }
+        assertEquals(SettingWriteScope.Device, edit.scope)
+        assertEquals(SubtitleBrightness(sdr = 90, hdr = 50, dolbyVision = 60), SubtitleBrightness.decode(edit.value))
+        assertTrue(store.subtitleUsesDeviceOverrideFlow.first())
+
+        store.setSubtitleDeviceOverrideEnabled(false)
+        assertFalse(store.subtitleUsesDeviceOverrideFlow.first())
+        store.updateSubtitleBrightness { it.withRange(SubtitleDynamicRange.Hdr, 80) }
+        assertEquals(SettingWriteScope.Profile(clearDevice = false), fakeFlusher.calls.last { it.key == key }.scope)
     }
 
     @Test
