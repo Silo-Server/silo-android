@@ -16,6 +16,11 @@ data class MediaItemUserState(
     val played: Boolean = false,
     @SerialName("is_favorite") val isFavorite: Boolean = false,
     @SerialName("in_watchlist") val inWatchlist: Boolean = false,
+    /**
+     * The profile marked the movie or series Not interested. Null when the
+     * server predates the mark, which hides the action.
+     */
+    @SerialName("not_interested") val notInterested: Boolean? = null,
     /** Episodes the profile has watched; the v2 catalog sends it only for a series or season the profile has not finished. */
     @SerialName("watched_count") val watchedCount: Int? = null,
     /** Available episodes the profile has not watched; sent only with [watchedCount]. */
@@ -270,6 +275,8 @@ data class ItemDetail(
     @SerialName("episode_labels") val episodeLabels: String? = null,
     @SerialName("is_specials") val isSpecials: Boolean? = null,
     @SerialName("user_data") val userData: LeafItemUserData? = null,
+    /** The profile's flags for this title; the detail page reads only [MediaItemUserState.notInterested] from it. */
+    @SerialName("user_state") val userState: MediaItemUserState? = null,
     /** The current user's personal star rating (1-5), when set. */
     @SerialName("user_rating") val userRating: Int? = null,
     val versions: List<FileVersion> = emptyList(),

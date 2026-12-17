@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.FileDownload
+import org.siloserver.silo.android.ui.components.NotInterestedActionRow
 import org.siloserver.silo.android.ui.screens.collections.AddToCollectionRow
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.SettingsRemote
@@ -1531,6 +1532,7 @@ internal fun TitleMenuActions(
             },
         )
     }
+    NotInterestedActionRow(detail.contentId, detail.type, detail.userState?.notInterested, dismiss)
 }
 
 @Composable

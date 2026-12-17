@@ -289,6 +289,7 @@ fun MediaCard(
             actions = menuActions,
             isPlayed = userState?.played == true,
             isFavorite = userState?.isFavorite == true,
+            isNotInterested = userState?.notInterested,
             isInWatchlist = userState?.inWatchlist == true,
         )
     }
