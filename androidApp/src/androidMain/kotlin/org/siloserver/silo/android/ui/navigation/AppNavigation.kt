@@ -83,7 +83,6 @@ import org.siloserver.silo.android.cast.SiloCastController
 import org.siloserver.silo.android.cast.SiloCastSessionManager
 import org.siloserver.silo.android.ui.screens.cast.SiloCastLaunchHaptics
 import org.siloserver.silo.android.ui.screens.cast.SiloCastMiniBar
-import org.siloserver.silo.android.ui.screens.cast.SiloCastRemoteScreen
 import org.siloserver.silo.android.ui.screens.MainScreen
 import org.siloserver.silo.android.ui.screens.audiobook.AudiobookPlaybackBridge
 import org.siloserver.silo.android.ui.screens.audiobook.AudiobookPlaybackRequest
@@ -1683,17 +1682,7 @@ fun AppNavigation(
                 onBackClick = { navController.popBackStack() },
             )
         }
-        composable(Route.SiloCastRemote.route) { backStackEntry ->
-            SiloCastRemoteScreen(
-                onBack = {
-                    // Only while the remote is on top: a TV goodbye during its
-                    // exit fade must not pop the screen underneath.
-                    if (navController.currentBackStackEntry?.id == backStackEntry.id) {
-                        navController.popBackStack()
-                    }
-                },
-            )
-        }
+        remoteDestination(navController)
         composable(
             route = Route.Search.ROUTE,
             arguments = listOf(
@@ -2009,7 +1998,9 @@ fun AppNavigation(
                 LocalSeries provides resolvedContentId,
             ) {
             key(resolvedContentId) {
+            val visibleEntry by navController.currentBackStackEntryAsState()
             ItemDetailScreen(
+                remoteVisible = visibleEntry?.destination?.route == Route.SiloCastRemote.route,
                 openingArtworkUrl = openingArtworkUrl,
                 openingArtworkThumbhash = openingArtworkThumbhash,
                 onBackClick = { navController.popBackStack() },

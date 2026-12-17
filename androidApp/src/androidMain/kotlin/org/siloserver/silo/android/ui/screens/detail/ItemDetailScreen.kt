@@ -166,6 +166,7 @@ private fun rememberDetailThemes(state: ItemDetailUiState): ThemeSelection? {
  */
 @Composable
 fun ItemDetailScreen(
+    remoteVisible: Boolean = false,
     openingArtworkUrl: String? = null,
     openingArtworkThumbhash: String? = null,
     onBackClick: () -> Unit,
@@ -209,7 +210,7 @@ fun ItemDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsState()
-    DetailThemeMusic(koinInject<ThemeMusicService>(), rememberDetailThemes(state))
+    DetailThemeMusic(koinInject<ThemeMusicService>(), rememberDetailThemes(state).takeUnless { remoteVisible })
     val shuffleLauncher = org.siloserver.silo.android.ui.screens.shuffle.rememberShuffleLauncher(onShuffleStarted)
     val seriesRedirect = remember(state.detail, allowSeriesRedirect) {
         state.detail?.takeIf { allowSeriesRedirect }?.let(::seriesDetailRedirect)

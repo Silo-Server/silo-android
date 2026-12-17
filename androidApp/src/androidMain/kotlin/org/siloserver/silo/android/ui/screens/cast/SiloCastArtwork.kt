@@ -2,6 +2,7 @@ package org.siloserver.silo.android.ui.screens.cast
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -9,6 +10,7 @@ import androidx.compose.runtime.setValue
 import org.koin.compose.koinInject
 import org.siloserver.silo.android.cast.SiloCastArtwork
 import org.siloserver.silo.android.cast.resolveCastArtwork
+import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.repository.CatalogRepository
 
 /**
@@ -17,21 +19,21 @@ import org.siloserver.silo.repository.CatalogRepository
  * needed. Mirrors silo-apple's `SiloControlArtworkResolver`: cached item
  * detail first, then the API, degrading silently to no artwork.
  *
- * Episodes use their series' portrait poster — an episode's own poster is a
- * landscape still, wrong for the remote's 2:3 card. Resolution itself lives
- * outside Compose so the Android media session can publish the same artwork.
+ * Episodes use a wide backdrop on the remote and a portrait series poster
+ * on the mini card. The Android media session shares the same resolver.
  */
 @Composable
 fun rememberSiloCastArtwork(contentId: String?): SiloCastArtwork {
+    val prefs = org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs.current
     val repository: CatalogRepository = koinInject()
-    // Key the state as well as the effect so the previous title's artwork is
-    // removed synchronously, before the new detail lookup suspends.
-    var artwork by remember(contentId) { mutableStateOf(SiloCastArtwork()) }
-    LaunchedEffect(contentId) {
-        artwork = if (contentId.isNullOrBlank()) {
-            SiloCastArtwork()
-        } else {
-            resolveCastArtwork(repository, contentId)
+    val active by koinInject<ServerRegistry>().activeEntry.collectAsState()
+    val owner = active?.let { Triple(it.id, it.accountId, it.profileId) }
+    // Clear the image synchronously on an item or viewer change, even when
+    // the new server uses the same content id.
+    var artwork by remember(contentId, owner, prefs) { mutableStateOf(SiloCastArtwork()) }
+    LaunchedEffect(contentId, owner, prefs) {
+        if (owner != null && !contentId.isNullOrBlank()) {
+            artwork = resolveCastArtwork(repository, contentId, prefs)
         }
     }
     return artwork

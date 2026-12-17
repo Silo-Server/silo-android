@@ -3,6 +3,14 @@ package org.siloserver.silo.tv.ui.screens.cast
 import androidx.activity.compose.BackHandler
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.outlined.SettingsRemote
+import androidx.compose.material.icons.outlined.TvOff
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,71 +42,95 @@ import androidx.tv.material3.Text
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.tv.cast.TvSiloCastReceiver
 
-/**
- * Full-screen takeover while a phone controls the TV with nothing playing:
- * "Ready for <phone>", or, while a profile handoff prepares a title the phone
- * is about to play, "Starting <title>" with a spinner. Back disconnects the
- * phone, like the button, and returns the TV to the screen underneath.
- */
+/** The standby screen owns focus until the player registers. */
 @Composable
 fun TvSiloCastStandbyView(
     state: TvSiloCastReceiver.StandbyState,
     onDisconnect: () -> Unit,
 ) {
-    val preparing = state.preparing
     val disconnectFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { disconnectFocus.requestFocus() }
-    // Registered after the screens underneath, so it handles Back first.
     BackHandler(onBack = onDisconnect)
+    RemoteStatus(state, onDisconnect, disconnectFocus)
+}
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black),
-        contentAlignment = Alignment.Center,
-    ) {
+/** Never steal focus from the player or cover a recovery prompt. */
+@Composable
+internal fun TvRemotePlaybackTransition(preparing: TvSiloCastReceiver.StandbyState.Preparing) {
+    RemoteStatus(TvSiloCastReceiver.StandbyState(preparing.controllerName, null, preparing))
+}
+
+private val RemoteBlue = Color(0xFFA6CBFF)
+
+@Composable
+private fun RemoteStatus(
+    state: TvSiloCastReceiver.StandbyState,
+    onDisconnect: (() -> Unit)? = null,
+    disconnectFocus: FocusRequester? = null,
+) {
+    val preparing = state.preparing
+    val loading = preparing != null
+    val gradient = remember(loading) {
+        Brush.radialGradient(
+            listOf(if (loading) Color(0xFF152941) else Color(0xFF101A28), Color.Black),
+        )
+    }
+    Box(Modifier.fillMaxSize().background(gradient), contentAlignment = Alignment.Center) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(28.dp),
-            modifier = Modifier.padding(horizontal = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            modifier = Modifier.padding(horizontal = 96.dp, vertical = 24.dp),
         ) {
             Box(
-                modifier = Modifier
-                    .size(150.dp)
-                    .background(Color.White.copy(alpha = 0.08f), CircleShape),
+                modifier = Modifier.size(104.dp)
+                    .background(RemoteBlue.copy(alpha = 0.09f), CircleShape)
+                    .border(1.dp, RemoteBlue.copy(alpha = 0.18f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                if (preparing != null) {
+                if (loading) {
                     CircularProgressIndicator(
-                        color = Color.White,
-                        strokeWidth = 5.dp,
-                        modifier = Modifier.size(76.dp),
+                        color = RemoteBlue,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.fillMaxSize(),
                     )
-                } else {
-                    Icon(
-                        imageVector = Icons.Outlined.Tv,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(76.dp),
+                }
+                Icon(
+                    imageVector = Icons.Outlined.SettingsRemote,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(52.dp),
+                )
+            }
+            if (preparing != null) {
+                Row(
+                    modifier = Modifier.background(RemoteBlue.copy(alpha = 0.12f), CircleShape)
+                        .padding(horizontal = 15.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (preparing.isSwitching) {
+                        Icon(Icons.Default.SwapHoriz, null, tint = RemoteBlue, modifier = Modifier.size(20.dp))
+                    }
+                    Text(
+                        stringResource(CommonR.string.cast_startingPlayback),
+                        color = RemoteBlue,
+                        style = MaterialTheme.typography.labelLarge,
                     )
                 }
             }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = when {
-                        preparing == null -> readyFor(state)
-                        preparing.title != null -> stringResourceWithNames(CommonR.string.cast_standby_starting, preparing.title)
-                        else -> stringResource(CommonR.string.cast_startingPlayback)
-                    },
+                    text = if (preparing == null) readyFor(state)
+                        else preparing.title?.takeIf { it.isNotBlank() } ?: stringResource(CommonR.string.common_loading),
                     color = Color.White,
-                    fontSize = 52.sp,
-                    lineHeight = 58.sp,
+                    fontSize = 40.sp,
+                    lineHeight = 46.sp,
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center,
-                    maxLines = 3,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
@@ -112,14 +143,23 @@ fun TvSiloCastStandbyView(
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
                 )
             }
-            Button(
-                onClick = onDisconnect,
-                modifier = Modifier.focusRequester(disconnectFocus),
-            ) {
-                Text(stringResource(CommonR.string.cast_standby_disconnect))
+            if (loading) {
+                LinearProgressIndicator(
+                    modifier = Modifier.width(260.dp),
+                    color = RemoteBlue,
+                    trackColor = RemoteBlue.copy(alpha = 0.16f),
+                )
+            }
+            if (onDisconnect != null && disconnectFocus != null) {
+                Button(onClick = onDisconnect, modifier = Modifier.focusRequester(disconnectFocus)) {
+                    Icon(Icons.Outlined.TvOff, null, modifier = Modifier.padding(end = 8.dp).size(18.dp))
+                    Text(stringResource(CommonR.string.cast_standby_disconnect))
+                }
             }
         }
     }
