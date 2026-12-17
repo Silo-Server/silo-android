@@ -19,9 +19,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -140,14 +143,21 @@ internal fun directAccountOf(entry: ServerEntry?, account: AccountEntry?, device
 /**
  * This flow, subscribed again after each failure: [unreadable] is told, and
  * the next read follows after a wait that doubles from one second to at
- * most [CONNECTION_PATH_RETRY_MAX_MS]. A failed read must not end the
- * collection, or no later change of the setting or the account would reach
- * Silo Direct for the rest of the process.
+ * most [CONNECTION_PATH_RETRY_MAX_MS], and starts over after a read that
+ * worked. A failed read must not end the collection, or no later change of
+ * the setting or the account would reach Silo Direct for the rest of the
+ * process.
  */
-internal fun <T> Flow<T>.readAgainWhenUnreadable(unreadable: (Throwable) -> Unit): Flow<T> = retryWhen { cause, attempt ->
-    unreadable(cause)
-    delay((1_000L shl attempt.coerceAtMost(5).toInt()).coerceAtMost(CONNECTION_PATH_RETRY_MAX_MS))
-    true
+internal fun <T> Flow<T>.readAgainWhenUnreadable(unreadable: (Throwable) -> Unit): Flow<T> = flow {
+    var failures = 0
+    emitAll(
+        onEach { failures = 0 }.retryWhen { cause, _ ->
+            unreadable(cause)
+            delay((1_000L shl failures.coerceAtMost(5)).coerceAtMost(CONNECTION_PATH_RETRY_MAX_MS))
+            failures++
+            true
+        },
+    )
 }
 
 internal const val CONNECTION_PATH_RETRY_MAX_MS = 30_000L

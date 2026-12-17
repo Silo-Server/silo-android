@@ -35,7 +35,7 @@ class ConnectionPathSettingsTest {
     }
 
     @Test
-    fun `a row shown for an account stays while its screen lives`() = runTest {
+    fun `a row whose value the viewer changed stays while its screen lives`() = runTest {
         val store = AccountPaths()
         store.setConnectionPath("account-1", CONNECTION_PATH_DIRECT_ONLY)
         val active = MutableStateFlow<String?>("account-1")
@@ -51,19 +51,39 @@ class ConnectionPathSettingsTest {
         assertFalse(model.state.value.directOnly)
         assertTrue(model.state.value.visible)
 
+        // Another account's row is its own, and coming back does not lose the first one's.
+        active.value = "account-2"
+        runCurrent()
+        assertFalse(model.state.value.visible)
+        active.value = "account-1"
+        runCurrent()
+        assertTrue(model.state.value.visible)
+
         // The next time the screen opens it is gone.
         val reopened = ConnectionPathSettingsModel(store, active, states, backgroundScope)
         runCurrent()
         assertFalse(reopened.state.value.visible)
+    }
 
-        // Another account's row is its own.
-        store.setConnectionPath("account-1", CONNECTION_PATH_DIRECT_ONLY)
-        val switching = ConnectionPathSettingsModel(store, active, states, backgroundScope)
+    @Test
+    fun `a row the viewer did not touch follows the offer, across an account switch too`() = runTest {
+        val store = AccountPaths()
+        val active = MutableStateFlow<String?>("account-1")
+        val states = MutableStateFlow<DirectState?>(direct(offered = true))
+        val model = ConnectionPathSettingsModel(store, active, states, backgroundScope)
         runCurrent()
-        assertTrue(switching.state.value.visible)
+        assertTrue(model.state.value.visible)
+        // The account changes first; the first account's offer is still the state for a moment.
         active.value = "account-2"
         runCurrent()
-        assertFalse(switching.state.value.visible)
+        // Then the second account's own state arrives: its server does not offer Direct.
+        states.value = direct(offered = false)
+        runCurrent()
+        assertFalse(model.state.value.visible)
+        // The offer going away on the same account hides it as well.
+        active.value = "account-1"
+        runCurrent()
+        assertFalse(model.state.value.visible)
     }
 
     @Test

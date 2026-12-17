@@ -1988,6 +1988,20 @@ class PlaybackSessionManagerDirectRouteTest {
     }
 
     @Test
+    fun `a mount reported before its attempt is the active one is still the one judged`() = runTest {
+        val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.LocalOnly)
+        harness.opener.directOnly = true
+        harness.localRoute = coveringRoute
+        // The player mounts as the start returns, before anything else of the session.
+        harness.manager.streamMounted(path("s1"), coveringRoute.generation)
+        harness.ready()
+        val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+        harness.localRoute = coveringRoute.copy(generation = 2)
+        until { screen.stops.isNotEmpty() }
+        assertEquals(listOf("s1"), screen.stops)
+    }
+
+    @Test
     fun `a rollback to a plan whose mount left the Local route meanwhile stops the session`() = runTest {
         // The replacement mounts another stream, so nothing judges the predecessor's mount while it is staged.
         val replacement = plan("s1", planId = "plan-r1", transport = MEDIA_TRANSPORT_REGULAR)

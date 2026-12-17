@@ -998,6 +998,31 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
+    fun `a start whose server cannot serve Direct waits for the decision like any other`() = runTest {
+        // Still checking the capability: a client may come, and with it the device's Local route state.
+        server.capabilityGate = CompletableDeferred()
+        val direct = coordinator()
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY)
+        direct.update(account)
+        runCurrent()
+        val waited = async { direct.mediaTransportWithoutDirect(own) }
+        advanceTimeBy(SiloDirectCoordinator.DECISION_WAIT_MS - 1)
+        assertFalse(waited.isCompleted)
+        advanceTimeBy(2)
+        assertEquals(stop, waited.await())
+        // The stored path not read yet: it waits for it.
+        val unread = coordinator(awaitsConnectionPath = true)
+        unread.update(account.copy(baseUrl = "http://silo.lan", deviceId = "device-2"))
+        runCurrent()
+        val answered = async { unread.mediaTransportWithoutDirect(own) }
+        runCurrent()
+        assertFalse(answered.isCompleted)
+        unread.connectionPath(ConnectionPath.DIRECT_ONLY)
+        runCurrent()
+        assertEquals(stop, answered.await())
+    }
+
+    @Test
     fun `a stored connection path that cannot be read ends the wait and keeps the path held`() = runTest {
         // Never read: the start goes on with the default.
         val unread = coordinator(awaitsConnectionPath = true)

@@ -3,6 +3,7 @@ package org.siloserver.silo.common.settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -10,7 +11,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.runningReduce
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.direct.DirectState
@@ -33,24 +33,19 @@ data class ConnectionPathUiState(
 /**
  * The row shows when the server offers the active account Direct, or when
  * its stored value is `direct_only`, so a viewer can always switch back.
+ * [changedHere]: the viewer changed this account's value on the screen that
+ * shows the row. It then stays until that screen closes: choosing Automatic
+ * on a server that no longer offers Direct would otherwise take the row away
+ * under the viewer, on TV with the focus on it.
  */
-fun connectionPathUiState(direct: DirectState?, stored: String): ConnectionPathUiState {
+fun connectionPathUiState(direct: DirectState?, stored: String, changedHere: Boolean = false): ConnectionPathUiState {
     val directOnly = stored == CONNECTION_PATH_DIRECT_ONLY
     return ConnectionPathUiState(
-        visible = direct?.offered == true || directOnly,
+        visible = direct?.offered == true || directOnly || changedHere,
         directOnly = directOnly,
         deviceLimit = direct?.enrollRefusal == DIRECT_DEVICE_LIMIT,
     )
 }
-
-/**
- * [next] as the screen shows it after [shown]: a row shown for an account
- * stays for as long as the screen lives. Choosing Automatic on a server that
- * no longer offers Direct would otherwise take the row away under the
- * viewer, on TV with the focus on it, and with it the way back to Direct only.
- */
-fun keptShown(shown: ConnectionPathUiState, next: ConnectionPathUiState, sameAccount: Boolean): ConnectionPathUiState =
-    if (sameAccount && shown.visible) next.copy(visible = true) else next
 
 /**
  * `playback.connection_path` of the active saved account ([accountIds], the
@@ -65,20 +60,26 @@ class ConnectionPathSettingsModel(
     directStates: Flow<DirectState?>,
     private val scope: CoroutineScope,
 ) {
+    /** The account whose value the viewer changed on this screen, if any. */
+    private val changedAccount = MutableStateFlow<String?>(null)
+
     val state: StateFlow<ConnectionPathUiState> =
         combine(
             directStates,
             accountIds.flatMapLatest { id ->
                 (if (id == null) flowOf(CONNECTION_PATH_AUTOMATIC) else store.connectionPathFlow(id)).map { id to it }
             },
-        ) { direct, (id, stored) -> id to connectionPathUiState(direct, stored) }
-            .runningReduce { shown, next -> next.first to keptShown(shown.second, next.second, sameAccount = shown.first == next.first) }
-            .map { it.second }
+            changedAccount,
+        ) { direct, (id, stored), changed -> connectionPathUiState(direct, stored, changedHere = id != null && id == changed) }
             .stateIn(scope, SharingStarted.Eagerly, ConnectionPathUiState())
 
     /** Sets the active account's value; with no active account nothing is stored. */
     fun set(directOnly: Boolean) {
-        scope.launch { setConnectionPath(store, accountIds, directOnly) }
+        scope.launch {
+            // Before the write, so the row never goes away between the two.
+            changedAccount.value = accountIds.first()
+            setConnectionPath(store, accountIds, directOnly)
+        }
     }
 }
 

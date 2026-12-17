@@ -1935,7 +1935,10 @@ class PlayerViewModel(
 
     /** The mounted stream's network path, for the stats' Connection path row. */
     fun onConnectionPath(path: org.siloserver.silo.common.player.ConnectionPathLabel?) {
-        _uiState.update { it.copy(stats = it.stats.copy(connectionPath = path)) }
+        _uiState.update {
+            // Nothing is mounted behind the Direct stop: a route that changes under it names no path.
+            if (it.error is PlayerMessage.DirectUnavailable) it else it.copy(stats = it.stats.copy(connectionPath = path))
+        }
     }
 
     fun onBackendCapabilities(capabilities: VideoBackendCapabilities) {

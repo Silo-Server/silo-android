@@ -100,6 +100,22 @@ class SiloDirectStarterTest {
         assertEquals(8, attempts)
         assertEquals(91_001, testScheduler.currentTime - start)
         job.cancel()
+
+        // A read that worked starts the wait over: the failure after it waits one second again.
+        var round = 0
+        val gaps = mutableListOf<Long>()
+        var at = testScheduler.currentTime
+        val recovering = kotlinx.coroutines.flow.flow {
+            gaps += testScheduler.currentTime - at
+            at = testScheduler.currentTime
+            when (++round) {
+                1, 2, 4 -> throw IllegalStateException("read $round")
+                3 -> { emit(ConnectionPath.AUTOMATIC); throw IllegalStateException("read 3 ended") }
+                else -> emit(ConnectionPath.DIRECT_ONLY)
+            }
+        }.readAgainWhenUnreadable { }
+        assertEquals(listOf(ConnectionPath.AUTOMATIC, ConnectionPath.DIRECT_ONLY), recovering.toList())
+        assertEquals(listOf(0L, 1_000L, 2_000L, 1_000L, 2_000L), gaps)
     }
 
     @Test
