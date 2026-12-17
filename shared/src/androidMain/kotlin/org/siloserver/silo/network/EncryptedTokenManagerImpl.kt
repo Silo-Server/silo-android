@@ -84,6 +84,12 @@ class EncryptedTokenManagerImpl(
     )
     override val temporarySessionExpired: SharedFlow<String> = _temporarySessionExpired.asSharedFlow()
 
+    private val _tokensSaved = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val tokensSaved: SharedFlow<Unit> = _tokensSaved.asSharedFlow()
+
     init {
         for (server in registry.entries.value) {
             val origin = httpOrigin(server.url) ?: continue
@@ -183,6 +189,7 @@ class EncryptedTokenManagerImpl(
                 saveActiveTokensLocked(accessToken, refreshToken, expiresIn)
             }
         }
+        _tokensSaved.tryEmit(Unit)
     }
 
     override suspend fun captureAccountSessionExpectation(): AccountSessionExpectation? {
@@ -806,6 +813,7 @@ class EncryptedTokenManagerImpl(
             val accountId = accountFor(serverId) ?: return@withLock
             savePersistentTokens(serverId, accountId, accessToken, refreshToken, expiryEpochMs, lifetimeMs)
         }
+        _tokensSaved.tryEmit(Unit)
     }
 
     override suspend fun saveTokensForScope(
@@ -859,6 +867,7 @@ class EncryptedTokenManagerImpl(
             }
         }
         withScopeGeneration(scope) { save() }
+        _tokensSaved.tryEmit(Unit)
     }
 
     private suspend fun <T> withScopeGeneration(

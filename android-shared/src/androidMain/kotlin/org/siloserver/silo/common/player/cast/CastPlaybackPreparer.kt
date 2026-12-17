@@ -823,7 +823,12 @@ internal fun appendCastStreamToken(url: String, encodedToken: String): String {
 
 /** A URL-only receiver cannot satisfy proxy v3's captured header contract. */
 internal fun requireCastUrlCredentialCompatibility(url: String) {
-    require(!io.ktor.http.Url(url).encodedPath.startsWith("/stream/v3/")) {
+    val parsed = io.ktor.http.Url(url)
+    require(!parsed.encodedPath.startsWith("/stream/v3/")) {
         "This playback route requires headers that the Cast receiver cannot supply."
+    }
+    // A Silo Direct gateway URL is this device's loopback: a receiver cannot reach it (contract v1 step 9).
+    require(!(url.startsWith("http", ignoreCase = true) && parsed.host.let { it.startsWith("127.") || it == "localhost" || it == "::1" })) {
+        "A loopback playback URL cannot be handed to a Cast receiver."
     }
 }

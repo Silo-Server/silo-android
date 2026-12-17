@@ -5,6 +5,8 @@ import org.siloserver.direct.ConnectionPath
 import org.siloserver.direct.FailureReason
 import org.siloserver.direct.Intent
 import org.siloserver.direct.MediaTransport
+import org.siloserver.direct.PlanRoute
+import org.siloserver.silo.model.playback.MediaTransportBinding
 
 /**
  * The active server and its durable signed-in account, as Silo Direct needs
@@ -120,7 +122,34 @@ interface DirectClient {
     fun setTicket(enrollId: String, ticket: String, expiresAtUnixMs: Long)
     suspend fun enrollFailed(enrollId: String, code: String)
     fun noteIntent(intent: Intent)
+    suspend fun mediaTransport(): DirectAdvice
+    suspend fun openPlan(plan: String, bearer: String): DirectRoute
+    fun closePlan(route: DirectRoute)
+    fun updateAuthorization(route: DirectRoute, bearer: String)
+    fun dismissAction(actionId: String, planId: String? = null)
+    /** The status now, read from the bundle rather than the last one delivered. */
+    fun status(): DirectStatus
     suspend fun close()
+}
+
+/** A bundle `TransportAdvice`, in the app's own types. */
+data class DirectAdvice(val mediaTransport: MediaTransport, val stop: Boolean)
+
+/**
+ * A bundle `PlanRoute`, in the app's own types: [plan] is the plan JSON to
+ * play. Compared by identity: each open is its own route.
+ */
+class DirectRoute(
+    val plan: String,
+    val planId: String,
+    val executor: PlanRoute.Executor,
+    val mediaTransport: MediaTransport,
+    val requireHttp11: Boolean,
+    /** The bundle's own route, which [BundleDirectClient] hands back; null in tests. */
+    internal val bundle: PlanRoute? = null,
+) {
+    // The plan holds loopback URLs with a per-open token: no log line shows it.
+    override fun toString(): String = "DirectRoute(planId=$planId, executor=$executor, mediaTransport=${mediaTransport.wire})"
 }
 
 fun interface DirectClientFactory {
@@ -220,3 +249,17 @@ data class DirectState(
     val reason: String?,
     val status: DirectStatus?,
 )
+
+/**
+ * The client a transport answer came from, at the [generation] it was served
+ * in. Honored only while that client is still the one served.
+ */
+class DirectBinding internal constructor(internal val client: DirectClient, internal val generation: Long) :
+    MediaTransportBinding {
+    override fun toString(): String = "DirectBinding(generation=$generation)"
+}
+
+/** A plan opened through one client. Only that client ever sees [route] again. */
+class DirectPlanHandle internal constructor(val route: DirectRoute, internal val binding: DirectBinding) {
+    override fun toString(): String = "DirectPlanHandle($route)"
+}

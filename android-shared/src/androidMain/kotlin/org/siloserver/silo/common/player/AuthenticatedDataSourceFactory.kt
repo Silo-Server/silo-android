@@ -123,6 +123,20 @@ internal class RefreshingHttpDataSource(
         return try {
             first.openWithGuards(dataSpec, failedSnapshot, guardEnabled)
         } catch (error: HttpDataSource.InvalidResponseCodeException) {
+            val gateway = DirectGatewayRoutes.routeFor(dataSpec.uri.toString())?.takeIf { error.responseCode == 401 }
+            if (gateway != null) {
+                // The gateway sends the bearer its route holds, never this
+                // request's: refresh, hand the route the new one, retry once.
+                val authorized = runBlocking {
+                    authSession.refreshIfStale(failedSnapshot) &&
+                        authSession.snapshot().accessToken?.takeIf(String::isNotBlank)?.let { gateway.authorize(it) } == true
+                }
+                if (!authorized) throw error
+                first.close()
+                val retry = newDataSource(useRanges)
+                active = retry
+                return retry.openWithGuards(dataSpec, runBlocking { authSession.snapshot() }, guardEnabled)
+            }
             if (
                 auxiliary || !shouldRefreshMediaRequest(
                     serverUrl = failedSnapshot.serverUrl,

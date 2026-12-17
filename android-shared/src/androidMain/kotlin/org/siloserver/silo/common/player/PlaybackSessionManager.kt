@@ -29,6 +29,7 @@ import org.siloserver.silo.model.playback.PlaybackStartRequestV3
 import org.siloserver.silo.model.playback.PlaybackV3Validation
 import org.siloserver.silo.model.playback.SubtitleFidelityPreference
 import org.siloserver.silo.model.playback.validateForMedia3
+import org.siloserver.silo.model.playback.MEDIA_TRANSPORT_DIRECT
 import org.siloserver.silo.model.playback.PlaybackFailureV3
 import org.siloserver.silo.model.playback.PlaybackPlanV3
 import org.siloserver.silo.model.playback.PlaybackOutputContext
@@ -53,7 +54,9 @@ import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.acceptsMetadataOwner
 import org.siloserver.silo.repository.PlaybackRepository
+import java.io.IOException
 import java.util.IdentityHashMap
+import java.util.concurrent.ConcurrentHashMap
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -194,6 +197,13 @@ open class PlaybackSessionManager(
      */
     private val bufferingQualityMode: suspend () -> BufferingQualityMode = { BufferingQualityMode.Default },
     private val nowEpochMillis: () -> Long = System::currentTimeMillis,
+    /**
+     * Opens each plan the player adopts through Silo Direct and closes it when
+     * its session ends (contract v1 step 7). Only the manager whose plans play
+     * in this process's player has one; Cast and audiobook managers keep
+     * [PlaybackRouteOpener.None], and their attempts never ask Silo Direct.
+     */
+    private val routes: PlaybackRouteOpener = PlaybackRouteOpener.None,
 ) {
     private data class ActiveVideoAttempt(
         val fileId: Int,
@@ -400,6 +410,56 @@ open class PlaybackSessionManager(
     private val recentPlans = object : LinkedHashMap<String, ArrayDeque<PlanSummaryIdentity>>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ArrayDeque<PlanSummaryIdentity>>?): Boolean =
             size > RECENT_PLAN_LIMIT
+    }
+
+    /**
+     * The open Silo Direct route of each session, by session ID. A session has
+     * at most one: opening a newer plan for it replaces the route in the
+     * bundle. Each is closed once, when its session's playback ends
+     * ([stopPlaybackClosingRoute]), on every path that ends one.
+     */
+    private val sessionRoutes = ConcurrentHashMap<String, PlaybackRoute>()
+
+    /**
+     * Opens [plan] for [sessionId] where the player adopts it, never where the
+     * response arrives: a staged replan that is discarded is never opened, and
+     * the route playing now stays live until its successor is committed.
+     */
+    private suspend fun openAdoptedPlan(sessionId: String, plan: PlaybackPlanV3): RouteOpening {
+        if (plan.directSource == null) return RouteOpening.NotOpened
+        val opening = routes.open(plan)
+        when (opening) {
+            // The bundle closed the replaced route when this one opened; this only retires it here.
+            is RouteOpening.Opened -> sessionRoutes.put(sessionId, opening.route)?.let(routes::close)
+            is RouteOpening.Failed ->
+                Log.w(TAG, "direct_open_failed reason=${opening.reason} transport=${plan.mediaTransport}")
+            RouteOpening.NotOpened -> Unit
+        }
+        return opening
+    }
+
+    /**
+     * The plan the player mounts after [opening]: the route's, or this one when
+     * nothing opened. Null for a Direct plan the bundle could not open, which
+     * must not play.
+     */
+    private fun PlaybackPlanV3.mountedAfter(opening: RouteOpening): PlaybackPlanV3? = when (opening) {
+        is RouteOpening.Opened -> opening.plan
+        is RouteOpening.Failed -> takeUnless { mediaTransport == MEDIA_TRANSPORT_DIRECT }
+        RouteOpening.NotOpened -> this
+    }
+
+    private fun directPlanNotOpened(): ApiResult.NetworkError =
+        ApiResult.NetworkError(IOException("The Direct plan could not be opened."))
+
+    /** Stops [sessionId], first closing its Silo Direct route: every session's playback ends here. */
+    private suspend fun stopPlaybackClosingRoute(
+        sessionId: String,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): ApiResult<Unit> {
+        sessionRoutes.remove(sessionId)?.let(routes::close)
+        return playbackRepository.stopPlayback(sessionId, finalPosition, finalIsPaused)
     }
 
     private fun rememberPlan(attempt: ActiveVideoAttempt, bandwidthEstimateKbps: Int?) {
@@ -968,12 +1028,11 @@ open class PlaybackSessionManager(
             bandwidthEstimates.playbackStarting()
             if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
                 return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
-            val playbackAttemptId = UUID.randomUUID().toString()
             val owedClear = takeOwedClear(profileId)
-            val request = PlaybackStartRequestV3(
+            suspend fun newRequest() = PlaybackStartRequestV3(
                 fileId = fileId,
                 profileId = profileId,
-                playbackAttemptId = playbackAttemptId,
+                playbackAttemptId = UUID.randomUUID().toString(),
                 qualityPreference = qualityPreference?.lowercase() ?: "auto",
                 subtitleFidelityPreference = subtitleFidelityPreference,
                 startPosition = startPosition,
@@ -1005,7 +1064,29 @@ open class PlaybackSessionManager(
             )
             if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
                 return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
-            val result = playbackRepository.startPlaybackV3(request, expectedMetadataOwner, allowsLocalRoute)
+            var request = newRequest()
+            var result = playbackRepository.startPlaybackV3(request, expectedMetadataOwner, allowsLocalRoute)
+            // Contract v1 step 7: the start's plan is opened as the player adopts it. A Direct plan the
+            // bundle cannot open stops its session and starts once more over the regular path.
+            var opening: RouteOpening = RouteOpening.NotOpened
+            for (regularRetry in listOf(false, true)) {
+                val playable = ((result as? ApiResult.Success)?.data?.validateForMedia3() as? PlaybackV3Validation.Playable)
+                    ?: break
+                opening = openAdoptedPlan(playable.sessionId, playable.plan)
+                if (playable.plan.mountedAfter(opening) != null) break
+                routes.dismissPlanActions(playable.plan)
+                // Kept as an orphan until the server confirms the stop, as a content reset's are.
+                withContext(NonCancellable) { stopSessionsRetainingFailures(listOf(playable.sessionId)) }
+                if (regularRetry) {
+                    result = directPlanNotOpened()
+                    break
+                }
+                if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
+                    return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
+                request = newRequest()
+                result = playbackRepository.startPlaybackV3(request, expectedMetadataOwner, allowsLocalRoute, regularTransport = true)
+            }
+            val playbackAttemptId = request.playbackAttemptId
             if (owedClear != null && result !is ApiResult.Success) reoweClear(profileId)
             return@withLock when (result) {
                 is ApiResult.Success -> when (val validated = result.data.validateForMedia3()) {
@@ -1014,10 +1095,11 @@ open class PlaybackSessionManager(
                         if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
                             return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed after playback admission.")
                         val planAttemptId = UUID.randomUUID().toString()
+                        val mounted = (opening as? RouteOpening.Opened)?.plan ?: validated.plan
                         val active = newActiveAttempt(
                             request = request,
                             sessionId = validated.sessionId,
-                            plan = validated.plan,
+                            plan = mounted,
                             serverFeatures = result.data.serverFeatures.toSet(),
                             planAttemptId = planAttemptId,
                         )
@@ -1037,8 +1119,8 @@ open class PlaybackSessionManager(
                         reportActiveVideoEvent("plan_selected", network.asRouteDiagnostics())
                         ApiResult.Success(
                             VideoSessionStartV3.Ready(
-                                session = validated.plan.toSessionResponse(validated.sessionId, profileId, fileId),
-                                plan = validated.plan,
+                                session = mounted.toSessionResponse(validated.sessionId, profileId, fileId),
+                                plan = mounted,
                                 playbackAttemptId = playbackAttemptId,
                                 planAttemptId = planAttemptId,
                                 planAttemptKey = active.planAttemptKey,
@@ -1069,7 +1151,7 @@ open class PlaybackSessionManager(
                         // clearing on the call alone would drop the session on
                         // exactly the failure the lease exists to survive.
                         val stopped = (result.data.playbackPlan?.sessionId ?: result.data.sessionId)
-                            ?.let { playbackRepository.stopPlayback(it) }
+                            ?.let { stopPlaybackClosingRoute(it) }
                         if (stopped.isStopDischarged()) leasedSessionId = null
                         ApiResult.Success(
                             VideoSessionStartV3.Terminal(validated.reason, validated.message, validated.retryable),
@@ -1083,7 +1165,7 @@ open class PlaybackSessionManager(
                             }
                         }
                         val stopped = validated.allocatedSessionId
-                            ?.let { playbackRepository.stopPlayback(it) }
+                            ?.let { stopPlaybackClosingRoute(it) }
                         if (stopped.isStopDischarged()) leasedSessionId = null
                         ApiResult.Success(VideoSessionStartV3.ServerUpgradeRequired)
                     }
@@ -1148,7 +1230,7 @@ open class PlaybackSessionManager(
                             // published replacement and the manager owns it.
                             leasedSessionId = abandonedSessionId
                             val stopped = abandonedSessionId
-                                ?.let { playbackRepository.stopPlayback(it) }
+                                ?.let { stopPlaybackClosingRoute(it) }
                             if (stopped.isStopDischarged()) leasedSessionId = null
                         } else if (
                             replanResult is ApiResult.Error ||
@@ -1162,7 +1244,7 @@ open class PlaybackSessionManager(
                                 // above removed the manager's only reference.
                                 leasedSessionId = validated.sessionId
                                 val stopped =
-                                    playbackRepository.stopPlayback(validated.sessionId)
+                                    stopPlaybackClosingRoute(validated.sessionId)
                                 if (stopped.isStopDischarged()) leasedSessionId = null
                             }
                         } else {
@@ -2024,6 +2106,22 @@ open class PlaybackSessionManager(
             return stagedVideoReplanUnavailable()
         }
 
+        // Contract v1 step 7: opened here, where the player adopts it. A Direct
+        // plan the bundle cannot open fails this replan as a lost network would.
+        val serverPlan = prepared.nextAttempt.plan
+        val mountedPlan = serverPlan.mountedAfter(openAdoptedPlan(staged.candidateSessionId, serverPlan)) ?: run {
+            stopCandidateSessionIfUnowned(active.sessionId, staged.candidateSessionId)
+            return directPlanNotOpened()
+        }
+        val adoptedAttempt = if (mountedPlan === serverPlan) prepared.nextAttempt else prepared.nextAttempt.copy(
+            plan = mountedPlan,
+            // A gateway plan is never in place: its URL is not the one mounted.
+            mountedStreamUrl = if (staged.candidate.inPlace) prepared.nextAttempt.mountedStreamUrl else mountedPlan.stream.url,
+        )
+        val candidate = if (mountedPlan === serverPlan) staged.candidate else staged.candidate.copy(
+            plan = mountedPlan,
+            session = mountedPlan.toSessionResponse(staged.candidateSessionId, adoptedAttempt.profileId, adoptedAttempt.fileId),
+        )
         if (!staged.candidate.inPlace) {
             passthroughSuppression.beginAttempt(prepared.nextAttempt.planAttemptKey)
         }
@@ -2045,13 +2143,13 @@ open class PlaybackSessionManager(
             } else {
                 predecessorAtCommit = current
                 val candidateNext = if (staged.candidate.inPlace) {
-                    prepared.nextAttempt.copy(
+                    adoptedAttempt.copy(
                         firstFrameReported = current.firstFrameReported,
                         startedAtElapsedRealtimeMs = current.startedAtElapsedRealtimeMs,
                         localMutations = current.localMutations,
                     )
                 } else {
-                    prepared.nextAttempt
+                    adoptedAttempt
                 }
                 committed = candidateNext
                 candidateNext
@@ -2099,7 +2197,7 @@ open class PlaybackSessionManager(
                 activeSessionId = next.sessionId,
             )
         }
-        return ApiResult.Success(staged.candidate)
+        return ApiResult.Success(candidate)
     }
 
     suspend fun confirmVideoSessionPublication(sessionId: String): Boolean {
@@ -2385,7 +2483,7 @@ open class PlaybackSessionManager(
                 var stopped = false
                 for (attempt in 0 until COMMITTED_SESSION_CLEANUP_ATTEMPTS) {
                     val result = try {
-                        playbackRepository.stopPlayback(oldSessionId)
+                        stopPlaybackClosingRoute(oldSessionId)
                     } catch (_: CancellationException) {
                         return@launch
                     } catch (_: Throwable) {
@@ -2424,7 +2522,7 @@ open class PlaybackSessionManager(
         orphanIds.forEach { sessionId ->
             try {
                 val result = try {
-                    playbackRepository.stopPlayback(sessionId)
+                    stopPlaybackClosingRoute(sessionId)
                 } catch (_: CancellationException) {
                     return@forEach
                 } catch (_: Throwable) {
@@ -2461,7 +2559,7 @@ open class PlaybackSessionManager(
         }
         uniqueSessionIds.forEach { sessionId ->
             val result = try {
-                playbackRepository.stopPlayback(sessionId)
+                stopPlaybackClosingRoute(sessionId)
             } catch (_: Throwable) {
                 null
             }
@@ -2491,7 +2589,7 @@ open class PlaybackSessionManager(
 
         withContext(NonCancellable) {
             val result = try {
-                playbackRepository.stopPlayback(candidateSessionId)
+                stopPlaybackClosingRoute(candidateSessionId)
             } catch (_: Throwable) {
                 null
             }
@@ -2575,7 +2673,7 @@ open class PlaybackSessionManager(
                     }
                 } ?: return@withContext
                 val result = try {
-                    playbackRepository.stopPlayback(sessionId)
+                    stopPlaybackClosingRoute(sessionId)
                 } catch (_: Throwable) {
                     null
                 }
@@ -2876,9 +2974,11 @@ open class PlaybackSessionManager(
                         // suspend operation mutex. Re-read the active record at
                         // commit time so any such mutation is retained rather
                         // than overwritten by the pre-request snapshot.
+                        val reanchored = validated.plan.mountedAfter(openAdoptedPlan(active.sessionId, validated.plan))
+                            ?: return@withSettledVideoAttempt directPlanNotOpened()
                         val next = adoptSeekReanchoredPlan(
                             expected = active,
-                            plan = validated.plan,
+                            plan = reanchored,
                             serverFeatures = result.data.serverFeatures,
                             replanRequestId = request.replanRequestId,
                         )
@@ -3211,9 +3311,11 @@ open class PlaybackSessionManager(
                                 ),
                             )
                         }
+                        val recovered = validated.plan.mountedAfter(openAdoptedPlan(validated.sessionId, validated.plan))
+                            ?: return@withSettledVideoAttempt directPlanNotOpened()
                         val next = adoptSeekRecoveryPlan(
                             expected = active,
-                            plan = validated.plan,
+                            plan = recovered,
                             serverFeatures = result.data.serverFeatures,
                             planAttemptId = nextAttemptId,
                             planAttemptKey = nextKey,
@@ -3919,7 +4021,7 @@ open class PlaybackSessionManager(
                         rememberOrphanedSessionLocked(sessionId)
                     }
                     try {
-                        result = playbackRepository.stopPlayback(
+                        result = stopPlaybackClosingRoute(
                             sessionId = sessionId,
                             finalPosition = finalPosition,
                             finalIsPaused = finalIsPaused,

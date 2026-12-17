@@ -54,6 +54,15 @@ object SiloDirect {
     var coordinator: SiloDirectCoordinator? = null
         private set
 
+    /** The route of the plan opened last that is still open, for the debug broadcast. */
+    @Volatile
+    var playing: org.siloserver.silo.common.player.PlaybackRoute? = null
+        internal set
+
+    internal fun clearPlaying(route: org.siloserver.silo.common.player.PlaybackRoute) {
+        if (playing === route) playing = null
+    }
+
     /** The starter installs the process's coordinator; tests install their own and null after. */
     fun install(coordinator: SiloDirectCoordinator?) {
         this.coordinator = coordinator

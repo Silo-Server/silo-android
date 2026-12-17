@@ -185,6 +185,13 @@ interface TokenManager {
      */
     val temporarySessionExpired: SharedFlow<String> get() = NoTemporarySessionExpiry
 
+    /**
+     * Emits after tokens are saved, whichever stack refreshed them, so media
+     * that holds a copy of the bearer outside this manager (a Silo Direct
+     * route) can take the new one. Implementations without that never emit.
+     */
+    val tokensSaved: SharedFlow<Unit> get() = NoTokensSaved
+
     suspend fun getProfileId(): String?
     suspend fun setProfileId(profileId: String?)
     suspend fun getProfileToken(): String?
@@ -390,3 +397,4 @@ interface TokenManager {
 }
 
 private val NoTemporarySessionExpiry: SharedFlow<String> = MutableSharedFlow<String>().asSharedFlow()
+private val NoTokensSaved: SharedFlow<Unit> = MutableSharedFlow<Unit>().asSharedFlow()

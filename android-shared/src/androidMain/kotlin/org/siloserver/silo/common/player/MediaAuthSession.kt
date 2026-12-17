@@ -33,8 +33,13 @@ class MediaAuthSession(
 ) {
     private val refreshMutex = Mutex()
 
+    /**
+     * Whether a media request may go to [requestUrl]: any HTTPS address, a
+     * cleartext origin the user approved, or the loopback origin of a live
+     * Silo Direct gateway route ([DirectGatewayRoutes]) and no other.
+     */
     suspend fun isTransportApproved(requestUrl: String): Boolean =
-        cleartextOriginConsent?.requiresApproval(requestUrl) != true
+        DirectGatewayRoutes.approves(requestUrl) || cleartextOriginConsent?.requiresApproval(requestUrl) != true
 
     suspend fun snapshot(): MediaAuthSnapshot {
         tokenManager.snapshotCurrentScope()?.let { scope ->

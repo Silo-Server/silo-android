@@ -101,7 +101,8 @@ internal class CleartextConsentNetworkInterceptor(
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val url = chain.request().url.toString()
-        if (runBlocking { consent?.requiresApproval(url) == true }) {
+        // A live Silo Direct gateway's loopback origin is the app's own, never the user's to approve.
+        if (!DirectGatewayRoutes.approves(url) && runBlocking { consent?.requiresApproval(url) == true }) {
             throw CleartextOriginNotApprovedException(url)
         }
         return chain.proceed(chain.request())

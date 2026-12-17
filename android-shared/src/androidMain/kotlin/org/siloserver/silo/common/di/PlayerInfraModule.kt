@@ -179,12 +179,17 @@ val playerInfraModule = module {
             // The profile's mode as last stored on this device, which the
             // store answers locally, so no start goes out before it is known.
             bufferingQualityMode = { playerSettings.bufferingQualityModeFlow.first() },
+            // Only this manager's plans play in this process's player.
+            routes = get<org.siloserver.silo.common.direct.SiloDirectPlayback>(),
         )
     }
+    // Silo Direct for on-device video: transport advice and plan routes.
+    single { org.siloserver.silo.common.direct.SiloDirectPlayback(get()) }
     single {
         org.siloserver.silo.repository.SequencedPlayback(
             get(), get(), get(), get(),
             log = { android.util.Log.i("SequencedPlayback", it) },
+            mediaTransport = get<org.siloserver.silo.common.direct.SiloDirectPlayback>(),
         ) {
             java.util.UUID.randomUUID().toString()
         }

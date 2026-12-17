@@ -769,11 +769,127 @@ class SiloDirectCoordinatorTest {
             calls += "failed $enrollId $code"
         }
         override fun noteIntent(intent: Intent) { calls += "intent $intent" }
+        var advice = DirectAdvice(MediaTransport.DIRECT, stop = false)
+        var adviceFailure: Throwable? = null
+        var openFailure: Throwable? = null
+        var current = status()
+        val routes = mutableListOf<DirectRoute>()
+        override suspend fun mediaTransport(): DirectAdvice {
+            calls += "transport"
+            adviceFailure?.let { throw it }
+            return advice
+        }
+        override suspend fun openPlan(plan: String, bearer: String): DirectRoute {
+            if (closed) throw SiloDirectException(ErrorCode.CLOSED)
+            openFailure?.let { throw it }
+            calls += "open $plan $bearer"
+            return DirectRoute("gateway:$plan", "plan-1", org.siloserver.direct.PlanRoute.Executor.GATEWAY, MediaTransport.DIRECT, false)
+                .also { routes += it }
+        }
+        override fun closePlan(route: DirectRoute) { calls += "closePlan ${route.plan}" }
+        override fun updateAuthorization(route: DirectRoute, bearer: String) {
+            if (stale) throw SiloDirectException(ErrorCode.STALE)
+            calls += "authorize ${route.plan} $bearer"
+        }
+        override fun dismissAction(actionId: String, planId: String?) { calls += "dismiss $actionId" }
+        override fun status(): DirectStatus = current
         override suspend fun close() {
             closeFailure?.let { throw it }
             closed = true
             events += "close ${key.baseUrl}"
         }
+    }
+
+    // Playback
+
+    private val own = org.siloserver.silo.network.AuthScopeSnapshot(
+        serverId = "entry-1", profileId = "profile-1", serverUrl = "https://silo.example/base", profileToken = null, accountId = "local-1",
+    )
+
+    @Test
+    fun `only the account's own durable login is advised, by the client that answers`() = runTest {
+        val direct = started()
+        val advice = direct.mediaTransport(own)
+        assertTrue(advice is org.siloserver.silo.repository.MediaTransportAdvice.Send)
+        assertEquals("direct", advice.transport)
+        assertTrue((advice.binding as DirectBinding).client === clients.single())
+
+        for (other in listOf(own.copy(credentialGenerationId = "borrowed"), own.copy(accountId = "local-2"), own.copy(serverId = "entry-2"))) {
+            assertEquals(org.siloserver.silo.repository.MediaTransportAdvice.NotEligible, direct.mediaTransport(other))
+        }
+        assertEquals(1, clients.single().calls.count { it == "transport" })
+
+        clients.single().advice = DirectAdvice(MediaTransport.REGULAR, stop = true)
+        assertEquals(org.siloserver.silo.repository.MediaTransportAdvice.Stop, direct.mediaTransport(own))
+        // A bundle failure costs that call: not eligible, and the coordinator carries on.
+        clients.single().adviceFailure = SiloDirectException(ErrorCode.INTERNAL)
+        assertEquals(org.siloserver.silo.repository.MediaTransportAdvice.NotEligible, direct.mediaTransport(own))
+        assertTrue(direct.state.value.hasClient)
+    }
+
+    @Test
+    fun `with no client nothing is eligible and nothing reaches the bundle`() = runTest {
+        val direct = started(account.copy(baseUrl = "http://silo.lan"))
+        assertEquals(org.siloserver.silo.repository.MediaTransportAdvice.NotEligible, direct.mediaTransport(own))
+        assertTrue(clients.isEmpty())
+    }
+
+    @Test
+    fun `a plan opens, re-authorizes and closes on the client that answered and never on a newer one`() = runTest {
+        val direct = started()
+        val binding = (direct.mediaTransport(own) as org.siloserver.silo.repository.MediaTransportAdvice.Send).binding
+        val first = clients.single()
+        val handle = direct.openPlan(binding, "plan-json", "bearer-1")
+        assertEquals("gateway:plan-json", handle.route.plan)
+        assertTrue(direct.updateAuthorization(handle, "bearer-2"))
+        direct.closePlan(handle)
+        runCurrent()
+        assertEquals(listOf("open plan-json bearer-1", "authorize gateway:plan-json bearer-2", "closePlan gateway:plan-json"),
+            first.calls.filter { it.startsWith("open") || it.startsWith("authorize") || it.startsWith("closePlan") })
+
+        // A new client for the account: the old binding and handle reach nothing.
+        direct.update(account.copy(deviceId = "device-2"))
+        runCurrent()
+        val second = clients.last()
+        assertTrue(first !== second)
+        val refused = runCatching { direct.openPlan(binding, "plan-json", "bearer-3") }.exceptionOrNull()
+        assertEquals(ErrorCode.CLOSED, (refused as SiloDirectException).code)
+        assertFalse(direct.updateAuthorization(handle, "bearer-3"))
+        direct.closePlan(handle)
+        direct.dismissPlanActions(binding, "plan-1")
+        runCurrent()
+        assertTrue(second.calls.none { it.startsWith("open") || it.startsWith("authorize") || it.startsWith("closePlan") || it.startsWith("dismiss") })
+        assertEquals(1, first.calls.count { it.startsWith("closePlan") })
+    }
+
+    @Test
+    fun `an open the bundle refuses throws to the caller and a stale authorization is only logged`() = runTest {
+        val direct = started()
+        val binding = (direct.mediaTransport(own) as org.siloserver.silo.repository.MediaTransportAdvice.Send).binding
+        val client = clients.single()
+        client.openFailure = SiloDirectException(ErrorCode.PLAN_NOT_RUNNABLE, "no ready path")
+        val refused = runCatching { direct.openPlan(binding, "plan-json", "bearer") }.exceptionOrNull()
+        assertEquals(ErrorCode.PLAN_NOT_RUNNABLE, (refused as SiloDirectException).code)
+        client.openFailure = null
+        val handle = direct.openPlan(binding, "plan-json", "bearer")
+        client.stale = true
+        assertFalse(direct.updateAuthorization(handle, "bearer-2"))
+        assertTrue(direct.state.value.hasClient)
+    }
+
+    @Test
+    fun `the recovery actions the bundle raised for a plan are dismissed, read from its status now`() = runTest {
+        val direct = started()
+        val binding = (direct.mediaTransport(own) as org.siloserver.silo.repository.MediaTransportAdvice.Send).binding
+        val client = clients.single()
+        client.current = status(
+            replan,
+            DirectPlanAction.Replan("p2", "plan-2", MediaTransport.REGULAR, false, FailureReason.NO_PATH),
+            DirectPlanAction.StopDirectOnly("s1", "plan-1", FailureReason.NO_PATH),
+            enroll,
+        )
+        direct.dismissPlanActions(binding, "plan-1")
+        assertEquals(listOf("dismiss p1", "dismiss s1"), client.calls.filter { it.startsWith("dismiss") })
     }
 
     private inner class FakeServer : DirectServer {

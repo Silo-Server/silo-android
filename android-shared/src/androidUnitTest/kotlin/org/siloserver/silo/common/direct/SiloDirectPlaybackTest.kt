@@ -1,0 +1,153 @@
+package org.siloserver.silo.common.direct
+
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.siloserver.direct.ConnectionPath
+import org.siloserver.direct.ErrorCode
+import org.siloserver.direct.Intent
+import org.siloserver.direct.MediaTransport
+import org.siloserver.direct.PlanRoute
+import org.siloserver.direct.SiloDirectException
+import org.siloserver.silo.common.player.DirectGatewayRoutes
+import org.siloserver.silo.common.player.RouteOpening
+import org.siloserver.silo.model.playback.PlaybackPlanV3
+import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.network.TokenManager
+import org.siloserver.silo.network.TokenManagerImpl
+import org.siloserver.silo.repository.MediaTransportAdvice
+import org.siloserver.silo.network.SiloJson
+
+class SiloDirectPlaybackTest {
+    private val own = AuthScopeSnapshot(
+        serverId = "entry-1", profileId = "profile-1", serverUrl = "https://silo.example/base", profileToken = null, accountId = "local-1",
+    )
+    private val account = DirectAccount("entry-1", "local-1", "https://silo.example/base", "device-1", "server-1", "user-1", "profile-1", true)
+    private val serverPlan = """{"plan_id":"plan-1","plan_attempt_key":"k","session_id":"s1","media_transport":"direct","delivery":"original_http","stream":{"url":"/api/v2/stream/s1","protocol":"http_progressive"},"decision_reason":"direct","requested_media_file_id":"42","effective_media_file_id":"42"}"""
+
+    private class Tokens(val scope: AuthScopeSnapshot) : TokenManager by TokenManagerImpl() {
+        var bearer = "bearer-1"
+        val saved = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+        override val tokensSaved: SharedFlow<Unit> get() = saved
+        override suspend fun snapshotCurrentScope() = scope
+        override suspend fun getAccessTokenForScope(scope: AuthScopeSnapshot): String? = bearer
+    }
+
+    private class Client : DirectClient {
+        val calls = mutableListOf<String>()
+        var openFailure: Throwable? = null
+        var executor = PlanRoute.Executor.GATEWAY
+        override val statuses = emptyFlow<DirectStatus>()
+        override suspend fun setCapability(document: String) = Unit
+        override fun setConnectionPath(path: ConnectionPath) = Unit
+        override fun setLocalRoute(active: Boolean) = Unit
+        override fun setTicket(enrollId: String, ticket: String, expiresAtUnixMs: Long) = Unit
+        override suspend fun enrollFailed(enrollId: String, code: String) = Unit
+        override fun noteIntent(intent: Intent) = Unit
+        override suspend fun mediaTransport() = DirectAdvice(MediaTransport.DIRECT, false)
+        override suspend fun openPlan(plan: String, bearer: String): DirectRoute {
+            openFailure?.let { throw it }
+            calls += "open $bearer"
+            val routed = if (executor == PlanRoute.Executor.GATEWAY) {
+                plan.replace("/api/v2/stream/s1", "http://127.0.0.1:41234/d/TOKEN/api/v2/stream/s1")
+            } else plan
+            return DirectRoute(routed, "plan-1", executor, MediaTransport.DIRECT, false)
+        }
+        override fun closePlan(route: DirectRoute) { calls += "close" }
+        override fun updateAuthorization(route: DirectRoute, bearer: String) { calls += "authorize $bearer" }
+        override fun dismissAction(actionId: String, planId: String?) = Unit
+        override fun status() = DirectStatus("off", "regular", "regular", "", emptyList(), emptyList())
+        override suspend fun close() = Unit
+    }
+
+    private val server = object : DirectServer {
+        override suspend fun capability(account: DirectAccount) = CapabilityAnswer.Document("""{"state":"available","allowed":true}""")
+        override suspend fun enroll(account: DirectAccount, nodeKey: String, connectionPath: ConnectionPath) = EnrollAnswer.NoResponse
+        override suspend fun withdraw(account: DirectAccount) = WithdrawAnswer.DONE
+        override suspend fun identify(account: DirectAccount) = IdentityAnswer.UNKNOWN
+        override suspend fun isOwnLogin(account: DirectAccount) = true
+    }
+
+    @AfterTest
+    fun tearDown() = DirectGatewayRoutes.clearForTest()
+
+    private fun TestScope.setUp(): Triple<SiloDirectPlayback, Client, Tokens> {
+        val client = Client()
+        val coordinator = SiloDirectCoordinator(backgroundScope, { client }, server, log = {})
+        coordinator.update(account)
+        runCurrent()
+        val tokens = Tokens(own)
+        val playback = SiloDirectPlayback(tokens, { coordinator }, backgroundScope, log = {})
+        runCurrent()
+        return Triple(playback, client, tokens)
+    }
+
+    private suspend fun SiloDirectPlayback.plan(): PlaybackPlanV3 {
+        val binding = (advise(own) as MediaTransportAdvice.Send).binding
+        val decoded = SiloJson.decodeFromString<PlaybackPlanV3>(serverPlan.replace("\"42\"", "42"))
+        return decoded.copy(directSource = org.siloserver.silo.model.playback.DirectPlanSource(serverPlan, binding))
+    }
+
+    @Test
+    fun `a gateway route mounts its loopback plan, is approved while open and closes once`() = runTest {
+        val (playback, client, _) = setUp()
+        val opened = assertIs<RouteOpening.Opened>(playback.open(playback.plan()))
+        assertEquals("http://127.0.0.1:41234/d/TOKEN/api/v2/stream/s1", opened.plan.stream.url)
+        assertEquals("gateway", opened.route.executor)
+        assertEquals("direct", opened.route.mediaTransport)
+        assertTrue(DirectGatewayRoutes.approves(opened.plan.stream.url))
+        assertEquals(opened.route, SiloDirect.playing)
+        assertFalse(opened.route.toString().contains("TOKEN"))
+
+        playback.close(opened.route)
+        playback.close(opened.route)
+        runCurrent()
+        assertFalse(DirectGatewayRoutes.approves(opened.plan.stream.url))
+        assertNull(SiloDirect.playing)
+        assertEquals(listOf("open bearer-1", "close"), client.calls)
+    }
+
+    @Test
+    fun `an app route plays the server's plan and lists nothing on loopback`() = runTest {
+        val (playback, client, _) = setUp()
+        client.executor = PlanRoute.Executor.APP
+        val plan = playback.plan()
+        val opened = assertIs<RouteOpening.Opened>(playback.open(plan))
+        assertEquals(plan, opened.plan)
+        assertFalse(DirectGatewayRoutes.approves("http://127.0.0.1:41234/"))
+    }
+
+    @Test
+    fun `the bundle's refusal reaches the player as a failure, plan_not_runnable marked`() = runTest {
+        val (playback, client, _) = setUp()
+        client.openFailure = SiloDirectException(ErrorCode.PLAN_NOT_RUNNABLE)
+        assertEquals(RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable"), playback.open(playback.plan()))
+        client.openFailure = IllegalStateException("bundle bug")
+        assertEquals(RouteOpening.Failed(notRunnable = false, reason = "IllegalStateException"), playback.open(playback.plan()))
+        assertEquals(RouteOpening.NotOpened, playback.open(playback.plan().copy(directSource = null)))
+    }
+
+    @Test
+    fun `every token save hands each open gateway route the identity's bearer`() = runTest {
+        val (playback, client, tokens) = setUp()
+        val opened = assertIs<RouteOpening.Opened>(playback.open(playback.plan()))
+        tokens.bearer = "bearer-2"
+        tokens.saved.emit(Unit)
+        runCurrent()
+        assertEquals("authorize bearer-2", client.calls.last())
+        playback.close(opened.route)
+        tokens.saved.emit(Unit)
+        runCurrent()
+        assertEquals(1, client.calls.count { it.startsWith("authorize") })
+    }
+}
