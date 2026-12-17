@@ -7,18 +7,55 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.SharedString
+import org.siloserver.silo.common.i18n.english
 
 class LanguageOptionsTest {
 
     @Test
     fun `uses the definition-specific generated contract floor`() {
-        val options = LanguageOptions.namedOptions(SettingKeys.PLAYBACK_AUDIO_LANGUAGE)
+        val options = LanguageOptions.namedOptions(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE)
         val values = options.map { it.first }
 
         assertTrue("en" in values)
         assertTrue("te" in values)
         assertEquals(37, values.size)
         assertTrue(options.all { it.second == UiText.LanguageName(it.first) })
+    }
+
+    @Test
+    fun `the audio picker leads with Original language under the unset label`() {
+        val options = LanguageOptions.namedOptions(SettingKeys.PLAYBACK_AUDIO_LANGUAGE)
+        val unset = UiText.Key(SharedString.AudioLanguageUnset)
+
+        assertEquals("x-silo-original" to unset, options.first())
+        assertEquals(38, options.size)
+        assertTrue(options.drop(1).all { it.second == UiText.LanguageName(it.first) })
+        assertEquals(
+            listOf(LanguageOptions.UNSET to unset),
+            LanguageOptions.options(SettingKeys.PLAYBACK_AUDIO_LANGUAGE).filter { it.second == unset },
+            "the full list has one Original language row, the unset one",
+        )
+    }
+
+    @Test
+    fun `the audio unset row reads Original language from the manifest`() {
+        for (stored in listOf(null, "", "x-silo-original", "original")) {
+            assertEquals("Original language", LanguageOptions.label(stored, SettingKeys.PLAYBACK_AUDIO_LANGUAGE).english(), stored)
+        }
+        val labels = LanguageOptions.namedOptions(SettingKeys.PLAYBACK_AUDIO_LANGUAGE).map { it.second.english() }
+        assertEquals("Original language", labels.first())
+        assertFalse("No preference" in labels)
+        assertEquals(1, labels.count { it == "Original language" })
+    }
+
+    @Test
+    fun `an original language value is kept and labelled Original language`() {
+        val unset = UiText.Key(SharedString.AudioLanguageUnset)
+        for (stored in listOf("x-silo-original", "original", "OriginalLanguage")) {
+            assertEquals("x-silo-original", LanguageOptions.migrateLegacyValue(stored), stored)
+            assertEquals(unset, LanguageOptions.label(stored, SettingKeys.PLAYBACK_AUDIO_LANGUAGE), stored)
+        }
+        assertEquals(unset, LanguageOptions.label("", SettingKeys.PLAYBACK_AUDIO_LANGUAGE))
     }
 
     @Test

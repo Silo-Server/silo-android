@@ -2,12 +2,18 @@ package org.siloserver.silo.android.ui.screens.servers
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.ui.marquee.SignInHandoff
 import org.siloserver.silo.model.server.AccountCard
@@ -34,12 +40,15 @@ enum class ChangeAccountDestination {
     SignIn,
 }
 
+data class FailedAccountSwitch(val serverId: String, val accountId: String?)
+
 data class ChangeAccountUiState(
     /** Saved servers, the active one first and then by last use, each with its accounts. */
     val groups: List<AccountServerGroup> = emptyList(),
     /** A switch is running: rows ignore taps. */
     val isWorking: Boolean = false,
     val destination: ChangeAccountDestination? = null,
+    val failedSwitch: FailedAccountSwitch? = null,
 )
 
 /**
@@ -90,6 +99,7 @@ class ChangeAccountViewModel(
      * account is chosen like any other.
      */
     fun onAccount(card: AccountCard, noProfileOpen: Boolean = false) {
+        if (_uiState.value.isWorking || accountSwitch.isLocked) return
         val account = card.account
         if (card.isCurrent && !account.needsSignIn) {
             val destination = if (noProfileOpen) {
@@ -107,26 +117,38 @@ class ChangeAccountViewModel(
     /** "Add an account" / "Sign in on {server}": the server becomes active with no account, and sign-in adds one. */
     fun onAddAccount(serverId: String) = switchTo(serverId, accountId = null)
 
+    fun dismissSwitchFailure() {
+        _uiState.update { it.copy(failedSwitch = null) }
+    }
+
+    fun retrySwitch() {
+        val failed = _uiState.value.failedSwitch ?: return
+        switchTo(failed.serverId, failed.accountId)
+    }
+
     private fun switchTo(serverId: String, accountId: String?) {
-        if (_uiState.value.isWorking) return
-        _uiState.update { it.copy(isWorking = true) }
+        if (_uiState.value.isWorking || accountSwitch.isLocked) return
+        _uiState.update { it.copy(isWorking = true, failedSwitch = null) }
         viewModelScope.launch {
             try {
                 val switched = switchActiveAccount(
                     registry, authRepository, serverId, accountId, flushPendingSettings, clearProfileCaches,
-                )
-                if (!switched) return@launch
-                val signedIn = accountId != null && !tokenManager.getAccessToken().isNullOrBlank()
-                if (!signedIn) {
-                    _uiState.update { it.copy(destination = ChangeAccountDestination.SignIn) }
-                    return@launch
+                ) {
+                    val signedIn = accountId != null && !tokenManager.getAccessToken().isNullOrBlank()
+                    if (!signedIn) {
+                        _uiState.update { it.copy(destination = ChangeAccountDestination.SignIn) }
+                    } else {
+                        // Ask for a PIN again when opening a remembered protected profile.
+                        profileRepository.clearProfile()
+                        SignInHandoff.skipsSingleProfilePicker = true
+                        _uiState.update { it.copy(destination = ChangeAccountDestination.Picker) }
+                    }
                 }
-                // The picker asks rather than reopening the remembered
-                // profile, so a protected profile needs its PIN again; a
-                // household with one unprotected profile opens it.
-                profileRepository.clearProfile()
-                SignInHandoff.skipsSingleProfilePicker = true
-                _uiState.update { it.copy(destination = ChangeAccountDestination.Picker) }
+                if (!switched) _uiState.update { it.copy(failedSwitch = FailedAccountSwitch(serverId, accountId)) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                _uiState.update { it.copy(failedSwitch = FailedAccountSwitch(serverId, accountId)) }
             } finally {
                 _uiState.update { it.copy(isWorking = false) }
             }
@@ -138,13 +160,16 @@ class ChangeAccountViewModel(
     }
 }
 
+// Settings and the picker can have different view model instances.
+private val accountSwitch = Mutex()
+
 /**
  * Makes [serverId]'s [accountId] (null: no account, so sign-in adds one)
  * active, as Change Account and Settings › Accounts do. Settings still
  * waiting to sync are pushed first, within [ACCOUNT_SWITCH_FLUSH_TIMEOUT_MS],
  * and the previous identity's per-profile caches are dropped after. Returns
- * false when the switch did not take (another switch won meanwhile); true,
- * with nothing done, when that account is already active.
+ * false when the switch did not take (another switch won meanwhile).
+ * Even matching registry IDs can represent a previously interrupted activation.
  */
 internal suspend fun switchActiveAccount(
     registry: ServerRegistry,
@@ -153,13 +178,32 @@ internal suspend fun switchActiveAccount(
     accountId: String?,
     flushPendingSettings: suspend () -> Unit,
     clearProfileCaches: () -> Unit,
+    switched: suspend () -> Unit = {},
 ): Boolean {
-    if (registry.activeServerId.value == serverId && registry.activeAccountId.value == accountId) return true
-    withTimeoutOrNull(ACCOUNT_SWITCH_FLUSH_TIMEOUT_MS) { flushPendingSettings() }
-    authRepository.switchToAccount(serverId, accountId)
-    if (registry.activeServerId.value != serverId || registry.activeAccountId.value != accountId) return false
-    clearProfileCaches()
-    return true
+    accountSwitch.lock()
+    try {
+        val previousServer = registry.activeServerId.value
+        val previousAccount = registry.activeAccountId.value
+        if (previousServer != serverId || previousAccount != accountId) {
+            withTimeoutOrNull(ACCOUNT_SWITCH_FLUSH_TIMEOUT_MS) { flushPendingSettings() }
+        }
+        try {
+            // AuthRepository continues activation in its own scope if the caller leaves.
+            // Keep the lock until that activation hands back control.
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable) { authRepository.switchToAccount(serverId, accountId) }
+        } finally {
+            if (registry.activeServerId.value != previousServer || registry.activeAccountId.value != previousAccount) {
+                clearProfileCaches()
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        if (registry.activeServerId.value != serverId || registry.activeAccountId.value != accountId) return false
+        switched()
+        return true
+    } finally {
+        accountSwitch.unlock()
+    }
 }
 
 private const val ACCOUNT_SWITCH_FLUSH_TIMEOUT_MS = 5_000L

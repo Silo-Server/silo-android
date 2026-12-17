@@ -3,22 +3,27 @@ package org.siloserver.silo.common.player.probe
 import android.os.SystemClock
 import io.ktor.http.URLBuilder
 import io.ktor.http.takeFrom
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.domain.player.SpeedTestMeter
 import org.siloserver.silo.domain.player.SpeedTestMode
 import org.siloserver.silo.domain.player.SpeedTestResult
 import org.siloserver.silo.network.apiv2.BandwidthProbeResponseV2
+import org.siloserver.silo.network.apiv2.ParallelProbeDownload
 
 /*
  * The connection speed test: *Connection speed test* in the server repo's
  * `docs/design/2026-10-17-buffering-quality.md`. [SpeedTestMeter] holds its
- * arithmetic; this file times one download over one connection.
+ * arithmetic. Only the single connection reading is suitable for Auto.
  */
 
 /** How much one read asks for. */
@@ -27,7 +32,10 @@ private const val READ_BUFFER_BYTES = 64 * 1024
 /** One speed test, timed: a rate or why there is none. */
 sealed interface BandwidthProbeResult {
     /** What the windows measured. */
-    data class Measured(val measurement: SpeedTestResult) : BandwidthProbeResult
+    data class Measured(
+        val measurement: SpeedTestResult,
+        val comparison: ParallelProbeDownload? = null,
+    ) : BandwidthProbeResult
 
     /** HTTP 429: the server allows another probe after [retryAfterSeconds]. */
     data class RateLimited(val retryAfterSeconds: Int) : BandwidthProbeResult
@@ -113,6 +121,68 @@ class BandwidthProbe(private val clock: () -> Long = { SystemClock.elapsedRealti
         }
     }
 
+    private class Rejected(val result: BandwidthProbeResult) : Exception()
+
+    /**
+     * Count bytes on one clock, never by adding independently timed rates. The
+     * scheduler confines the readers to one dispatcher. The deadline includes
+     * opening the sockets, and cancellation closes every HTTP response.
+     */
+    internal suspend fun measureParallel(download: ParallelProbeDownload): BandwidthProbeResult {
+        val mode = SpeedTestMode.PARALLEL
+        val meter = SpeedTestMeter(mode, null)
+        val group = UUID.randomUUID().toString()
+        val received = LongArray(4)
+        val origin = clock()
+        try {
+            val complete = withTimeoutOrNull(mode.maxMs) {
+                received.indices.map { index ->
+                    async {
+                        download.download(group) { response ->
+                            readMember(response, meter, origin, received, index)
+                        }
+                    }
+                }.awaitAll()
+                true
+            }
+            if (complete == null) meter.advanceTo(mode.maxMs) else meter.onEnd(clock() - origin)
+        } catch (failure: Rejected) {
+            return failure.result
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (failure: Exception) {
+            return BandwidthProbeResult.NetworkError(failure)
+        }
+        if (received.any { it == 0L }) return BandwidthProbeResult.TooLittleData
+        val aggregate = meter.result() ?: return BandwidthProbeResult.TooLittleData
+        return BandwidthProbeResult.Measured(aggregate)
+    }
+
+    private suspend fun readMember(
+        response: BandwidthProbeResponseV2,
+        meter: SpeedTestMeter,
+        origin: Long,
+        received: LongArray,
+        index: Int,
+    ) {
+        when (response) {
+            is BandwidthProbeResponseV2.RateLimited ->
+                throw Rejected(BandwidthProbeResult.RateLimited(response.retryAfterSeconds))
+            is BandwidthProbeResponseV2.Unavailable ->
+                throw Rejected(BandwidthProbeResult.Unavailable(response.status))
+            is BandwidthProbeResponseV2.Body -> {
+                val buffer = ByteArray(READ_BUFFER_BYTES)
+                while (!meter.stopped && received[index] < SpeedTestMode.BASELINE.requestBytes) {
+                    currentCoroutineContext().ensureActive()
+                    val count = response.read(buffer)
+                    if (count < 0) throw Rejected(BandwidthProbeResult.TooLittleData)
+                    received[index] += count
+                    meter.onBytes(clock() - origin, count.toLong())
+                }
+            }
+        }
+    }
+
     private suspend fun read(
         response: BandwidthProbeResponseV2,
         meter: SpeedTestMeter,
@@ -122,7 +192,7 @@ class BandwidthProbe(private val clock: () -> Long = { SystemClock.elapsedRealti
         is BandwidthProbeResponseV2.Unavailable -> BandwidthProbeResult.Unavailable(response.status)
         is BandwidthProbeResponseV2.Body -> {
             time(response.read, meter, firstByte)
-            meter.result()?.let(BandwidthProbeResult::Measured) ?: BandwidthProbeResult.TooLittleData
+            meter.result()?.let { BandwidthProbeResult.Measured(it, response.parallel) } ?: BandwidthProbeResult.TooLittleData
         }
     }
 

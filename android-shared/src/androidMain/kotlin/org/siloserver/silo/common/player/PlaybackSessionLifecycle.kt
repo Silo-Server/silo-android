@@ -224,6 +224,7 @@ class PlaybackSessionLifecycle(
         manageProgress: Boolean = true,
         stopSessionOnStop: Boolean = true,
         deferPublication: Boolean = false,
+        replanOf: String? = null,
         isCurrent: () -> Boolean,
         expectedMetadataOwnerCurrent: suspend () -> Boolean = { true },
     ): Boolean {
@@ -238,7 +239,7 @@ class PlaybackSessionLifecycle(
             } else {
                 null
             }
-            // A protocol-v3 replan keeps the same server session id. Keep its
+            // When a protocol-v3 replan keeps the server session id, keep its
             // reporter alive as well: cancelling an in-flight Ktor POST can
             // leave the server with a truncated JSON body, and the network
             // wrapper turns that local cancellation into a NetworkError. That
@@ -253,10 +254,16 @@ class PlaybackSessionLifecycle(
                 reporterJob = null
             }
             _notice.value = null
-            // A replan, seek or subtitle change keeps the session, and the
-            // server keeps its start's version pin through it; so must a renewal.
-            lastStartParams = if (lastAdoptedSessionId == session.sessionId && params.allowAlternateVersions == null) {
-                params.copy(allowAlternateVersions = lastStartParams?.allowAlternateVersions)
+            // Replans can replace the session id. Read preparation under the
+            // same lock as confirmation so an earlier confirmation also wins.
+            // A fresh start of the same file must not inherit another start.
+            val sameSourceReplan = replanOf != null && replanOf == lastAdoptedSessionId &&
+                lastStartParams?.contentId == params.contentId && lastStartParams?.fileId == params.fileId
+            lastStartParams = if (lastAdoptedSessionId == session.sessionId || sameSourceReplan) {
+                params.copy(
+                    allowAlternateVersions = params.allowAlternateVersions ?: lastStartParams?.allowAlternateVersions,
+                    preparingParty = lastStartParams?.preparingParty == true,
+                )
             } else {
                 params
             }
@@ -573,11 +580,12 @@ class PlaybackSessionLifecycle(
             // away from.
             val sessionId = (_state.value as? SessionState.Active)?.session?.sessionId
                 ?: lastAdoptedSessionId
+            val flushPosition = flushProgressOnStop && lastStartParams?.preparingParty != true
             val sequencedStopWithFinalSample =
                 sessionId != null &&
                     stopActiveSessionOnStop &&
                     !unpublished &&
-                    flushProgressOnStop &&
+                    flushPosition &&
                     sessionManager.isSequenced(sessionId)
             // Sequenced exits journal the final (position, isPaused) directly
             // into PlaybackStopV2 before any network I/O instead of sending a
@@ -585,7 +593,7 @@ class PlaybackSessionLifecycle(
             // sample during a transient outage. Non-sequenced sessions (and
             // flush-only stops that leave the server session open) keep
             // flushFinalProgress().
-            if (!unpublished && flushProgressOnStop && !sequencedStopWithFinalSample) {
+            if (!unpublished && flushPosition && !sequencedStopWithFinalSample) {
                 flushFinalProgress()
             }
 
@@ -705,6 +713,22 @@ class PlaybackSessionLifecycle(
 
     // ---- Internal: progress reporter ----------------------------------------
 
+    /** A canceled preparation never writes progress, including the stop payload. */
+    suspend fun confirmPartyPlayback(sessionId: String, stillMounted: () -> Boolean = { true }): Boolean = mutex.withLock {
+        if (lastAdoptedSessionId != sessionId || !stillMounted()) return@withLock false
+        lastStartParams = lastStartParams?.copy(preparingParty = false)
+        // A subtitle replan can roll back the tracks, but the same session
+        // has already started. Preserve that fact in its rollback snapshot.
+        val pending = pendingActiveSessionPublication
+        val prior = pending?.predecessor
+        if (prior?.lastAdoptedSessionId == sessionId && prior.lastStartParams?.preparingParty == true) {
+            pendingActiveSessionPublication = pending.copy(
+                predecessor = prior.copy(lastStartParams = prior.lastStartParams.copy(preparingParty = false)),
+            )
+        }
+        true
+    }
+
     private fun startProgressReporter() {
         reporterJob?.cancel()
         reporterJob = scope.launch {
@@ -712,6 +736,7 @@ class PlaybackSessionLifecycle(
             while (isActive) {
                 delay(PROGRESS_REPORT_INTERVAL_MS)
                 val sess = (_state.value as? SessionState.Active)?.session ?: continue
+                if (lastStartParams?.preparingParty == true) continue
                 val pos = lastReportedPosition ?: continue
                 val result = sessionManager.reportProgress(
                     sessionId = sess.sessionId,
@@ -1114,6 +1139,7 @@ data class StartParams(
      * session's.
      */
     val allowAlternateVersions: Boolean? = null,
+    val preparingParty: Boolean = false,
 )
 
 /**

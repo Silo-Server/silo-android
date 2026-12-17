@@ -194,6 +194,8 @@ data class CreateMediaRequest(
     @SerialName("backdrop_path") val backdropPath: String? = null,
     /** Series only: the season numbers to request; null asks for every aired season not yet complete. */
     val seasons: List<Int>? = null,
+    /** A season card's catalog ID lets the server reject a changed series match or episode order. */
+    @SerialName("catalog_season_id") val catalogSeasonId: String? = null,
 )
 
 /**
@@ -209,6 +211,8 @@ data class SeasonRequestOffer(
     val request: CreateMediaRequest? = null,
     /** Someone else requested the season ([State.Requested]): the viewer can follow that request. */
     val follow: Follow? = null,
+    /** Coverage alone does not confirm a submission by this viewer. */
+    val requestedByViewer: Boolean? = null,
 ) {
     enum class State { Requestable, Requested, None }
 

@@ -22,6 +22,7 @@ import java.time.ZoneId
 import android.content.res.Resources
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleInteger
+import org.siloserver.silo.common.ui.seasonLabel
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 
@@ -74,7 +75,7 @@ internal object TvDetailMetadata {
             listOf(EpisodeLabel.code(episode, EpisodeCodeStyle.Dotted).text(resources))
         } else {
             listOfNotNull(
-                seasonLabel(resources, episode.seasonNumber),
+                resources.seasonLabel(episode.seasonNumber),
                 resources.getString(CommonR.string.detail_episode, LocaleFormat.integer(episode.episodeNumber))
                     .takeIf { episode.episodeNumber > 0 && EpisodeLabel.airDate(episodeLabels, episode.airDate) == null },
             )
@@ -150,15 +151,8 @@ internal object TvDetailMetadata {
         }
     }
 
-    private fun seasonLabel(resources: Resources, seasonNumber: Int): String =
-        if (seasonNumber == 0) {
-            resources.getString(CommonR.string.detail_specials)
-        } else {
-            resources.getString(CommonR.string.detail_season, LocaleFormat.integer(seasonNumber))
-        }
-
     private fun episodeNumberLabel(resources: Resources, detail: ItemDetail): String? {
-        val seasonPart = detail.seasonNumber?.let { n -> seasonLabel(resources, n) }
+        val seasonPart = detail.seasonNumber?.let { n -> resources.seasonLabel(n) }
         // A date-labeled series' air date already leads the facts line; its episode number is synthetic.
         val episodePart = detail.episodeNumber?.takeIf { it > 0 && EpisodeLabel.airDate(detail.episodeLabels, detail.airDate) == null }?.let {
             resources.getString(CommonR.string.detail_episode, LocaleFormat.integer(it))

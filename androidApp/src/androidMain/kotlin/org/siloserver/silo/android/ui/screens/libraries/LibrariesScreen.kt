@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.libraries
 
+import org.siloserver.silo.android.ui.metadata.LocalLibrary
 import org.siloserver.silo.android.ui.components.PosterArtworkAspectRatio
 import org.siloserver.silo.android.ui.components.CollectionPosterCard
 import org.siloserver.silo.model.navigation.isAudiobookLikeLibraryType
@@ -1315,6 +1316,7 @@ fun LibrariesScreen(
             navChromeInset + if (dockFloats) LibraryDockFootprint else 0.dp
         }
         CompositionLocalProvider(
+            LocalLibrary provides state.selectedLibraryId?.toString(),
             LocalBottomChromeInset provides pageBottomInset,
         ) {
         LibraryContentViewport(

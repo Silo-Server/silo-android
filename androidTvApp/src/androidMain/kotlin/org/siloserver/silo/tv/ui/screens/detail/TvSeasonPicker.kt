@@ -19,7 +19,6 @@ import org.siloserver.silo.common.episodegaps.seasonPickerDate
 import org.siloserver.silo.common.episodegaps.seasonPickerOutline
 import org.siloserver.silo.common.episodegaps.seasonRunText
 import org.siloserver.silo.model.catalog.SeasonPickerEntry
-import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.localizedResources
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -76,10 +75,9 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import org.siloserver.silo.model.catalog.Season
-import org.siloserver.silo.model.catalog.isSpecialsForDisplay
+import org.siloserver.silo.common.ui.seasonLabel
 import org.siloserver.silo.tv.ui.theme.TvControlCorner
 import android.content.res.Resources
-import org.siloserver.silo.common.R as CommonR
 
 /**
  * Horizontal scroll of season chips. Mirrors `TVSeasonChipRow` on tvOS:
@@ -507,8 +505,5 @@ private fun TvSeasonChip(
     }
 }
 
-internal fun tvSeasonPickerLabel(resources: Resources, season: Season): String {
-    if (season.isSpecialsForDisplay()) return resources.getString(CommonR.string.detail_specials)
-    return season.title?.takeIf { it.isNotBlank() }
-        ?: resources.getString(CommonR.string.detail_season, LocaleFormat.integer(season.seasonNumber))
-}
+internal fun tvSeasonPickerLabel(resources: Resources, season: Season): String =
+    resources.seasonLabel(season)

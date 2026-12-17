@@ -51,6 +51,7 @@ import org.siloserver.silo.common.episodegaps.stackAiredText
 import org.siloserver.silo.common.episodegaps.stackCountText
 import org.siloserver.silo.model.catalog.EpisodeGapKind
 import org.siloserver.silo.model.catalog.EpisodeRailEntry
+import org.siloserver.silo.viewmodel.GapRequestState
 
 /**
  * A phone season rail card for an episode the library has no file for:
@@ -80,7 +81,7 @@ internal fun EpisodeGapRailCard(
                     gap = gap,
                     art = rail.art(gap),
                     modifier = stillModifier.semantics { contentDescription = label },
-                    accessory = { if (gap.kind == EpisodeGapKind.Missing) RequestChip(rail, gap.episode.seasonNumber) },
+                    accessory = { if (gap.kind == EpisodeGapKind.Missing) RequestChip(rail, entry) },
                 )
                 GapCaption(reservesNowViewing, title = gapTitle(resources, gap), italic = gap.kind == EpisodeGapKind.Upcoming) {
                     EpisodeGapTag(gap.kind)
@@ -99,7 +100,7 @@ internal fun EpisodeGapRailCard(
                         .clip(RoundedCornerShape(8.dp))
                         .semantics { contentDescription = "$code, $count, $aired" }
                         .clickable(role = Role.Button) { rail.toggleRun(run) },
-                    accessory = { RequestChip(rail, run.seasonNumber) },
+                    accessory = { RequestChip(rail, entry) },
                 )
                 EpisodeGapStackEdges(edgeHeight = StillToCaption / 2, modifier = Modifier.fillMaxWidth())
                 GapCaption(reservesNowViewing, title = code, italic = false) {
@@ -128,20 +129,20 @@ internal fun EpisodeGapRailCard(
 
 private val StillToCaption = 8.dp
 
-/**
- * Request / Requesting… / Requested, or Notify me / Notifying, in the corner;
- * only Request and the follow toggle act, and the toggle waits while a follow
- * is in flight.
- */
 @Composable
-private fun RequestChip(rail: EpisodeGapRail, seasonNumber: Int) {
+private fun RequestChip(rail: EpisodeGapRail, entry: EpisodeRailEntry) {
+    val seasonNumber = entry.seasonNumber
     val state = rail.requestState(seasonNumber)
     val hint = gapChipHint(state, seasonNumber)
-    val action = rail.chipAction(seasonNumber)
+    // Once the write and its reads settle, Pending means the read failed.
+    // Refresh only the offer, even if the original request went through.
+    val refreshStatus = state == GapRequestState.Pending && rail.requestingSeason == null
+    val action: (() -> Unit)? = if (refreshStatus) ({ rail.revisit(entry) }) else rail.chipAction(seasonNumber)
     val toggle = state.followToggleState()
     GapRequestChip(
         state = state,
         followPending = rail.followPending,
+        refreshStatus = refreshStatus,
         modifier = if (action != null || toggle != null) {
             Modifier
                 .clip(RoundedCornerShape(50))

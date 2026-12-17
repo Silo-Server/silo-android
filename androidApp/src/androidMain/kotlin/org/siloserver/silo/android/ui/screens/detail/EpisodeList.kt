@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.common.i18n.localizedResources
+import org.siloserver.silo.android.ui.metadata.*
 import android.content.res.Resources
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
@@ -225,7 +227,7 @@ private fun EpisodeRailCard(
             .width(cardWidth)
             .combinedClickable(
                 onClick = onSelect,
-                onLongClick = onWatchedChange?.let { { menuExpanded = true } },
+                onLongClick = if (LocalManagement.current != null || onWatchedChange != null) ({ menuExpanded = true }) else null,
             ),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -388,7 +390,11 @@ private fun EpisodeRailCard(
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false },
         ) {
-            SiloDropdownMenuItem(
+            val part = LocalPart.current?.takeIf { isCurrent }
+            val code = episodeCode(localizedResources(), episode.seasonNumber, part?.episodeNumber ?: episode.episodeNumber)
+            val title = listOfNotNull(code, part?.title ?: episode.title).joinToString(" · ")
+            ManageRow(MetadataTarget(part?.contentId ?: episode.contentId, "episode", title, series = LocalSeries.current)) { menuExpanded = false }
+            if (onWatchedChange != null) SiloDropdownMenuItem(
                 text = {
                     Text(
                         stringResource(

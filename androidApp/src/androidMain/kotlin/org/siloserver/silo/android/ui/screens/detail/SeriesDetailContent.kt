@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.android.ui.metadata.*
 import org.siloserver.silo.common.episodegaps.rememberEpisodeGapsController
 import org.siloserver.silo.common.episodegaps.rememberSeasonPicker
 import org.siloserver.silo.common.i18n.LocaleFormat
@@ -369,25 +370,27 @@ fun SeriesDetailContent(
                     trailingText = episodeCountSubtitle,
                 )
             }
-            SeasonEpisodePager(
-                seasons = seasons,
-                selectedSeasonNumber = selectedSeasonNumber,
-                episodes = episodes,
-                episodesBySeason = episodesBySeason,
-                isLoadingEpisodes = isLoadingEpisodes || awaitsUnavailableSeasonGaps,
-                onSeasonSelected = onSeasonSelected,
-                onEpisodePlayClick = onEpisodePlayClick,
-                onEpisodeDetailClick = onEpisodeDetailClick,
-                onEpisodeWatchedChange = onEpisodeWatchedChange,
-                // A folded episode has no card; its row is the current one.
-                highlightContentId = foldedAnchor?.contentId ?: selectedEpisodeContentId,
-                showsSeasonSelector = false,
-                selectsCenteredEpisode = !showsEpisodeDetails,
-                allowsSeasonPaging = false,
-                tapToFocusEpisode = showsEpisodeDetails,
-                episodeLabels = detail.episodeLabels,
-                gapRail = gapRail,
-            )
+            androidx.compose.runtime.CompositionLocalProvider(LocalPart provides partTabs?.selected) {
+                SeasonEpisodePager(
+                    seasons = seasons,
+                    selectedSeasonNumber = selectedSeasonNumber,
+                    episodes = episodes,
+                    episodesBySeason = episodesBySeason,
+                    isLoadingEpisodes = isLoadingEpisodes || awaitsUnavailableSeasonGaps,
+                    onSeasonSelected = onSeasonSelected,
+                    onEpisodePlayClick = onEpisodePlayClick,
+                    onEpisodeDetailClick = onEpisodeDetailClick,
+                    onEpisodeWatchedChange = onEpisodeWatchedChange,
+                    // A folded episode has no card; its row is the current one.
+                    highlightContentId = foldedAnchor?.contentId ?: selectedEpisodeContentId,
+                    showsSeasonSelector = false,
+                    selectsCenteredEpisode = !showsEpisodeDetails,
+                    allowsSeasonPaging = false,
+                    tapToFocusEpisode = showsEpisodeDetails,
+                    episodeLabels = detail.episodeLabels,
+                    gapRail = gapRail,
+                )
+            }
         }
     }
 
@@ -471,10 +474,22 @@ fun SeriesDetailContent(
                     onToggleWatchlist = onWatchlistClick,
                     onToggleWatched = onToggleWatched,
                     overflow = if (
-                        markableSelectedSeason != null || seasonPartyAction != null ||
+                        LocalManagement.current != null || markableSelectedSeason != null || seasonPartyAction != null ||
                         onShuffleSeries != null || shuffleableSelectedSeason != null
                     ) {
                         { dismiss ->
+                            val part = partTabs?.selected
+                            val episodeId = part?.contentId ?: selectedEpisodeContentId
+                            val children = listOfNotNull(
+                                selectedSeason?.let { MetadataTarget(it.contentId, "season", phoneSeasonLabel(resources, it), series = detail.contentId) },
+                                episodeId?.let {
+                                    val number = part?.episodeNumber ?: selectedEpisode?.episodeNumber ?: loadedSelectedEpisodeDetail?.episodeNumber
+                                    val code = number?.let { n -> episodeCode(resources, selectedSeasonNumber, n) }
+                                    val title = part?.title ?: selectedEpisode?.title ?: loadedSelectedEpisodeDetail?.title
+                                    MetadataTarget(it, "episode", listOfNotNull(code, title).joinToString(" · "), series = detail.contentId)
+                                },
+                            )
+                            ManageRow(MetadataTarget(detail.contentId, "series", detail.title), children, dismiss)
                             if (onShuffleSeries != null) {
                                 SiloDropdownMenuItem(
                                     text = { Text(stringResource(CommonR.string.detail_more_shuffleSeries)) },

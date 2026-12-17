@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.android.ui.metadata.*
 import org.siloserver.silo.common.episodegaps.SeasonPickerModel
 import org.siloserver.silo.common.episodegaps.iconTint
 import org.siloserver.silo.common.episodegaps.foldRun
@@ -136,7 +137,7 @@ import org.siloserver.silo.model.catalog.ExternalRatings
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.titleRatings
 import org.siloserver.silo.model.catalog.Season
-import org.siloserver.silo.model.catalog.isSpecialsForDisplay
+import org.siloserver.silo.common.ui.seasonLabel
 import org.siloserver.silo.model.settings.EpisodeSpoilers
 import java.util.Locale
 import kotlinx.coroutines.flow.first
@@ -1889,7 +1890,10 @@ fun SeasonChips(
             val label = season?.let { phoneSeasonLabel(resources, it) } ?: seasonRunText(entry).orEmpty()
             val accessibilityLabel = seasonPickerAccessibilityLabel(entry, label)
             val isWatched = season?.userData?.played == true
-            val markable = entry is SeasonPickerEntry.Library && onSeasonWatchedChange != null && entry.season.episodeCount > 0
+            val librarySeason = (entry as? SeasonPickerEntry.Library)?.season
+            val markable = librarySeason != null && onSeasonWatchedChange != null && librarySeason.episodeCount > 0
+            // Only a library season has metadata to manage.
+            val manageable = librarySeason != null && LocalManagement.current != null
             var menuExpanded by remember { mutableStateOf(false) }
             // iOS PhoneSeasonChips: 14pt (semibold selected / medium
             // unselected), hpad 16, height 36, unselected fill white-0.06.
@@ -1919,7 +1923,7 @@ fun SeasonChips(
                                 val run = entry.foldRun
                                 if (run != null) picker?.toggleRun(run) else season?.let { onSeasonSelected(it.seasonNumber) }
                             },
-                            onLongClick = if (markable) {
+                            onLongClick = if (markable || manageable) {
                                 { menuExpanded = true }
                             } else {
                                 null
@@ -1959,12 +1963,13 @@ fun SeasonChips(
                         }
                     }
                 }
-                if (markable && season != null) {
+                if (librarySeason != null && (markable || manageable)) {
                     SiloDropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
                     ) {
-                        SiloDropdownMenuItem(
+                        ManageRow(MetadataTarget(librarySeason.contentId, "season", label, series = LocalSeries.current)) { menuExpanded = false }
+                        if (markable) SiloDropdownMenuItem(
                             text = {
                                 Text(
                                     stringResource(
@@ -1978,7 +1983,7 @@ fun SeasonChips(
                             },
                             onClick = {
                                 menuExpanded = false
-                                onSeasonWatchedChange?.invoke(season, !isWatched)
+                                onSeasonWatchedChange?.invoke(librarySeason, !isWatched)
                             },
                         )
                     }
@@ -2043,18 +2048,10 @@ object HeroMetadata {
 }
 
 internal fun phoneSeasonLabel(resources: Resources, season: Season): String =
-    if (season.isSpecialsForDisplay()) {
-        resources.getString(CommonR.string.detail_specials)
-    } else {
-        phoneSeasonNumberLabel(resources, season.seasonNumber)
-    }
+    resources.seasonLabel(season)
 
 internal fun phoneSeasonNumberLabel(resources: Resources, seasonNumber: Int): String =
-    if (seasonNumber == 0) {
-        resources.getString(CommonR.string.detail_specials)
-    } else {
-        resources.getString(CommonR.string.detail_season, LocaleFormat.integer(seasonNumber))
-    }
+    resources.seasonLabel(seasonNumber)
 
 /** "S1·E2", the short episode code on play buttons and party subtitles. */
 internal fun episodeCode(resources: Resources, seasonNumber: Int, episodeNumber: Int): String =

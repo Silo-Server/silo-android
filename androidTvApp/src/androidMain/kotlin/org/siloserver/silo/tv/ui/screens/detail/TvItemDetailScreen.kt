@@ -4,6 +4,7 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.getStringWithNames
 import org.siloserver.silo.common.i18n.localizedResources
+import org.siloserver.silo.common.ui.withSeasonDisplayTitle
 import org.siloserver.silo.common.i18n.text
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.AnimationSpec
@@ -138,7 +139,7 @@ import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.Season
 import org.siloserver.silo.model.catalog.VersionChapter
 import org.siloserver.silo.model.catalog.isAudiobookItemType
-import org.siloserver.silo.model.catalog.isSpecialsForDisplay
+import org.siloserver.silo.common.ui.seasonLabel
 import org.siloserver.silo.model.catalog.selectedMediaRuntimeMinutes
 import org.siloserver.silo.model.catalog.titleRatings
 import org.siloserver.silo.model.catalog.trailerRailEntries
@@ -413,7 +414,7 @@ fun TvItemDetailScreen(
             modifier = Modifier.background(MaterialTheme.colorScheme.background),
         )
         state.detail != null -> TvDetailContent(
-            detail = state.detail!!,
+            detail = state.detail!!.withSeasonDisplayTitle(localizedResources()),
             state = state,
             initialSeasonNumber = seasonNumber,
             initialEpisodeContentId = initialEpisodeContentId,
@@ -459,6 +460,13 @@ private fun TvDetailContent(
     onCollectionItem: (contentId: String) -> Unit,
     shuffleLauncher: org.siloserver.silo.common.ui.ShuffleLauncher,
 ) {
+    // Run only on the standalone page, after the series redirect decision.
+    // A cache read must not delay the detail request or the redirect.
+    if (detail.originalLanguage.isNullOrBlank()) {
+        detail.seriesId?.takeIf { it.isNotBlank() }?.let { seriesId ->
+            LaunchedEffect(viewModel, seriesId) { viewModel.loadSeriesAudioLanguage(seriesId) }
+        }
+    }
     val resources = localizedResources()
     val configuration = LocalConfiguration.current
     val playFocus = remember { FocusRequester() }
@@ -2862,19 +2870,11 @@ internal fun currentEpisodeRailContentId(
     }
 
 internal fun episodeEyebrowLabel(resources: Resources, detail: ItemDetail, state: TvItemDetailUiState): String {
-    fun seasonLabel(specials: Boolean, number: Int): String = if (specials) {
-        resources.getString(CommonR.string.detail_specials)
-    } else {
-        resources.getString(CommonR.string.detail_season, LocaleFormat.integer(number))
-    }
-    state.seasons
-        .firstOrNull { it.seasonNumber == state.selectedSeason }
-        ?.let { season ->
-            return seasonLabel(season.isSpecialsForDisplay(), season.seasonNumber)
-        }
-    state.selectedSeason?.let { return seasonLabel(it == 0, it) }
+    state.seasons.firstOrNull { it.seasonNumber == state.selectedSeason }
+        ?.let { return resources.seasonLabel(it) }
+    state.selectedSeason?.let { return resources.seasonLabel(it) }
     if (detail.type == "episode") {
-        detail.seasonNumber?.let { return seasonLabel(it == 0, it) }
+        detail.seasonNumber?.let { return resources.seasonLabel(it) }
     }
     return resources.getString(CommonR.string.detail_thisSeason)
 }

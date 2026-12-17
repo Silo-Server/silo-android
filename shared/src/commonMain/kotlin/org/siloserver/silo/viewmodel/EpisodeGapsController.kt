@@ -81,11 +81,13 @@ data class EpisodeGapsState(
     val seasonRequests: Map<Int, SeasonRequestOffer> = emptyMap(),
     /** Requests are on and allowed with missing seasons requestable, as the requests feature last said. */
     val requestsOffered: Boolean = false,
-    /** The season whose request is being sent. */
+    /** Only servers advertising follow support accept notification changes. */
+    val followSupported: Boolean = false,
+    /** The season being requested, held through the initial batch of refreshes. */
     val requestingSeason: Int? = null,
     /**
-     * A request was sent and no request-state read has answered since: the
-     * title stays held until one does. A read that answers is authoritative.
+     * No season has answered since the request. If the whole batch fails,
+     * the next successful read can release the title.
      */
     val awaitingReRead: Boolean = false,
     /**
@@ -93,6 +95,8 @@ data class EpisodeGapsState(
      * it, so they offer no Request until their own read answers.
      */
     val staleSeasons: Set<Int> = emptySet(),
+    /** A lost notification reply needs a fresh read before the next toggle. */
+    val uncertainFollows: Set<Int> = emptySet(),
     /** Seasons whose request the server refused (4xx): not offered again on this page. */
     val refusedSeasons: Set<Int> = emptySet(),
     /**
@@ -119,10 +123,11 @@ data class EpisodeGapsState(
         if (!requestsOffered) return GapRequestState.None
         val offer = seasonRequests[seasonNumber]
         return when (offer?.state) {
-            SeasonRequestOffer.State.Requested -> when (offer.follow?.following) {
-                null -> GapRequestState.Requested
-                true -> GapRequestState.Notifying
-                false -> GapRequestState.NotifyMe
+            SeasonRequestOffer.State.Requested -> when {
+                !followSupported || offer.follow == null -> GapRequestState.Requested
+                seasonNumber in uncertainFollows -> GapRequestState.Pending
+                offer.follow.following -> GapRequestState.Notifying
+                else -> GapRequestState.NotifyMe
             }
             SeasonRequestOffer.State.Requestable ->
                 if (seasonNumber in refusedSeasons) GapRequestState.None
@@ -193,6 +198,11 @@ class EpisodeGapsController(
                 }
             }
         }
+        scope.launch {
+            requestsFeature.followSupported.collect { supported ->
+                _state.update { it.copy(followSupported = supported) }
+            }
+        }
         // An admin turning requests or missing-season requests off (or on)
         // updates the chips without a reload.
         scope.launch {
@@ -225,7 +235,7 @@ class EpisodeGapsController(
                 val number = seasonIds.entries.firstOrNull { it.value == seasonContentId }?.key
                 // Unread, stale or held: ask again for this season (sharing a
                 // read in flight), and never re-POST.
-                if (number == null || number in current.staleSeasons || current.awaitingReRead) {
+                if (number == null || number in current.staleSeasons || number in current.uncertainFollows || current.awaitingReRead) {
                     reads.withPermit { readRequestState(seasonContentId) }
                 }
             } finally {
@@ -296,7 +306,7 @@ class EpisodeGapsController(
     /**
      * The season's request state, sharing a read of it already in flight
      * since the last request. An answer is authoritative: it freshens the
-     * season and releases the title's hold. A failed read leaves an unread
+     * season, even while other reads hold the title. A failed read leaves an unread
      * season offering nothing and marks a known one stale, unless [holdOnFailure]
      * is off: a follow can't change what another season offers, so its failed
      * re-read leaves the season's answer as it was. A read that began before
@@ -329,6 +339,7 @@ class EpisodeGapsController(
             it.copy(
                 seasonRequests = it.seasonRequests + (offer.seasonNumber to offer),
                 staleSeasons = it.staleSeasons - offer.seasonNumber,
+                uncertainFollows = it.uncertainFollows - offer.seasonNumber,
                 awaitingReRead = false,
             )
         }
@@ -368,7 +379,7 @@ class EpisodeGapsController(
             }
             // A refusal (a season TMDB doesn't list, say) won't change by
             // asking again, though the state still reads requestable. A lapsed
-            // sign-in, timeout, conflict or rate limit is not a refusal: the
+            // sign-in, policy denial, timeout, conflict or rate limit is temporary: the
             // re-read decides, as it does after a 5xx or a network failure.
             val refused = created is ApiResult.Error && created.code in 400..499 && created.code !in NotRefusals
             if (refused) _state.update { it.copy(refusedSeasons = it.refusedSeasons + seasonNumber) }
@@ -376,13 +387,12 @@ class EpisodeGapsController(
             // Whatever the outcome, the server's answer decides what each
             // loaded season offers now: one season's request changes what the
             // title's others offer, and an unknown outcome is settled by it.
-            // The title is held until the first fresh answer; every season's
-            // earlier answer is stale until its own read answers.
-            _state.update {
-                it.copy(requestingSeason = null, awaitingReRead = true, staleSeasons = it.staleSeasons + seasonIds.keys)
-            }
+            // Hold the title until the whole batch settles. After that each
+            // failed season still waits for its own successful read.
+            _state.update { it.copy(awaitingReRead = true, staleSeasons = it.staleSeasons + seasonIds.keys) }
             val offer = readRequestStates(seasonIds.values.toSet() + missingSeasons)[seasonId]
-            showError(error.takeUnless { offer?.state == SeasonRequestOffer.State.Requested }, action, seasonNumber)
+            _state.update { it.copy(requestingSeason = null) }
+            showError(error.takeUnless { offer?.requestedByViewer == true }, action, seasonNumber)
         }
     }
 
@@ -397,13 +407,17 @@ class EpisodeGapsController(
         if (current.followPending) return
         if (current.requestState(seasonNumber) !in FollowStates) return
         val follow = current.seasonRequests[seasonNumber]?.follow ?: return
+        val seasonId = seasonIds[seasonNumber] ?: return
         val on = !follow.following
         _state.update { it.copy(followPending = true, requestError = null) }
         requestGeneration++
         val action = startAction(seasonNumber, request = false)
         scope.launch {
-            val result: ApiResult<*> =
-                if (on) requests.follow(RequestMediaType.Series, follow.tmdbId) else requests.unfollow(RequestMediaType.Series, follow.tmdbId)
+            val result: ApiResult<*> = if (on) {
+                requests.follow(RequestMediaType.Series, follow.tmdbId, seasonId)
+            } else {
+                requests.unfollow(RequestMediaType.Series, follow.tmdbId, seasonId)
+            }
             requestGeneration++
             val error = if (result is ApiResult.Success) {
                 // Every season the request covers shows the answer at once;
@@ -417,14 +431,32 @@ class EpisodeGapsController(
                 }
                 null
             } else {
+                if (result is ApiResult.Error && result.code == 409) {
+                    // A rematch can invalidate this target. A failed refresh
+                    // must leave it unavailable until the season is revisited.
+                    _state.update {
+                        it.copy(
+                            seasonRequests = it.seasonRequests - seasonNumber,
+                            staleSeasons = it.staleSeasons + seasonNumber,
+                        )
+                    }
+                }
+                // A lost reply may hide a committed title-wide toggle. Only
+                // the affected notification offers need confirmation.
+                _state.update { s ->
+                    val affected = s.seasonRequests.filterValues { it.follow?.tmdbId == follow.tmdbId }.keys
+                    s.copy(uncertainFollows = s.uncertainFollows + affected)
+                }
                 RequestActionMessage.failure(result, SharedString.RequestFollowFailed)
             }
             // As after a request: whatever the outcome, the server's answer
             // decides what each loaded season offers now, and a first read the
             // follow overtook is asked again.
-            val offer = readRequestStates(seasonIds.values.toSet() + missingSeasons, holdOnFailure = false)[seasonIds[seasonNumber]]
+            val offer = readRequestStates(seasonIds.values.toSet() + missingSeasons, holdOnFailure = false)[seasonId]
             _state.update { it.copy(followPending = false) }
-            showError(error.takeUnless { offer?.follow?.following == on }, action, seasonNumber)
+            // A rematch can yield the desired setting on a different title.
+            val confirmed = offer?.follow == follow.copy(following = on)
+            showError(error.takeUnless { confirmed }, action, seasonNumber)
         }
     }
 
@@ -455,8 +487,8 @@ class EpisodeGapsController(
     private companion object {
         const val MaxConcurrentReads = 4
 
-        /** 4xx answers that don't refuse the season: 401, 408, 409 and 429. */
-        val NotRefusals = setOf(401, 408, 409, 429)
+        /** A fresh request-state read can resolve these temporary failures. */
+        val NotRefusals = setOf(401, 403, 408, 409, 429)
 
         val FollowStates = setOf(GapRequestState.NotifyMe, GapRequestState.Notifying)
     }
