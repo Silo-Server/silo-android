@@ -1053,10 +1053,9 @@ class PlayerViewModel(
             if (!org.siloserver.silo.common.player.directRestartAccepted(state.sessionId == sessionId, state.error != null, hasLoad = args != null) || args == null) {
                 return@withContext false
             }
-            // A viewer who had paused stays paused: nobody asked for playback.
-            val wasPaused = state.isPaused
-            endSessionForDirect(sessionId, restart = true) { restartAt ->
-                // A refused start shows the stop, whose Switch to Automatic asks for this position.
+            endSessionForDirect(sessionId, restart = true) { restartAt, wasPaused ->
+                // A viewer who had paused stays paused: nobody asked for playback. A refused start
+                // shows the stop, whose Switch to Automatic asks for this position.
                 replayLoad(args.resumingAt(restartAt), force = false, preservePaused = wasPaused)
             }
         }
@@ -1099,14 +1098,16 @@ class PlayerViewModel(
      * on the Direct-unavailable stop a start that cannot run shows.
      */
     private fun stopDirectUnavailable(sessionId: String): Boolean =
-        endSessionForDirect(sessionId, restart = false) { restartAt -> directStopRestartAt = restartAt }
+        endSessionForDirect(sessionId, restart = false) { restartAt, _ -> directStopRestartAt = restartAt }
 
     /**
      * Stops [sessionId] for Silo Direct, then shows the Direct-unavailable
      * stop or, for a [restart], the loading state, and runs [then] with where
-     * the session had got to ([directStopRestartPosition]).
+     * the session had got to ([directStopRestartPosition]) and whether the
+     * viewer had it paused when the stop finished: read then, not when this
+     * was asked, so a play, a pause or the sleep timer during the stop counts.
      */
-    private fun endSessionForDirect(sessionId: String, restart: Boolean, then: (restartAt: Double?) -> Unit): Boolean {
+    private fun endSessionForDirect(sessionId: String, restart: Boolean, then: (restartAt: Double?, wasPaused: Boolean) -> Unit): Boolean {
         if (_uiState.value.sessionId != sessionId) return false
         recoveryJob?.cancel()
         outageRecoveryJob?.cancel()
@@ -1120,6 +1121,7 @@ class PlayerViewModel(
             if (!current) return@launch
             retainedOwnedSessionId = null
             nextUpTransitionGate.cancel()
+            val wasPaused = _uiState.value.isPaused
             _uiState.update {
                 it.copy(
                     error = if (restart) null else directUnavailableMessage(),
@@ -1138,7 +1140,7 @@ class PlayerViewModel(
                     streamUrl = null,
                 )
             }
-            then(restartAt)
+            then(restartAt, wasPaused)
         }
         return true
     }

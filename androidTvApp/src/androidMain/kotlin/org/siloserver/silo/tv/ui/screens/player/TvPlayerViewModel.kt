@@ -1625,10 +1625,9 @@ class TvPlayerViewModel(
             if (!org.siloserver.silo.common.player.directRestartAccepted(state.sessionId == sessionId, state.error != null, hasLoad = true)) {
                 return@withContext false
             }
-            // A viewer who had paused stays paused: nobody asked for playback.
-            val wasPaused = state.isPaused
-            // A refused start shows the stop, whose Switch to Automatic asks for this position.
-            endSessionForDirect(sessionId, restart = true) { restartAt -> restartLoad(restartAt, preservePaused = wasPaused) }
+            // A viewer who had paused stays paused: nobody asked for playback. A refused start shows
+            // the stop, whose Switch to Automatic asks for this position.
+            endSessionForDirect(sessionId, restart = true) { restartAt, wasPaused -> restartLoad(restartAt, preservePaused = wasPaused) }
         }
     }
 
@@ -1671,14 +1670,16 @@ class TvPlayerViewModel(
      * unavailable right now."), with no new text.
      */
     private fun stopDirectUnavailable(sessionId: String): Boolean =
-        endSessionForDirect(sessionId, restart = false) { restartAt -> directStopRestartAt = restartAt }
+        endSessionForDirect(sessionId, restart = false) { restartAt, _ -> directStopRestartAt = restartAt }
 
     /**
      * Stops [sessionId] for Silo Direct, then shows the Direct-unavailable
      * stop or, for a [restart], the loading state, and runs [then] with where
-     * the session had got to ([directStopRestartPosition]).
+     * the session had got to ([directStopRestartPosition]) and whether the
+     * viewer had it paused when the stop finished: read then, not when this
+     * was asked, so a play, a pause or the sleep timer during the stop counts.
      */
-    private fun endSessionForDirect(sessionId: String, restart: Boolean, then: (restartAt: Double?) -> Unit): Boolean {
+    private fun endSessionForDirect(sessionId: String, restart: Boolean, then: (restartAt: Double?, wasPaused: Boolean) -> Unit): Boolean {
         if (_uiState.value.sessionId != sessionId) return false
         recoveryJob?.cancel()
         outageRecoveryJob?.cancel()
@@ -1693,6 +1694,7 @@ class TvPlayerViewModel(
             if (!current) return@launch
             lastAdoptedSessionId = null
             val stop = directUnavailableError().takeUnless { restart }
+            val wasPaused = _uiState.value.isPaused
             _uiState.update {
                 it.copy(
                     error = stop?.message,
@@ -1711,7 +1713,7 @@ class TvPlayerViewModel(
                     streamUrl = null,
                 )
             }
-            then(restartAt)
+            then(restartAt, wasPaused)
         }
         return true
     }

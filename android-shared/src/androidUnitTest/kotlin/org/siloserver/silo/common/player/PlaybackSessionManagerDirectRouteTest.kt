@@ -2051,6 +2051,14 @@ class PlaybackSessionManagerDirectRouteTest {
     }
 
     @Test
+    fun `the manager says whether the device is Direct only, as the player asks it for sidecar subtitles`() = runTest {
+        val harness = Harness(decisions(plan("s1")))
+        assertFalse(harness.manager.isDirectOnly)
+        harness.opener.directOnly = true
+        assertTrue(harness.manager.isDirectOnly)
+    }
+
+    @Test
     fun `a mount reported before its attempt is the active one is still the one judged`() = runTest {
         val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.LocalOnly)
         harness.opener.directOnly = true

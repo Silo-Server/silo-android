@@ -1313,6 +1313,8 @@ class SiloDirectCoordinatorTest {
         direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
         runCurrent()
         assertEquals(stop, direct.mediaTransport(own))
+        // The client that failed is asked once per start, not again after the wait for the route.
+        assertEquals(2, clients.single().calls.count { it == "transport" })
         direct.localRoute("entry-1")
         runCurrent()
         assertEquals(localOnly, direct.mediaTransport(own))
