@@ -614,18 +614,23 @@ class SiloCastController(
 
     /**
      * Makes an active Remote Control session the destination for an ordinary
-     * Play action. Returns false only when no TV is connected, allowing the UI
-     * to fall back to local playback without racing a separate state read.
+     * Play action. Callers that prepared playback asynchronously can require
+     * the original TV and reopen the picker if it changed or disconnected.
      */
-    fun launchOnConnectedTarget(playback: SiloCastPlaybackRequest): Boolean {
-        val target = _state.value.connectedTarget ?: return false
+    fun launchOnConnectedTarget(
+        playback: SiloCastPlaybackRequest,
+        expectedDeviceId: String? = null,
+    ): Boolean {
+        val current = _state.value
+        val target = current.connectedTarget ?: return false
+        if (expectedDeviceId != null && target.deviceId != expectedDeviceId) return false
         val server = serverRegistry.activeEntry.value
         if (server == null) {
             _state.update { it.copy(error = SiloCastText.Res(CommonR.string.cast_remote_error_chooseServer)) }
             return true
         }
         val request = SiloCastLaunchRequest(serverId = server.id, playback = playback)
-        val playing = _state.value.playbackState
+        val playing = current.playbackState
         val playingContentId = playing?.contentId
         if (playing != null && playingContentId != null &&
             SiloCastReplacePrompt.replacesPlayingTitle(playingContentId, playback.contentId)

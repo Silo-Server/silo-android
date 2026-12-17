@@ -264,14 +264,15 @@ fun ItemDetailScreen(
         resume: Double? = null,
         fromBeginning: Boolean = false,
     ) {
+        val castAtTap = siloCastController.state.value
         soloGuard.run {
             val video = state.detail?.let { it.contentId == contentId && it.canPlayDirectlyOnTv } == true ||
                 state.episodes.any { it.contentId == contentId } ||
                 state.episodesBySeason.values.any { season -> season.any { it.contentId == contentId } }
-            if (video && siloCastController.state.value.hasActiveSession) {
+            if (video && castAtTap.hasActiveSession) {
                 // Zero can also mean the page's saved position was on another
                 // cut. Only an explicit Start Over overrides a fresh TV resume.
-                tvAction = DetailTvAction.Play(contentId, fromBeginning)
+                tvAction = DetailTvAction.Play(contentId, fromBeginning, castAtTap.connectedTarget?.deviceId)
             } else {
                 tvAction = null
                 onPlayClick(contentId, fileId, versionChosen, audio, subtitle, if (fromBeginning) 0.0 else resume)
@@ -362,9 +363,9 @@ fun ItemDetailScreen(
                     Toast.makeText(context, CommonR.string.player_error_playbackUnavailable, Toast.LENGTH_LONG).show()
                     viewModel.refreshAfterAccessChange()
                 }
-                // This also presents the controller's replace confirmation
-                // when a different title is already playing.
-                siloCastController.launchOnConnectedTarget(request.playback) -> onOpenCastRemote()
+                // A connection made during the lookup does not authorize playback on that TV.
+                play.targetDeviceId != null &&
+                    siloCastController.launchOnConnectedTarget(request.playback, play.targetDeviceId) -> onOpenCastRemote()
                 else -> tvAction = DetailTvAction.Pick(request)
             }
         }
