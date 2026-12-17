@@ -2,8 +2,10 @@ package org.siloserver.silo.android.ui.screens.player
 
 import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.common.i18n.EnglishText
+import org.siloserver.silo.common.player.SwitchToAutomaticGate
 import org.siloserver.silo.common.player.directStopRestartPosition
 import org.siloserver.silo.common.player.directUnavailableMessageRes
+import org.siloserver.silo.common.player.directUnavailableMessages
 import org.siloserver.silo.common.player.isDirectUnavailable
 import org.siloserver.silo.common.player.switchConnectionPathToAutomatic
 import org.siloserver.silo.common.settings.activeAccountIds
@@ -1084,12 +1086,15 @@ class PlayerViewModel(
         recoveryJob?.cancel()
         outageRecoveryJob?.cancel()
         val generation = playbackRecoveryGeneration
+        // The session was playing: Switch to Automatic plays on from here.
+        val restartAt = directStopRestartPosition(stoppedAt = _uiState.value.position, requested = lastLoadArgs?.resumePositionOverride)
         viewModelScope.launch {
             val current = sessionLifecycle.stopTerminalSessionIfCurrent(
                 expectedSessionId = sessionId,
                 isCurrent = { generation == playbackRecoveryGeneration && _uiState.value.sessionId == sessionId },
             )
             if (!current) return@launch
+            directStopRestartAt = restartAt
             retainedOwnedSessionId = null
             nextUpTransitionGate.cancel()
             _uiState.update {
@@ -1116,25 +1121,41 @@ class PlayerViewModel(
     private fun directUnavailableMessage(): PlayerMessage =
         PlayerMessage.DirectUnavailable(PlayerMessage.Res(directUnavailableMessageRes(SiloDirect.coordinator?.state?.value)))
 
+    /** Where Switch to Automatic plays from, recorded as the stop is shown ([directStopRestartPosition]). */
+    private var directStopRestartAt: Double? = null
+
+    private val switchToAutomaticGate = SwitchToAutomaticGate()
+
     /**
      * The Direct-unavailable stop's Switch to Automatic: sets the active
      * account's connection path to Automatic, then plays the last load again
-     * from where the stopped session had got to. Back leaves as before.
+     * from where the stop recorded. The screen shows its loading state
+     * meanwhile, and a second tap does nothing. Back leaves as before.
      */
     fun switchToAutomatic() {
         val args = lastLoadArgs ?: return
-        if (_uiState.value.error !is PlayerMessage.DirectUnavailable) return
-        val position = directStopRestartPosition(_uiState.value.position, args.resumePositionOverride)
+        val stop = _uiState.value.error as? PlayerMessage.DirectUnavailable ?: return
+        if (!switchToAutomaticGate.tryBegin()) return
+        val position = directStopRestartAt
+        _uiState.update { it.copy(error = null, isLoading = true) }
         viewModelScope.launch {
-            if (!switchConnectionPathToAutomatic(playerSettingsStore, serverRegistry.activeAccountIds(), SiloDirect.states)) return@launch
-            replayLoad(
-                args.copy(
-                    resumePositionOverride = position,
-                    // The position is where playback stopped: no rewind on top of it.
-                    suppressResumeRewind = args.suppressResumeRewind || position != args.resumePositionOverride,
-                ),
-                force = false,
-            )
+            try {
+                if (!switchConnectionPathToAutomatic(playerSettingsStore, serverRegistry.activeAccountIds(), SiloDirect.states)) {
+                    // Nothing changed: the stop stays.
+                    _uiState.update { it.copy(error = stop, isLoading = false) }
+                    return@launch
+                }
+                replayLoad(
+                    args.copy(
+                        resumePositionOverride = position,
+                        // The position is where playback stopped: no rewind on top of it.
+                        suppressResumeRewind = args.suppressResumeRewind || position != args.resumePositionOverride,
+                    ),
+                    force = false,
+                )
+            } finally {
+                switchToAutomaticGate.end()
+            }
         }
     }
 
@@ -1148,6 +1169,15 @@ class PlayerViewModel(
 
     init {
         playbackSessionManager.attachDirectRecoveryTarget(directRecovery)
+        // The stop's text follows Silo Direct while it shows: a device-limit refusal changes it.
+        viewModelScope.launch {
+            directUnavailableMessages(SiloDirect.states).collect { res ->
+                _uiState.update { state ->
+                    if (state.error !is PlayerMessage.DirectUnavailable) state
+                    else state.copy(error = PlayerMessage.DirectUnavailable(PlayerMessage.Res(res)))
+                }
+            }
+        }
         viewModelScope.launch {
             combine(playbackSessionManager.routeChanges, _uiState.map { it.sessionId }.distinctUntilChanged()) { changes, sessionId ->
                 sessionId?.takeIf { it in changes }
@@ -2197,6 +2227,10 @@ class PlayerViewModel(
                     is VideoPlayerUiState.Error -> {
                         loadOwners.runIfOwned(loadOwner) {
                             nextUpTransitionGate.cancel()
+                            // A refused start: Switch to Automatic asks for what it asked, never the clock.
+                            if (playbackState.directUnavailable) {
+                                directStopRestartAt = directStopRestartPosition(stoppedAt = null, requested = resumePositionOverride)
+                            }
                             _uiState.update {
                                 it.copy(
                                     isLoading = false,

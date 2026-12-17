@@ -583,6 +583,8 @@ class SiloPlayerFactory(
 
     /** Releases the player first so render/loader threads stop before native libass teardown. */
     fun releasePlayer(player: Player) {
+        // This factory outlives the screen: the next one must not start on this player's path.
+        mountedPath.value = null
         synchronized(playerMismatchLock) {
             playerBaseLayerMismatches.remove(player)?.value = null
             playerDecodedDynamicRanges.remove(player)?.value = DecodedVideoDynamicRangeSample.UNKNOWN

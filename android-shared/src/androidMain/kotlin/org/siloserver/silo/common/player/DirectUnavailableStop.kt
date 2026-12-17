@@ -2,7 +2,9 @@ package org.siloserver.silo.common.player
 
 import androidx.annotation.StringRes
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.R
 import org.siloserver.silo.common.direct.DirectState
@@ -31,12 +33,59 @@ fun directUnavailableMessageRes(direct: DirectState?): Int =
     if (direct?.enrollRefusal == DIRECT_DEVICE_LIMIT) R.string.error_direct_device_limit else R.string.player_error_directUnavailable
 
 /**
- * Where Switch to Automatic plays from: where the stopped session had got to
- * ([playedSeconds], on the source timeline), or the position the failed load
- * asked for ([requested]) when nothing had played.
+ * Where Switch to Automatic plays from, recorded when the stop is shown: for
+ * a session that was playing, the player's position at the stop
+ * ([stoppedAt], on the source timeline); for a start that was refused, null
+ * there, and the position that start asked for ([requested]). Never the
+ * screen's clock after a refused start, which still holds what played before
+ * it (the episode Next Up left at its end).
  */
-fun directStopRestartPosition(playedSeconds: Double, requested: Double?): Double? =
-    playedSeconds.takeIf { it > 0.0 } ?: requested
+fun directStopRestartPosition(stoppedAt: Double?, requested: Double?): Double? =
+    stoppedAt?.takeIf { it > 0.0 } ?: requested
+
+/** How a load that failed is shown. */
+enum class LoadFailureShown {
+    /** The Direct-unavailable stop, with Switch to Automatic: nothing plays. */
+    DIRECT_STOP,
+
+    /** The playing version stays, and a notice says the replacement failed (the stop's text for `direct_unavailable`). */
+    REPLACEMENT_NOTICE,
+
+    /** The ordinary error screen. */
+    ERROR,
+}
+
+/**
+ * The rule for a failed load, the same on phone and TV: one that replaced a
+ * version still playing ([keepsCurrent]) keeps it, whatever the failure;
+ * the full stop is for a `direct_unavailable` load with nothing to keep.
+ */
+fun loadFailureShown(directUnavailable: Boolean, keepsCurrent: Boolean): LoadFailureShown = when {
+    keepsCurrent -> LoadFailureShown.REPLACEMENT_NOTICE
+    directUnavailable -> LoadFailureShown.DIRECT_STOP
+    else -> LoadFailureShown.ERROR
+}
+
+/**
+ * Switch to Automatic's single flight, the same on phone and TV: while one
+ * switch runs (its write, its wait of up to [SWITCH_TO_AUTOMATIC_WAIT_MS] and
+ * the restart's start), a further tap is ignored.
+ */
+class SwitchToAutomaticGate {
+    private val pending = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** True when this tap starts a switch; false while one runs. */
+    fun tryBegin(): Boolean = pending.compareAndSet(false, true)
+
+    fun end() = pending.set(false)
+}
+
+/**
+ * The stop's message resource while it is shown, following [states]: the
+ * device limit as soon as the server refuses this device's enrollment for it.
+ */
+fun directUnavailableMessages(states: Flow<DirectState?>): Flow<Int> =
+    states.map(::directUnavailableMessageRes).distinctUntilChanged()
 
 /**
  * Switch to Automatic: stores `automatic` for the account [accountIds] names

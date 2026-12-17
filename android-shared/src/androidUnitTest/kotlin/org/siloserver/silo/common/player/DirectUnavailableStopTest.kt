@@ -56,10 +56,44 @@ class DirectUnavailableStopTest {
     }
 
     @Test
-    fun `the restart plays from where the session had got to, or where the failed load asked`() {
-        assertEquals(754.5, directStopRestartPosition(playedSeconds = 754.5, requested = 120.0))
-        assertEquals(120.0, directStopRestartPosition(playedSeconds = 0.0, requested = 120.0))
-        assertEquals(null, directStopRestartPosition(playedSeconds = 0.0, requested = null))
+    fun `the restart plays from where a stopped session had got to, and a refused start from what it asked`() {
+        // A session that was playing: the player's position at the stop.
+        assertEquals(754.5, directStopRestartPosition(stoppedAt = 754.5, requested = 120.0))
+        assertEquals(120.0, directStopRestartPosition(stoppedAt = 0.0, requested = 120.0))
+        // A refused start (Next Up's, with the finished episode's end still on the clock): what it asked.
+        assertEquals(30.0, directStopRestartPosition(stoppedAt = null, requested = 30.0))
+        assertEquals(null, directStopRestartPosition(stoppedAt = null, requested = null))
+    }
+
+    @Test
+    fun `a failed load keeps the playing version, and the full stop is for one with nothing to keep`() {
+        assertEquals(LoadFailureShown.REPLACEMENT_NOTICE, loadFailureShown(directUnavailable = true, keepsCurrent = true))
+        assertEquals(LoadFailureShown.REPLACEMENT_NOTICE, loadFailureShown(directUnavailable = false, keepsCurrent = true))
+        assertEquals(LoadFailureShown.DIRECT_STOP, loadFailureShown(directUnavailable = true, keepsCurrent = false))
+        assertEquals(LoadFailureShown.ERROR, loadFailureShown(directUnavailable = false, keepsCurrent = false))
+    }
+
+    @Test
+    fun `a second tap while a switch runs is ignored`() {
+        val gate = SwitchToAutomaticGate()
+        assertTrue(gate.tryBegin())
+        assertFalse(gate.tryBegin())
+        gate.end()
+        assertTrue(gate.tryBegin())
+    }
+
+    @Test
+    fun `the stop's message follows Silo Direct while it shows`() = runTest {
+        val states = MutableStateFlow<DirectState?>(state(directOnly = true))
+        val seen = mutableListOf<Int>()
+        backgroundScope.launch { directUnavailableMessages(states).collect { seen += it } }
+        runCurrent()
+        states.value = state(directOnly = true, refusal = DIRECT_DEVICE_LIMIT)
+        runCurrent()
+        // The same text again is not a change.
+        states.value = state(directOnly = true, refusal = DIRECT_DEVICE_LIMIT).copy(hasClient = false)
+        runCurrent()
+        assertEquals(listOf(R.string.player_error_directUnavailable, R.string.error_direct_device_limit), seen)
     }
 
     @Test

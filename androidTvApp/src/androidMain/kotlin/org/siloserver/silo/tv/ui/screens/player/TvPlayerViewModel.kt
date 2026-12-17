@@ -9,7 +9,12 @@ import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.common.i18n.EnglishText
 import org.siloserver.silo.common.player.AudioOutput
 import org.siloserver.silo.common.player.AudioOutputPath
+import org.siloserver.silo.common.player.LoadFailureShown
+import org.siloserver.silo.common.player.SwitchToAutomaticGate
+import org.siloserver.silo.common.player.directStopRestartPosition
 import org.siloserver.silo.common.player.directUnavailableMessageRes
+import org.siloserver.silo.common.player.directUnavailableMessages
+import org.siloserver.silo.common.player.loadFailureShown
 import org.siloserver.silo.common.player.failedRendererTrackType
 import org.siloserver.silo.common.player.failureDiagnostics
 import org.siloserver.silo.common.player.failureClassification
@@ -1654,6 +1659,8 @@ class TvPlayerViewModel(
         recoveryJob?.cancel()
         outageRecoveryJob?.cancel()
         val generation = contentLoadGeneration
+        // The session was playing: Switch to Automatic plays on from here.
+        val restartAt = directStopRestartPosition(stoppedAt = _uiState.value.position, requested = null)
         viewModelScope.launch {
             cancelPendingCatalogSubtitle()
             val current = sessionLifecycle.stopTerminalSessionIfCurrent(
@@ -1662,12 +1669,15 @@ class TvPlayerViewModel(
             )
             if (!current) return@launch
             lastAdoptedSessionId = null
+            directStopRestartAt = restartAt
             val stop = directUnavailableError()
             _uiState.update {
                 it.copy(
                     error = stop.message,
                     errorRes = stop,
                     directUnavailableStop = stop.message,
+                    // Nothing is mounted any more: the stats show no path.
+                    stats = it.stats.copy(connectionPath = null),
                     isLoading = false,
                     isBuffering = false,
                     isPlaying = false,
@@ -1689,24 +1699,47 @@ class TvPlayerViewModel(
         return TvPlayerErrorRes(EnglishText.string(res) ?: DIRECT_UNAVAILABLE_ERROR, res)
     }
 
-    /** A start that ended in `direct_unavailable`: the Direct-unavailable stop, with nothing to stop. */
-    private fun failDirectUnavailable() {
+    /**
+     * A start that ended in `direct_unavailable`: the Direct-unavailable stop,
+     * with nothing to stop. Switch to Automatic asks for what the start asked
+     * for ([requested]), never the clock.
+     */
+    private fun failDirectUnavailable(requested: Double?) {
+        directStopRestartAt = directStopRestartPosition(stoppedAt = null, requested = requested)
         val stop = directUnavailableError()
         fail(stop.message, stop.res)
-        _uiState.update { it.copy(directUnavailableStop = stop.message) }
+        _uiState.update { it.copy(directUnavailableStop = stop.message, stats = it.stats.copy(connectionPath = null)) }
     }
+
+    /** Where Switch to Automatic plays from, recorded as the stop is shown ([directStopRestartPosition]). */
+    private var directStopRestartAt: Double? = null
+
+    private val switchToAutomaticGate = SwitchToAutomaticGate()
 
     /**
      * The Direct-unavailable stop's Switch to Automatic: sets the active
      * account's connection path to Automatic, then plays again from where the
-     * stopped session had got to ([retry]). Back and Retry stay as they were.
+     * stop recorded. The screen shows its loading state meanwhile, and a
+     * second press does nothing. Back and Retry stay as they were.
      */
     fun switchToAutomatic() {
         val state = _uiState.value
         if (state.error == null || state.error != state.directUnavailableStop) return
         val accounts = serverRegistry?.activeAccountIds() ?: return
+        if (!switchToAutomaticGate.tryBegin()) return
+        val position = directStopRestartAt
+        _uiState.update { it.copy(error = null, errorRes = null, isLoading = true) }
         viewModelScope.launch {
-            if (switchConnectionPathToAutomatic(playerSettingsStore, accounts, SiloDirect.states)) retry()
+            try {
+                if (switchConnectionPathToAutomatic(playerSettingsStore, accounts, SiloDirect.states)) {
+                    restartLoad(position)
+                } else {
+                    // Nothing changed: the stop stays.
+                    _uiState.update { it.copy(error = state.error, errorRes = state.errorRes, isLoading = false) }
+                }
+            } finally {
+                switchToAutomaticGate.end()
+            }
         }
     }
 
@@ -1720,6 +1753,16 @@ class TvPlayerViewModel(
 
     init {
         playbackSessionManager.attachDirectRecoveryTarget(directRecovery)
+        // The stop's text follows Silo Direct while it shows: a device-limit refusal changes it.
+        viewModelScope.launch {
+            directUnavailableMessages(SiloDirect.states).collect {
+                _uiState.update { state ->
+                    if (state.error == null || state.error != state.directUnavailableStop) return@update state
+                    val stop = directUnavailableError()
+                    state.copy(error = stop.message, errorRes = stop, directUnavailableStop = stop.message)
+                }
+            }
+        }
         viewModelScope.launch {
             combine(playbackSessionManager.routeChanges, _uiState.map { it.sessionId }.distinctUntilChanged()) { changes, sessionId ->
                 sessionId?.takeIf { it in changes }
@@ -3183,8 +3226,12 @@ class TvPlayerViewModel(
         _uiState.update { it.copy(isBuffering = false) }
 
         _uiState.update {
-            if (preserveCurrentPlaybackOnFailure) beginTvReplacementLoad(it)
-            else it.copy(isLoading = true, error = null, serverUnreachable = false)
+            // A new load leaves the stop behind; one with nothing kept shows no path until its mount.
+            if (preserveCurrentPlaybackOnFailure) beginTvReplacementLoad(it).copy(directUnavailableStop = null)
+            else it.copy(
+                isLoading = true, error = null, serverUnreachable = false, directUnavailableStop = null,
+                stats = it.stats.copy(connectionPath = null),
+            )
         }
         finalPositionScope = null
         val loadStartPlayIntentRevision = playIntentRevision
@@ -3635,12 +3682,16 @@ class TvPlayerViewModel(
                                 message = result.message,
                                 messageRes = result.messageRes,
                             )
-                        } else if (result.directUnavailable) {
-                            failDirectUnavailable()
-                        } else if (preserveCurrentPlaybackOnFailure) {
-                            failReplacementLoad(result.message, result.messageRes)
-                        } else {
-                            fail(result.message, result.messageRes)
+                        } else when (loadFailureShown(result.directUnavailable, keepsCurrent = preserveCurrentPlaybackOnFailure)) {
+                            LoadFailureShown.DIRECT_STOP -> failDirectUnavailable(requested = startPositionOverride)
+                            // The playing version stays; a refused one is told with the stop's text.
+                            LoadFailureShown.REPLACEMENT_NOTICE -> if (result.directUnavailable) {
+                                val stop = directUnavailableError()
+                                failReplacementLoad(stop.message, stop.res)
+                            } else {
+                                failReplacementLoad(result.message, result.messageRes)
+                            }
+                            LoadFailureShown.ERROR -> fail(result.message, result.messageRes)
                         }
                     }
                     is VideoPlayerUiState.ServerUnreachable -> {
@@ -8856,10 +8907,12 @@ class TvPlayerViewModel(
         loadContent(force = true)
     }
 
-    fun retry() {
+    fun retry() = restartLoad(_uiState.value.position.takeIf { it > 0.0 })
+
+    /** Loads the current content again from [resumeAt], stopping the session it had first. */
+    private fun restartLoad(resumeAt: Double?) {
         resetSeekRecoveryForContentChange()
         transportMountGate.beginLoad()
-        val resumeAt = _uiState.value.position.takeIf { it > 0.0 }
         val staleSessionId = _uiState.value.sessionId
         // Share the version-switch single-flight guard: retry also restarts the
         // session, so a retry and a version pick must not run competing pipelines.
