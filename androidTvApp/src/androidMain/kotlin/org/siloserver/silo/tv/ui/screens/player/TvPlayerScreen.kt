@@ -787,6 +787,13 @@ fun TvPlayerScreen(
         )
     }
 
+    // Search and AI decide whether a title without subtitle tracks gets a
+    // Subtitles button, so they are read when the file is known, not only
+    // when that menu opens.
+    LaunchedEffect(state.mediaFileId) {
+        if (state.mediaFileId != null) viewModel.probeSubtitleCapabilities()
+    }
+
     // The menu buttons beside the timeline. Audio is gated on the catalog,
     // not on what this stream delivered: a transcode collapses the tracks to
     // one. A Watch Party leaves the subtitle and audio menus as they are.

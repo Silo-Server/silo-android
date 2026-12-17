@@ -7374,15 +7374,29 @@ class TvPlayerViewModel(
     // ---- Subtitle suite: AI status probe + dialog visibility --------------------
 
     /**
-     * Lazy once-per-player-session AI status probe, fired by the HUD the
-     * first time the Subtitles pane is shown. On any failure both flags stay
-     * false → the "Translate with AI" row is simply hidden (web parity; no
-     * error surfaced).
+     * Whether the server can search for or make subtitles, read before the
+     * Subtitles menu opens: for a title without tracks, that is what puts the
+     * Subtitles button on the transport row. Provider status is read again
+     * each time; the AI status once per player session.
      */
+    fun probeSubtitleCapabilities() {
+        refreshSubtitleProviderStatus()
+        requestAiStatusOnce()
+    }
+
+    /** Re-reads sync state and capabilities each time the Subtitles menu shows. */
     fun onSubtitlesPaneShown() {
         // Opening re-reads sync state so a job that finished meanwhile shows.
         subtitleSync.reload()
-        refreshSubtitleProviderStatus()
+        probeSubtitleCapabilities()
+    }
+
+    /**
+     * Once-per-player-session AI status probe. On any failure both flags stay
+     * false → the "Translate with AI" row is simply hidden (web parity; no
+     * error surfaced).
+     */
+    private fun requestAiStatusOnce() {
         if (aiStatusRequested) return
         aiStatusRequested = true
         viewModelScope.launch {
