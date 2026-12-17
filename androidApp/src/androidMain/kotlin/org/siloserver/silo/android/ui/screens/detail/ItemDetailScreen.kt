@@ -779,6 +779,9 @@ fun ItemDetailScreen(
                             seriesResume
                         }
                         SeriesDetailContent(
+                            trailerFetch = state.trailerFetch,
+                            onFindTrailers = viewModel::findTrailers,
+                            onCollectionsChanged = viewModel::refreshCollections,
                             libraryId = libraryId,
                             translatingSeasonContentId = translatingSeasonContentId,
                             translation = translationSlot,
@@ -1042,7 +1045,37 @@ fun ItemDetailScreen(
                         )
 
                         val movieResume = playbackResumePosition(detail.userData)
+                        val canChooseDownload = detail.type == "movie" && downloadCapability?.isUsable == true &&
+                            selectedVersion != null && !downloadState.isDownloaded && downloadState.progress == null
+                        var choosingDownload by remember(detail.contentId, selectedVersion?.fileId) { mutableStateOf(false) }
+                        if (choosingDownload && canChooseDownload && selectedVersion != null) {
+                            DownloadQualityPickerSheet(
+                                title = stringResource(CommonR.string.downloads_options_title),
+                                version = formatVersionMenuLabel(localizedResources(), selectedVersion),
+                                estimate = org.siloserver.silo.model.download.DownloadSizeEstimate
+                                    .estimate(listOf(selectedVersion), selectedVersion.fileId),
+                                availableBytes = remember { downloadStorage.usableSpaceBytes() },
+                                allowedQualities = allowedVideoQualities,
+                                qualityLabel = { downloadCapability.labelFor(it) },
+                                onDismiss = { choosingDownload = false },
+                                onQualitySelected = { quality ->
+                                    choosingDownload = false
+                                    runDownloadAction {
+                                        viewModel.onDownloadTapped(
+                                            selectedVersion, detail.title,
+                                            forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
+                                            downloadQuality = quality,
+                                            startOnly = true,
+                                        )
+                                    }
+                                },
+                            )
+                        }
                         MovieDetailContent(
+                            onDownloadOptions = if (canChooseDownload) ({ choosingDownload = true }) else null,
+                            trailerFetch = state.trailerFetch,
+                            onFindTrailers = viewModel::findTrailers,
+                            onCollectionsChanged = viewModel::refreshCollections,
                             translation = translationSlot,
                             detail = state.withPickedSeriesChoices(detail),
                             similarItems = state.similarItems,

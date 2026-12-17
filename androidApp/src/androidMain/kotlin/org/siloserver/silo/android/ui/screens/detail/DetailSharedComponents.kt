@@ -12,16 +12,20 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.catalog.seriesHeroBackdrop
-import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
-import org.siloserver.silo.android.ui.components.SiloDropdownMenu
+import org.siloserver.silo.android.ui.components.MediaActionMenu
+import org.siloserver.silo.android.ui.components.WatchedActionRow
+import org.siloserver.silo.android.ui.components.MediaActionRow
+import org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction
+import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.android.ui.components.SiloDialogActionStyle
 import org.siloserver.silo.android.ui.components.SiloDialogAction
 import org.siloserver.silo.android.ui.components.SiloDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import org.siloserver.silo.android.ui.components.CardMenuState
+import org.siloserver.silo.android.ui.components.cardMenuClickable
+import org.siloserver.silo.android.ui.components.CardActionMenu
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -53,6 +57,10 @@ import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.FileDownload
+import org.siloserver.silo.android.ui.screens.collections.AddToCollectionRow
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.SettingsRemote
 import androidx.compose.material3.Button
@@ -1490,10 +1498,54 @@ fun CircleActionButton(
     }
 }
 
-/**
- * Overflow circle button that opens a dropdown — used for episode →
- * series/season jumps and for grouped audio/subtitle/info actions.
- */
+@Composable
+internal fun TitleMenuActions(
+    detail: ItemDetail,
+    addToCollection: () -> Unit,
+    trailerFetch: TrailerFetchState,
+    onFindTrailers: () -> Unit,
+    dismiss: () -> Unit,
+    onDownloadOptions: (() -> Unit)? = null,
+) {
+    AddToCollectionRow(addToCollection, dismiss)
+    if (onDownloadOptions != null) {
+        MediaActionRow(
+            text = stringResource(CommonR.string.detail_more_downloadOptions),
+            icon = Icons.Outlined.FileDownload,
+            accent = SiloAccent.Mint,
+            onClick = {
+                dismiss()
+                onDownloadOptions()
+            },
+        )
+    }
+    if (trailerFetch.visible) {
+        MediaActionRow(
+            text = stringResource(CommonR.string.detail_more_findTrailers),
+            icon = Icons.Outlined.Movie,
+            accent = SiloAccent.Blue,
+            enabled = !trailerFetch.isFetching,
+            onClick = {
+                dismiss()
+                onFindTrailers()
+            },
+        )
+    }
+}
+
+@Composable
+internal fun DetailPartyActionRow(action: DetailPartyAction, dismiss: () -> Unit) {
+    MediaActionRow(
+        text = action.label,
+        icon = Icons.Outlined.Groups,
+        accent = SiloAccent.Violet,
+        onClick = {
+            dismiss()
+            action.onClick()
+        },
+    )
+}
+
 @Composable
 fun CircleOverflowButton(
     contentDescription: String = stringResource(CommonR.string.detail_moreOptions),
@@ -1526,7 +1578,7 @@ fun CircleOverflowButton(
             }
             Text(stringResource(CommonR.string.detail_more), fontSize = 10.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.60f))
         }
-        SiloDropdownMenu(
+        MediaActionMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {
@@ -1796,7 +1848,6 @@ fun SectionHeader(
 
 // ── Season chips ──────────────────────────────────────────────
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SeasonChips(
     seasons: List<Season>,
@@ -1858,7 +1909,7 @@ fun SeasonChips(
             val isSelected = season.seasonNumber == selectedSeasonNumber
             val label = phoneSeasonLabel(localizedResources(), season)
             val isWatched = season.userData?.played == true
-            var menuExpanded by remember { mutableStateOf(false) }
+            val menu = remember { CardMenuState() }
             // iOS PhoneSeasonChips: 14pt (semibold selected / medium
             // unselected), hpad 16, height 36, unselected fill white-0.06.
             Box {
@@ -1872,13 +1923,10 @@ fun SeasonChips(
                     },
                     modifier = Modifier
                         .height(36.dp)
-                        .combinedClickable(
+                        .cardMenuClickable(
+                            menu = menu,
+                            hasMenu = LocalManagement.current != null || (onSeasonWatchedChange != null && season.episodeCount > 0),
                             onClick = { onSeasonSelected(season.seasonNumber) },
-                            onLongClick = if (LocalManagement.current != null || (onSeasonWatchedChange != null && season.episodeCount > 0)) {
-                                { menuExpanded = true }
-                            } else {
-                                null
-                            },
                         ),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -1891,28 +1939,22 @@ fun SeasonChips(
                         )
                     }
                 }
-                SiloDropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                ) {
-                    ManageRow(MetadataTarget(season.contentId, "season", label, series = LocalSeries.current)) { menuExpanded = false }
-                    if (onSeasonWatchedChange != null && season.episodeCount > 0) SiloDropdownMenuItem(
-                        text = {
-                            Text(
-                                stringResource(
-                                    if (isWatched) {
-                                        CommonR.string.detail_more_markSeasonUnwatched
-                                    } else {
-                                        CommonR.string.detail_more_markSeasonWatched
-                                    },
-                                ),
-                            )
-                        },
+                CardActionMenu(menu) {
+                    if (onSeasonWatchedChange != null && season.episodeCount > 0) WatchedActionRow(
+                        text = stringResource(
+                            if (isWatched) {
+                                CommonR.string.detail_more_markSeasonUnwatched
+                            } else {
+                                CommonR.string.detail_more_markSeasonWatched
+                            },
+                        ),
+                        isWatched = isWatched,
                         onClick = {
-                            menuExpanded = false
+                            menu.dismiss()
                             onSeasonWatchedChange?.invoke(season, !isWatched)
                         },
                     )
+                    ManageRow(MetadataTarget(season.contentId, "season", label, series = LocalSeries.current)) { menu.dismiss() }
                 }
             }
         }

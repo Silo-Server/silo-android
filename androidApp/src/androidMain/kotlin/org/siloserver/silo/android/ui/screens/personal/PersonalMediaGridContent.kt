@@ -6,8 +6,8 @@ import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.model.settings.EpisodeSpoilers
 
 import androidx.annotation.StringRes
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
+import org.siloserver.silo.android.ui.components.CardMenuState
+import org.siloserver.silo.android.ui.components.cardMenuClickable
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -353,7 +353,6 @@ private fun PersonalMediaGridContent(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MediaGridItem(
     item: BrowseItem,
@@ -369,18 +368,18 @@ fun MediaGridItem(
     val hideArtwork = EpisodeSpoilers.hidesBrowseArtwork(item, spoilerPrefs, userState.played, positionSeconds = positionSeconds)
     val hideDetailArtwork = EpisodeSpoilers.hidesBrowseArtwork(item, spoilerPrefs, userState.played, selectBackdrop = true, positionSeconds = positionSeconds)
     val overlayState = LocalCardOverlayUiState.current
-    var menuExpanded by remember { mutableStateOf(false) }
+    val menu = remember { CardMenuState() }
     val heroHandoff = LocalHeroSourceHandoff.current
 
     androidx.compose.foundation.layout.Column(
-        modifier = modifier.combinedClickable(
+        modifier = modifier.cardMenuClickable(
+            menu = menu,
             onClick = {
                 heroHandoff?.pendingArtworkUrl = (item.backdropUrl ?: item.posterUrl).takeUnless { hideDetailArtwork }
                 heroHandoff?.pendingArtworkThumbhash = if (hideDetailArtwork) null else item.backdropThumbhash ?: item.posterThumbhash
                 DetailSeeds.offer(item)
                 onClick()
             },
-            onLongClick = { menuExpanded = true },
         ),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -430,8 +429,7 @@ fun MediaGridItem(
         }
 
         MediaCardContextMenu(
-            expanded = menuExpanded,
-            onDismiss = { menuExpanded = false },
+            menu = menu,
             actions = actions,
             isPlayed = userState.played,
             isFavorite = userState.isFavorite,

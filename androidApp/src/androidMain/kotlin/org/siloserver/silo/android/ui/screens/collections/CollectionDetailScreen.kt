@@ -23,11 +23,14 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -36,8 +39,10 @@ import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.LoadingIndicator
+import org.siloserver.silo.android.ui.components.LocalCollectionCardPicker
 import org.siloserver.silo.android.ui.components.MediaGridDefaults
 import org.siloserver.silo.android.ui.components.SiloTopBar
+import org.siloserver.silo.android.ui.metadata.MetadataTarget
 import org.siloserver.silo.android.ui.screens.personal.MediaGridItem
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import org.siloserver.silo.common.R as CommonR
@@ -57,22 +62,30 @@ fun CollectionDetailScreen(
     val shuffleLauncher = org.siloserver.silo.android.ui.screens.shuffle.rememberShuffleLauncher(onShuffleStarted)
     val shuffleKind = viewModel.shuffleScopeKind
 
-    LaunchedEffect(collectionId) {
+    LaunchedEffect(viewModel, collectionId) {
         viewModel.initialize(collectionId)
     }
 
-    val shouldLoadMore by remember {
+    var pickerItem by remember(viewModel, collectionId) { mutableStateOf<MetadataTarget?>(null) }
+    pickerItem?.let { item ->
+        AddToCollectionDialog(
+            contentId = item.id,
+            title = item.title,
+            onDismiss = { pickerItem = null },
+            onMembershipChanged = viewModel::onMembershipChanged,
+        )
+    }
+
+    val shouldLoadMore by remember(gridState, viewModel) {
         derivedStateOf {
-            val layoutInfo = gridState.layoutInfo
-            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible >= layoutInfo.totalItemsCount - 8
+            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            state.hasMore && !state.isLoading && !state.isLoadingMore && !state.isRefreshing &&
+                state.error == null && lastVisible >= state.items.size - 8
         }
     }
 
-    LaunchedEffect(shouldLoadMore) {
-        if (shouldLoadMore && state.hasMore && !state.isLoadingMore && !state.isLoading) {
-            viewModel.loadMore()
-        }
+    LaunchedEffect(shouldLoadMore, state.items.size) {
+        if (shouldLoadMore) viewModel.loadMore()
     }
 
     Scaffold(
@@ -121,40 +134,42 @@ fun CollectionDetailScreen(
                         .fillMaxSize()
                         .padding(padding),
                 ) {
-                    DeferImagePresentationWhileScrolling(gridState) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(MediaGridDefaults.scaledPosterGridMinWidth),
-                        state = gridState,
-                        contentPadding = PaddingValues(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(MediaGridDefaults.PosterGridHorizontalSpacing),
-                        verticalArrangement = Arrangement.spacedBy(MediaGridDefaults.PosterGridVerticalSpacing),
-                    ) {
-                        items(
-                            items = state.items,
-                            key = { it.contentId },
-                        ) { item ->
-                            MediaGridItem(
-                                item = item,
-                                onClick = { onItemClick(item.contentId) },
-                            )
-                        }
-
-                        if (state.isLoadingMore) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(16.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(24.dp),
-                                        strokeWidth = 2.dp,
+                    CompositionLocalProvider(LocalCollectionCardPicker provides { pickerItem = it }) {
+                        DeferImagePresentationWhileScrolling(gridState) {
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(MediaGridDefaults.scaledPosterGridMinWidth),
+                                state = gridState,
+                                contentPadding = PaddingValues(16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(MediaGridDefaults.PosterGridHorizontalSpacing),
+                                verticalArrangement = Arrangement.spacedBy(MediaGridDefaults.PosterGridVerticalSpacing),
+                            ) {
+                                items(
+                                    items = state.items,
+                                    key = { it.contentId },
+                                ) { item ->
+                                    MediaGridItem(
+                                        item = item,
+                                        onClick = { onItemClick(item.contentId) },
                                     )
+                                }
+
+                                if (state.isLoadingMore) {
+                                    item(span = { GridItemSpan(maxLineSpan) }) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(16.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(24.dp),
+                                                strokeWidth = 2.dp,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
                     }
                 }
             }
