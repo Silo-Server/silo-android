@@ -1341,7 +1341,7 @@ private fun TvAppearanceSettingsPane(
     }
 
     if (showHomeSectionsEditor) {
-        TvHomeSectionsEditor(onDismiss = { showHomeSectionsEditor = false })
+        TvHomeSectionsEditor(showAudiobooks = state.showAudiobooksTab, onDismiss = { showHomeSectionsEditor = false })
     }
 }
 

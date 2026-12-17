@@ -357,7 +357,16 @@ class TvLibraryDetailViewModel(
         // rail) are fetched lazily when Browse is first opened — the
         // `/catalog/filters` call is slow and is wasted work for the (common)
         // case where the user never leaves Recommended.
+        var revision = sectionRepository.libraryLayoutRevisions.value[libraryId]
         loadRecommended()
+        viewModelScope.launch {
+            sectionRepository.libraryLayoutRevisions.collect { revisions ->
+                if (revision != revisions[libraryId]) {
+                    revision = revisions[libraryId]
+                    loadRecommended()
+                }
+            }
+        }
         // Titles and descriptions are localized per metadata language.
         catalogLanguage?.let { language ->
             viewModelScope.launch {

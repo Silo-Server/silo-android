@@ -45,7 +45,7 @@ class ProfileSectionsV2Test {
             }
         }
         try {
-            val settings = api.homeSettings(owner).getOrThrow()
+            val settings = api.settings(owner).getOrThrow()
             assertEquals(
                 listOf(
                     ProfileSectionSetting(
@@ -61,7 +61,7 @@ class ProfileSectionsV2Test {
                 ),
                 settings,
             )
-            val saved = api.homeOverrides(owner).getOrThrow()
+            val saved = api.overrides(owner).getOrThrow()
             assertEquals(
                 listOf(
                     SectionOverride(
@@ -87,7 +87,7 @@ class ProfileSectionsV2Test {
             respond("""{"items":[{"id":"one"},{"id":"one","is_custom":true}]}""", HttpStatusCode.OK, json)
         }
         try {
-            assertIs<ApiResult.Error>(api.homeSettings(owner))
+            assertIs<ApiResult.Error>(api.settings(owner))
         } finally {
             client.close()
         }
@@ -106,7 +106,7 @@ class ProfileSectionsV2Test {
             respond("", HttpStatusCode.NoContent)
         }
         try {
-            val result = api.replaceHome(
+            val result = api.replace(
                 owner,
                 listOf(
                     SectionOverride(id = "a", sectionId = "recent", position = 0, hidden = true, config = JsonObject(emptyMap())),
@@ -135,7 +135,7 @@ class ProfileSectionsV2Test {
         try {
             val stale = owner
             owner = owner.copy(profileId = "other")
-            val refused = api.replaceHome(stale, emptyList())
+            val refused = api.replace(stale, emptyList())
             assertIs<ApiResult.Error>(refused)
             assertEquals("identity_changed", refused.error)
             assertEquals(0, sends)

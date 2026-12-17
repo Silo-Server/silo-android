@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -31,6 +34,7 @@ import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tv
@@ -49,6 +53,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -66,6 +73,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -75,9 +83,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import org.koin.compose.viewmodel.koinViewModel
+import org.koin.compose.koinInject
 import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.SiloTopBar
+import org.siloserver.silo.android.ui.screens.libraries.libraryIcon
 import org.siloserver.silo.android.ui.screens.settings.SettingsSectionCard
 import org.siloserver.silo.android.ui.screens.settings.SettingsSegmentedRow
 import org.siloserver.silo.common.R as CommonR
@@ -87,33 +97,59 @@ import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.ThumbhashImage
+import org.siloserver.silo.common.ui.rememberViewerAccessKey
+import org.siloserver.silo.common.ui.settings.rememberSectionLibraries
 import org.siloserver.silo.common.ui.settings.TheatreGlassColors
 import org.siloserver.silo.common.ui.settings.profileAmbientAccentColor
 import org.siloserver.silo.common.ui.settings.theatreGlassCanvas
 import org.siloserver.silo.model.profile.Profile
+import org.siloserver.silo.common.settings.PlayerSettingsStore
+import org.siloserver.silo.model.personal.UserLibrary
+import org.siloserver.silo.network.IdentityTransitionBarrier
 import org.siloserver.silo.model.section.ProfileSectionSetting
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel
 
-/**
- * Editor for the active profile's Home rows. The order and visibility live
- * on the server, so they apply to this profile on every device and show in
- * the admin's Home sections card; each change saves at once.
- */
-@OptIn(ExperimentalMaterial3Api::class)
+/** One editor per profile page. The server saves changes as they are made. */
 @Composable
 fun HomeSectionsEditor(
     onDismiss: () -> Unit,
     activeProfile: Profile?,
     viewModel: HomeSectionsEditorViewModel = koinViewModel(),
 ) {
-    val state by viewModel.state.collectAsState()
-    // Re-read on every open: another device or the admin may have changed
-    // the layout since this editor was last shown.
-    LaunchedEffect(viewModel) { viewModel.load() }
-    val rows = remember { mutableStateListOf<ProfileSectionSetting>() }
-    var draggingId by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(state.rows, draggingId) {
+    val identities: IdentityTransitionBarrier = koinInject()
+    val generation by identities.generation.collectAsState()
+    val access = rememberViewerAccessKey(koinInject())
+    key(viewModel, activeProfile?.id, generation, access) {
+        SectionPagesDialog(onDismiss, activeProfile, viewModel, generation)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SectionPagesDialog(
+    onDismiss: () -> Unit,
+    activeProfile: Profile?,
+    viewModel: HomeSectionsEditorViewModel,
+    generation: Long,
+) {
+    val pages = remember { viewModel.pages(activeProfile?.id, generation) }
+    DisposableEffect(pages) { onDispose { pages.cancelReads() } }
+    val settings: PlayerSettingsStore = koinInject()
+    val showAudiobooks by settings.showAudiobooksFlow.collectAsState(initial = false)
+    var refresh by remember { mutableIntStateOf(0) }
+    val (libraries, libraryError) = rememberSectionLibraries(showAudiobooks, refresh, koinInject())
+    var selectedId by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(libraries) {
+        if (libraries.none { it.id == selectedId }) selectedId = null
+    }
+
+    val editor = remember(selectedId) { pages.page(selectedId) }
+    LaunchedEffect(editor) { editor.loadIfNeeded() }
+    val state by key(editor) { editor.state.collectAsState() }
+    val rows = remember(editor) { mutableStateListOf<ProfileSectionSetting>().apply { addAll(state.rows) } }
+    var draggingId by remember(editor) { mutableStateOf<String?>(null) }
+    LaunchedEffect(editor, state.rows, draggingId) {
         if (draggingId == null) {
             rows.clear()
             rows.addAll(state.rows)
@@ -121,22 +157,32 @@ fun HomeSectionsEditor(
     }
     val snackbarHostState = remember { SnackbarHostState() }
     val saveError = state.saveError?.text()
-    LaunchedEffect(saveError) {
+    LaunchedEffect(editor, saveError) {
         val message = saveError ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(message)
-        viewModel.dismissSaveError()
+        editor.dismissSaveError()
     }
 
+    val librarySaveFailed = stringResource(CommonR.string.settings_spoilers_saveFailedDetail)
     var closeAfterSave by remember { mutableStateOf(false) }
-    LaunchedEffect(closeAfterSave, state.pendingSaves, state.saveError) {
-        if (closeAfterSave && state.pendingSaves == 0) {
+    LaunchedEffect(closeAfterSave) {
+        if (!closeAfterSave) return@LaunchedEffect
+        val failed = pages.finish()
+        if (failed == null) {
+            onDismiss()
+        } else {
             closeAfterSave = false
-            if (state.saveError == null) onDismiss()
+            if (failed.libraryId == null || libraries.any { it.id == failed.libraryId }) {
+                selectedId = failed.libraryId
+            } else {
+                failed.dismissSaveError()
+                snackbarHostState.showSnackbar(librarySaveFailed)
+            }
         }
     }
 
     fun close() {
-        if (viewModel.state.value.pendingSaves > 0) closeAfterSave = true else onDismiss()
+        if (draggingId == null) closeAfterSave = true
     }
 
     Dialog(
@@ -154,46 +200,111 @@ fun HomeSectionsEditor(
                     containerColor = Color.Transparent,
                     centerTitle = true,
                     actions = {
-                        if (state.pendingSaves > 0) {
+                        if (state.pendingSaves > 0 || closeAfterSave) {
                             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                         }
-                        TextButton(onClick = ::close) { Text(stringResource(CommonR.string.common_done)) }
+                        TextButton(onClick = ::close, enabled = !closeAfterSave && draggingId == null) { Text(stringResource(CommonR.string.common_done)) }
                     },
                 )
             },
         ) { padding ->
-            PullToRefreshBox(
-                isRefreshing = state.isLoading && rows.isNotEmpty(),
-                onRefresh = { if (state.pendingSaves == 0 && draggingId == null) viewModel.load(keepRows = true) },
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentAlignment = Alignment.TopCenter,
-            ) {
-                when {
-                    state.isLoading && rows.isEmpty() -> Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
-                    ) { CircularProgressIndicator() }
-                    state.loadError != null && rows.isEmpty() -> ErrorView(
-                        message = state.loadError?.text() ?: stringResource(CommonR.string.home_editor_loadFailed),
-                        onRetry = { viewModel.load() },
-                    )
-                    rows.isEmpty() -> EmptyStateView(
-                        title = stringResource(CommonR.string.home_editor_empty),
-                        subtitle = stringResource(CommonR.string.home_editor_emptyBody),
-                    )
-                    else -> HomeSectionReorderList(
-                        rows = rows,
-                        separateNextUp = state.separateNextUp,
-                        onToggleNextUp = viewModel::toggleNextUp,
-                        previews = state.previews,
-                        enabled = !state.isLoading && !closeAfterSave,
-                        saving = state.pendingSaves > 0,
-                        draggingId = draggingId,
-                        onDraggingIdChange = { draggingId = it },
-                        onReorder = viewModel::setOrder,
-                        onToggleHidden = { row -> viewModel.setHidden(row.id, !row.hidden) },
-                    )
+            Column(Modifier.fillMaxSize().padding(padding), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (libraries.isNotEmpty()) {
+                    SectionPageSwitcher(libraries, selectedId, !closeAfterSave && draggingId == null) { selectedId = it }
                 }
+                if (libraryError) {
+                    Row(Modifier.widthIn(max = 680.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(CommonR.string.library_error_loadLibraries), Modifier.weight(1f))
+                        TextButton(onClick = { refresh++ }) { Text(stringResource(CommonR.string.common_retry)) }
+                    }
+                }
+                key(editor) {
+                    PullToRefreshBox(
+                        isRefreshing = state.isLoading && rows.isNotEmpty(),
+                        onRefresh = {
+                            if (!closeAfterSave && state.pendingSaves == 0 && draggingId == null) {
+                                refresh++
+                                editor.load(keepRows = true)
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
+                        when {
+                            state.isLoading && rows.isEmpty() -> Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center,
+                            ) { CircularProgressIndicator() }
+                            state.loadError != null && rows.isEmpty() -> ErrorView(
+                                message = state.loadError?.text() ?: stringResource(CommonR.string.home_editor_loadFailed),
+                                onRetry = { editor.load() },
+                            )
+                            rows.isEmpty() && selectedId != null -> EmptyStateView(
+                                title = stringResource(CommonR.string.library_noRecommendations),
+                            )
+                            rows.isEmpty() -> EmptyStateView(
+                                title = stringResource(CommonR.string.home_editor_empty),
+                                subtitle = stringResource(CommonR.string.home_editor_emptyBody),
+                            )
+                            else -> HomeSectionReorderList(
+                                rows = rows,
+                                libraryName = libraries.find { it.id == selectedId }?.name,
+                                separateNextUp = state.separateNextUp,
+                                onToggleNextUp = editor::toggleNextUp,
+                                previews = state.previews,
+                                enabled = !state.isLoading && !closeAfterSave,
+                                saving = state.pendingSaves > 0,
+                                draggingId = draggingId,
+                                onDraggingIdChange = { draggingId = it },
+                                onReorder = editor::setOrder,
+                                onToggleHidden = { row -> editor.setHidden(row.id, !row.hidden) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionPageSwitcher(
+    libraries: List<UserLibrary>,
+    selectedId: Int?,
+    enabled: Boolean,
+    onSelect: (Int?) -> Unit,
+) {
+    val list = rememberLazyListState()
+    LaunchedEffect(selectedId, libraries) {
+        val index = libraries.indexOfFirst { it.id == selectedId } + 1
+        val layout = list.layoutInfo
+        val item = layout.visibleItemsInfo.firstOrNull { it.index == index }
+        if (item == null || item.offset < 0 || item.offset + item.size > layout.viewportEndOffset) {
+            list.animateScrollToItem(index)
+        }
+    }
+    LazyRow(
+        state = list,
+        modifier = Modifier.widthIn(max = 680.dp).fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        items(libraries.size + 1, key = { if (it == 0) 0 else libraries[it - 1].id }) { index ->
+            val library = libraries.getOrNull(index - 1)
+            val selected = selectedId == library?.id
+            val color = if (selected) TheatreGlassColors.Canvas else TheatreGlassColors.PrimaryText
+            Row(
+                Modifier.heightIn(min = 48.dp).clip(CircleShape)
+                    .background(if (selected) TheatreGlassColors.PrimaryText else TheatreGlassColors.RailSelected)
+                    .selectable(selected, enabled, Role.Tab) { onSelect(library?.id) }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Icon(library?.let { libraryIcon(it.type) } ?: Icons.Default.Home, null, Modifier.size(18.dp), tint = color)
+                Text(library?.name ?: stringResource(CommonR.string.tab_home),
+                    Modifier.widthIn(max = 220.dp), color = color, style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -202,6 +313,7 @@ fun HomeSectionsEditor(
 @Composable
 private fun HomeSectionReorderList(
     rows: MutableList<ProfileSectionSetting>,
+    libraryName: String?,
     separateNextUp: Boolean?,
     onToggleNextUp: () -> Unit,
     draggingId: String?,
@@ -213,6 +325,7 @@ private fun HomeSectionReorderList(
     onToggleHidden: (ProfileSectionSetting) -> Unit,
 ) {
     val listState = rememberLazyListState()
+    val isHome = libraryName == null
     // Track the finger in list coordinates. Re-centering on every crossed
     // row would turn each half-row of travel into a full move.
     var draggedCenter by remember { mutableFloatStateOf(0f) }
@@ -227,7 +340,8 @@ private fun HomeSectionReorderList(
     ) {
         item {
             Text(
-                text = stringResource(CommonR.string.home_editor_profileInstructions),
+                text = if (libraryName == null) stringResource(CommonR.string.home_editor_profileInstructions)
+                    else "$libraryName · ${stringResource(CommonR.string.library_recommended)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = TheatreGlassColors.SecondaryText,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
@@ -341,7 +455,17 @@ private fun HomeSectionReorderList(
                         .heightIn(min = 48.dp).padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(stringResource(CommonR.string.home_editor_rowHidden), Modifier.weight(1f))
+                    if (!isHome) {
+                        Icon(Icons.Filled.VisibilityOff, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    val label = when {
+                        isHome -> CommonR.string.home_editor_rowHidden
+                        shown.isEmpty() -> CommonR.string.library_page_a11ySections
+                        showHidden -> CommonR.string.player_hud_technicalDetailsHide
+                        else -> CommonR.string.player_hud_technicalDetailsShow
+                    }
+                    Text(stringResource(label), Modifier.weight(1f))
                     Text(hidden.size.toString(), color = TheatreGlassColors.SecondaryText)
                     if (shown.isNotEmpty()) {
                         Icon(
