@@ -9,7 +9,10 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -74,14 +77,23 @@ class ConnectionSpeedSettingsModelTest {
     /** The bundle as the speed test sees it: a Direct client whose direct reading is [direct]. */
     private class Bundle : DirectSpeedTests {
         var direct: DirectSpeedReading? = null
+        var comparisons = 0
         override suspend fun runsDirectLeg(scope: AuthScopeSnapshot) = false
         override suspend fun openProbe(scope: AuthScopeSnapshot, sizeBytes: Long) = DirectProbeOpening.NoLeg
         override suspend fun record(scope: AuthScopeSnapshot, reading: Reading) = Unit
         override suspend fun recordDirect(binding: DirectBinding, reading: Reading) = Unit
-        override fun comparison() = DirectSpeedComparison(direct, null)
+        override fun comparison() = DirectSpeedComparison(direct, null).also { comparisons++ }
     }
 
-    private class Harness(test: TestScope) {
+    /** A dispatcher that runs nothing until the test runs it, in the order the test picks. */
+    private class HeldDispatcher : CoroutineDispatcher() {
+        val pending = ArrayDeque<Runnable>()
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            pending += block
+        }
+    }
+
+    private class Harness(test: TestScope, bundleDispatcher: CoroutineDispatcher = StandardTestDispatcher(test.testScheduler)) {
         /** How each `GET /api/v2/playback/connection` answers, by its number from 1: the body. */
         var connection: suspend (read: Int) -> String = { "{\"connection\":\"local\"}" }
         private var reads = 0
@@ -133,7 +145,7 @@ class ConnectionSpeedSettingsModelTest {
             scope = test.backgroundScope,
             timeSource = test.testTimeSource,
             directClient = flowOf(true),
-            bundleDispatcher = StandardTestDispatcher(test.testScheduler),
+            bundleDispatcher = bundleDispatcher,
         )
 
         val learnedLimitKbps: Int? get() = model.settings.value?.connection?.learnedLimit?.kbps
@@ -214,6 +226,47 @@ class ConnectionSpeedSettingsModelTest {
         val row = harness.model.state.value.direct?.reading
         assertEquals(90_000, row?.kbps)
         assertEquals(true, row?.lowerBound)
+    }
+
+    @Test
+    fun theBundleIsReadOnTheDispatcherTheModelWasGiven() = runTest {
+        val held = HeldDispatcher()
+        val harness = Harness(this, held)
+        launch { harness.model.read() }
+        runCurrent()
+        assertEquals(0, harness.bundle.comparisons, "nothing read on the caller's dispatcher")
+        assertTrue(held.pending.isNotEmpty())
+        while (held.pending.isNotEmpty()) held.pending.removeFirst().run()
+        runCurrent()
+        assertTrue(harness.bundle.comparisons > 0)
+    }
+
+    @Test
+    fun anOlderReadOfTheBundleThatReturnsLastDoesNotReplaceANewerOne() = runTest {
+        val held = HeldDispatcher()
+        val harness = Harness(this, held)
+        runCurrent()
+        // The read the page starts with.
+        while (held.pending.isNotEmpty()) held.pending.removeFirst().run()
+        runCurrent()
+
+        launch { harness.model.read() }
+        runCurrent()
+        launch { harness.model.read() }
+        runCurrent()
+        assertEquals(2, held.pending.size, "both reads wait on the bundle")
+        val (older, newer) = held.pending.toList()
+        held.pending.clear()
+
+        harness.bundle.direct = DirectSpeedReading(90_000, lowerBound = false, startedUnixMs = 2, ageSeconds = 0)
+        newer.run()
+        runCurrent()
+        assertEquals(90_000, harness.model.state.value.direct?.reading?.kbps)
+
+        harness.bundle.direct = DirectSpeedReading(50_000, lowerBound = false, startedUnixMs = 1, ageSeconds = 600)
+        older.run()
+        runCurrent()
+        assertEquals(90_000, harness.model.state.value.direct?.reading?.kbps, "the older answer is dropped")
     }
 
     @Test

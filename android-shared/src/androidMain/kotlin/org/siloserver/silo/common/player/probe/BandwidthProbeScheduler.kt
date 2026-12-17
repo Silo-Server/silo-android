@@ -852,7 +852,9 @@ class BandwidthProbeScheduler(
             return ProbeOutcome.Interrupted
         }
         val snapshot = network.snapshot()
-        val networkKey = networkKey(snapshot, localRoute.value)
+        // The re-checks of networkKey below prove this route held through the measurement.
+        val route = localRoute.value
+        val networkKey = networkKey(snapshot, route)
         if (!manual) {
             gate(manual = false)?.takeIf { it != ProbeOutcome.PlaybackActive }?.let { return it }
             val stored = when (val lookup = server.storedReading(target)) {
@@ -975,7 +977,7 @@ class BandwidthProbeScheduler(
         }
         run.reporting = false
         // Over the Local route the test measured the LAN, not the regular path the bundle compares with Direct.
-        if (localRoute.value?.serverId != target.serverId) {
+        if (route?.serverId != target.serverId) {
             reading(Reading.Transport.REGULAR, if (manual) Reading.Source.MANUAL else Reading.Source.QUICK, readings, startedUnixMs)
                 ?.let { direct.record(target.scope, it) }
         }

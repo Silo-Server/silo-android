@@ -68,6 +68,8 @@ class DirectSpeedLegTest {
         val modes = mutableListOf<SpeedTestMode>()
         val reports = mutableListOf<PlaybackBandwidthProbeResultV2>()
         var regularEndedAt = 0L
+        /** Runs inside each report, while it is in flight. */
+        var duringReport: () -> Unit = {}
         override suspend fun target() = BandwidthProbeTargetLookup.Found(TARGET)
         override suspend fun download(
             target: BandwidthProbeTarget,
@@ -81,6 +83,7 @@ class DirectSpeedLegTest {
         }
         override suspend fun report(target: BandwidthProbeTarget, result: PlaybackBandwidthProbeResultV2): ProbeReport {
             reports += result
+            duringReport()
             events += "report " + if (result.connectionReceipt == "direct-receipt") "direct" else "regular"
             return ProbeReport.STORED
         }
@@ -306,6 +309,24 @@ class DirectSpeedLegTest {
     }
 
     @Test
+    fun `a first byte that leaves fewer than three whole windows of the URL's life measures nothing`() = runTest {
+        val harness = Harness(this)
+        // First byte 7.8 s in: 1.2 s left, two whole windows.
+        harness.directAnswer = { read -> delay(7_700); read(harness.directBody.response()) }
+        assertIs<ProbeOutcome.Measured>(harness.scheduler.runNow())
+        assertEquals(DirectLegOutcome.Unavailable, harness.scheduler.directLeg.value)
+        assertEquals(listOf("report regular"), harness.events.filter { it.startsWith("report") })
+        assertTrue(harness.direct.readings.none { it.transport == Reading.Transport.DIRECT })
+
+        // First byte 7.4 s in: 1.6 s left, three whole windows: the ramp-up and two counted.
+        harness.directAnswer = { read -> delay(7_300); read(harness.directBody.response()) }
+        harness.scheduler.runNow()
+        assertIs<DirectLegOutcome.Measured>(harness.scheduler.directLeg.value)
+        assertEquals(7_400 + 1_500, harness.directEndedAt)
+        assertEquals("record DIRECT MANUAL", harness.events.last())
+    }
+
+    @Test
     fun `a body cut mid-read after some data is a measured lower bound`() = runTest {
         val harness = Harness(this)
         harness.directBody = Body(this, protocol = ProbeHttpProtocol.H1, receipt = "direct-receipt", cutAfterMs = 4_000)
@@ -361,6 +382,23 @@ class DirectSpeedLegTest {
         runCurrent()
         assertEquals(listOf("regular download QUICK", "report regular"), harness.events)
         assertTrue(harness.direct.readings.isEmpty())
+    }
+
+    @Test
+    fun `whether a regular reading goes to the bundle follows the Local route the test measured over`() = runTest {
+        val harness = Harness(this)
+        harness.direct.runs = false
+        // The route comes up while the report is in flight: the test measured the regular path.
+        harness.server.duringReport = { harness.localRoute.value = LOCAL_ROUTE }
+        assertIs<ProbeOutcome.Measured>(harness.scheduler.runNow())
+        assertEquals("record REGULAR MANUAL", harness.events.last())
+        runCurrent()
+
+        // The route goes away while the report is in flight: the test measured the LAN.
+        harness.events.clear()
+        harness.server.duringReport = { harness.localRoute.value = null }
+        assertIs<ProbeOutcome.Measured>(harness.scheduler.runNow())
+        assertEquals(listOf("runsDirectLeg", "regular download ACCURATE", "report regular"), harness.events)
     }
 
     @Test

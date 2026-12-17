@@ -190,6 +190,10 @@ class ConnectionSpeedSettingsModel(
     private var readsStarted = 0
     private var lastShownRead = 0
 
+    /** The same for [readDirect]. */
+    private var directReadsStarted = 0
+    private var lastShownDirectRead = 0
+
     /** The server's state as last read: null before the first read, or when one failed. */
     val settings: StateFlow<PlaybackConnectionSettings?> = server.asStateFlow()
 
@@ -251,9 +255,15 @@ class ConnectionSpeedSettingsModel(
         readDirect()
     }
 
-    /** Reads the bundle's direct reading again; it asks the bundle nothing that wakes its engine. */
+    /**
+     * Reads the bundle's direct reading again; it asks the bundle nothing that
+     * wakes its engine. Like [readConnection], an answer older than one shown is dropped.
+     */
     private suspend fun readDirect() {
+        val request = ++directReadsStarted
         val comparison = withContext(bundleDispatcher) { probe.directComparison() }
+        if (request <= lastShownDirectRead) return
+        lastShownDirectRead = request
         directRead.value = DirectRead(comparison, System.currentTimeMillis())
     }
 

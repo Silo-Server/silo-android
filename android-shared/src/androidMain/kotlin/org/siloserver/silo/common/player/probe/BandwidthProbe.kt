@@ -32,6 +32,13 @@ import org.siloserver.silo.network.apiv2.ProbeHttpProtocol
 /** How much one read asks for. */
 private const val READ_BUFFER_BYTES = 64 * 1024
 
+/**
+ * The fewest whole windows a probe URL's remaining life must hold after the
+ * first byte: the ramp-up window and two counted ones, so no rate rests on
+ * one half-second window.
+ */
+private const val MIN_URL_WINDOWS = 3
+
 /** One speed test, timed: a rate or why there is none. */
 sealed interface BandwidthProbeResult {
     /** What the windows measured. */
@@ -95,8 +102,9 @@ class BandwidthProbe(private val clock: () -> Long = { SystemClock.elapsedRealti
      *
      * [urlLifetimeMs] is for a download whose URL stops working that long
      * after this call and whose body is then cut: reading stops by then,
-     * after the whole windows that fit, however long the first byte took,
-     * and a read that fails once bytes were measured ends the transfer early.
+     * after the whole windows that fit, however long the first byte took
+     * (nothing is measured when fewer than [MIN_URL_WINDOWS] fit), and a
+     * read that fails once bytes were measured ends the transfer early.
      */
     suspend fun measure(
         mode: SpeedTestMode,
@@ -109,11 +117,11 @@ class BandwidthProbe(private val clock: () -> Long = { SystemClock.elapsedRealti
         val firstByte = AtomicBoolean(false)
         val missedFirstByte = AtomicBoolean(false)
 
-        /** The meter for a body whose first byte came at [originMs]; null when no whole window is left. */
+        /** The meter for a body whose first byte came at [originMs]; null when fewer than [MIN_URL_WINDOWS] are left. */
         fun meterFrom(originMs: Long): SpeedTestMeter? {
             if (readsUntil == null) return SpeedTestMeter(mode, targetKbps, limits)
             val leftMs = (readsUntil - originMs) / SpeedTestMeter.WINDOW_MS * SpeedTestMeter.WINDOW_MS
-            if (leftMs <= 0) return null
+            if (leftMs < MIN_URL_WINDOWS * SpeedTestMeter.WINDOW_MS) return null
             val bounded = limits ?: SpeedTestLimits(mode.requestBytes, mode.maxMs)
             return SpeedTestMeter(mode, targetKbps, bounded.copy(maxMs = minOf(bounded.maxMs, leftMs)))
         }
