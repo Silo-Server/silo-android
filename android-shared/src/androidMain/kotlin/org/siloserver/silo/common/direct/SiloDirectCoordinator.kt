@@ -94,7 +94,12 @@ class SiloDirectCoordinator(
     @Volatile
     private var connectionPath = ConnectionPath.AUTOMATIC
 
-    /** A connection path has been set since the process started (see `awaitsConnectionPath`). */
+    /**
+     * A connection path has been set since the process started (see
+     * `awaitsConnectionPath`). Not per account: after an account switch the
+     * previous account's path holds until the new one's arrives, a moment
+     * later, as it does for the client ([connectionPath]).
+     */
     private val pathKnown = MutableStateFlow(!awaitsConnectionPath)
 
     /** Whether this device's connection path is `direct_only`, as last set. Read from any thread. */
@@ -183,9 +188,10 @@ class SiloDirectCoordinator(
     }
 
     /**
-     * The stored setting cannot be read. The path held stays, a known
-     * `direct_only` included, so a failed read never moves a device to the
-     * regular path; a start waiting for the stored value goes on with it.
+     * The stored setting cannot be read now. The path held stays: one read
+     * before the failure, a `direct_only` included, or the default,
+     * Automatic, when none was ever read. A start waiting for the stored
+     * value goes on with it; the starter reads again.
      */
     fun connectionPathUnreadable() {
         scope.launch { pathKnown.value = true }
@@ -260,6 +266,16 @@ class SiloDirectCoordinator(
             }
             withoutClient(scope)
         }
+    }
+
+    /**
+     * [mediaTransport] for a start whose server cannot serve Silo Direct to
+     * it (no header-authenticated media): the client is not asked, and a
+     * Direct-only device gets the answer it gets with no client.
+     */
+    suspend fun mediaTransportWithoutDirect(scope: AuthScopeSnapshot): MediaTransportAdvice {
+        awaitDecision()
+        return withContext(confined) { withoutClient(scope) }
     }
 
     /** [mediaTransport]'s answer with no usable client. */

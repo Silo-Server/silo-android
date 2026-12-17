@@ -73,6 +73,9 @@ class SiloDirectPlayback(
     override suspend fun advise(scope: AuthScopeSnapshot): MediaTransportAdvice =
         coordinator()?.mediaTransport(scope) ?: MediaTransportAdvice.NotEligible
 
+    override suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot): MediaTransportAdvice =
+        coordinator()?.mediaTransportWithoutDirect(scope) ?: MediaTransportAdvice.NotEligible
+
     override suspend fun open(plan: PlaybackPlanV3, sessionId: String): RouteOpening {
         val source = plan.directSource ?: return RouteOpening.NotOpened
         val owner = coordinator() ?: return RouteOpening.Failed(notRunnable = false, reason = "no_coordinator")

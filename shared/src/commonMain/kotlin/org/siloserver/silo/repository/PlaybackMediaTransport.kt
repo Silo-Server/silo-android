@@ -17,6 +17,15 @@ fun interface PlaybackMediaTransport {
      */
     suspend fun advise(scope: AuthScopeSnapshot): MediaTransportAdvice
 
+    /**
+     * The advice for a start that [scope] sends to a server that cannot
+     * serve Silo Direct to it (no header-authenticated media), so never
+     * [MediaTransportAdvice.Send]. A Direct-only device follows Silo rule 5
+     * there too: [MediaTransportAdvice.LocalOnly] or
+     * [MediaTransportAdvice.Stop]. Everything else is not eligible.
+     */
+    suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot): MediaTransportAdvice = MediaTransportAdvice.NotEligible
+
     companion object {
         /** No Silo Direct: every request goes out without `media_transport`. */
         val None = PlaybackMediaTransport { MediaTransportAdvice.NotEligible }

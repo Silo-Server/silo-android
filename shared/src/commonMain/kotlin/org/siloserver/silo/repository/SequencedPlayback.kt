@@ -514,7 +514,18 @@ class SequencedPlayback(
             // Contract v1 step 6: Silo Direct chooses the transport here, as the body is encoded.
             var binding: MediaTransportBinding? = null
             var localOnlyStart = false
-            val gated = if (!canUseDirect(negotiated, current)) negotiated else {
+            val gated = if (!canUseDirect(negotiated, current)) {
+                // Negotiated away, not left out: the server has no header-authenticated media, so
+                // it cannot serve Direct, and a Direct-only device still follows Silo rule 5.
+                if (canUseDirect(request, current)) {
+                    when (mediaTransport.adviseWithoutDirect(current)) {
+                        MediaTransportAdvice.Stop -> return@withStableIdentity directUnavailable()
+                        MediaTransportAdvice.LocalOnly -> localOnlyStart = true
+                        MediaTransportAdvice.NotEligible, is MediaTransportAdvice.Send -> Unit
+                    }
+                }
+                negotiated
+            } else {
                 when (val advice = mediaTransport.advise(current)) {
                     MediaTransportAdvice.NotEligible -> negotiated
                     // The same bytes as NotEligible; only its plans are marked.

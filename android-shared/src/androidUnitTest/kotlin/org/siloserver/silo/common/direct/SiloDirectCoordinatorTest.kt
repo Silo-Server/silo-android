@@ -979,6 +979,25 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
+    fun `a start whose server cannot serve Direct never asks the client, and a Direct-only device follows rule 5`() = runTest {
+        // A client exists and would say direct.
+        val direct = started()
+        fun asked() = clients.single().calls.count { it == "transport" }
+        assertEquals(notEligible, direct.mediaTransportWithoutDirect(own))
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY)
+        runCurrent()
+        assertEquals(stop, direct.mediaTransportWithoutDirect(own))
+        direct.localRoute("entry-1")
+        runCurrent()
+        assertEquals(localOnly, direct.mediaTransportWithoutDirect(own))
+        assertEquals(notEligible, direct.mediaTransportWithoutDirect(own.copy(credentialGenerationId = "borrowed")))
+        assertEquals(0, asked())
+        // The ordinary question does reach it.
+        direct.mediaTransport(own)
+        assertEquals(1, asked())
+    }
+
+    @Test
     fun `a stored connection path that cannot be read ends the wait and keeps the path held`() = runTest {
         // Never read: the start goes on with the default.
         val unread = coordinator(awaitsConnectionPath = true)
