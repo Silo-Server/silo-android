@@ -60,15 +60,15 @@ class SessionPlayerScreenExitTest {
     private fun screen() =
         Media3VideoPlaybackBackend(factory, AudioTrackManager(), VideoTrackSelectionCoordinator(), sessionPlayer)
 
-    private fun Media3VideoPlaybackBackend.mountTitle(contentId: String, quality: String = "auto") = mount(
-        VideoPlayerMediaSpec(
-            contentId = contentId,
-            mountToken = 1L,
-            streamUrl = "/videos/$contentId/stream?quality=$quality",
-            playMethod = PlayMethod.DIRECT,
-            serverUrl = "http://127.0.0.1:1",
-        ),
+    private fun spec(contentId: String, quality: String = "auto") = VideoPlayerMediaSpec(
+        contentId = contentId,
+        mountToken = 1L,
+        streamUrl = "/videos/$contentId/stream?quality=$quality",
+        playMethod = PlayMethod.DIRECT,
+        serverUrl = "http://127.0.0.1:1",
     )
+
+    private fun Media3VideoPlaybackBackend.mountTitle(contentId: String, quality: String = "auto") = mount(spec(contentId, quality))
 
     private fun Media3VideoPlaybackBackend.exit() = stopSessionPlayerOnScreenExit(sessionPlayer, activeMountInstanceId)
 
@@ -87,6 +87,20 @@ class SessionPlayerScreenExitTest {
     fun `a screen with no successor stops and clears the session player`() {
         val only = screen()
         only.mountTitle("x")
+
+        assertTrue(only.exit())
+        assertStopped()
+    }
+
+    @Test
+    fun `a screen that refreshed its stream knows the new mount as its own and stops it on exit`() {
+        val only = screen()
+        only.mountTitle("x")
+        val first = only.activeMountInstanceId
+
+        only.refresh(spec("x", quality = "1080p"))
+        assertFalse(first == sessionPlayer.currentSiloMountInstanceId(), "a refresh is a new mount")
+        assertEquals(only.activeMountInstanceId, sessionPlayer.currentSiloMountInstanceId())
 
         assertTrue(only.exit())
         assertStopped()
