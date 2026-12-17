@@ -22,6 +22,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.direct.ConnectionPath
 import org.siloserver.direct.ErrorCode
 import org.siloserver.direct.Intent
+import org.siloserver.direct.PlanRoute
 import org.siloserver.direct.Reading
 import org.siloserver.direct.SiloDirectException
 import org.siloserver.silo.model.playback.MediaTransportBinding
@@ -170,6 +171,10 @@ class SiloDirectCoordinator(
     private val search = DirectPathSearch(scope, directSearchMs, now, log)
 
     private var inForeground = false
+    /** The plans open on the served client, each a play of its account's own login: they hold [presence] in the background. */
+    private val openPlans = mutableSetOf<DirectPlanHandle>()
+    /** The account the last [reconcile] ran for: until it is the latest, that account is not decided ([undecided]). */
+    private val reconciled = MutableStateFlow<DirectAccount?>(null)
     /** Why [presence] is released, or null while it is held: logged on change only. */
     private var released: String? = "not_started"
 
@@ -203,8 +208,9 @@ class SiloDirectCoordinator(
     }
 
     /**
-     * The app left the foreground. A play that goes on in the background
-     * holds the path by its open route; with none, the bundle parks it.
+     * The app left the foreground. While a plan is open the path is still
+     * held ([followPresence]); with none, the bundle parks the engine once
+     * the last intents lapse.
      */
     fun background() {
         scope.launch {
@@ -214,10 +220,11 @@ class SiloDirectCoordinator(
     }
 
     /**
-     * Holds [presence] while the app is in the foreground and Direct is
-     * usable for the account: a client, its account's own login, no Local
-     * route, no battery saver, and a status that does not rule Direct out.
-     * Releases it otherwise. Runs on every change of those.
+     * Holds [presence] while the app is in the foreground or a plan is open
+     * ([openPlans]), and Direct is usable for the account: a client, its
+     * account's own login, no Local route, no battery saver, a status that
+     * does not rule Direct out, and no enrollment the server refused for this
+     * client ([refused]). Releases it otherwise. Runs on every change of those.
      */
     private suspend fun followPresence() {
         // The one suspension first: every other condition is read after it, with
@@ -232,10 +239,13 @@ class SiloDirectCoordinator(
         val status = latest
         val why = when {
             current == null -> "no_client"
-            !inForeground -> "background"
+            !inForeground && openPlans.isEmpty() -> "background"
             localRouteActive -> "local_route"
             status?.lowPower == true -> "low_power"
             status != null && status.adviceReason in RULED_OUT -> status.adviceReason
+            // The bundle forgets a refusal at every capability handover and would enroll again; a
+            // detail page or a play still reports its intent, and that is the retry.
+            refused() -> "enroll_refused"
             !ownLogin -> "not_own_login"
             else -> null
         }
@@ -248,6 +258,9 @@ class SiloDirectCoordinator(
         }
         released = why
     }
+
+    /** Whether the server refused an enrollment of the served client with a code the bundle holds Direct off for. */
+    private fun refused(): Boolean = enrollRefusal?.let { (key, code) -> key == targetKey && code in REFUSING } == true
 
     /** The `playback.connection_path` setting on this device, as stored for the saved account [localAccountId] (null: none). */
     fun connectionPath(path: ConnectionPath, localAccountId: String?) {
@@ -384,9 +397,11 @@ class SiloDirectCoordinator(
      */
     private suspend fun awaitDirectPath(scope: AuthScopeSnapshot) {
         if (account?.let { isAccountLogin(scope, it) } != true) return
-        if (_state.value.reason in UNDECIDED) {
+        if (undecided(scope)) {
             log("direct wait: waiting for the capability read")
-            withTimeoutOrNull(decisionWaitMs) { _state.first { isDirectOnly || it.hasClient || it.reason !in UNDECIDED } }
+            withTimeoutOrNull(decisionWaitMs) {
+                combine(accounts, reconciled, _state) { _, _, _ -> isDirectOnly || !undecided(scope) }.first { it }
+            }
         }
         val current = client ?: return log("direct wait: none (no_client)")
         if (isDirectOnly || target?.let { isAccountLogin(scope, it) } != true) return
@@ -395,6 +410,18 @@ class SiloDirectCoordinator(
             wake = { guarded("intent") { current.noteIntent(Intent.PLAY) } },
             stillCurrent = { client === current },
         )
+    }
+
+    /**
+     * Whether [scope]'s account, the latest, is not decided yet: its change
+     * has not been taken in ([reconciled]), or its first capability read has
+     * not ended. What was published for the account before it is never read
+     * as its own.
+     */
+    private fun undecided(scope: AuthScopeSnapshot): Boolean {
+        val latest = account ?: return false
+        if (!isAccountLogin(scope, latest)) return false
+        return reconciled.value != latest || (client == null && _state.value.reason in UNDECIDED)
     }
 
     /**
@@ -546,13 +573,28 @@ class SiloDirectCoordinator(
             closePlan(handle)
             throw org.siloserver.silo.common.player.LiveRouteCancellation()
         }
+        // Launched before the caller can close it: the close queues behind it.
+        scope.launch { planOpened(handle) }
         return handle
+    }
+
+    /**
+     * A plan of the served client went live: it holds [presence] while it is
+     * open. A regular one ended the bundle's hold for the last `play`, so a
+     * hold under way reports again at once.
+     */
+    private suspend fun planOpened(handle: DirectPlanHandle) {
+        if (!isServed(handle.binding)) return
+        openPlans += handle
+        if (handle.route.executor == PlanRoute.Executor.APP && released == null) presence.renew()
+        followPresence()
     }
 
     /** Closes [handle]'s route, once its client is still the one served; a closed client closed it already. */
     fun closePlan(handle: DirectPlanHandle) {
         scope.launch {
             if (isServed(handle.binding)) guarded("close plan") { handle.binding.client.closePlan(handle.route) }
+            if (openPlans.remove(handle)) followPresence()
         }
     }
 
@@ -721,33 +763,41 @@ class SiloDirectCoordinator(
     private suspend fun reconcile(refetch: Boolean = false) {
         lifecycle.withLock {
             val account = account
-            val (key, reason) = decide(account)
-            if (key != null && key == targetKey) {
-                val profileChanged = account?.profileId != target?.profileId
-                target = account
-                applyLocalRoute()
-                // A fetch already under way is as fresh as a foreground return needs.
-                if (profileChanged || waitingForLogin || (refetch && capabilityJob?.isActive != true)) {
-                    val resume = waitingForLogin
-                    waitingForLogin = false
-                    fetchCapability()
-                    if (resume) client?.let { current -> latest?.let { act(current, it) } }
-                }
-                return
+            try {
+                reconcileLocked(account, refetch)
+            } finally {
+                reconciled.value = account
             }
-            // Another account (or none): the last refusal was not its own.
-            if (key != enrollRefusal?.first) enrollRefusal = null
-            val stopReason = reason.ifEmpty { "checking_capability" }
-            stopActing(stopReason)?.let { closeQuietly(it, stopReason) }
-            if (key == null || account == null) {
-                if (reason == "missing_server_id" && account != null) askIdentity(account)
-                return
-            }
-            target = account
-            targetKey = key
-            publish("checking_capability")
-            fetchCapability()
         }
+    }
+
+    private suspend fun reconcileLocked(account: DirectAccount?, refetch: Boolean) {
+        val (key, reason) = decide(account)
+        if (key != null && key == targetKey) {
+            val profileChanged = account?.profileId != target?.profileId
+            target = account
+            applyLocalRoute()
+            // A fetch already under way is as fresh as a foreground return needs.
+            if (profileChanged || waitingForLogin || (refetch && capabilityJob?.isActive != true)) {
+                val resume = waitingForLogin
+                waitingForLogin = false
+                fetchCapability()
+                if (resume) client?.let { current -> latest?.let { act(current, it) } }
+            }
+            return
+        }
+        // Another account (or none): the last refusal was not its own.
+        if (key != enrollRefusal?.first) enrollRefusal = null
+        val stopReason = reason.ifEmpty { "checking_capability" }
+        stopActing(stopReason)?.let { closeQuietly(it, stopReason) }
+        if (key == null || account == null) {
+            if (reason == "missing_server_id" && account != null) askIdentity(account)
+            return
+        }
+        target = account
+        targetKey = key
+        publish("checking_capability")
+        fetchCapability()
     }
 
     /** The client [account] should have, or why none: an empty reason means one may be made. */
@@ -788,6 +838,7 @@ class SiloDirectCoordinator(
         targetKey = null
         started.clear()
         latest = null
+        openPlans.clear()
         search.reset()
         presence.release()
         released = "no_client"
@@ -1084,6 +1135,8 @@ class SiloDirectCoordinator(
         } catch (e: Throwable) {
             log("enroll ${action.id} answer failed: ${e::class.simpleName}")
         }
+        // A refusal releases the hold and a ticket brings it back ([refused]).
+        if (answer is EnrollAnswer.Ticket || answer is EnrollAnswer.Problem) followPresence()
     }
 
     private fun publish(reason: String?) {
@@ -1126,6 +1179,14 @@ class SiloDirectCoordinator(
         private val RULED_OUT = setOf(
             "direct_unavailable", "udp_slow", "udp_blocked", "capability_unavailable", "local_route", "device_limit", "session_expired",
         )
+
+        /**
+         * Enrollment problem codes the bundle answers with a refusal that holds
+         * Direct off until the next capability handover (silo-direct
+         * `EnrollFailed`). Any other code is deferred and asked again by the
+         * bundle after its back-off.
+         */
+        private val REFUSING = setOf("direct_device_limit", "capability_disabled", "permission_denied", "session_expired")
 
         /** Reasons published while a client may still be made for the account. */
         private val UNDECIDED = setOf("not_started", "checking_capability")

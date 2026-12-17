@@ -56,10 +56,12 @@ class SiloDirectDefaultTest {
 
     private val client get() = clients.single()
 
-    private fun status(engine: String, path: String, reason: String, lowPower: Boolean = false) = DirectStatus(
+    private fun status(engine: String, path: String, reason: String, lowPower: Boolean = false, actions: List<DirectAction> = emptyList()) = DirectStatus(
         engine = engine, path = path, advice = if (reason.isEmpty()) "direct" else "regular", adviceReason = reason,
-        facts = emptyList(), actions = emptyList(), lowPower = lowPower,
+        facts = emptyList(), actions = actions, lowPower = lowPower,
     )
+
+    private fun enroll(id: String) = DirectAction.Enroll(id, "enroll-$id", "demand", "node-key", ConnectionPath.AUTOMATIC)
 
     private val idle = status("off", "regular", "path_unconfirmed")
     private val starting = status("starting", "regular", "path_unconfirmed")
@@ -134,6 +136,7 @@ class SiloDirectDefaultTest {
     @Test
     fun `a second start on a network without Direct does not wait, until a path, the network or a changed offer`() = runTest {
         val direct = started()
+        client.onPlay = searching // a woken engine comes up, enrolled, and looks for the whole bound
         assertEquals("regular" to search, timed { direct.mediaTransport(own) })
         assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
         assertEquals(1, client.intents.count { it == Intent.PLAY }, "a start that does not wait wakes nothing")
@@ -157,6 +160,7 @@ class SiloDirectDefaultTest {
         server.capability = CapabilityAnswer.Document("""{"state":"unavailable","allowed":false}""")
         direct.invalidateCapability()
         runCurrent()
+        client.emit(idle)
         assertEquals("regular" to search, timed { direct.mediaTransport(own) }, "the offer withdrawn: one more search")
         assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
         val armed = logs.count { it == "direct wait: armed again (capability offer changed)" }
@@ -164,6 +168,7 @@ class SiloDirectDefaultTest {
         direct.invalidateCapability()
         runCurrent()
         assertEquals(armed + 1, logs.count { it == "direct wait: armed again (capability offer changed)" })
+        client.emit(idle)
         assertEquals("regular" to search, timed { direct.mediaTransport(own) }, "the offer turned on: one more search")
 
         client.emit(this@SiloDirectDefaultTest.direct)
@@ -173,12 +178,14 @@ class SiloDirectDefaultTest {
     @Test
     fun `an account or client change arms the wait again`() = runTest {
         val direct = started()
+        client.onPlay = searching
         assertEquals("regular" to search, timed { direct.mediaTransport(own) })
         assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
 
         // A replaced client (a new client identity for the same account).
         direct.update(account.copy(deviceId = "device-2"))
         runCurrent()
+        clients.last().onPlay = searching
         assertEquals("regular" to search, timed { direct.mediaTransport(own) }, "a replaced client: one more search")
         assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
 
@@ -292,19 +299,105 @@ class SiloDirectDefaultTest {
         assertTrue("direct search: began (start)" in logs, "$logs")
     }
 
+    // What counts as "found nothing"
+
     @Test
-    fun `a search that ends because the engine stopped found nothing, and ends the starts waiting on it`() = runTest {
+    fun `an engine that stops during a search found nothing, ends the starts waiting on it, and the next start waits again`() = runTest {
         val direct = started(searching)
         advanceTimeBy(1_000)
         val waiting = async { timed { direct.mediaTransport(own) } }
         runCurrent()
         advanceTimeBy(2_000)
         assertFalse(waiting.isCompleted)
-        client.emit(idle) // the engine parked before it found a path
+        client.emit(idle) // the hold went (the app left, battery saver) and the engine parked before it found a path
         assertEquals("regular" to 2_000L, waiting.await())
-        assertTrue(logs.any { it.startsWith("direct search: engine stopped; starts do not wait") }, "$logs")
-        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) }, "the next start does not wait either")
-        assertTrue(client.intents.isEmpty(), "and wakes nothing")
+        assertTrue("direct search: ended (engine stopped)" in logs, "$logs")
+        assertTrue("direct wait: ended after 2000 ms: search ended" in logs, "$logs")
+        assertTrue(logs.none { it.contains("starts do not wait") }, "no finding: $logs")
+
+        // The engine could not look: the next start wakes it and waits on its search.
+        client.onPlay = starting
+        val next = async { timed { direct.mediaTransport(own) } }
+        runCurrent()
+        assertEquals(listOf(Intent.PLAY), client.intents)
+        advanceTimeBy(3_000)
+        client.emit(this@SiloDirectDefaultTest.direct)
+        assertEquals("direct" to 3_000L, next.await())
+    }
+
+    @Test
+    fun `an engine that never got a ticket leaves no finding at the bound`() = runTest {
+        val direct = started(status("active", "regular", "not_enrolled")) // the server did not answer its enrollment
+        assertEquals("regular" to search, timed { direct.mediaTransport(own) })
+        assertTrue(logs.any { it.startsWith("direct search: ended (bound passed, not_enrolled") }, "$logs")
+        assertTrue(logs.none { it.contains("starts do not wait") }, "$logs")
+
+        // Once it parks, the next start wakes it and waits again; with a finding it would answer at once.
+        client.emit(idle)
+        assertEquals("regular" to search, timed { direct.mediaTransport(own) })
+    }
+
+    @Test
+    fun `an enrolled engine with only its path missing for the whole bound leaves a finding`() = runTest {
+        val direct = started(searching)
+        assertEquals("regular" to search, timed { direct.mediaTransport(own) })
+        assertTrue(logs.any { it.startsWith("direct search: no path within $search ms (engine start); starts do not wait") }, "$logs")
+        client.emit(idle)
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+        assertTrue(client.intents.isEmpty(), "nothing woken")
+    }
+
+    @Test
+    fun `a bound that passes long after its time, the process frozen, leaves no finding`() = runTest {
+        var frozenMs = 0L
+        val direct = SiloDirectCoordinator(
+            scope = backgroundScope, clients = DirectClientFactory { Client().also { clients += it } }, server = server,
+            log = { logs += it }, now = { currentTime + frozenMs },
+        )
+        direct.update(account)
+        runCurrent()
+        client.emit(searching)
+        frozenMs = 5_000 // the monotonic clock ran on while nothing here did
+        advanceTimeBy(search + 1)
+        assertTrue(logs.any { it.startsWith("direct search: ended (bound passed 5000 ms late)") }, "$logs")
+        assertTrue(logs.none { it.contains("starts do not wait") }, "$logs")
+    }
+
+    @Test
+    fun `a path that reads direct while the advice is regular neither ends a search nor clears a finding`() = runTest {
+        val renewing = status("active", "direct", "not_enrolled") // a ticket that no longer counts being renewed
+        val direct = started(searching)
+        val waiting = async { timed { direct.mediaTransport(own) } }
+        runCurrent()
+        advanceTimeBy(1_000)
+        client.emit(renewing)
+        assertFalse(waiting.isCompleted, "the search goes on")
+        val later = async { timed { direct.mediaTransport(own) } }
+        runCurrent()
+        assertFalse(later.isCompleted, "a start made now waits on the same search")
+        advanceTimeBy(1_000)
+        client.emit(this@SiloDirectDefaultTest.direct)
+        assertEquals("direct" to 2_000L, waiting.await(), "the advice ends it")
+        assertEquals("direct" to 1_000L, later.await())
+
+        // A finding stays through a path that reads direct, and goes with advice that is direct.
+        client.emit(searching)
+        assertTrue("direct search: began (path lost)" in logs, "$logs")
+        advanceTimeBy(search + 1)
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+        client.emit(renewing)
+        assertTrue(logs.none { it == "direct wait: armed again (path direct)" }, "$logs")
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+        client.emit(this@SiloDirectDefaultTest.direct)
+        assertTrue("direct wait: armed again (path direct)" in logs, "$logs")
+
+        // Advice that goes from Direct to a renewal begins a search: a start waits for the ticket.
+        client.emit(renewing)
+        val again = async { timed { direct.mediaTransport(own) } }
+        runCurrent()
+        advanceTimeBy(500)
+        client.emit(this@SiloDirectDefaultTest.direct)
+        assertEquals("direct" to 500L, again.await())
     }
 
     @Test
@@ -448,6 +541,180 @@ class SiloDirectDefaultTest {
         assertTrue(logs.contains("direct presence: released (background)"), "$logs")
     }
 
+    // A refused device
+
+    @Test
+    fun `a refused device holds nothing after a capability read and waits one enrollment answer at a start`() = runTest {
+        server.enrollment = EnrollAnswer.Problem("direct_device_limit")
+        val direct = coordinator()
+        direct.foreground()
+        direct.update(account)
+        runCurrent()
+        client.afterRefusal = status("off", "regular", "device_limit")
+        client.emit(status("off", "regular", "not_enrolled", actions = listOf(enroll("e1"))))
+        assertEquals("direct_device_limit", direct.state.value.enrollRefusal)
+        assertEquals(1, server.enrollments)
+
+        // The bundle forgets the refusal at every capability handover and reads not_enrolled again.
+        client.afterCapability = status("off", "regular", "not_enrolled")
+        direct.foreground()
+        runCurrent()
+        direct.invalidateCapability()
+        runCurrent()
+        assertTrue("direct presence: released (enroll_refused)" in logs, "$logs")
+        client.intents.clear()
+        advanceTimeBy(RepeatedIntentPresence.EVERY_MS * 3)
+        runCurrent()
+        assertEquals(emptyList(), client.intents, "no intent from a capability read or a foreground return")
+
+        // A detail page still reports its intent: that is the retry.
+        direct.noteIntent(Intent.DETAIL)
+        runCurrent()
+        assertEquals(listOf(Intent.DETAIL), client.intents)
+
+        // A start wakes the engine, which asks to enroll; it waits for that one answer, not the bound.
+        server.enrollMs = 400
+        client.intents.clear()
+        client.onPlay = status("starting", "regular", "not_enrolled", actions = listOf(enroll("e2")))
+        assertEquals("regular" to 400L, timed { direct.mediaTransport(own) })
+        assertEquals(listOf(Intent.PLAY), client.intents)
+        assertEquals(2, server.enrollments)
+        assertTrue("direct wait: ended after 400 ms: device_limit" in logs, "$logs")
+
+        // An enrollment that succeeds brings the hold back.
+        client.afterCapability = null
+        client.emit(status("off", "regular", "not_enrolled"))
+        server.enrollment = EnrollAnswer.Ticket("ticket", Long.MAX_VALUE)
+        server.enrollMs = 0
+        client.afterTicket = searching
+        client.emit(status("starting", "regular", "not_enrolled", actions = listOf(enroll("e3"))))
+        assertEquals(null, direct.state.value.enrollRefusal)
+        client.intents.clear()
+        advanceTimeBy(RepeatedIntentPresence.EVERY_MS)
+        runCurrent()
+        assertTrue(client.intents.isNotEmpty(), "held again: $logs")
+    }
+
+    @Test
+    fun `a refusal the bundle does not hold keeps the path held`() = runTest {
+        server.enrollment = EnrollAnswer.Problem("rate_limited")
+        val direct = coordinator()
+        direct.foreground()
+        direct.update(account)
+        runCurrent()
+        client.emit(status("off", "regular", "not_enrolled", actions = listOf(enroll("e1"))))
+        client.intents.clear()
+        advanceTimeBy(RepeatedIntentPresence.EVERY_MS)
+        runCurrent()
+        assertTrue(client.intents.isNotEmpty(), "$logs")
+    }
+
+    // Plans and the hold
+
+    /** A start answered Direct, and its plan opened as [executor]. */
+    private suspend fun TestScope.openedPlan(direct: SiloDirectCoordinator, executor: org.siloserver.direct.PlanRoute.Executor): DirectPlanHandle {
+        val advice = direct.mediaTransport(own) as MediaTransportAdvice.Send
+        client.executor = executor
+        val handle = direct.openPlan(advice.binding, "{}", "bearer")
+        runCurrent()
+        return handle
+    }
+
+    private fun TestScope.kept(client: Client): Boolean {
+        client.intents.clear()
+        advanceTimeBy(RepeatedIntentPresence.EVERY_MS)
+        runCurrent()
+        return client.intents.isNotEmpty()
+    }
+
+    @Test
+    fun `the hold stays in the background while a plan is open and goes when the last one closes`() = runTest {
+        val direct = started(this@SiloDirectDefaultTest.direct)
+        direct.foreground()
+        runCurrent()
+        val first = openedPlan(direct, org.siloserver.direct.PlanRoute.Executor.GATEWAY)
+        val second = openedPlan(direct, org.siloserver.direct.PlanRoute.Executor.APP) // the next episode, regular
+        direct.background()
+        runCurrent()
+        assertTrue(kept(client), "a play goes on in the background: $logs")
+        direct.closePlan(first)
+        runCurrent()
+        assertTrue(kept(client), "one plan still open")
+        direct.closePlan(second)
+        runCurrent()
+        assertFalse(kept(client), "nothing plays")
+        assertEquals("direct presence: released (background)", logs.last { it.startsWith("direct presence:") })
+
+        // A plan opened in the background (autoplay with the app hidden) holds it again.
+        openedPlan(direct, org.siloserver.direct.PlanRoute.Executor.GATEWAY)
+        assertTrue(kept(client))
+    }
+
+    @Test
+    fun `a regular plan that opens while the path is held reports again at once`() = runTest {
+        val direct = started(this@SiloDirectDefaultTest.direct)
+        direct.foreground()
+        runCurrent()
+        advanceTimeBy(RepeatedIntentPresence.EVERY_MS / 2)
+        client.intents.clear()
+        openedPlan(direct, org.siloserver.direct.PlanRoute.Executor.APP)
+        assertEquals(listOf(Intent.DETAIL, Intent.PLAY), client.intents, "at once, not at the next round")
+
+        // A Direct plan keeps the bundle's hold by its route: nothing to report.
+        client.intents.clear()
+        openedPlan(direct, org.siloserver.direct.PlanRoute.Executor.GATEWAY)
+        assertEquals(emptyList(), client.intents)
+    }
+
+    // The Local route, a sign-out
+
+    @Test
+    fun `a Local route that comes up before a start is asked reaches the client first, and one during the wait ends it`() = runTest {
+        val direct = started()
+        // Published in the same moment as the start: the client is told before it is asked.
+        direct.localRoute("entry-1")
+        val answer = async { timed { direct.mediaTransport(own) } }
+        runCurrent()
+        assertEquals("regular" to 0L, answer.await())
+        assertEquals(listOf("local route false", "local route true", "asked"), client.calls)
+
+        direct.localRoute(null)
+        runCurrent()
+        val waiting = async { timed { direct.mediaTransport(own) } }
+        runCurrent()
+        advanceTimeBy(1_000)
+        direct.localRoute("entry-1")
+        runCurrent()
+        assertEquals("regular" to 1_000L, waiting.await())
+        assertTrue("direct search: ended (local_route)" in logs, "$logs")
+    }
+
+    @Test
+    fun `after a sign-out the next account's first start waits for its own capability read`() = runTest {
+        val direct = started()
+        val withdrawal = CompletableDeferred<WithdrawAnswer>()
+        server.withdrawal = withdrawal
+        val signingOut = async { direct.signingOut("entry-1", "local-1") { } }
+        runCurrent()
+        // The next account comes while the sign-out still holds the client's lifecycle.
+        val other = account.copy(localAccountId = "local-2", userId = "user-2", deviceId = "device-2")
+        direct.update(other)
+        runCurrent()
+        val answer = async { timed { direct.mediaTransport(own.copy(accountId = "local-2")) } }
+        runCurrent()
+        assertFalse(answer.isCompleted, "the signed-out account's state is not the new account's: $logs")
+
+        advanceTimeBy(1_000)
+        withdrawal.complete(WithdrawAnswer.DONE)
+        runCurrent()
+        signingOut.await()
+        assertEquals(2, clients.size, "the new account's client: $logs")
+        clients.last().emit(idle)
+        advanceTimeBy(1_000)
+        clients.last().emit(this@SiloDirectDefaultTest.direct)
+        assertEquals("direct" to 2_000L, answer.await())
+    }
+
     // Fakes
 
     private inner class Client : DirectClient {
@@ -455,28 +722,55 @@ class SiloDirectDefaultTest {
         private var current = idle
         val intents = mutableListOf<Intent>()
         var asked = 0
+        /** The calls that reach the bundle, in order, for the ones whose order matters. */
+        val calls = mutableListOf<String>()
+        private var local = false
+
+        /** What the engine reports when a `play` intent finds it parked: null, it stays parked. */
+        var onPlay: DirectStatus? = null
+        /** What the engine reports after a refused enrollment's answer, and after a ticket. */
+        var afterRefusal: DirectStatus? = null
+        var afterTicket: DirectStatus? = null
+        /** What the engine reports when a capability is handed over: null, nothing new. */
+        var afterCapability: DirectStatus? = null
+        /** The executor of the next plan opened. */
+        var executor = org.siloserver.direct.PlanRoute.Executor.GATEWAY
 
         fun emit(status: DirectStatus) {
-            current = status
-            out.tryEmit(status)
+            post(status)
             testRunCurrent()
         }
 
+        /** A status reported from inside a call: the coordinator reads it once that call is over. */
+        private fun post(status: DirectStatus) {
+            current = status
+            out.tryEmit(status)
+        }
+
         override val statuses: Flow<DirectStatus> get() = out
-        override suspend fun setCapability(document: String) = Unit
+        override suspend fun setCapability(document: String) { afterCapability?.let(::post) }
         override fun setConnectionPath(path: ConnectionPath) = Unit
-        override fun setLocalRoute(active: Boolean) = Unit
-        override fun setTicket(enrollId: String, ticket: String, expiresAtUnixMs: Long) = Unit
-        override suspend fun enrollFailed(enrollId: String, code: String) = Unit
-        override fun noteIntent(intent: Intent) { intents += intent }
+        override fun setLocalRoute(active: Boolean) {
+            calls += "local route $active"
+            local = active
+        }
+        override fun setTicket(enrollId: String, ticket: String, expiresAtUnixMs: Long) { afterTicket?.let(::post) }
+        override suspend fun enrollFailed(enrollId: String, code: String) { afterRefusal?.let(::post) }
+        override fun noteIntent(intent: Intent) {
+            intents += intent
+            if (intent == Intent.PLAY && current.engine == "off") onPlay?.let(::post)
+        }
 
         /** As the bundle on Automatic: at once, from the status now. */
         override suspend fun mediaTransport(): DirectAdvice {
             asked++
+            calls += "asked"
+            if (local) return DirectAdvice(MediaTransport.REGULAR, stop = false, reason = "local_route")
             val direct = current.advice == "direct"
             return DirectAdvice(if (direct) MediaTransport.DIRECT else MediaTransport.REGULAR, stop = false, reason = current.adviceReason.takeUnless { direct })
         }
-        override suspend fun openPlan(plan: String, bearer: String): DirectRoute = error("not used")
+        override suspend fun openPlan(plan: String, bearer: String): DirectRoute =
+            DirectRoute(plan, "plan-1", executor, if (executor == org.siloserver.direct.PlanRoute.Executor.GATEWAY) MediaTransport.DIRECT else MediaTransport.REGULAR, requireHttp11 = false)
         override fun closePlan(route: DirectRoute) = Unit
         override fun updateAuthorization(route: DirectRoute, bearer: String) = Unit
         override fun dismissAction(actionId: String, planId: String?) = Unit
@@ -499,13 +793,21 @@ class SiloDirectDefaultTest {
         var ownLogin = true
         /** Each holds one login check, in turn, until completed. */
         val loginChecks = ArrayDeque<CompletableDeferred<Unit>>()
+        var enrollment: EnrollAnswer = EnrollAnswer.NoResponse
+        var enrollMs = 0L
+        var enrollments = 0
+        var withdrawal: CompletableDeferred<WithdrawAnswer>? = null
 
         override suspend fun capability(account: DirectAccount): CapabilityAnswer {
             gate?.let { return it.await() }
             return capability
         }
-        override suspend fun enroll(account: DirectAccount, nodeKey: String, connectionPath: ConnectionPath): EnrollAnswer = EnrollAnswer.NoResponse
-        override suspend fun withdraw(account: DirectAccount): WithdrawAnswer = WithdrawAnswer.DONE
+        override suspend fun enroll(account: DirectAccount, nodeKey: String, connectionPath: ConnectionPath): EnrollAnswer {
+            enrollments++
+            kotlinx.coroutines.delay(enrollMs)
+            return enrollment
+        }
+        override suspend fun withdraw(account: DirectAccount): WithdrawAnswer = withdrawal?.await() ?: WithdrawAnswer.DONE
         override suspend fun identify(account: DirectAccount): IdentityAnswer = IdentityAnswer.UNKNOWN
         override suspend fun isOwnLogin(account: DirectAccount): Boolean {
             loginChecks.removeFirstOrNull()?.await()

@@ -10,14 +10,22 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The engine's search for a direct path, followed from the client's status,
- * and the one wait an Automatic start makes on it.
+ * and the one wait an Automatic start makes on it. Everything here reads the
+ * status's advice, never its path: the path can read `direct` while the
+ * advice is still regular (a ticket that no longer counts being renewed).
  *
- * A search begins when the engine starts or loses a path it had, and runs
- * for [boundMs]. It ends with a path, or with none when the bound passes;
- * then starts do not wait until a path shows, the network changes, the
- * client changes ([reset]) or a capability read changes whether Direct is
- * offered ([rearm]). A start waits only for what is left of the search
- * it finds.
+ * A search begins when the engine starts, or when the advice was Direct and
+ * is no longer while the engine may still find it again, and runs for
+ * [boundMs]. It ends with a path (the advice is Direct), or without one. Only
+ * one end records that the network found nothing: the bound passed while the
+ * engine ran, enrolled and looking, with only its path missing
+ * (`path_unconfirmed`). Then starts do not wait until a path shows, the
+ * network changes, the client changes ([reset]) or a capability read changes
+ * whether Direct is offered ([rearm]). Every other end (the engine stopped,
+ * it never got a ticket, the Local route came up, a reason ruled Direct out,
+ * the bound passed while the process could not run) ends the search and the
+ * starts waiting on it at once, and the next start waits on a search again.
+ * A start waits only for what is left of the search it finds.
  *
  * The bundle's Automatic advice answers at once from what it knows now; a
  * bundle whose advice waited the same way would replace [await], and its
@@ -49,7 +57,7 @@ internal class DirectPathSearch(
     private var began: Long? = null
     private var timer: Job? = null
     private var foundNothing = false
-    /** Moves on every change a waiting start must look at again. */
+    /** Moves on every change a waiting start must look at again, a search's end among them. */
     private val changes = MutableStateFlow(0L)
 
     fun verdict(): Verdict {
@@ -60,33 +68,30 @@ internal class DirectPathSearch(
         return if (status.adviceReason in WAITABLE) Verdict.Searching else Verdict.NotLooking(status.adviceReason)
     }
 
-    /** The client's latest status: a search begins when its engine starts or loses its path, and ends with a path or a parked engine. */
+    /** The client's latest status: a search begins when its engine starts or its advice stops being Direct, and ends with that advice or a stopped engine. */
     fun observe(next: DirectStatus) {
         val before = status
         status = next
-        fun running(s: DirectStatus?) = s?.engine == "starting" || s?.engine == "active"
         when {
-            next.path == "direct" -> {
+            next.advice == "direct" -> {
                 if (began != null) log("direct search: path direct")
                 end()
                 rearm("path direct")
             }
-            // An engine that stops while it looks found nothing: starts waiting on it end now. One a
-            // start woke that has not come up yet keeps that start's search.
-            !running(next) -> if (running(before) && began != null) foundNothing("engine stopped")
+            // An engine that stops could not look: the search ends with no finding, and starts
+            // waiting on it end now. One a start woke that has not come up yet keeps that start's search.
+            !running(next) -> if (running(before)) ended("engine stopped")
             !running(before) -> begin("engine start")
-            before?.path == "direct" -> begin("path lost")
+            before?.advice == "direct" && next.adviceReason in WAITABLE -> begin("path lost")
         }
         val verdict = verdict()
-        if (began != null && verdict is Verdict.NotLooking) {
-            log("direct search: ended (${verdict.reason})")
-            end()
-        }
+        if (verdict is Verdict.NotLooking) ended(verdict.reason)
         changes.value++
     }
 
     fun localRoute(active: Boolean) {
         localRoute = active
+        if (active) ended("local_route")
         changes.value++
     }
 
@@ -109,11 +114,12 @@ internal class DirectPathSearch(
 
     /**
      * Waits for a [Verdict] other than [Verdict.Searching], at most until
-     * [boundMs] after the search began. A start begins a search only when it
-     * has to wake the engine ([wake]); a running engine with no search under
-     * way has nothing to wait for, and the start is answered at once.
-     * Returns the verdict it ends on; [Verdict.Searching] when the time ran
-     * out, there was no search, or [stillCurrent] turned false.
+     * [boundMs] after the search began, and no longer than the search lasts.
+     * A start begins a search only when it has to wake the engine ([wake]); a
+     * running engine with no search under way has nothing to wait for, and
+     * the start is answered at once. Returns the verdict it ends on;
+     * [Verdict.Searching] when the time ran out, the search ended without a
+     * path, there was no search, or [stillCurrent] turned false.
      */
     suspend fun await(wake: () -> Unit, stillCurrent: () -> Boolean): Verdict {
         val first = verdict()
@@ -122,7 +128,7 @@ internal class DirectPathSearch(
             return first
         }
         val engine = status?.engine ?: "unknown"
-        val start = began ?: if (engine == "starting" || engine == "active") {
+        val start = began ?: if (running(status)) {
             log("direct wait: none (engine running, no search)")
             return Verdict.Searching
         } else {
@@ -136,13 +142,18 @@ internal class DirectPathSearch(
         }
         log("direct wait: waiting up to $left of $boundMs ms (${status?.adviceReason ?: "no_status"}, engine $engine)")
         val waitStart = now()
-        val ended = withTimeoutOrNull(left) {
-            changes.first { !stillCurrent() || verdict() != Verdict.Searching }
-            verdict()
+        val changed = withTimeoutOrNull(left) {
+            changes.first { !stillCurrent() || verdict() != Verdict.Searching || began != start }
         }
-        val why = if (!stillCurrent()) "client_changed" else ended?.let(::nameOf) ?: "time ran out"
+        val verdict = verdict()
+        val why = when {
+            changed == null -> "time ran out"
+            !stillCurrent() -> "client_changed"
+            verdict != Verdict.Searching -> nameOf(verdict)
+            else -> "search ended"
+        }
         log("direct wait: ended after ${now() - waitStart} ms: $why")
-        return ended ?: Verdict.Searching
+        return if (changed != null && stillCurrent()) verdict else Verdict.Searching
     }
 
     private fun begin(why: String): Long {
@@ -153,18 +164,33 @@ internal class DirectPathSearch(
         timer = scope.launch {
             delay(boundMs)
             if (began != at) return@launch
-            if (verdict() != Verdict.Searching) return@launch end()
-            foundNothing("no path within $boundMs ms ($why)")
+            val late = now() - at - boundMs
+            val status = status
+            when {
+                // The timer fired well after the bound: the process was frozen for part of the search, and the engine with it.
+                late > LATE_MS -> ended("bound passed $late ms late")
+                running(status) && status?.adviceReason == "path_unconfirmed" && verdict() == Verdict.Searching ->
+                    foundNothing("no path within $boundMs ms ($why)")
+                else -> ended("bound passed, ${status?.adviceReason ?: "no_status"}, engine ${status?.engine ?: "unknown"}")
+            }
         }
         log("direct search: began ($why)")
         return at
     }
 
-    /** The search under way ended with no path: starts do not wait until [rearm], and those waiting end now. */
+    /** The search under way ran out with the engine looking and no path: starts do not wait until [rearm], and those waiting end now. */
     private fun foundNothing(how: String) {
         end()
         foundNothing = true
         log("direct search: $how; starts do not wait until a path, a network change, a client change or a changed offer")
+        changes.value++
+    }
+
+    /** The search under way ended without a path and without a finding: starts waiting on it end now, and the next one may wait again. */
+    private fun ended(why: String) {
+        if (began == null) return
+        log("direct search: ended ($why)")
+        end()
         changes.value++
     }
 
@@ -173,6 +199,8 @@ internal class DirectPathSearch(
         timer = null
         began = null
     }
+
+    private fun running(s: DirectStatus?) = s?.engine == "starting" || s?.engine == "active"
 
     private fun nameOf(verdict: Verdict): String = when (verdict) {
         Verdict.Path -> "direct"
@@ -184,5 +212,8 @@ internal class DirectPathSearch(
     private companion object {
         /** Advice reasons the search can still change. Any other reason, known or not, waits for nothing. */
         val WAITABLE = setOf("not_enrolled", "path_unconfirmed")
+
+        /** How late the bound's timer may fire and still count: later, the process did not run for part of the search. */
+        const val LATE_MS = 1_000L
     }
 }
