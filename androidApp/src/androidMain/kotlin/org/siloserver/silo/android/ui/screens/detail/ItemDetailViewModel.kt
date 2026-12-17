@@ -149,7 +149,16 @@ data class ItemDetailUiState(
     val hasExplicitSubtitleSelection: Boolean = false,
     /** Server converts Kindle (mobi/azw/azw3) to EPUB, so they read in-app. */
     val kindleConversionAvailable: Boolean = false,
-)
+) {
+    // A season refresh can replace progress without replacing the loaded detail.
+    // Episodes sharing a file also share the first episode's watch state.
+    internal fun displayUserData(item: ItemDetail): LeafItemUserData? {
+        if (item.contentId == selectedEpisodeContentId) {
+            EpisodeRange.rowFor(episodes, item.contentId)?.let { return it.userData }
+        }
+        return item.userData
+    }
+}
 
 internal class EpisodeRollupAccumulator(
     val seriesId: String,
@@ -1560,14 +1569,15 @@ class ItemDetailViewModel(
         if (state.hasExplicitVersionSelection) {
             detail.versions.getOrNull(state.selectedVersionIndex)
         } else {
+            val progress = state.displayUserData(detail)
             selectDetailPlaybackVersion(
                 versions = detail.versions,
                 variants = detail.playbackVariants,
                 pinnedFileId = null,
                 editionId = state.selectedEditionId,
-                lastFileId = detail.userData?.lastFileId,
-                lastEditionKey = detail.userData?.lastEditionKey,
-                inProgress = detail.userData.hasResumePoint,
+                lastFileId = progress?.lastFileId,
+                lastEditionKey = progress?.lastEditionKey,
+                inProgress = progress.hasResumePoint,
                 preferredQuality = preferredQuality,
             )
         }

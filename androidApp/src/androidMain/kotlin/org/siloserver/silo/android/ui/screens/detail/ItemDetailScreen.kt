@@ -1,6 +1,9 @@
 package org.siloserver.silo.android.ui.screens.detail
 
 import org.siloserver.silo.common.i18n.localizedResources
+import org.siloserver.silo.common.ui.detailResumePosition
+import org.siloserver.silo.common.ui.resumeFraction
+import org.siloserver.silo.common.ui.savedPositionMatchesEdition
 import org.siloserver.silo.common.ui.withSeasonDisplayTitle
 import org.siloserver.silo.common.i18n.text
 import androidx.compose.ui.res.stringResource
@@ -101,6 +104,8 @@ import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
 import org.siloserver.silo.common.player.networkPreferredQualityFlow
 import org.siloserver.silo.common.ui.OnViewerAccessChanged
 import org.siloserver.silo.network.AccessChangeSignals
+import org.siloserver.silo.network.IdentityTransitionBarrier
+import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.metadata.DescriptionTranslationPhase
 import org.siloserver.silo.model.feature.MetadataAiFeatureStore
 import org.siloserver.silo.model.metadata.MetadataAiOnView
@@ -231,7 +236,15 @@ fun ItemDetailScreen(
     }
     val siloCastController: SiloCastController = koinInject()
     val siloCastState by siloCastController.state.collectAsState()
-    var showRemoteTargetPicker by remember { mutableStateOf(false) }
+    val accessSignals: AccessChangeSignals = koinInject()
+    val identities: IdentityTransitionBarrier = koinInject()
+    val accessRevision = accessSignals.revision.collectAsState().value
+    val generation = identities.generation.collectAsState().value
+    // Discard both an unfinished lookup and an open launch picker when their
+    // title, viewer or access policy changes.
+    var tvAction by remember(state.detail?.contentId, generation, accessRevision) {
+        mutableStateOf<DetailTvAction?>(null)
+    }
     var remoteMenuExpanded by remember { mutableStateOf(false) }
     val remoteStatus = siloCastState.engagedStatus()
 
@@ -242,10 +255,30 @@ fun ItemDetailScreen(
     // D5: while this device is in a Watch Party, detail Play, extras, and
     // audiobook play ask to leave the party first (the player is shared).
     val soloGuard = rememberWatchPartySoloGuard()
-    val guardedPlay: (String, Int?, Boolean, Int?, Int?, Double?) -> Unit =
-        { contentId, fileId, versionChosen, audio, subtitle, resume ->
-            soloGuard.run { onPlayClick(contentId, fileId, versionChosen, audio, subtitle, resume) }
+    fun guardedPlay(
+        contentId: String,
+        fileId: Int?,
+        versionChosen: Boolean,
+        audio: Int?,
+        subtitle: Int?,
+        resume: Double? = null,
+        fromBeginning: Boolean = false,
+    ) {
+        val castAtTap = siloCastController.state.value
+        soloGuard.run {
+            val video = state.detail?.let { it.contentId == contentId && it.canPlayDirectlyOnTv } == true ||
+                state.episodes.any { it.contentId == contentId } ||
+                state.episodesBySeason.values.any { season -> season.any { it.contentId == contentId } }
+            if (video && castAtTap.hasActiveSession) {
+                // Zero can also mean the page's saved position was on another
+                // cut. Only an explicit Start Over overrides a fresh TV resume.
+                tvAction = DetailTvAction.Play(contentId, fromBeginning, castAtTap.connectedTarget?.deviceId)
+            } else {
+                tvAction = null
+                onPlayClick(contentId, fileId, versionChosen, audio, subtitle, if (fromBeginning) 0.0 else resume)
+            }
         }
+    }
     val guardedAudiobookPlay: (String, Int?, Boolean, Double?) -> Unit = { contentId, fileId, fromStart, start ->
         soloGuard.run { onAudiobookPlayClick(contentId, fileId, fromStart, start) }
     }
@@ -264,7 +297,7 @@ fun ItemDetailScreen(
     // The same quiet refresh when the server reports an access change, so
     // availability, versions, and quality limits follow the new policy; a
     // title the viewer can no longer see shows the unavailable state.
-    OnViewerAccessChanged(koinInject<AccessChangeSignals>(), viewModel.accessChanges) { viewModel.refreshAfterAccessChange() }
+    OnViewerAccessChanged(accessSignals, viewModel.accessChanges) { viewModel.refreshAfterAccessChange() }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -315,6 +348,28 @@ fun ItemDetailScreen(
         playerSettingsStore.networkPreferredQualityFlow(playbackNetwork.updates)
     }.collectAsState(initial = null)
     LaunchedEffect(preferredQuality) { viewModel.onPreferredQualityChanged(preferredQuality) }
+    (tvAction as? DetailTvAction.Play)?.let { play ->
+        val catalog: CatalogRepository = koinInject()
+        LaunchedEffect(play) {
+            val request = catalog.detailTvLaunch(play, state, libraryId, preferredQuality)
+            if (tvAction != play) return@LaunchedEffect
+            tvAction = null
+            if (identities.generation.value != generation ||
+                accessSignals.revision.value != accessRevision ||
+                !lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+            ) return@LaunchedEffect
+            when {
+                request == null -> {
+                    Toast.makeText(context, CommonR.string.player_error_playbackUnavailable, Toast.LENGTH_LONG).show()
+                    viewModel.refreshAfterAccessChange()
+                }
+                // A connection made during the lookup does not authorize playback on that TV.
+                play.targetDeviceId != null &&
+                    siloCastController.launchOnConnectedTarget(request.playback, play.targetDeviceId) -> onOpenCastRemote()
+                else -> tvAction = DetailTvAction.Pick(request)
+            }
+        }
+    }
     // Server capability gates which quality presets the picker may offer
     // (issue #20 GAP 4). Until it loads (or if the fetch fails) we optimistically
     // offer every preset; the server still rejects a disallowed quality.
@@ -743,7 +798,7 @@ fun ItemDetailScreen(
                             playbackResumePosition(detail.userData)
                         }
                         val selectedEpisode = EpisodeRange.rowFor(state.episodes, state.selectedEpisodeContentId)
-                        val selectedEpisodeDetail = state.selectedEpisodeDetail
+                        val selectedEpisodeDetail = state.selectedEpisodeDetail?.takeIf { it.contentId == selectedEpisode?.contentId }
                         // Auto resolves like the movie page and playback, so
                         // the version shown is the one Play and Download use.
                         val selectedEpisodeVersions = selectedEpisodeDetail?.versions.orEmpty()
@@ -754,7 +809,7 @@ fun ItemDetailScreen(
                                 .coerceIn(0, selectedEpisodeVersions.lastIndex.coerceAtLeast(0))
                                 .takeIf { state.hasExplicitVersionSelection },
                             editionId = state.selectedEditionId,
-                            userData = selectedEpisodeDetail?.userData,
+                            userData = selectedEpisode?.userData,
                             preferredQuality = preferredQuality,
                             fallbackIndex = 0,
                         )
@@ -763,7 +818,7 @@ fun ItemDetailScreen(
                             displayed = selectedEpisodeDisplayed,
                             pinned = state.hasExplicitVersionSelection,
                             tracksPicked = state.hasExplicitAudioSelection || state.hasExplicitSubtitleSelection,
-                            lastFileId = selectedEpisodeDetail?.userData?.lastFileId,
+                            lastFileId = selectedEpisode?.userData?.lastFileId,
                         )
                         val selectedEpisodeVersion = selectedEpisodeDetail?.versions
                             ?.getOrNull(selectedEpisodeVersionIndex)
@@ -772,7 +827,12 @@ fun ItemDetailScreen(
                             records = episodeDownloadRecords,
                             hasLocalMedia = selectedEpisodeVersion?.let { localDownloadFor(it.fileId) != null },
                         )
-                        val selectedEpisodeResume = selectedEpisode?.let(::playbackResumePosition)
+                        val selectedEpisodeResume = detailResumePosition(
+                            selectedEpisode?.userData, selectedEpisodeDisplayed, selectedEpisodeVersions,
+                        )
+                        val episodeMatchesEdition = savedPositionMatchesEdition(
+                            selectedEpisode?.userData, selectedEpisodeDisplayed, selectedEpisodeVersions,
+                        )
                         val activeSeriesResume = if (selectedEpisode != null) {
                             selectedEpisodeResume
                         } else {
@@ -833,7 +893,7 @@ fun ItemDetailScreen(
                                         state.hasExplicitVersionSelection && selectedEpisodeFileId != null,
                                         state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
                                         state.selectedSubtitleIndex.takeIf { state.hasExplicitSubtitleSelection },
-                                        selectedEpisodeResume,
+                                        if (episodeMatchesEdition) selectedEpisodeResume else 0.0,
                                     )
                                 } ?: nextEpisode?.let {
                                     guardedPlay(it.contentId, null, false, null, null, playbackResumePosition(it))
@@ -846,6 +906,14 @@ fun ItemDetailScreen(
                                     playbackResumePosition(detail.userData),
                                 )
                             },
+                            primaryProgress = resumeFraction(
+                                activeSeriesResume,
+                                when {
+                                    selectedEpisode != null -> selectedEpisode.userData?.durationSeconds
+                                    nextEpisode != null -> nextEpisode.userData?.durationSeconds
+                                    else -> detail.userData?.durationSeconds
+                                },
+                            ),
                             onPlayFromBeginning = activeSeriesResume?.let {
                                 {
                                     selectedEpisode?.let { ep ->
@@ -855,11 +923,11 @@ fun ItemDetailScreen(
                                             state.hasExplicitVersionSelection && selectedEpisodeFileId != null,
                                             state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
                                             state.selectedSubtitleIndex.takeIf { state.hasExplicitSubtitleSelection },
-                                            0.0,
+                                            fromBeginning = true,
                                         )
                                     } ?: nextEpisode?.let { ep ->
-                                        guardedPlay(ep.contentId, null, false, null, null, 0.0)
-                                    } ?: guardedPlay(detail.contentId, null, false, null, null, 0.0)
+                                        guardedPlay(ep.contentId, null, false, null, null, fromBeginning = true)
+                                    } ?: guardedPlay(detail.contentId, null, false, null, null, fromBeginning = true)
                                 }
                             },
                             resumeStoppedAtLabel = activeSeriesResume?.let { formatResumeStoppedAt(it) },
@@ -1044,7 +1112,7 @@ fun ItemDetailScreen(
                             hasLocalMedia = selectedVersion?.let { selectedLocalDownload != null },
                         )
 
-                        val movieResume = playbackResumePosition(detail.userData)
+                        val movieResume = detailResumePosition(detail.userData, selectedVersion, detail.versions)
                         val canChooseDownload = detail.type == "movie" && downloadCapability?.isUsable == true &&
                             selectedVersion != null && !downloadState.isDownloaded && downloadState.progress == null
                         var choosingDownload by remember(detail.contentId, selectedVersion?.fileId) { mutableStateOf(false) }
@@ -1100,9 +1168,10 @@ fun ItemDetailScreen(
                                     state.hasExplicitVersionSelection && playbackFileId != null,
                                     explicitAudioIndex,
                                     explicitSubtitleIndex,
-                                    movieResume,
+                                    if (savedPositionMatchesEdition(detail.userData, selectedVersion, detail.versions)) movieResume else 0.0,
                                 )
                             },
+                            primaryProgress = resumeFraction(movieResume, detail.userData?.durationSeconds),
                             onPlayFromBeginning = movieResume?.let {
                                 {
                                     guardedPlay(
@@ -1111,7 +1180,7 @@ fun ItemDetailScreen(
                                         state.hasExplicitVersionSelection && playbackFileId != null,
                                         explicitAudioIndex,
                                         explicitSubtitleIndex,
-                                        0.0,
+                                        fromBeginning = true,
                                     )
                                 }
                             },
@@ -1245,9 +1314,11 @@ fun ItemDetailScreen(
         WatchPartySoloGuardDialog(soloGuard)
         partyDialogs()
 
-        if (showRemoteTargetPicker) {
+        (tvAction as? DetailTvAction.Pick)?.let { picker ->
             SiloCastTargetPickerSheet(
-                onDismiss = { showRemoteTargetPicker = false },
+                launchRequest = picker.request,
+                onDismiss = { tvAction = null },
+                onLaunched = onOpenCastRemote,
                 controller = siloCastController,
             )
         }
@@ -1279,14 +1350,17 @@ fun ItemDetailScreen(
             trailing = {
                 IconButton(
                     onClick = {
-                        if (siloCastState.hasActiveSession) {
-                            remoteMenuExpanded = true
-                        } else {
-                            showRemoteTargetPicker = true
+                        val detail = state.detail
+                        when {
+                            siloCastController.state.value.hasActiveSession -> remoteMenuExpanded = true
+                            detail != null && detail.canPlayDirectlyOnTv -> soloGuard.run {
+                                tvAction = DetailTvAction.Play(detail.contentId)
+                            }
+                            else -> tvAction = DetailTvAction.Pick()
                         }
                     },
                     // Remote playback needs the fetched detail, not the card.
-                    enabled = !state.isProvisional,
+                    enabled = !state.isProvisional && tvAction !is DetailTvAction.Play,
                     // Solid pill while a cast session is live, translucent at
                     // rest, so the fill still reports state.
                     modifier = Modifier
@@ -1305,7 +1379,13 @@ fun ItemDetailScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.SettingsRemote,
-                        contentDescription = stringResource(CommonR.string.detail_remoteControl),
+                        contentDescription = stringResource(
+                            if (!siloCastState.hasActiveSession && state.detail?.canPlayDirectlyOnTv == true) {
+                                CommonR.string.cast_picker_playOnSiloTv
+                            } else {
+                                CommonR.string.detail_remoteControl
+                            },
+                        ),
                         tint = Color.White,
                     )
                 }
@@ -1325,7 +1405,7 @@ fun ItemDetailScreen(
                         text = { Text(stringResource(CommonR.string.detail_chooseTv)) },
                         onClick = {
                             remoteMenuExpanded = false
-                            showRemoteTargetPicker = true
+                            tvAction = DetailTvAction.Pick()
                         },
                     )
                     HorizontalDivider()

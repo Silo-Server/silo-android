@@ -120,7 +120,10 @@ import org.siloserver.silo.audiobook.AudioPlaybackTrack
 import org.siloserver.silo.audiobook.AudiobookTimeline
 import org.siloserver.silo.audiobook.buildAudiobookTimeline
 import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
+import org.siloserver.silo.common.ui.detailResumePosition
 import org.siloserver.silo.common.ui.movieDirectorCredit
+import org.siloserver.silo.common.ui.resumeFraction
+import org.siloserver.silo.common.ui.savedPositionMatchesEdition
 import org.siloserver.silo.common.ui.openYoutubeTrailer
 import org.siloserver.silo.metadata.DescriptionTranslationPhase
 import org.siloserver.silo.model.catalog.isEpisodeDescriptionTranslating
@@ -2053,7 +2056,9 @@ private fun HeroActionRow(
     // own playback detail; movie / episode detail keep the container behavior.
     val isSeriesOrSeason = detail.type == "series" || detail.type == "season"
     val nextUp = state.nextUpEpisode.takeIf { isSeriesOrSeason }
-    val nextUpDetail = state.nextUpPlaybackDetail.takeIf { state.nextUpTargetReady }
+    val nextUpDetail = state.nextUpPlaybackDetail?.takeIf {
+        state.nextUpTargetReady && it.contentId == nextUp?.contentId
+    }
 
     // The contentId / type / versions / resume the Play action actually uses.
     val playContentId = nextUp?.contentId ?: detail.contentId
@@ -2065,10 +2070,6 @@ private fun HeroActionRow(
     // Play and the More menu wait for the fetched detail.
     val playReady = !state.isProvisional &&
         (!isSeriesOrSeason || (nextUp != null && state.nextUpTargetReady))
-    val containerResume = remember(detail.userData) { detail.resumePositionSeconds() }
-    val nextUpResume = remember(nextUp?.userData) { nextUp?.userData?.resumePositionSeconds() }
-    val resumePosition = if (isSeriesOrSeason) nextUpResume else containerResume
-    val hasResume = resumePosition != null
 
     // Every video detail owns a More menu. Favorite now lives there while the
     // higher-frequency Watchlist toggle is visible in the stable action row.
@@ -2109,6 +2110,9 @@ private fun HeroActionRow(
         )
     }
     val selectedFileId = selectedVersion?.fileId
+    val playUserData = if (isSeriesOrSeason) nextUp?.userData else detail.userData
+    val resumePosition = if (playReady) detailResumePosition(playUserData, selectedVersion, selectorVersions) else null
+    val hasResume = resumePosition != null
     // Watch Party offers movies, episodes, and series (as the next-up
     // episode), staging the edition this page displays.
     val watchPartyItem = when {
@@ -2220,6 +2224,7 @@ private fun HeroActionRow(
             ) {
                 TvPrimaryPillButton(
                     stableHero = true,
+                    progress = resumeFraction(resumePosition, playUserData?.durationSeconds),
                     icon = Icons.Filled.PlayArrow,
                     title = if (state.isProvisional) {
                         stringResource(CommonR.string.common_loading)
@@ -2246,7 +2251,13 @@ private fun HeroActionRow(
                                 selectorAudioIndex,
                                 selectorAudioPicked,
                                 subtitleLaunchSelection,
-                                playType, resumePosition,
+                                playType,
+                                // Null asks the player to fall back to the item's saved point.
+                                if (savedPositionMatchesEdition(playUserData, selectedVersion, selectorVersions)) {
+                                    resumePosition
+                                } else {
+                                    0.0
+                                },
                             )
                         }
                     },
@@ -2591,7 +2602,11 @@ internal fun seriesEpisodePlaybackLaunch(
         audioTrackIndex = audioTrackIndex,
         audioPickedThisSession = selectionMatchesEpisode && state.nextUpAudioPickedThisSession,
         subtitleSelection = subtitleSelection,
-        resumePositionSeconds = episode.userData?.resumePositionSeconds(),
+        resumePositionSeconds = if (savedPositionMatchesEdition(episode.userData, selectedVersion, versions)) {
+            episode.userData?.resumePositionSeconds()
+        } else {
+            0.0
+        },
     )
 }
 
@@ -3224,15 +3239,8 @@ private fun sectionItemToAudiobookRelatedItem(item: SectionItem): MediaRelatedIt
         posterUrl = item.posterUrl,
     )
 
-private fun ItemDetail.resumePositionSeconds(): Double? = userData?.resumePositionSeconds()
-
-/** The position the hero's Resume starts from; null offers Play. */
-internal fun org.siloserver.silo.model.catalog.LeafItemUserData.resumePositionSeconds(): Double? {
-    val pos = positionSeconds ?: return null
-    val dur = durationSeconds ?: return null
-    if (pos <= 30 || dur <= 0 || pos >= dur - 5) return null
-    return pos
-}
+internal fun org.siloserver.silo.model.catalog.LeafItemUserData.resumePositionSeconds(): Double? =
+    detailResumePosition(this)
 
 /**
  * Hero Play button label. Movie / episode detail keep the plain Play /

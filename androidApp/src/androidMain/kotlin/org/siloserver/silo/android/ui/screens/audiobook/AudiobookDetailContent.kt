@@ -77,6 +77,8 @@ import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import org.siloserver.silo.common.ui.components.ThumbhashImage
+import org.siloserver.silo.common.ui.eligibleResumePosition
+import org.siloserver.silo.common.ui.resumeFraction
 import org.siloserver.silo.model.audiobook.AudiobookNarration
 import org.siloserver.silo.model.catalog.CastMember
 import org.siloserver.silo.model.catalog.FileVersion
@@ -143,7 +145,7 @@ fun AudiobookDetailContent(
     val isFinished = detail.userData?.played == true ||
         (totalSeconds > 0.0 && positionSeconds > 0.0 && positionSeconds >= totalSeconds - 5.0)
     // Resume only past 30s and before the end; a finished book plays again.
-    val resumeSeconds = positionSeconds.takeIf { it > 30.0 && !isFinished }
+    val resumeSeconds = eligibleResumePosition(positionSeconds, totalSeconds).takeUnless { isFinished }
     // Multi-part books get the stitched whole-book chapters (each starts at its
     // global offset); a single file keeps its own chapters.
     val chapters: List<VersionChapter> = remember(detail, timeline, playableVersion) {
@@ -189,9 +191,6 @@ fun AudiobookDetailContent(
         isFinished -> stringResource(CommonR.string.detail_playAgain)
         else -> stringResource(CommonR.string.common_play)
     }
-    val resumeFraction = resumeSeconds
-        ?.takeIf { totalSeconds > 0 }
-        ?.let { (it / totalSeconds).coerceIn(0.0, 1.0).toFloat() }
 
     val factsLine = listOfNotNull(
         detail.year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) },
@@ -256,7 +255,7 @@ fun AudiobookDetailContent(
                             else -> onPlayClick()
                         }
                     },
-                    primaryProgress = resumeFraction,
+                    primaryProgress = if (playableVersion == null) null else resumeFraction(resumeSeconds, totalSeconds),
                     // Audiobooks always play in the phone's own player.
                     playsOnConnectedTv = false,
                     isFavorite = isFavorite,

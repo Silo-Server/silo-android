@@ -133,6 +133,7 @@ import org.siloserver.silo.model.catalog.ExternalRatings
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.titleRatings
 import org.siloserver.silo.model.catalog.Season
+import org.siloserver.silo.common.ui.resumeFill
 import org.siloserver.silo.common.ui.seasonLabel
 import org.siloserver.silo.model.settings.EpisodeSpoilers
 import java.util.Locale
@@ -141,9 +142,6 @@ import android.os.Build
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 import org.siloserver.silo.common.i18n.text
@@ -1337,7 +1335,7 @@ val LocalDetailActionsReady = compositionLocalOf { true }
 internal const val DetailActionDisabledAlpha = 0.45f
 
 /**
- * Solid-white Play pill for a movie, series or box set, matching the iOS
+ * Primary Play pill for a movie, series or box set, matching the iOS
  * `PhoneVideoPlayButton`. Full width, 52dp tall, label inline with the icon.
  *
  * While this phone controls a TV, the pill carries a TV glyph and names the
@@ -1348,7 +1346,7 @@ fun PrimaryPillButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    /** Listening or watching progress, 0..1, drawn as a thin track along the pill's bottom (Apple `progress`). */
+    /** Fraction of the pill shaded behind the icon and label. */
     progress: Float? = null,
     /**
      * False when this Play always starts on the phone (audiobooks), so a
@@ -1374,29 +1372,37 @@ fun PrimaryPillButton(
                 disabledContainerColor = Color.White.copy(alpha = 0.45f),
                 disabledContentColor = Color.Black.copy(alpha = 0.7f),
             ),
-            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 0.dp),
+            contentPadding = PaddingValues(0.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)
-                .then(if (progress != null && progress > 0f) Modifier.pillProgressTrack(progress) else Modifier)
                 // TalkBack reads the destination with Play, not as a separate stop.
                 .semantics { remoteStatus?.let { stateDescription = it } },
         ) {
-            // iOS PhonePrimaryPillButton: icon 17pt bold, label 17pt semibold, spacing 10.
-            Icon(
-                imageVector = if (remoteStatus == null) Icons.Filled.PlayArrow else Icons.Filled.OndemandVideo,
-                contentDescription = null,
-                modifier = Modifier.size(17.dp),
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = if (ready) label else stringResource(CommonR.string.common_loading),
-                fontSize = 17.sp,
-                lineHeight = 22.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .resumeFill(if (ready) progress else null)
+                    .padding(horizontal = 24.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // iOS PhonePrimaryPillButton: icon 17pt bold, label 17pt semibold, spacing 10.
+                Icon(
+                    imageVector = if (remoteStatus == null) Icons.Filled.PlayArrow else Icons.Filled.OndemandVideo,
+                    contentDescription = null,
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = if (ready) label else stringResource(CommonR.string.common_loading),
+                    fontSize = 17.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         if (remoteStatus != null) {
             Row(
@@ -1421,28 +1427,6 @@ fun PrimaryPillButton(
             }
         }
     }
-}
-
-/** Apple `PhonePrimaryPillButton.progressTrack`: a 3dp track inset 24dp, 6dp above the pill's bottom. */
-private fun Modifier.pillProgressTrack(progress: Float): Modifier = drawWithContent {
-    drawContent()
-    val inset = 24.dp.toPx()
-    val width = (size.width - inset * 2).coerceAtLeast(0f)
-    val height = 3.dp.toPx()
-    val top = size.height - 6.dp.toPx() - height
-    val radius = CornerRadius(height / 2, height / 2)
-    drawRoundRect(
-        color = Color.Black.copy(alpha = 0.14f),
-        topLeft = Offset(inset, top),
-        size = Size(width, height),
-        cornerRadius = radius,
-    )
-    drawRoundRect(
-        color = Color.Black.copy(alpha = 0.78f),
-        topLeft = Offset(inset, top),
-        size = Size(maxOf(4.dp.toPx(), width * progress.coerceIn(0f, 1f)), height),
-        cornerRadius = radius,
-    )
 }
 
 /**
@@ -2028,18 +2012,16 @@ internal fun episodeCode(resources: Resources, seasonNumber: Int, episodeNumber:
 
 // ── Play label helper ─────────────────────────────────────────
 
-// iOS parity: the play-button label stays neutral ("Play" / "Play S·E") even
-// when there's resume progress. The resume-vs-restart choice is offered in the
-// "Continue Watching?" dialog on tap (see HeroActionStack), not baked into the
-// label — mirrors silo-apple MovieDetailContent.swift +
-// ViewExtensions.continuumResumePlaybackAlert (Jim phone QA 2026-07-10).
+// The same resume decision controls both the wording and the confirmation on tap.
 fun computePlayLabel(
     resources: Resources,
     detail: ItemDetail,
     nextEpisodeLabel: String? = null,
+    resumes: Boolean,
 ): String {
+    val episodeLabel = if (resumes) CommonR.string.detail_resumeEpisodeCode else CommonR.string.detail_playEpisodeCode
     if (detail.type == "series" && nextEpisodeLabel != null) {
-        return resources.getString(CommonR.string.detail_playEpisodeCode, nextEpisodeLabel)
+        return resources.getString(episodeLabel, nextEpisodeLabel)
     }
     if (detail.type == "episode") {
         val s = detail.seasonNumber
@@ -2051,10 +2033,10 @@ fun computePlayLabel(
             } else {
                 episodeCode(resources, s, e)
             }
-            return resources.getString(CommonR.string.detail_playEpisodeCode, code)
+            return resources.getString(episodeLabel, code)
         }
     }
-    return resources.getString(CommonR.string.common_play)
+    return resources.getString(if (resumes) CommonR.string.detail_resume else CommonR.string.common_play)
 }
 
 /** Clock for the "Continue Watching?" dialog's "You stopped at …" line. */
