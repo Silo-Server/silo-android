@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.metadata
 
+import org.siloserver.silo.android.ui.theme.SiloAccent
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -24,6 +25,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -34,8 +37,8 @@ import java.io.ByteArrayOutputStream
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.siloserver.silo.android.ui.components.SiloDropdownMenu
-import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
+import org.siloserver.silo.android.ui.components.MediaActionMenu
+import org.siloserver.silo.android.ui.components.MediaActionRow
 import org.siloserver.silo.network.resolveArtworkUrl
 
 private val slotLabels = mapOf(
@@ -195,17 +198,25 @@ internal fun ColumnScope.ArtworkGrid(panel: Panel) {
                 Icon(Icons.Default.Upload, null)
                 Text(stringResource(S.curation_uploadMenuLabel))
             }
-            SiloDropdownMenu(menu, { menu = false }) {
-                SiloDropdownMenuItem(text = { Text(stringResource(S.curation_uploadFromPhotos)) }, onClick = {
+            MediaActionMenu(menu, { menu = false }) {
+                MediaActionRow(
+                    text = stringResource(S.curation_uploadFromPhotos),
+                    icon = Icons.Outlined.PhotoLibrary,
+                    accent = SiloAccent.Violet,
+                ) {
                     menu = false
                     panel.pendingUploadSlot = slot
                     photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                })
-                SiloDropdownMenuItem(text = { Text(stringResource(S.curation_uploadFromFiles)) }, onClick = {
+                }
+                MediaActionRow(
+                    text = stringResource(S.curation_uploadFromFiles),
+                    icon = Icons.Outlined.FolderOpen,
+                    accent = SiloAccent.Blue,
+                ) {
                     menu = false
                     panel.pendingUploadSlot = slot
                     files.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
-                })
+                }
             }
         }
         Button(enabled = !panel.busy && preview != null && !preview.isCurrent(data.current), onClick = {
