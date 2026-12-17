@@ -209,11 +209,11 @@ internal class DirectPathSearch(
         Verdict.Searching -> "searching"
     }
 
-    private companion object {
-        /** Advice reasons the search can still change. Any other reason, known or not, waits for nothing. */
+    companion object {
+        /** Advice reasons the search can still change. Any other reason, known or not, waits for nothing and holds nothing. */
         val WAITABLE = setOf("not_enrolled", "path_unconfirmed")
 
         /** How late the bound's timer may fire and still count: later, the process did not run for part of the search. */
-        const val LATE_MS = 1_000L
+        private const val LATE_MS = 1_000L
     }
 }

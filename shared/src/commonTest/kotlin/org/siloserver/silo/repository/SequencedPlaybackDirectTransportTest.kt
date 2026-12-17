@@ -226,6 +226,27 @@ class SequencedPlaybackDirectTransportTest {
         } finally { c.close() }
     }
 
+    @Test fun anIdentityThatChangedWhileTheStartWaitedIsAskedForItsOwnDecision() = runTest {
+        val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding("a")))
+        val server = Server().apply { startDecision = decision("direct") }
+        val identity = Identity()
+        val (runtime, c) = runtime(server, advisor, identity)
+        try {
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            advisor.waitGate = gate
+            val start = async { runtime.start(request()) }
+            testScheduler.runCurrent()
+            val waitedFor = advisor.awaited.single()
+
+            // The login changed while the start waited: nothing was awaited for the one that sends it.
+            identity.scope = identity.scope.copy(credentialEpoch = 2)
+            gate.complete(Unit)
+            start.await()
+            assertFalse(waitedFor == identity.scope)
+            assertEquals(listOf(identity.scope), advisor.askedWithoutWait)
+        } finally { c.close() }
+    }
+
     @Test fun aForcedRegularRetrySendsRegularWhateverTheAdvice() = runTest {
         val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding("a")))
         val server = Server().apply { startDecision = decision("regular") }

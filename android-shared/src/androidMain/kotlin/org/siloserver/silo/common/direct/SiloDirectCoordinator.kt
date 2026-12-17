@@ -71,7 +71,11 @@ class SiloDirectCoordinator(
     private val awaitsConnectionPath: Boolean = false,
     /** How long one search for a path may hold starts ([DirectPathSearch]). */
     directSearchMs: Long = DIRECT_SEARCH_MS,
-    /** Monotonic milliseconds; tests pass the scheduler's clock. */
+    /**
+     * Monotonic milliseconds. The app passes a clock that keeps counting while
+     * the device sleeps, so a bound that passed asleep reads as late and
+     * records no finding; tests pass the scheduler's clock.
+     */
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
     /** Keeps the direct path up while the app is open ([followPresence]). */
     private val presence: DirectPathPresence = RepeatedIntentPresence(scope),
@@ -242,7 +246,10 @@ class SiloDirectCoordinator(
             !inForeground && openPlans.isEmpty() -> "background"
             localRouteActive -> "local_route"
             status?.lowPower == true -> "low_power"
-            status != null && status.adviceReason in RULED_OUT -> status.adviceReason
+            // Any reason but the two a search can still change rules Direct out, a reason this build
+            // does not know included (contract v1: an unknown reason reads as Direct unavailable).
+            status != null && status.advice != "direct" && status.adviceReason !in DirectPathSearch.WAITABLE ->
+                status.adviceReason.ifEmpty { "unknown" }
             // The bundle forgets a refusal at every capability handover and would enroll again; a
             // detail page or a play still reports its intent, and that is the retry.
             refused() -> "enroll_refused"
@@ -405,6 +412,9 @@ class SiloDirectCoordinator(
         }
         val current = client ?: return log("direct wait: none (no_client)")
         if (isDirectOnly || target?.let { isAccountLogin(scope, it) } != true) return
+        // The server refused this client. The bundle forgot that at the last capability handover and
+        // reads `not_enrolled`, but the answer is known: the play's own intent is the retry, unwaited.
+        if (refused()) return log("direct wait: none (enroll_refused)")
         // The start is a committed use: an engine that is not running is asked to start for it.
         search.await(
             wake = { guarded("intent") { current.noteIntent(Intent.PLAY) } },
@@ -1174,11 +1184,6 @@ class SiloDirectCoordinator(
          * Being measured; nothing else derives from it.
          */
         const val DIRECT_SEARCH_MS = 8_000L
-
-        /** Advice reasons that rule Direct out for now: the path is not kept up. */
-        private val RULED_OUT = setOf(
-            "direct_unavailable", "udp_slow", "udp_blocked", "capability_unavailable", "local_route", "device_limit", "session_expired",
-        )
 
         /**
          * Enrollment problem codes the bundle answers with a refusal that holds

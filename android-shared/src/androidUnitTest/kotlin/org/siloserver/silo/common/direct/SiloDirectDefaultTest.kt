@@ -544,7 +544,7 @@ class SiloDirectDefaultTest {
     // A refused device
 
     @Test
-    fun `a refused device holds nothing after a capability read and waits one enrollment answer at a start`() = runTest {
+    fun `a refused device holds nothing after a capability read and does not wait at a start`() = runTest {
         server.enrollment = EnrollAnswer.Problem("direct_device_limit")
         val direct = coordinator()
         direct.foreground()
@@ -572,14 +572,21 @@ class SiloDirectDefaultTest {
         runCurrent()
         assertEquals(listOf(Intent.DETAIL), client.intents)
 
-        // A start wakes the engine, which asks to enroll; it waits for that one answer, not the bound.
+        // A start does not wait: the refusal is known, whatever the bundle reads after the handover.
         server.enrollMs = 400
         client.intents.clear()
         client.onPlay = status("starting", "regular", "not_enrolled", actions = listOf(enroll("e2")))
-        assertEquals("regular" to 400L, timed { direct.mediaTransport(own) })
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+        assertEquals(emptyList(), client.intents, "the start itself wakes nothing")
+        assertEquals(1, server.enrollments)
+        assertTrue("direct wait: none (enroll_refused)" in logs, "$logs")
+
+        // The play's own intent is the retry, as before the change, and the server refuses it again.
+        direct.noteIntent(Intent.PLAY)
+        advanceTimeBy(400)
+        runCurrent()
         assertEquals(listOf(Intent.PLAY), client.intents)
         assertEquals(2, server.enrollments)
-        assertTrue("direct wait: ended after 400 ms: device_limit" in logs, "$logs")
 
         // An enrollment that succeeds brings the hold back.
         client.afterCapability = null
@@ -593,6 +600,27 @@ class SiloDirectDefaultTest {
         advanceTimeBy(RepeatedIntentPresence.EVERY_MS)
         runCurrent()
         assertTrue(client.intents.isNotEmpty(), "held again: $logs")
+    }
+
+    @Test
+    fun `a reason this build does not know rules Direct out, the path is not kept up and a start does not wait`() = runTest {
+        val direct = coordinator()
+        direct.foreground()
+        direct.update(account)
+        runCurrent()
+        client.emit(status("off", "regular", "something_new"))
+        runCurrent()
+        assertTrue("direct presence: released (something_new)" in logs, "$logs")
+        client.intents.clear()
+        advanceTimeBy(RepeatedIntentPresence.EVERY_MS * 3)
+        runCurrent()
+        assertEquals(emptyList(), client.intents)
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+
+        // The two reasons a search can still change keep it up.
+        client.emit(status("off", "regular", "path_unconfirmed"))
+        runCurrent()
+        assertTrue("direct presence: held" in logs.takeLastWhile { "something_new" !in it }, "$logs")
     }
 
     @Test

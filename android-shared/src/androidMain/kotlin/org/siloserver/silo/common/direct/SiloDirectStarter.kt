@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.RequiresPermission
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -302,6 +303,8 @@ class SiloDirectStarter private constructor(
                 },
                 log = { Log.i(TAG, it) },
                 handlers = Dispatchers.Default,
+                // Counts the time asleep, which `System.nanoTime` and a coroutine's `delay` do not.
+                now = SystemClock::elapsedRealtime,
                 // The stored path comes from the settings store after this starts: a start in between waits for it.
                 awaitsConnectionPath = true,
             )

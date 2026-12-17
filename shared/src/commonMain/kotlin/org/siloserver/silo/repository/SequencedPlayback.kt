@@ -456,12 +456,14 @@ class SequencedPlayback(
         // Contract v1 step 6: the wait for Silo Direct to find a path runs before the journal's
         // lock, so another session's stop, progress or replan never waits behind it. The advice
         // itself is still taken under the lock, as the body is encoded, and answers at once then.
-        if (!regularTransport) tokens.snapshotCurrentScope()?.takeIf { canUseDirect(request, it) }?.let { mediaTransport.awaitDirect(it) }
-        return mutex.withLock { startLocked(request, expectedMetadataOwner, allowsLocalRoute, regularTransport) }
+        val awaited = if (regularTransport) null else tokens.snapshotCurrentScope()?.takeIf { canUseDirect(request, it) }
+        if (awaited != null) mediaTransport.awaitDirect(awaited)
+        return mutex.withLock { startLocked(request, expectedMetadataOwner, allowsLocalRoute, regularTransport, awaited) }
     }
 
+    /** [awaited]: the identity [PlaybackMediaTransport.awaitDirect] already ran for, or null with none. */
     private suspend fun startLocked(request: PlaybackStartRequestV3, expectedMetadataOwner: AuthScopeSnapshot?,
-        allowsLocalRoute: Boolean, regularTransport: Boolean): ApiResult<PlaybackDecisionResponseV3> =
+        allowsLocalRoute: Boolean, regularTransport: Boolean, awaited: AuthScopeSnapshot?): ApiResult<PlaybackDecisionResponseV3> =
         withStableIdentity(null, expectedMetadataOwner, request.profileId) { guard ->
             val current = tokens.snapshotCurrentScope()
                 ?: return@withStableIdentity failure("identity_unavailable", "Playback needs an authenticated profile.")
@@ -536,7 +538,9 @@ class SequencedPlayback(
                 negotiated
             } else {
                 // A forced regular retry follows a Direct plan the bundle could not run: it does not wait for Direct.
-                val advice = if (regularTransport) mediaTransport.adviseWithoutWait(current) else mediaTransport.advise(current)
+                // Nor does an identity that changed since the wait: nothing was awaited for it, so its own
+                // decision is waited for here, and it takes Direct only when the path is already up.
+                val advice = if (regularTransport || current != awaited) mediaTransport.adviseWithoutWait(current) else mediaTransport.advise(current)
                 when (advice) {
                     MediaTransportAdvice.NotEligible -> negotiated
                     // The same bytes as NotEligible; only its plans are marked.
