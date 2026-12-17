@@ -14,29 +14,19 @@ pluginManagement {
     }
 }
 
-// Where org.siloserver:direct-android comes from: a Maven repository URL, or a
-// folder (absolute, or relative to this directory). gradle.properties holds
-// the default; -PsiloDirectMavenRepo=... overrides it.
-val siloDirectMavenRepo = providers.gradleProperty("siloDirectMavenRepo").orNull?.takeIf { it.isNotBlank() }
-    ?: error("siloDirectMavenRepo is not set. gradle.properties names its default; see scripts/README-silo-direct-aar.md.")
-// A folder nothing has filled yet fails later with only "Could not find
-// org.siloserver:direct-android", so say now what fills it.
-if ("://" !in siloDirectMavenRepo && !file(siloDirectMavenRepo).resolve("org/siloserver/direct-android").isDirectory) {
-    logger.warn(
-        "The Silo Direct bundle is not in '$siloDirectMavenRepo' (siloDirectMavenRepo). " +
-            "scripts/build-silo-direct-aar.sh builds it; see scripts/README-silo-direct-aar.md.",
-    )
-}
-
 dependencyResolutionManagement {
     repositories {
         // The Silo Direct bundle resolves only from this repository, and this
-        // repository serves nothing else.
+        // repository serves nothing else: the files of silo-direct's GitHub
+        // release, read as an Ivy layout, with the dependencies from the Gradle
+        // module file.
         exclusiveContent {
             forRepository {
-                maven {
+                ivy {
                     name = "SiloDirect"
-                    url = uri(siloDirectMavenRepo)
+                    url = uri("https://github.com/Silo-Server/silo-direct/releases/download")
+                    patternLayout { artifact("v[revision]/[artifact]-[revision](-[classifier]).[ext]") }
+                    metadataSources { gradleMetadata() }
                 }
             }
             filter { includeModule("org.siloserver", "direct-android") }

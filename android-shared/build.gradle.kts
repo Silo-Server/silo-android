@@ -67,7 +67,7 @@ kotlin {
             // Profile 7 RPU conversion. See scripts/build-dovi-aar.sh.
             implementation(files("libs/silo-dovi-bridge-2.3.1.aar"))
             // Silo Direct bundle: SiloDirectClient over a Go library
-            // (libgojni.so). See scripts/README-silo-direct-aar.md.
+            // (libgojni.so), from silo-direct's GitHub release.
             implementation(libs.silo.direct)
 
             // Coroutines
