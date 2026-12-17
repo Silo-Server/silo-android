@@ -10,9 +10,9 @@ the fixture's manifest_revision, the vendored manifest's revision, and the
 generated SettingKeys.REVISION stop agreeing, which is the whole point of
 carrying the pair rather than the fixture alone.
 
-conformance.json commit=5644c6c8ed647c3fa6b47d58794193f405497620
-manifest.json    commit=5644c6c8ed647c3fa6b47d58794193f405497620
-copied from      commit=5644c6c8ed647c3fa6b47d58794193f405497620 (Silo-Server/silo-server#4503, branch feat/web-next-up-off, unmerged)
+conformance.json commit=b680c6d4c8da3982483b105583d97ce708a954e9
+manifest.json    commit=b680c6d4c8da3982483b105583d97ce708a954e9
+copied from      commit=b680c6d4c8da3982483b105583d97ce708a954e9 (Silo-Server/silo-server main, merge of Silo-Server/silo-server#4503)
 
 manifest.json is vendored whole, including the maintainer `notes` the server
 strips before serving /api/v1/settings/contract. Keeping it byte-identical is
