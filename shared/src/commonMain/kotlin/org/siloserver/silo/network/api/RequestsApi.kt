@@ -76,11 +76,11 @@ interface RequestsApi {
      * title's request state. Idempotent. Fakes that don't exercise following
      * inherit these refusals.
      */
-    suspend fun follow(mediaType: String, tmdbId: Int): ApiResult<RequestState> =
+    suspend fun follow(mediaType: String, tmdbId: Int, catalogSeasonId: String? = null): ApiResult<RequestState> =
         ApiResult.Error(0, "capability_unsupported", "Following is not supported.")
 
     /** `DELETE` of the same path: stop the notification. Answers 204 whether or not the viewer followed. */
-    suspend fun unfollow(mediaType: String, tmdbId: Int): ApiResult<Unit> =
+    suspend fun unfollow(mediaType: String, tmdbId: Int, catalogSeasonId: String? = null): ApiResult<Unit> =
         ApiResult.Error(0, "capability_unsupported", "Following is not supported.")
 }
 
@@ -197,11 +197,15 @@ class DefaultRequestsApi(
         client.delete("/api/v2/requests/${id.encodeURLPathPart()}")
     }
 
-    override suspend fun follow(mediaType: String, tmdbId: Int): ApiResult<RequestState> = safeApiV2Call(gate) {
-        client.put("/api/v2/requests/follows/$mediaType/$tmdbId")
+    override suspend fun follow(mediaType: String, tmdbId: Int, catalogSeasonId: String?): ApiResult<RequestState> = safeApiV2Call(gate) {
+        client.put("/api/v2/requests/follows/$mediaType/$tmdbId") {
+            catalogSeasonId?.let { parameter("catalog_season_id", it) }
+        }
     }
 
-    override suspend fun unfollow(mediaType: String, tmdbId: Int): ApiResult<Unit> = safeApiV2Call(gate) {
-        client.delete("/api/v2/requests/follows/$mediaType/$tmdbId")
+    override suspend fun unfollow(mediaType: String, tmdbId: Int, catalogSeasonId: String?): ApiResult<Unit> = safeApiV2Call(gate) {
+        client.delete("/api/v2/requests/follows/$mediaType/$tmdbId") {
+            catalogSeasonId?.let { parameter("catalog_season_id", it) }
+        }
     }
 }

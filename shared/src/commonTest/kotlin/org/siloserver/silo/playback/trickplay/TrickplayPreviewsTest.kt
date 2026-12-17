@@ -2,6 +2,7 @@ package org.siloserver.silo.playback.trickplay
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -424,5 +425,47 @@ class TrickplayPreviewsTest {
 
         // Thumbnail 2 is now on sheet 0, third column.
         assertEquals("https://silo.example/s/0.jpg?sig=new#40,0", previews.thumbnail.value)
+    }
+
+    @Test
+    fun aChapterStillSharesTheSheetsWithoutMovingTheScrubThumbnail() = runTest {
+        val sheets = FakeSheets()
+        val previews = previews(FakeManifests(ApiResult.Success(manifest())), sheets)
+        previews.bind(target)
+        runCurrent()
+        previews.show(35.0)
+        runCurrent()
+
+        val still = backgroundScope.async { previews.thumbnailAt(25.0) }
+        runCurrent()
+
+        // Thumbnail 2 is on sheet 1, which the scrub already loaded.
+        assertEquals("https://silo.example/s/1.jpg?sig=a#0,0", still.await())
+        assertEquals("https://silo.example/s/1.jpg?sig=a#20,0", previews.thumbnail.value)
+        assertEquals(listOf(1, 2), sheets.sheetsRequested())
+    }
+
+    @Test
+    fun aChapterStillWaitsForAManifestStillBeingRead() = runTest {
+        val manifests = FakeManifests(ApiResult.Success(manifest())).apply { gate = CompletableDeferred() }
+        val previews = previews(manifests, FakeSheets())
+        previews.bind(target)
+        runCurrent()
+
+        val still = backgroundScope.async { previews.thumbnailAt(25.0) }
+        runCurrent()
+        manifests.gate!!.complete(Unit)
+        runCurrent()
+
+        assertEquals("https://silo.example/s/1.jpg?sig=a#0,0", still.await())
+    }
+
+    @Test
+    fun aChapterStillWithoutPreviewsIsNull() = runTest {
+        val previews = previews(FakeManifests(ApiResult.Error(404, "not_found", "")), FakeSheets())
+        previews.bind(target)
+        runCurrent()
+
+        assertNull(previews.thumbnailAt(25.0))
     }
 }

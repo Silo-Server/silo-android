@@ -6,6 +6,7 @@ import org.siloserver.silo.common.settings.audioResetToAutoPending
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
+import org.siloserver.silo.common.player.startBandwidthCapKbps
 import org.siloserver.silo.common.player.PlaybackCapabilityDetector
 import org.siloserver.silo.common.player.PlaybackSessionLifecycle
 import org.siloserver.silo.common.player.PlaybackSessionManager
@@ -76,6 +77,15 @@ class TvVideoPlaybackStarter(
     /** Optional media OkHttp client to pre-warm idle TCP/TLS sockets in parallel with start. */
     private val mediaTransportClient: okhttp3.OkHttpClient? = null,
 ) : VideoPlaybackStarter {
+
+    private suspend fun cachedOriginalLanguage(contentId: String, seriesId: String?): String? = try {
+        catalogRepository.getCachedItemDetail(contentId)?.originalLanguage.orNullIfBlank()
+            ?: seriesId?.let { catalogRepository.getCachedItemDetail(it)?.originalLanguage.orNullIfBlank() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
 
     override suspend fun start(request: VideoPlaybackStartRequest): VideoPlaybackStartResult {
         // Pre-play gate: don't launch a doomed server session when the origin is
@@ -235,9 +245,14 @@ class TvVideoPlaybackStarter(
                     dolbyVision = dolbyVision,
                     capabilities = capabilities,
                 )
+            // With no language set, or Original language, look for the item's
+            // original language (a series' for an episode) before the default
+            // track. Read from the detail cache only; unknown leaves the
+            // file's default-flagged track to decide.
             val effectivePreferredAudioLanguage = TrackSelectionPresets.effectivePreferredAudioLanguage(
                 settingsLanguage = preferredAudioLanguage,
                 profileLanguage = activeProfile?.language,
+                originalLanguage = cachedOriginalLanguage(watchDetail.contentId, watchDetail.seriesId),
             )
             // Explicit and carried choices win, then the server's effective
             // track (the profile's series choice). Otherwise resolve the
@@ -278,7 +293,13 @@ class TvVideoPlaybackStarter(
                 ),
             )
 
-            val maxBitrateKbps = playerSettingsStore.maxBitrateKbpsFlow.first()
+            // A rung picked in the player on this file keeps the cap that pick played at.
+            val maxBitrateKbps = startBandwidthCapKbps(
+                quality = playbackQualityIntent,
+                fileId = version.fileId,
+                picked = request.pickedQuality,
+                saved = playerSettingsStore.maxBitrateKbpsFlow.first(),
+            )
             if (!ownerCurrent() || profileId != expectedMetadataOwner.profileId || serverUrl != expectedMetadataOwner.serverUrl) {
                 return failure(request.contentId, TvPlayerErrors.VIEWER_CHANGED_BEFORE_ADMISSION, diagnosticsCode = PlaybackDiagnosticsCode.START_REQUEST)
             }
@@ -308,6 +329,7 @@ class TvVideoPlaybackStarter(
                     // Watch Party playback stays on the saved address, admission included.
                     allowsLocalRoute = request.roomId.isNullOrBlank() && room == null,
                     pausedTimeout = true,
+                    watchPartyPreparation = room?.preparation,
                 )
             ) {
                 is ApiResult.Success -> r.data
@@ -408,6 +430,7 @@ class TvVideoPlaybackStarter(
                         },
                         qualityPreference = carriedQuality,
                         startPosition = sourceStartPos,
+                        preparingParty = room?.preparation != null,
                         clientPlaybackContext = readyV3.clientPlaybackContext,
                         allowAlternateVersions = allowAlternateVersions,
                     ),
@@ -467,7 +490,7 @@ class TvVideoPlaybackStarter(
                     catalogTracks = effectiveVersion?.subtitleTracks.orEmpty(),
                     plannedTracks = resolved.subtitleUrls.orEmpty(),
                 ),
-                preferredAudioLanguage = effectivePreferredAudioLanguage ?: "en",
+                preferredAudioLanguage = effectivePreferredAudioLanguage,
                 // Blank normalizes to null on every rung: a canonical row
                 // holding JSON null ("no preference") arrives here as a
                 // present-but-empty string, and TV auto-selection reads a

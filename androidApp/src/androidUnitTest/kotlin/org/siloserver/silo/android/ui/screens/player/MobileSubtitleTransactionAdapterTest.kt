@@ -780,6 +780,15 @@ class MobileSubtitleTransactionAdapterTest {
         runCurrent()
         assertTrue(harness.port.requests.last().qualityChanged)
         assertEquals("quality_changed", harness.port.requests.last().replanClassification())
+        assertTrue(harness.port.requests.last().qualityFromMenu)
+        harness.port.failStage(ApiResult.NetworkError(IllegalStateException("offline")))
+        runCurrent()
+
+        // A room offer for the refused rung must keep the session cap.
+        harness.adapter.selectQuality("720p-medium", fromMenu = false)
+        runCurrent()
+        assertTrue(harness.port.requests.last().qualityChanged)
+        assertFalse(harness.port.requests.last().qualityFromMenu)
     }
 
     @Test

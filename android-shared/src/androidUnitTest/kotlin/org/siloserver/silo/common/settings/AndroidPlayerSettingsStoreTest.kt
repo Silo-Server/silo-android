@@ -904,6 +904,18 @@ class AndroidPlayerSettingsStoreTest {
     }
 
     @Test
+    fun `a null device audio override selects Original instead of inheriting the profile`() = runTest {
+        val key = PlaybackSettingsKeys.AudioLanguage
+        val api = FakeSettingsApi(effective = mapOf(stored(key, JsonNull)))
+        val store = newStore(repository = SettingsRepository(api))
+
+        store.refreshFromServer()
+
+        assertTrue(key in store.deviceOverrideKeysFlow.first())
+        assertEquals("x-silo-original", store.audioLanguageFlow.first())
+    }
+
+    @Test
     fun `refreshFromServer maps JSON null to the local no-preference spelling`() = runTest {
         val api = FakeSettingsApi(
             effective = mapOf(

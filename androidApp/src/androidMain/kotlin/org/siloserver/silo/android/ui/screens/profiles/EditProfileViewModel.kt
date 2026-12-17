@@ -10,9 +10,12 @@ import org.siloserver.silo.model.profile.ProfileAccessLimits
 import org.siloserver.silo.model.profile.UpdateProfileRequest
 import org.siloserver.silo.model.profile.canonicalProfileQualityPreference
 import org.siloserver.silo.model.profile.hasProfileNamed
+import org.siloserver.silo.model.profile.needsProfileReload
 import org.siloserver.silo.model.profile.withAccessLimits
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.ProfileRepository
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,7 +45,9 @@ data class EditProfileUiState(
     val language: String? = null,
     val subtitleLanguage: String? = null,
     val subtitleMode: String? = null,
-    val isLoading: Boolean = false,
+    /** Null until we have both the profile and its server capabilities. */
+    val requestsAllowedSupported: Boolean? = null,
+    val isLoading: Boolean = true,
     val isSaving: Boolean = false,
     val error: UiText? = null,
     val saveSuccess: Boolean = false,
@@ -68,6 +73,7 @@ class EditProfileViewModel(
 
     /** The loaded profile's limits; the save sends only the ones that changed. */
     private var loadedAccess = ProfileAccessLimits()
+    private var libraryLoad: Job? = null
 
     /**
      * Loads the profile by ID. Called once from the composable via LaunchedEffect.
@@ -77,7 +83,7 @@ class EditProfileViewModel(
     fun loadProfile(profileId: String) {
         loadLibraries()
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, profileId = profileId) }
+            _uiState.update { it.copy(isLoading = true, profileId = profileId, requestsAllowedSupported = null, error = null) }
 
             when (val result = profileRepository.householdProfiles()) {
                 is ApiResult.Success -> {
@@ -96,10 +102,12 @@ class EditProfileViewModel(
                                 selectedAvatarUrl = profile.avatarUrl,
                                 access = loadedAccess,
                                 pinEnabled = profile.hasPin,
+                                pin = "",
                                 qualityPreference = profile.qualityPreference,
                                 language = profile.language,
                                 subtitleLanguage = profile.subtitleLanguage,
                                 subtitleMode = profile.subtitleMode,
+                                requestsAllowedSupported = result.data.requestsAllowedSupported,
                             )
                         }
                     } else {
@@ -125,9 +133,12 @@ class EditProfileViewModel(
     }
 
     fun loadLibraries() {
+        // Retrying the profile also reloads libraries, even if their first read is still pending.
+        libraryLoad?.cancel()
         _uiState.update { it.copy(libraries = it.libraries.loading()) }
-        viewModelScope.launch {
+        libraryLoad = viewModelScope.launch {
             val libraries = AssignableLibraries.from(profileRepository.listAssignableLibraries())
+            ensureActive()
             _uiState.update { it.copy(libraries = libraries) }
         }
     }
@@ -143,11 +154,15 @@ class EditProfileViewModel(
     }
 
     fun onChildToggled(checked: Boolean) {
-        _uiState.update { it.copy(access = it.access.withChild(checked), error = null) }
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withChild(checked), error = null) }
     }
 
     fun onContentRatingSelected(rating: String?) {
         _uiState.update { it.copy(access = it.access.withContentRating(rating)) }
+    }
+
+    fun onRequestsAllowedToggled(allowed: Boolean) {
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withRequestsAllowed(allowed)) }
     }
 
     fun onLibraryRestrictionsToggled(enabled: Boolean) {
@@ -192,6 +207,8 @@ class EditProfileViewModel(
 
     fun onSaveClick() {
         val current = _uiState.value
+        if (current.isSaving) return
+        val requestsAllowedSupported = current.requestsAllowedSupported ?: return
 
         if (current.name.isBlank()) {
             _uiState.update { it.copy(error = UiText.Res(CommonR.string.profiles_error_nameRequired)) }
@@ -232,27 +249,25 @@ class EditProfileViewModel(
                 language = current.language,
                 subtitleLanguage = current.subtitleLanguage,
                 subtitleMode = current.subtitleMode,
-            ).withAccessLimits(current.access, loadedAccess, current.libraries.ids)
+            ).withAccessLimits(
+                current.access,
+                loadedAccess,
+                current.libraries.ids,
+                requestsAllowedSupported = requestsAllowedSupported,
+            )
 
             when (val result = profileRepository.updateProfile(current.profileId, request)) {
                 is ApiResult.Success -> {
                     _uiState.update { it.copy(isSaving = false, saveSuccess = true) }
                 }
 
-                is ApiResult.Error -> {
-                    // Surface the server's explanation (e.g. a name conflict)
-                    // instead of a generic failure.
+                is ApiResult.Error, is ApiResult.NetworkError -> {
                     _uiState.update {
                         it.copy(
                             isSaving = false,
+                            requestsAllowedSupported = requestsAllowedSupported.takeUnless { result.needsProfileReload() },
                             error = result.errorText(CommonR.string.profiles_error_updateFailed),
                         )
-                    }
-                }
-
-                is ApiResult.NetworkError -> {
-                    _uiState.update {
-                        it.copy(isSaving = false, error = UiText.Res(CommonR.string.profiles_error_network))
                     }
                 }
             }

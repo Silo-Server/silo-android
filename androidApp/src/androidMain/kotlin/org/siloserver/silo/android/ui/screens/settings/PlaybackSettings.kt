@@ -144,8 +144,9 @@ fun PlaybackStreamingSection(
     onUseProfileSetting: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // No "No preference" entry: on a device that means going back to the
-    // profile's language, which "Use profile setting" already says.
+    // Original language leads (stored as x-silo-original, so a device can
+    // choose it over the profile's language). Going back to the profile's
+    // language is "Use profile setting".
     val audioLanguageOptions = remember(audioLanguage, audioLanguageSuggestions) {
         LanguageOptions.namedOptions(
             key = SettingKeys.PLAYBACK_AUDIO_LANGUAGE,

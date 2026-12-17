@@ -1,6 +1,6 @@
 package org.siloserver.silo.domain.player
 
-/** The two connection speed tests. */
+/** Automatic and manual speed tests, including the two phases on capable servers. */
 enum class SpeedTestMode(
     /** The `size` the test asks the probe for. */
     val requestBytes: Long,
@@ -14,6 +14,10 @@ enum class SpeedTestMode(
 
     /** **Test speed** only: the rate held over the final seconds. */
     ACCURATE(requestBytes = 1_000_000_000, maxMs = 10_000, settleWindows = 6),
+
+    /** One connection for Auto, then four equal downloads sharing a single clock. */
+    BASELINE(requestBytes = 200_000_000, maxMs = 3_000, settleWindows = 5),
+    PARALLEL(requestBytes = 800_000_000, maxMs = 7_000, settleWindows = 6),
 }
 
 /** What a speed test measured: [kbps] from [bytes] over [durationMs], the windows (or whole transfer) the rate came from. */

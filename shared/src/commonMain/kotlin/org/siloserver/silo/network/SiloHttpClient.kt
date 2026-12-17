@@ -10,4 +10,4 @@ import io.ktor.client.*
  * request whose connection failed after it was sent. Operations that must
  * never be replayed (Watch Party start, select, promote) use such a client.
  */
-expect fun createPlatformHttpClient(retryOnConnectionFailure: Boolean = true): HttpClient
+expect fun createPlatformHttpClient(retryOnConnectionFailure: Boolean = true, http1Only: Boolean = false): HttpClient

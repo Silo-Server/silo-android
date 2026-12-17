@@ -159,7 +159,6 @@ import org.siloserver.silo.tv.ui.theme.Spacing
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.common.watchparty.WatchPartyExperiment
-import org.siloserver.silo.viewmodel.HomeViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.settings.text
@@ -185,7 +184,6 @@ fun TvSettingsScreen(
     onManageServersReturnFocusConsumed: () -> Unit = {},
     viewModel: TvSettingsViewModel = koinViewModel(),
     diagnosticsViewModel: TvDiagnosticsViewModel = koinViewModel(),
-    homeSectionsViewModel: HomeViewModel = koinViewModel(key = "settings-home-sections"),
 ) {
     val state by viewModel.uiState.collectAsState()
     val diagnosticsState by diagnosticsViewModel.state.collectAsState()
@@ -298,7 +296,6 @@ fun TvSettingsScreen(
         state = state,
         diagnosticsState = diagnosticsState,
         diagnosticsViewModel = diagnosticsViewModel,
-        homeSectionsViewModel = homeSectionsViewModel,
         selectedCategory = selectedCategory,
         categoryFocusRequesters = categoryFocusRequesters,
         detailFocusRequester = detailFocusRequester,
@@ -328,6 +325,7 @@ fun TvSettingsScreen(
         onDvProfile7HDR10FallbackChanged = viewModel::onDvProfile7HDR10FallbackChanged,
         onForceHdrPassthroughChanged = viewModel::onForceHdrPassthroughChanged,
         onTrueBlackBarsChanged = viewModel::onTrueBlackBarsChanged,
+        onAppPackedAudioPassthroughChanged = viewModel::onAppPackedAudioPassthroughChanged,
         onResumeRewindSecondsChanged = viewModel::onResumeRewindSecondsChanged,
         onPassOutThresholdChanged = viewModel::onPassOutThresholdChanged,
         onNextUpChoice = viewModel::onNextUpChoice,
@@ -452,7 +450,6 @@ private fun SettingsSplitLayout(
     state: TvSettingsViewModel.UiState,
     diagnosticsState: org.siloserver.silo.common.diagnostics.DiagnosticsUiState,
     diagnosticsViewModel: TvDiagnosticsViewModel,
-    homeSectionsViewModel: HomeViewModel,
     selectedCategory: TvSettingsCategory,
     categoryFocusRequesters: Map<TvSettingsCategory, FocusRequester>,
     detailFocusRequester: FocusRequester,
@@ -485,6 +482,7 @@ private fun SettingsSplitLayout(
     onDvProfile7HDR10FallbackChanged: (Boolean) -> Unit,
     onForceHdrPassthroughChanged: (Boolean) -> Unit,
     onTrueBlackBarsChanged: (Boolean) -> Unit,
+    onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
     onResumeRewindSecondsChanged: (Int) -> Unit,
     onPassOutThresholdChanged: (Int) -> Unit,
     onNextUpChoice: (Int?) -> Unit,
@@ -551,7 +549,6 @@ private fun SettingsSplitLayout(
             state = state,
             diagnosticsState = diagnosticsState,
             diagnosticsViewModel = diagnosticsViewModel,
-            homeSectionsViewModel = homeSectionsViewModel,
             selectedCategory = selectedCategory,
             detailFocusRequester = detailFocusRequester,
             onDetailFocusChanged = onDetailFocusChanged,
@@ -574,6 +571,7 @@ private fun SettingsSplitLayout(
             onDvProfile7HDR10FallbackChanged = onDvProfile7HDR10FallbackChanged,
             onForceHdrPassthroughChanged = onForceHdrPassthroughChanged,
             onTrueBlackBarsChanged = onTrueBlackBarsChanged,
+            onAppPackedAudioPassthroughChanged = onAppPackedAudioPassthroughChanged,
             onResumeRewindSecondsChanged = onResumeRewindSecondsChanged,
             onPassOutThresholdChanged = onPassOutThresholdChanged,
             onNextUpChoice = onNextUpChoice,
@@ -841,7 +839,6 @@ private fun SettingsDetailPane(
     state: TvSettingsViewModel.UiState,
     diagnosticsState: org.siloserver.silo.common.diagnostics.DiagnosticsUiState,
     diagnosticsViewModel: TvDiagnosticsViewModel,
-    homeSectionsViewModel: HomeViewModel,
     selectedCategory: TvSettingsCategory,
     detailFocusRequester: FocusRequester,
     onDetailFocusChanged: (Boolean) -> Unit,
@@ -866,6 +863,7 @@ private fun SettingsDetailPane(
     onDvProfile7HDR10FallbackChanged: (Boolean) -> Unit,
     onForceHdrPassthroughChanged: (Boolean) -> Unit,
     onTrueBlackBarsChanged: (Boolean) -> Unit,
+    onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
     onResumeRewindSecondsChanged: (Int) -> Unit,
     onPassOutThresholdChanged: (Int) -> Unit,
     onNextUpChoice: (Int?) -> Unit,
@@ -904,7 +902,6 @@ private fun SettingsDetailPane(
         when (selectedCategory) {
             TvSettingsCategory.General -> TvGeneralSettingsPane(
                 state = state,
-                homeSectionsViewModel = homeSectionsViewModel,
                 firstFocusRequester = detailFocusRequester,
                 onShowAudiobooksTabChanged = onShowAudiobooksTabChanged,
                 onProfileLaunchBehaviorChanged = onProfileLaunchBehaviorChanged,
@@ -930,6 +927,7 @@ private fun SettingsDetailPane(
             onDvProfile7HDR10FallbackChanged = onDvProfile7HDR10FallbackChanged,
             onForceHdrPassthroughChanged = onForceHdrPassthroughChanged,
             onTrueBlackBarsChanged = onTrueBlackBarsChanged,
+            onAppPackedAudioPassthroughChanged = onAppPackedAudioPassthroughChanged,
                 onResumeRewindSecondsChanged = onResumeRewindSecondsChanged,
                 onPassOutThresholdChanged = onPassOutThresholdChanged,
                 onNextUpChoice = onNextUpChoice,
@@ -1040,7 +1038,6 @@ internal fun SettingsPaneHeader(icon: ImageVector, title: String, blurb: String)
 @Composable
 private fun TvGeneralSettingsPane(
     state: TvSettingsViewModel.UiState,
-    homeSectionsViewModel: HomeViewModel,
     firstFocusRequester: FocusRequester,
     onShowAudiobooksTabChanged: (Boolean) -> Unit,
     onProfileLaunchBehaviorChanged: (ProfileLaunchBehavior) -> Unit,
@@ -1081,8 +1078,8 @@ private fun TvGeneralSettingsPane(
             TvAppLanguageSettingsGroup(store = appLanguageStore)
         }
         item {
-            // Device-local, server/profile-specific visibility and order for
-            // the populated rows returned by Home, matching tvOS General.
+            // The active profile's Home row order and visibility, saved on the
+            // server so they follow the profile to every device.
             SettingsGroup(title = stringResource(CommonR.string.settings_homeSections_title)) {
                 SettingsValueRow(
                     label = stringResource(CommonR.string.settings_homeSections_title),
@@ -1090,7 +1087,7 @@ private fun TvGeneralSettingsPane(
                     onClick = { showHomeSectionsEditor = true },
                 )
                 SettingsFooterText(
-                    text = stringResource(CommonR.string.settings_homeSections_description),
+                    text = stringResource(CommonR.string.settings_homeSections_profileDescription),
                 )
             }
         }
@@ -1196,10 +1193,7 @@ private fun TvGeneralSettingsPane(
     }
 
     if (showHomeSectionsEditor) {
-        TvHomeSectionsEditor(
-            onDismiss = { showHomeSectionsEditor = false },
-            viewModel = homeSectionsViewModel,
-        )
+        TvHomeSectionsEditor(onDismiss = { showHomeSectionsEditor = false })
     }
 }
 
@@ -1235,6 +1229,7 @@ private fun TvPlaybackSettingsPane(
     onDvProfile7HDR10FallbackChanged: (Boolean) -> Unit,
     onForceHdrPassthroughChanged: (Boolean) -> Unit,
     onTrueBlackBarsChanged: (Boolean) -> Unit,
+    onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
     onResumeRewindSecondsChanged: (Int) -> Unit,
     onPassOutThresholdChanged: (Int) -> Unit,
     onNextUpChoice: (Int?) -> Unit,
@@ -1266,8 +1261,9 @@ private fun TvPlaybackSettingsPane(
     // Where focus goes when a skip-interval group drops the focused row and
     // has no row of its own left to take it (the row just above the groups).
     val seekFallbackFocus = remember { FocusRequester() }
-    // No "No preference" entry: on a device that means going back to the
-    // profile's language, which "Use profile setting" already says.
+    // Original language leads (stored as x-silo-original, so a device can
+    // choose it over the profile's language). Going back to the profile's
+    // language is "Use profile setting".
     val audioLanguages = remember(state.audioLanguage, state.audioLanguageSuggestions) {
         LanguageOptions.namedOptions(
             key = SettingKeys.PLAYBACK_AUDIO_LANGUAGE,
@@ -1374,6 +1370,15 @@ private fun TvPlaybackSettingsPane(
                         QualityChoices.description(state.qualityResolution, state.maxBitrateKbps).text(),
                     ),
                 )
+                // Android TV only (silo-android#823): Silo packs TrueHD, DTS
+                // and DTS-HD for the receiver itself, for platforms that
+                // convert them in the audio HAL. Off by default.
+                SettingsToggleRow(
+                    label = stringResource(CommonR.string.settings_audio_directHdAudio),
+                    checked = state.appPackedAudioPassthrough,
+                    onCheckedChange = onAppPackedAudioPassthroughChanged,
+                )
+                SettingsFooterText(text = stringResource(CommonR.string.settings_audio_directHdAudioFooter))
             }
         }
         // Under Streaming, whose buffering and learned-limit rows it explains.

@@ -85,6 +85,7 @@ const val PLAYBACK_PLAN_SUMMARY_V1_FEATURE = "playback_plan_summary_v1"
 
 /** The server serves a bandwidth probe on the media path and takes probe results. */
 const val CONNECTION_SPEED_V1_FEATURE = "connection_speed_v1"
+const val PARALLEL_BANDWIDTH_PROBE_V1_FEATURE = "parallel_bandwidth_probe_v1"
 
 /** The server supports post-stall playback recovery diagnostics and connection retest_after. */
 const val CONNECTION_RECOVERY_V1_FEATURE = "connection_recovery_v1"
@@ -649,6 +650,12 @@ data class PlaybackTerminalV3(
 )
 
 @Serializable
+data class WatchPartyPreparation(
+    @SerialName("room_id") val roomId: String,
+    @SerialName("transition_id") val transitionId: String,
+)
+
+@Serializable
 data class PlaybackStartRequestV3(
     @SerialName("protocol_version") val protocolVersion: Int = PLAYBACK_PROTOCOL_V3,
     @SerialName("client_features") val clientFeatures: List<String>,
@@ -699,6 +706,7 @@ data class PlaybackStartRequestV3(
      * keeps the server default for solo playback.
      */
     @SerialName("allow_alternate_versions") val allowAlternateVersions: Boolean? = null,
+    @SerialName("watch_party_preparation") val watchPartyPreparation: WatchPartyPreparation? = null,
 )
 
 @Serializable

@@ -47,8 +47,8 @@ class ProfileAvatarSupportTest {
     @Test
     fun farmPreviewAndServerUrlResolveAgainstTheSameServer() {
         val server = "https://silo.example/base/"
-        val ref = "preset:farm-cow"
-        val path = "/profile-avatars/farm-cow.png"
+        val ref = "preset:farm-laughing-cow"
+        val path = "/profile-avatars/farm-laughing-cow.png"
         val expected = "https://silo.example/base$path"
         assertEquals(expected, resolveProfileAvatar(server, ProfileAvatarRef(ref, path))?.url)
         assertEquals(expected, resolveProfileAvatar(server, ProfileAvatarRef(ref))?.url)
@@ -154,14 +154,10 @@ class ProfileAvatarSupportTest {
     }
 
     @Test
-    fun cacheKeyIsStableWhenTheServerReSignsTheSameAvatar() {
-        // The regression this guards: a re-signed avatar_url used to produce a
-        // brand-new cache key, so the same bytes were re-downloaded and the
-        // avatar visibly reloaded every time a page composed its header.
-        val ref = "preset:farm-cow"
-        val first = resolveProfileAvatar("", ProfileAvatarRef(ref, "https://cdn/a.png?sig=one"))
-        val second = resolveProfileAvatar("", ProfileAvatarRef(ref, "https://cdn/a.png?sig=two"))
-        assertEquals(first?.cacheKey, second?.cacheKey)
+    fun presetNeverUsesAnUnrelatedServerUrl() {
+        val server = "https://silo.example/base/"
+        val profile = ProfileAvatarRef("preset:farm-red-tractor", "https://cdn.example.test/other.png")
+        assertEquals("https://silo.example/base/profile-avatars/farm-red-tractor.png", resolveProfileAvatar(server, profile)?.url)
     }
 
     @Test

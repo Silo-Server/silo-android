@@ -8,6 +8,17 @@ import org.junit.Test
 
 class SiloLoadControlTest {
     @Test
+    fun parallelRangesLeaveRoomForThePlayerBeforeTracksAreKnown() {
+        fun fits(heap: Int, lowRam: Boolean = false) =
+            PlaybackBufferPolicy.forConditions(PlaybackBufferDeviceProfile(heap, lowRam)).canBufferParallelRanges()
+
+        assertFalse(fits(512, lowRam = true))
+        assertFalse(fits(128))
+        assertTrue(fits(192))
+        assertTrue(fits(512))
+    }
+
+    @Test
     fun ordinaryPlaybackKeepsTheDeviceBufferBudget() {
         assertEquals(
             96 * 1024 * 1024,

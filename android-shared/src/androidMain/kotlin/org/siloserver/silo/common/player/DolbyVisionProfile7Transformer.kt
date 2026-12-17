@@ -46,13 +46,22 @@ internal data class SiloMediaTransformTag(
      * from the active timeline period's [androidx.media3.common.MediaItem].
      */
     val runtimeCorrections: Set<String> = emptySet(),
+    /** Reserve space for the original file's HTTP reads alongside the Media3 allocator. */
+    val parallelRanges: Boolean = false,
 )
 
-internal class DolbyVisionTransformException(
+internal open class DolbyVisionTransformException(
     val classification: String,
     message: String,
     cause: Throwable? = null,
 ) : IllegalStateException(message, cause)
+
+// Only malformed source data should stop playback without trying another route.
+// An extractor boundary mismatch or converter failure can still be route-specific.
+private class MalformedVideoSample(message: String) : DolbyVisionTransformException("dv7_transform_malformed", message) {
+    var timeUs: Long? = null
+    val handled = java.util.concurrent.atomic.AtomicBoolean()
+}
 
 internal fun interface DolbyVisionRpuConverter {
     fun convertToProfile81(nal: ByteArray): ByteArray
@@ -115,19 +124,19 @@ internal class DolbyVisionAnnexBTransformer(
     }
 
     fun transformSample(input: ByteArray, length: Int = input.size): TransformedSample {
-        if (length < 5 || length > input.size) malformed("Invalid access-unit length $length")
+        if (length < 0 || length > input.size) malformed("Invalid access-unit length $length")
         var start = findStartCode(input, 0, length)
-            ?: malformed("Profile 7 access unit is not Annex-B framed")
+            ?: throw MalformedVideoSample("Profile 7 access unit is not Annex-B framed")
         if (start.offset != 0) {
-            malformed("Profile 7 access unit is not Annex-B framed")
+            throw MalformedVideoSample("Profile 7 access unit is not Annex-B framed")
         }
         var outputSize = 0
-        var keptNalCount = 0
+        var hasBaseLayer = false
         while (true) {
             val nalStart = start.offset + start.length
-            val next = findStartCode(input, nalStart + 2, length)
+            val next = findStartCode(input, nalStart, length)
             val nalEnd = next?.offset ?: length
-            if (nalEnd - nalStart < 2) malformed("Empty HEVC NAL unit")
+            if (nalEnd - nalStart < 2) throw MalformedVideoSample("Empty HEVC NAL unit")
             val byte0 = input[nalStart].toInt() and 0xff
             val byte1 = input[nalStart + 1].toInt() and 0xff
             val nalType = (byte0 ushr 1) and 0x3f
@@ -169,11 +178,13 @@ internal class DolbyVisionAnnexBTransformer(
                     replacement.copyInto(outputBuffer, outputSize)
                 }
                 outputSize += payloadSize
-                keptNalCount++
+                if (nalType != 62) hasBaseLayer = true
             }
             start = next ?: break
         }
-        if (keptNalCount == 0 || outputSize == 0) malformed("Profile 7 sample has no base-layer NAL units")
+        if (!hasBaseLayer) {
+            throw MalformedVideoSample("Profile 7 sample has no base-layer NAL units")
+        }
         sampleCount++
         return TransformedSample(outputBuffer, outputSize)
     }
@@ -224,6 +235,9 @@ internal class DolbyVisionTransformingTrackOutput(
     private data class PendingChunk(val part: Int, var length: Int)
 
     private var state = State.AWAITING_FORMAT
+    // Media3 can seek after the loader fails but before it reports the player error.
+    // Keep the source fault across reset so that seek cannot blame the device.
+    private var damagedSample: MalformedVideoSample? = null
     private var pendingMain = ByteArray(256 * 1024)
     private var pendingMainSize = 0
     private var pendingSupplemental = ByteArray(4 * 1024)
@@ -235,6 +249,7 @@ internal class DolbyVisionTransformingTrackOutput(
     override fun durationUs(durationUs: Long) = delegate.durationUs(durationUs)
 
     override fun format(format: Format) {
+        damagedSample?.let { throw it }
         if (state == State.FAILED) fail("dv7_transform_failed", "Format received after transform failure")
         if (pendingMainSize != 0 || pendingSupplementalSize != 0) {
             fail("dv7_transform_malformed", "Format changed with a partial sample buffered")
@@ -450,6 +465,7 @@ internal class DolbyVisionTransformingTrackOutput(
         val transformed = try {
             transformer.transformSample(pendingMain, mainSize)
         } catch (error: DolbyVisionTransformException) {
+            damagedSample = (error as? MalformedVideoSample)?.also { it.timeUs = timeUs }
             state = State.FAILED
             throw error
         }
@@ -492,6 +508,7 @@ internal class DolbyVisionTransformingTrackOutput(
     }
 
     private fun requireActiveState() {
+        damagedSample?.let { throw it }
         if (state != State.ACTIVE) {
             fail(
                 "dv7_transform_failed",
@@ -634,11 +651,23 @@ internal fun buildDolbyVisionProfile81Config(level: Int): ByteArray = ByteArray(
     record[4] = (1 shl 4).toByte() // HDR10 compatible base layer
 }
 
-fun Throwable.dolbyVisionTransformClassification(): String? {
+fun Throwable.dolbyVisionTransformClassification(): String? = transformFailure()?.classification
+
+fun Throwable.hasDamagedVideoSample(): Boolean = transformFailure() is MalformedVideoSample
+
+// The load callback and a later player error can wrap the same extractor failure.
+// Claim it only after the caller has checked the mount that reported it.
+fun Throwable.claimDamagedVideoSample(): Boolean =
+    (transformFailure() as? MalformedVideoSample)?.handled?.compareAndSet(false, true) == true
+
+fun Throwable.damagedSampleSeconds(): Double? =
+    (transformFailure() as? MalformedVideoSample)?.timeUs?.takeIf { it >= 0 }?.div(1_000_000.0)
+
+private fun Throwable.transformFailure(): DolbyVisionTransformException? {
     var current: Throwable? = this
     repeat(12) {
         val transform = current as? DolbyVisionTransformException
-        if (transform != null) return transform.classification
+        if (transform != null) return transform
         current = current?.cause
     }
     return null

@@ -76,6 +76,8 @@ internal class TvRoomPlayerPort(private val viewModel: TvPlayerViewModel) : Room
     override fun setCorrectionRate(rate: Double?) = viewModel.setRoomCorrectionRate(rate)
 
     override fun isBuffered(sourceSeconds: Double): Boolean = viewModel.isRoomPositionBuffered(sourceSeconds)
+
+    override suspend fun confirmPartyPlayback(sessionId: String) = viewModel.confirmPartyPlayback(sessionId)
 }
 
 /**
@@ -132,9 +134,8 @@ internal class TvWatchPartyScreenController(
         return playback.requestPlayPause(pause = !play) == RoomTransportResult.Sent
     }
 
-    /** Ask the room to seek (host only). Returns true when the request was sent. */
-    fun seek(sourceSeconds: Double): Boolean =
-        playback.requestSeek(sourceSeconds) == RoomTransportResult.Sent
+    fun seek(sourceSeconds: Double, intent: RoomTransportIntent = RoomTransportIntent.Seek): Boolean =
+        playback.requestSeek(sourceSeconds, intent) == RoomTransportResult.Sent
 
     /** Every seek this screen hands to Media3, so its discontinuity is not mistaken for an outside seek. */
     fun recordIssuedSeek(playerPositionMs: Long) = issuedSeeks.note(playerPositionMs)
@@ -321,8 +322,10 @@ internal fun switchTvPlaybackQuality(
     viewModel: TvPlayerViewModel,
     watchParty: TvWatchPartyScreenController?,
     id: String,
+    // The lower-quality offer, which keeps the session's bitrate cap.
+    roomOffer: Boolean = false,
 ) {
-    if (viewModel.switchQuality(id)) watchParty?.onQualityChanged()
+    if (viewModel.switchQuality(id, roomOffer)) watchParty?.onQualityChanged()
 }
 
 /** How often the room observation samples the player. */
@@ -364,7 +367,7 @@ internal fun TvWatchPartyEffects(
     // party leaves the player.
     LaunchedEffect(watchParty) {
         watchParty.playback.room.collect { room ->
-            if (room?.phase == RoomPhase.Lobby) latestReturnToLobby()
+            if (room?.roomId == roomId && room.confirmedLobby) latestReturnToLobby()
         }
     }
     LaunchedEffect(watchParty) {

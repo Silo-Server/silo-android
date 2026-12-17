@@ -27,6 +27,29 @@ class SiloCastRokuTransportTest {
         """{"type":"hello","v":2,"hello":{"role":"tv","deviceName":"Den Roku","deviceId":"roku-1","serverId":"c3J2","serverName":"Home","supportedVersions":[2],"features":["volume_mute_only"]}}"""
 
     @Test
+    fun thePickerUsesAppleTVRoomNamesAndDistinguishesDuplicates() {
+        val txt = mapOf("id" to "a1234", "name" to "Apple TV")
+        fun resolve(instance: String, type: String = SiloCastProtocol.serviceType) =
+            assertNotNull(SiloCastNsdBrowser.targetFromRecord("192.0.2.1", 5555, instance, txt, type))
+
+        val den = resolve("Den")
+        assertEquals("Apple TV", den.name)
+        assertEquals("Den", den.pickerTitle)
+        assertEquals("Apple TV", den.deviceLabel)
+        assertEquals("Apple TV", resolve("SiloCast-12345678").pickerTitle)
+        assertEquals("Apple TV", resolve("Roku-1234", SiloCastProtocol.rokuServiceType).pickerTitle)
+        assertEquals("Den", listOf(den).pickerNames()[den.deviceId])
+        val targets = listOf(den, den.copy(deviceId = "b1234"))
+        assertEquals(listOf("Den · a1234", "Den · b1234"), targets.pickerNames().values.toList())
+        val collision = den.copy(deviceId = "third", name = "Den · a1234")
+        assertEquals(3, (targets + collision).pickerNames().values.toSet().size)
+        val invisible = collision.copy(name = "Den · a1234\u200B", transport = SiloCastTransport.Plain)
+        val labels = (targets + invisible).pickerNames()
+        assertEquals(invisible.name, labels[invisible.deviceId])
+        assertEquals(3, labels.values.map { it.replace("\u200B", "") }.distinct().size)
+    }
+
+    @Test
     fun theServiceTypeAloneDecidesTheTransport() {
         val txt = mapOf("v" to "2", "id" to "roku-1", "name" to "Den Roku", "sec" to "plain")
         val roku = assertNotNull(record(txt, SiloCastProtocol.rokuServiceType + "."))

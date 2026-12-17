@@ -10,7 +10,7 @@
     },
     "rootCargoLockSha256": "a2d6127f9e4bad347fc98602282eb1cd8f711fc46ddf28723abfedc47ef30eac",
     "upstreamCargoLockSha256": "e415cb414098495667f07a732633b632393adc1de2e0fa23c38c675b4fa81286",
-    "cargoLockSha256": "d6e609177b9cf349734f3972b41dca11c05f42aea1d7fac62a6869cb48f7d276"
+    "cargoLockSha256": "de55d2fbbb42fe924e7e375685add5341d1a964b9ec902502799c48b3fdab1d8"
   },
   "toolchains": {
     "rust": "1.85.0",
@@ -23,7 +23,8 @@
     "cargoLockDerivation": [
       "cargo update -p bitvec_helpers --precise 4.0.2",
       "cargo update -p anyhow --precise 1.0.103",
-      "cargo update -p crossbeam-epoch --precise 0.9.20"
+      "cargo update -p crossbeam-epoch --precise 0.9.20",
+      "cargo update -p serde_json --precise 1.0.157"
     ],
     "advisoryRemediation": [
       {
@@ -44,10 +45,32 @@
         "package": "crossbeam-epoch",
         "from": "0.9.18",
         "to": "0.9.20"
+      },
+      {
+        "advisory": "RUSTSEC-2026-0649",
+        "package": "serde_json",
+        "from": "1.0.140",
+        "to": "1.0.157",
+        "scope": "Criterion development dependency, excluded from the capi build"
+      },
+      {
+        "advisory": "RUSTSEC-2026-0650",
+        "package": "serde_json",
+        "from": "1.0.140",
+        "to": "1.0.157",
+        "scope": "Criterion development dependency, excluded from the capi build"
+      },
+      {
+        "advisory": "RUSTSEC-2026-0659",
+        "package": "serde_json",
+        "from": "1.0.140",
+        "to": "1.0.157",
+        "scope": "Criterion development dependency, excluded from the capi build"
       }
     ]
   },
   "outputs": {
+    "packagedCargoLockSha256": "d6e609177b9cf349734f3972b41dca11c05f42aea1d7fac62a6869cb48f7d276",
     "abis": {
       "arm64-v8a": {
         "rustTarget": "aarch64-linux-android",

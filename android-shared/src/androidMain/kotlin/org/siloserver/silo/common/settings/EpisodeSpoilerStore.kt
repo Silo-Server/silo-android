@@ -56,6 +56,14 @@ data class EpisodeSpoilerState(
     val prefs: EpisodeSpoilerPrefs
         get() = if (isSupported) EpisodeSpoilerPrefs(hideImages, hideOverviews) else EpisodeSpoilerPrefs.NONE
 
+    /**
+     * What upcoming and missing episode cards apply. They are new on screen
+     * for every profile, so until the answer is known they take the safe
+     * path and hide both; an older server still hides nothing.
+     */
+    val gapPrefs: EpisodeSpoilerPrefs
+        get() = if (support == EpisodeSpoilerSupport.Unknown) EpisodeSpoilerPrefs(hideImages = true, hideOverviews = true) else prefs
+
     fun value(setting: EpisodeSpoilerSetting): Boolean = when (setting) {
         EpisodeSpoilerSetting.Images -> hideImages
         EpisodeSpoilerSetting.Overviews -> hideOverviews
