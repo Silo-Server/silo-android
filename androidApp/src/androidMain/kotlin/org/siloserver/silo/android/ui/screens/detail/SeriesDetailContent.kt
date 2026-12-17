@@ -92,6 +92,7 @@ fun SeriesDetailContent(
     onPlayClick: () -> Unit,
     onPlayFromBeginning: (() -> Unit)? = null,
     resumeStoppedAtLabel: String? = null,
+    primaryProgress: Float?,
     onEpisodePlayClick: (String, Double?) -> Unit,
     onEpisodeDetailClick: (String) -> Unit,
     onEpisodeWatchedChange: (String, Boolean) -> Unit,
@@ -423,12 +424,18 @@ fun SeriesDetailContent(
                 },
             ) {
                 HeroActionStack(
-                    primaryLabel = selectedEpisode?.let {
-                        stringResource(CommonR.string.detail_playEpisodeCode, episodeNumberText(resources, it, detail.episodeLabels))
-                    } ?: computePlayLabel(resources, detail, nextEpisodeLabel),
+                    primaryLabel = computePlayLabel(
+                        resources,
+                        detail,
+                        nextEpisodeLabel = selectedEpisode?.let {
+                            episodeNumberText(resources, it, detail.episodeLabels)
+                        } ?: nextEpisodeLabel,
+                        resumes = onPlayFromBeginning != null,
+                    ),
                     onPlay = onPlayClick,
                     onPlayFromBeginning = onPlayFromBeginning,
                     resumeStoppedAtLabel = resumeStoppedAtLabel,
+                    primaryProgress = primaryProgress,
                     isFavorite = isFavorite,
                     isInWatchlist = isInWatchlist,
                     isWatched = detail.userData?.played == true,

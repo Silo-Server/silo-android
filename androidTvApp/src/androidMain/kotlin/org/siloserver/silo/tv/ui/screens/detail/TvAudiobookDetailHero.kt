@@ -61,6 +61,8 @@ import org.siloserver.silo.common.i18n.localizedResources
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.ThumbhashImage
+import org.siloserver.silo.common.ui.eligibleResumePosition
+import org.siloserver.silo.common.ui.resumeFraction
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.tv.ui.components.TvPrimaryPillButton
 import org.siloserver.silo.tv.ui.components.TvSecondaryPillButton
@@ -102,7 +104,7 @@ internal fun TvAudiobookDetailHero(
         (totalSeconds > 0 && position > 0 && position >= totalSeconds - 5)
     // Apple's PlaybackResumePoint: past a 30s grace and not finished; an unknown
     // length still resumes.
-    val resumePosition = position.takeIf { it > 30 && !isFinished }
+    val resumePosition = eligibleResumePosition(position, totalSeconds).takeUnless { isFinished }
     // The chapter dialog lists chapters only; parts have their own section below.
     val showsChapters = chapters.isNotEmpty()
 
@@ -226,6 +228,7 @@ internal fun TvAudiobookDetailHero(
                             isFinished -> stringResource(CommonR.string.detail_playAgain)
                             else -> stringResource(CommonR.string.common_play)
                         },
+                        progress = if (state.isProvisional) null else resumeFraction(resumePosition, totalSeconds),
                         focusRequester = playFocus,
                         onClick = {
                             when {
