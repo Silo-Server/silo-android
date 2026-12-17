@@ -7,12 +7,10 @@ import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.components.BoxSetSleeveColors
 import org.siloserver.silo.common.ui.components.boxSetSleeves
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,10 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,7 +96,6 @@ fun sharedArtworkAspectRatio(types: List<String?>): Float =
  * status (a check, or the episodes left) in the top-right and a thin progress
  * bar at the bottom of the artwork.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MediaCard(
     title: String,
@@ -155,7 +149,7 @@ fun MediaCard(
         actions.copy(metadata = MetadataTarget(sharedContentId, type.orEmpty(), title, card = true))
     } else actions
     val overlayState = LocalCardOverlayUiState.current
-    var menuExpanded by remember { mutableStateOf(false) }
+    val menu = remember { CardMenuState() }
     // Unique per-placement hero key. Two placements of the same content id (e.g.
     // Continue Watching + a genre row) get distinct keys, so they never collide
     // in the shared-transition layout (the old flicker). Recomputed when this
@@ -168,7 +162,9 @@ fun MediaCard(
     Column(
         modifier = modifier
             .width(width)
-            .combinedClickable(
+            .cardMenuClickable(
+                menu = menu,
+                hasMenu = menuActions.hasMenu(),
                 onClick = {
                     // Record which exact placement was tapped so the detail hero
                     // pairs with this card, not a duplicate elsewhere on screen.
@@ -182,7 +178,6 @@ fun MediaCard(
                     }
                     onClick()
                 },
-                onLongClick = if (!menuActions.hasMenu()) null else { { menuExpanded = true } },
             ),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -290,8 +285,7 @@ fun MediaCard(
         }
 
         MediaCardContextMenu(
-            expanded = menuExpanded,
-            onDismiss = { menuExpanded = false },
+            menu = menu,
             actions = menuActions,
             isPlayed = userState?.played == true,
             isFavorite = userState?.isFavorite == true,

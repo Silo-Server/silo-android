@@ -6,11 +6,9 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.ui.components.SpoilerImage
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.ThumbhashImage
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -30,10 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,7 +70,6 @@ private fun backdropInfoBlockHeight(): Dp =
  * Landscape card for "Continue Watching" / "Next Up" sections.
  * Shows a 16:9 backdrop with a play button overlay, progress bar, and title.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun BackdropCard(
     title: String,
@@ -105,13 +99,14 @@ fun BackdropCard(
     onOverlayClick: (() -> Unit)? = null,
 ) {
     val overlayState = LocalCardOverlayUiState.current
-    var menuExpanded by remember { mutableStateOf(false) }
+    val menu = remember { CardMenuState() }
     Column(
         modifier = modifier
             .width(width)
-            .combinedClickable(
+            .cardMenuClickable(
+                menu = menu,
+                hasMenu = actions.hasMenu(),
                 onClick = onClick,
-                onLongClick = if (!actions.hasMenu()) null else { { menuExpanded = true } },
             ),
     ) {
         Box(
@@ -237,8 +232,7 @@ fun BackdropCard(
         }
 
         MediaCardContextMenu(
-            expanded = menuExpanded,
-            onDismiss = { menuExpanded = false },
+            menu = menu,
             actions = actions,
             isPlayed = userState?.played == true,
             isFavorite = userState?.isFavorite == true,
