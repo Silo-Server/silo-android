@@ -33,10 +33,12 @@ import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
 import coil3.compose.asPainter
 import coil3.imageLoader
 import coil3.memory.MemoryCache
 import coil3.decode.DataSource
+import coil3.network.HttpException
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import kotlinx.coroutines.Dispatchers
@@ -119,6 +121,7 @@ private fun decodeThumbhashPainter(hash: String): BitmapPainter? =
  *   by the URL would miss the cache every time. Must still be unique per image.
  * @param onError Optional signal that the fetch or decode failed, so the caller
  *   can retire the URL and fall back rather than leave an empty box.
+ * @param onMissing Also called when the server reports HTTP 404 or 410.
  * @param defaultArtwork For posters, covers and stills: when the image is
  *   missing or fails to load and there is no ThumbHash, show [DefaultArtwork]
  *   with this kind's mark instead of the flat placeholder. Null keeps the
@@ -149,6 +152,7 @@ fun ThumbhashImage(
      * keep the opening card's artwork while the full-size image loads.
      */
     holdPreviousImage: Boolean = false,
+    onMissing: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val deferPresentationWhile = LocalImagePresentationDeferral.current
@@ -206,6 +210,13 @@ fun ThumbhashImage(
     // back to the default artwork.
     var failed by remember(url) { mutableStateOf(false) }
     val failedArtwork = defaultArtwork?.takeIf { failed && !hasUsableThumbhash }
+    val reportError: (AsyncImagePainter.State.Error) -> Unit = { error ->
+        failed = true
+        when ((error.result.throwable as? HttpException)?.response?.code) {
+            404, 410 -> onMissing?.invoke()
+        }
+        onError?.invoke()
+    }
 
     val model = remember(url, decodeSizePx, crossfadeMillis, cacheKey) {
         ImageRequest.Builder(context)
@@ -242,10 +253,7 @@ fun ThumbhashImage(
                 rememberLoaded()
                 onSuccess?.invoke()
             },
-            onError = {
-                failed = true
-                onError?.invoke()
-            },
+            onError = reportError,
             modifier = when {
                 transparent || placeholder != null -> modifier
                 else -> modifier.background(DefaultPlaceholderColor)
@@ -341,10 +349,7 @@ fun ThumbhashImage(
                     presentFullImage()
                 }
             },
-            onError = {
-                failed = true
-                onError?.invoke()
-            },
+            onError = reportError,
             modifier = Modifier
                 .fillMaxSize()
                 .then(
