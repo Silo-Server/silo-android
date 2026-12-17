@@ -3,6 +3,8 @@ package org.siloserver.silo.common.direct
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -885,6 +887,18 @@ class SiloDirectCoordinatorTest {
         override fun dismissAction(actionId: String, planId: String?) = answered("dismiss $actionId" + (planId?.let { " $it" } ?: ""))
         override fun sampleFailed(sampleId: String) = answered("sampleFailed $sampleId")
         override fun recordReading(reading: org.siloserver.direct.Reading) = answered("reading ${reading.sampleId} ${reading.kbps}")
+
+        /** What each `openProbe` answers, in order: a thrown failure, or the URL. */
+        val probeAnswers = ArrayDeque<Any>()
+        override suspend fun openProbe(sizeBytes: Long, bearer: String): DirectProbeUrl {
+            calls += "openProbe $sizeBytes $bearer"
+            return when (val next = probeAnswers.removeFirstOrNull() ?: "http://127.0.0.1:9/p/token") {
+                is Throwable -> throw next
+                else -> DirectProbeUrl(next as String)
+            }
+        }
+        var comparison = DirectSpeedComparison(null, null)
+        override fun speedComparison(): DirectSpeedComparison = comparison
         override fun status(): DirectStatus = current
         override suspend fun close() {
             closeFailure?.let { throw it }
@@ -1586,6 +1600,129 @@ class SiloDirectCoordinatorTest {
         }
 
         override suspend fun isOwnLogin(account: DirectAccount): Boolean = ownLogin
+    }
+
+    // Speed tests (contract v1 step 10)
+
+    private fun directStatus() = DirectStatus("active", "direct", "direct", "", emptyList(), emptyList())
+
+    private val probeReading = org.siloserver.direct.Reading(
+        transport = org.siloserver.direct.Reading.Transport.REGULAR, kbps = 80_000, bytes = 10, ms = 1, startedUnixMs = 1, lanes = 1,
+        source = org.siloserver.direct.Reading.Source.QUICK, protocol = org.siloserver.direct.Reading.HttpProtocol.H2, lowerBound = false,
+    )
+
+    @Test
+    fun `a Direct speed leg runs only for the account's own login off the Local route, and asks the bundle nothing otherwise`() = runTest {
+        val direct = started()
+        assertTrue(direct.runsDirectSpeedLeg(own))
+        for (other in listOf(own.copy(credentialGenerationId = "borrowed"), own.copy(accountId = "local-2"))) {
+            assertFalse(direct.runsDirectSpeedLeg(other))
+            assertEquals(DirectProbeOpening.NoLeg, direct.openSpeedProbe(other, 1, "bearer"))
+        }
+        direct.localRoute("entry-1")
+        runCurrent()
+        assertFalse(direct.runsDirectSpeedLeg(own))
+        assertEquals(DirectProbeOpening.NoLeg, direct.openSpeedProbe(own, 1, "bearer"))
+        assertTrue(clients.single().calls.none { it.startsWith("openProbe") })
+
+        direct.localRoute(null)
+        runCurrent()
+        val opened = assertIs<DirectProbeOpening.Opened>(direct.openSpeedProbe(own, 500, "bearer"))
+        assertEquals("http://127.0.0.1:9/p/token", opened.probe.url)
+        assertEquals(listOf("openProbe 500 bearer"), clients.single().calls.filter { it.startsWith("openProbe") })
+    }
+
+    @Test
+    fun `a first not_ready waits for a direct path and asks once more`() = runTest {
+        val direct = started()
+        val client = clients.single()
+        client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
+        val opening = async { direct.openSpeedProbe(own, 500, "bearer") }
+        advanceTimeBy(SiloDirectCoordinator.PROBE_PATH_WAIT_MS - 1)
+        assertEquals(1, client.calls.count { it.startsWith("openProbe") }, "no second call before the path is up")
+        client.out.emit(directStatus())
+        runCurrent()
+
+        assertIs<DirectProbeOpening.Opened>(opening.await())
+        assertEquals(2, client.calls.count { it.startsWith("openProbe") })
+    }
+
+    @Test
+    fun `no direct path within the wait is Direct unavailable, and a second not_ready too, with one retry only`() = runTest {
+        val direct = started()
+        val client = clients.single()
+        client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
+        val waited = async { direct.openSpeedProbe(own, 500, "bearer") }
+        advanceTimeBy(SiloDirectCoordinator.PROBE_PATH_WAIT_MS + 1)
+        assertEquals(DirectProbeOpening.Unavailable, waited.await())
+        assertEquals(1, client.calls.count { it.startsWith("openProbe") })
+
+        client.calls.clear()
+        client.out.emit(directStatus())
+        runCurrent()
+        client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
+        client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
+        client.probeAnswers += "http://127.0.0.1:9/p/never"
+        assertEquals(DirectProbeOpening.Unavailable, direct.openSpeedProbe(own, 500, "bearer"))
+        assertEquals(2, client.calls.count { it.startsWith("openProbe") })
+
+        // Any other failure is not retried.
+        client.probeAnswers.clear()
+        client.calls.clear()
+        client.probeAnswers += SiloDirectException(ErrorCode.INTERNAL)
+        assertEquals(DirectProbeOpening.Unavailable, direct.openSpeedProbe(own, 500, "bearer"))
+        assertEquals(1, client.calls.count { it.startsWith("openProbe") })
+    }
+
+    @Test
+    fun `a speed reading reaches only the client of its identity`() = runTest {
+        val direct = started()
+        assertTrue(direct.recordSpeedReading(own, probeReading))
+        assertFalse(direct.recordSpeedReading(own.copy(credentialGenerationId = "borrowed"), probeReading))
+        assertFalse(direct.recordSpeedReading(own.copy(accountId = "local-2"), probeReading))
+        assertEquals(listOf("reading  80000"), clients.single().calls.filter { it.startsWith("reading") })
+        // Recording asks the bundle for no transport and opens no probe: it wakes no engine.
+        assertTrue(clients.single().calls.none { it == "transport" || it.startsWith("openProbe") })
+
+        val stopped = coordinator()
+        assertFalse(stopped.recordSpeedReading(own, probeReading))
+        assertNull(stopped.speedComparison())
+    }
+
+    @Test
+    fun `a Direct leg's reading goes only to the client that opened its probe`() = runTest {
+        val direct = started()
+        val speedTests = SiloDirectSpeedTests(coordinator = { direct }, bearer = { "bearer" })
+        val directReading = probeReading.copy(transport = org.siloserver.direct.Reading.Transport.DIRECT)
+        val first = assertIs<DirectProbeOpening.Opened>(speedTests.openProbe(own, 500))
+        speedTests.recordDirect(first.binding, directReading)
+        assertEquals(listOf("reading  80000"), clients.single().calls.filter { it.startsWith("reading") })
+
+        // The client is replaced during the leg: the new one serves the same account, and gets nothing.
+        val opened = assertIs<DirectProbeOpening.Opened>(speedTests.openProbe(own, 500))
+        direct.update(account.copy(deviceId = "device-2"))
+        runCurrent()
+        assertEquals(2, clients.size)
+        speedTests.recordDirect(opened.binding, directReading)
+        assertEquals(1, clients.first().calls.count { it.startsWith("reading") })
+        assertEquals(0, clients.first().answersAfterClose)
+        assertTrue(clients.last().calls.none { it.startsWith("reading") })
+
+        // Closed with no successor: nothing either.
+        val last = assertIs<DirectProbeOpening.Opened>(speedTests.openProbe(own, 500))
+        direct.update(account.copy(deviceId = "device-2", signedIn = false))
+        runCurrent()
+        speedTests.recordDirect(last.binding, directReading)
+        assertTrue(clients.last().calls.none { it.startsWith("reading") })
+        assertEquals(0, clients.last().answersAfterClose)
+    }
+
+    @Test
+    fun `the speed comparison is the served client's`() = runTest {
+        val direct = started()
+        val held = DirectSpeedComparison(DirectSpeedReading(90_000, false, 5, 30), null)
+        clients.single().comparison = held
+        assertEquals(held, direct.speedComparison())
     }
 
     private companion object {

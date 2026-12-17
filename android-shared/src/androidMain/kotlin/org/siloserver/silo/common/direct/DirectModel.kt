@@ -132,6 +132,16 @@ interface DirectClient {
     fun dismissAction(actionId: String, planId: String? = null)
     fun sampleFailed(sampleId: String)
     fun recordReading(reading: Reading)
+
+    /**
+     * The one loopback URL of a Direct speed probe of [sizeBytes], whose
+     * request the bundle sends with [bearer] and the device ID. Throws
+     * `not_ready` when no direct path is ready in time.
+     */
+    suspend fun openProbe(sizeBytes: Long, bearer: String): DirectProbeUrl
+
+    /** The direct and regular readings the bundle holds, side by side. */
+    fun speedComparison(): DirectSpeedComparison
     /** The status now, read from the bundle rather than the last one delivered. */
     fun status(): DirectStatus
     suspend fun close()
@@ -160,6 +170,31 @@ class DirectRoute(
 ) {
     // The plan holds loopback URLs with a per-open token: no log line shows it.
     override fun toString(): String = "DirectRoute(planId=$planId, executor=$executor, mediaTransport=${mediaTransport.wire})"
+}
+
+/** A Direct probe's loopback URL. It carries a per-open token: no log line shows it. */
+class DirectProbeUrl(val url: String) {
+    override fun toString(): String = "DirectProbeUrl(<redacted>)"
+}
+
+/** A reading the bundle holds, [ageSeconds] old. */
+data class DirectSpeedReading(val kbps: Long, val lowerBound: Boolean, val startedUnixMs: Long, val ageSeconds: Long)
+
+/** A bundle `Comparison`, in the app's own types: a reading is null when none is held. */
+data class DirectSpeedComparison(val direct: DirectSpeedReading?, val regular: DirectSpeedReading?)
+
+/** How opening a Direct speed probe went ([SiloDirectCoordinator.openSpeedProbe]). */
+sealed interface DirectProbeOpening {
+    /** No client serves the identity, or the Local route is active: no Direct leg, and nothing was asked of the bundle. */
+    data object NoLeg : DirectProbeOpening
+
+    /** The bundle found no direct path (`not_ready` twice) or refused: Direct unavailable. */
+    data object Unavailable : DirectProbeOpening
+
+    /** Opened by the client [binding] names: the leg's reading goes to that client alone. */
+    class Opened(val probe: DirectProbeUrl, val binding: DirectBinding) : DirectProbeOpening {
+        override fun toString(): String = "Opened(<redacted>)"
+    }
 }
 
 fun interface DirectClientFactory {

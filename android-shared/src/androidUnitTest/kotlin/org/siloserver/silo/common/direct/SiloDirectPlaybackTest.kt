@@ -70,6 +70,8 @@ class SiloDirectPlaybackTest {
         override fun dismissAction(actionId: String, planId: String?) = Unit
         override fun sampleFailed(sampleId: String) = Unit
         override fun recordReading(reading: org.siloserver.direct.Reading) = Unit
+        override suspend fun openProbe(sizeBytes: Long, bearer: String) = error("no probe here")
+        override fun speedComparison() = DirectSpeedComparison(null, null)
         override fun status() = DirectStatus("off", "regular", "regular", "", emptyList(), emptyList())
         override suspend fun close() = Unit
     }

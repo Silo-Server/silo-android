@@ -65,6 +65,10 @@ internal fun buildPlayerOkHttpClient(
         .writeTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
+        // A Silo Direct gateway URL never goes to the device's proxy. Every
+        // client built from this one (HTTP/1.1, sidecar subtitles, parallel
+        // ranges) keeps the selector.
+        .proxySelector(LoopbackDirectProxySelector())
         .addInterceptor(playerFetchLog)
         // Network interceptors run once for the initial request and again for
         // every redirect follow-up. This is the last boundary before bytes
