@@ -71,7 +71,25 @@ internal class DirectPathSearch(
         data object Searching : Verdict
     }
 
-    private var status: DirectStatus? = null
+    /** The client's latest status, as the bundle reported it. */
+    private var reported: DirectStatus? = null
+    /**
+     * What the bundle listed when the network changed, for as long as the
+     * search that change began lasts: the old network's, which the bundle may
+     * go on reporting until it has noticed the change itself.
+     */
+    private var staleFacts = emptySet<String>()
+    /** The latest status without what the old network left in it ([staleFacts]). */
+    private val status: DirectStatus?
+        get() {
+            val reported = reported ?: return null
+            if (staleFacts.isEmpty()) return reported
+            return reported.copy(
+                facts = reported.facts - staleFacts,
+                // On Automatic a standing fact is the reason as well; without it the engine is confirming a path.
+                adviceReason = if (reported.adviceReason in staleFacts) "path_unconfirmed" else reported.adviceReason,
+            )
+        }
     private var localRoute = false
     private var began: Long? = null
     private var timer: Job? = null
@@ -79,8 +97,6 @@ internal class DirectPathSearch(
     private var endings = 0L
     /** The search under way met a fact of the bundle's: no start waits on it, the fact gone again or not. */
     private var metFact = false
-    /** Facts the status listed when the network changed: the old network's, not counted until the bundle has reported without them. */
-    private var staleFacts = emptySet<String>()
     /** When a search last ran out with no path ([now]); null with no such finding. */
     private var foundNothingAt: Long? = null
     /** Moves on every change a waiting start must look at again, a search's end among them. */
@@ -97,12 +113,12 @@ internal class DirectPathSearch(
     }
 
     /** The client's latest status: a search begins when its engine starts or it loses its path, and ends with a path or a stopped engine. */
-    fun observe(reported: DirectStatus) {
-        // The bundle may not have noticed a network change yet and still list what the old network left.
-        staleFacts = staleFacts intersect reported.facts.toSet()
-        val next = if (staleFacts.isEmpty()) reported else reported.copy(facts = reported.facts - staleFacts)
+    fun observe(latest: DirectStatus) {
         val before = status
-        status = next
+        // The bundle has noticed a network change once it reports without what the old network left.
+        staleFacts = staleFacts intersect latest.facts.toSet()
+        reported = latest
+        val next = status ?: return
         when {
             hasPath(next) -> {
                 if (began != null) log("direct search: path direct")
@@ -149,24 +165,22 @@ internal class DirectPathSearch(
     }
 
     /**
-     * The default network changed: a finding goes ([rearm]), and so do the
-     * facts of the last status, which were the old network's: they are not
-     * counted again until the bundle has reported without them, since it may
-     * notice the change later than this does. An engine running with no
-     * path looks again on the new network, so its search begins again there. A
-     * start waiting on the search it replaces waits on, no longer than it would
-     * have ([await]).
+     * The default network changed: a finding goes ([rearm]), and an engine
+     * running with no path looks again on the new network, so its search
+     * begins again there. A start waiting on the search it replaces waits on,
+     * no longer than it would have ([await]). The bundle may notice the change
+     * later than this does: the facts it lists now are the old network's, and
+     * for as long as that search lasts they are not counted, as a fact or as
+     * the reason, until the bundle has reported without them.
      */
     fun networkChanged() {
         rearm("network change")
         val last = status ?: return
-        staleFacts = staleFacts + last.facts
-        val status = last.copy(facts = emptyList())
-        this.status = status
-        if (localRoute || !running(status) || hasPath(status)) return
+        if (localRoute || !running(last) || hasPath(last)) return
         // The new search takes the old one's place: a start waiting on the old one waits on.
         if (began != null) log("direct search: ended (network change)")
         stop()
+        staleFacts = reported?.facts.orEmpty().filterTo(mutableSetOf()) { it in FINDINGS }
         begin("network change")
         changes.value++
     }
@@ -174,10 +188,9 @@ internal class DirectPathSearch(
     /** The client is gone: everything known about its engine goes with it. */
     fun reset() {
         end()
-        status = null
+        reported = null
         localRoute = false
         foundNothingAt = null
-        staleFacts = emptySet()
         changes.value++
     }
 
@@ -285,6 +298,7 @@ internal class DirectPathSearch(
         timer?.cancel()
         timer = null
         began = null
+        staleFacts = emptySet()
     }
 
     private fun running(s: DirectStatus?) = s?.engine == "starting" || s?.engine == "active"
