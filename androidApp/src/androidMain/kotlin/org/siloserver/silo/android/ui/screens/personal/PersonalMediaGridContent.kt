@@ -57,8 +57,6 @@ import org.siloserver.silo.android.ui.components.rememberShimmerProgress
 import org.siloserver.silo.android.ui.components.MediaCardContextMenu
 import org.siloserver.silo.android.ui.components.rememberBrowseItemCardActions
 import org.siloserver.silo.common.ui.components.SpoilerImage
-import org.siloserver.silo.common.overlays.CardOverlayVariant
-import org.siloserver.silo.common.overlays.CardWatchStatusBadge
 import org.siloserver.silo.overlays.CardWatchStatus
 import org.siloserver.silo.common.overlays.CardOverlays
 import org.siloserver.silo.common.overlays.LocalCardOverlayUiState
@@ -397,16 +395,11 @@ fun MediaGridItem(
                 modifier = Modifier.fillMaxSize(),
             )
 
-            if (overlayState.enabled) {
-                CardOverlays(
-                    data = OverlayDataExtractor.fromBrowseItem(item),
-                    prefs = overlayState.prefs,
-                    variant = CardOverlayVariant.Poster,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-
-            CardWatchStatusBadge(CardWatchStatus.of(userState), Modifier.fillMaxSize())
+            CardOverlays(
+                data = if (overlayState.enabled) OverlayDataExtractor.fromBrowseItem(item) else null,
+                prefs = overlayState.prefs,
+                watchStatus = CardWatchStatus.of(userState),
+            )
         }
 
         androidx.compose.material3.Text(

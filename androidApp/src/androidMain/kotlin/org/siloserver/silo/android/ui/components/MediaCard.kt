@@ -44,7 +44,6 @@ import java.util.UUID
 import org.siloserver.silo.common.cards.LocalCardPresentation
 import org.siloserver.silo.common.overlays.CardOverlayVariant
 import org.siloserver.silo.common.overlays.CardOverlays
-import org.siloserver.silo.common.overlays.CardWatchStatusBadge
 import org.siloserver.silo.common.overlays.LocalCardOverlayUiState
 import org.siloserver.silo.model.catalog.MediaItemUserState
 import org.siloserver.silo.model.catalog.isAudiobookItemType
@@ -209,27 +208,15 @@ fun MediaCard(
                 defaultArtwork = DefaultArtworkKind.forItemType(type),
             )
 
-            // Card-overlay badge layer (resolution / audio / ratings, etc.).
-            // Sits over the image but under the watch status and progress so
-            // those remain visually on top. Gated on the admin/user enable
-            // flag and only when the caller supplied overlay data.
             val hasProgressBar = progress != null && progress > 0f
-            if (overlayState.enabled && overlay != null) {
-                CardOverlays(
-                    data = overlay,
-                    prefs = overlayState.prefs,
-                    variant = CardOverlayVariant.Poster,
-                    hasProgressBar = hasProgressBar,
-                    modifier = Modifier.fillMaxSize(),
-                    cardWidth = width.takeIf { widthIsExact && it.isSpecified },
-                )
-            }
-
-            // Watched check or episodes left, top-right, on poster-shaped
-            // artwork whether or not badges are on (web CardWatchStatus).
-            if (artworkAspectRatio <= 1f) {
-                CardWatchStatusBadge(CardWatchStatus.of(userState), Modifier.fillMaxSize())
-            }
+            CardOverlays(
+                data = overlay.takeIf { overlayState.enabled },
+                prefs = overlayState.prefs,
+                variant = if (artworkAspectRatio > 1f) CardOverlayVariant.Wide else CardOverlayVariant.Poster,
+                watchStatus = CardWatchStatus.of(userState),
+                hasProgressBar = hasProgressBar && artworkAspectRatio <= 1f,
+                cardWidth = width.takeIf { widthIsExact && it.isSpecified },
+            )
 
             if (badge != null) {
                 Text(

@@ -5,9 +5,7 @@ import org.siloserver.silo.model.catalog.MediaItemUserState
 /**
  * What a poster's top-right corner shows (web `CardWatchStatus`): a check on a
  * watched title, the episodes a started, unfinished series or season has
- * left, or nothing. It is not a setting: every poster card draws it, whether
- * or not badges are on, and wide cards never do. Sized by
- * [WATCH_STATUS_SIZE] and inset by [EDGE_INSET].
+ * left, or nothing. Watch status is independent of optional metadata.
  */
 sealed interface CardWatchStatus {
     /** Nothing to draw. */
