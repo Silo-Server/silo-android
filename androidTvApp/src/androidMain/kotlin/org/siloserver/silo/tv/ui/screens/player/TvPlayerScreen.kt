@@ -137,6 +137,7 @@ import org.siloserver.silo.common.pip.SiloPictureInPictureCoordinator
 import org.siloserver.silo.common.pip.SiloPictureInPicturePlaybackState
 import org.siloserver.silo.common.pip.SiloPictureInPictureSurface
 import org.siloserver.silo.common.player.allowsAudioDelay
+import org.siloserver.silo.common.player.streamMayTakeLocalRoute
 import org.siloserver.silo.common.player.videoPlayerViewport
 import org.siloserver.silo.common.player.videoViewportBounds
 import org.siloserver.silo.common.player.ActivePlayerHolder
@@ -2363,8 +2364,8 @@ fun TvPlayerScreen(
             transformations = plan?.executableMedia3ClientTransformations().orEmpty(),
             runtimeCorrections = plan?.runtimeCorrections.orEmpty(),
             activeClaims = plan?.activeOriginalHttpClaims().orEmpty(),
-            // Watch Party playback stays on the saved address.
-            allowsLocalRoute = roomId.isNullOrBlank(),
+            // Watch Party playback stays on the saved address, but on a Direct-only device.
+            allowsLocalRoute = streamMayTakeLocalRoute(inWatchParty = !roomId.isNullOrBlank(), plan),
             plannedBitrateBps = plannedProgressiveBitrateBps(plan, delivery),
         )
         state.sessionId?.let { sessionId ->
@@ -2436,8 +2437,8 @@ fun TvPlayerScreen(
             transformations = plan?.executableMedia3ClientTransformations().orEmpty(),
             runtimeCorrections = plan?.runtimeCorrections.orEmpty(),
             activeClaims = plan?.activeOriginalHttpClaims().orEmpty(),
-            // Watch Party playback stays on the saved address.
-            allowsLocalRoute = roomId.isNullOrBlank(),
+            // Watch Party playback stays on the saved address, but on a Direct-only device.
+            allowsLocalRoute = streamMayTakeLocalRoute(inWatchParty = !roomId.isNullOrBlank(), plan),
             plannedBitrateBps = plannedProgressiveBitrateBps(plan, delivery),
         )
         // The same plan, remounted: its coming wait is a reload, not a stall.

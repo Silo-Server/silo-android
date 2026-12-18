@@ -165,9 +165,10 @@ data class VideoPlayerMediaSpec(
      */
     val activeClaims: List<String> = emptyList(),
     /**
-     * Whether this stream may take the active server's local route. False for
-     * Watch Party playback, which stays on the saved address it can always
-     * remount from.
+     * Whether this stream may take the active server's local route
+     * ([streamMayTakeLocalRoute]). False for Watch Party playback, which stays
+     * on the saved address it can always remount from, except a Direct-only
+     * member's, which plays a regular plan only on that route (Silo rule 5).
      */
     val allowsLocalRoute: Boolean = false,
     /**

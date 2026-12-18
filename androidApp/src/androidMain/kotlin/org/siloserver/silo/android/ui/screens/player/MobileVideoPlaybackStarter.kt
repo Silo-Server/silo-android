@@ -426,7 +426,8 @@ internal class MobileVideoPlaybackStarter(
 
             if (!ownerCurrent() || profileId != expectedMetadataOwner.profileId || serverUrl != expectedMetadataOwner.serverUrl)
                 return failure(request.contentId, MobilePlayerStartErrors.IDENTITY_CHANGED + MobilePlayerStartErrors.VIEWER_CHANGED_BEFORE_ADMISSION, diagnosticsCode = PlaybackDiagnosticsCode.START_REQUEST)
-            // Watch Party playback stays on the saved address, admission included.
+            // Watch Party playback stays on the saved address, admission included, unless its attempt
+            // asks Silo Direct: the shared start decides that, for the request as for the stream.
             val allowsLocalRoute = request.roomId.isNullOrBlank() && room == null
             // A rung picked in the player on this file keeps the cap that pick played at.
             val maxBitrateKbps = startBandwidthCapKbps(

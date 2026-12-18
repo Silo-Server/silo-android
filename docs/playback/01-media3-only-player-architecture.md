@@ -450,7 +450,8 @@ runs it, and `SpeedTestMeter` (`shared/`) holds its arithmetic, which
   is never kept, the server's or this device's, and one dated ahead of the
   device's clock counts as now. A start sends the highest current one only to
   that server, and only when its media takes that route (a Watch Party start
-  stays on the saved address). A network change (lost, or another network
+  stays on the saved address, except on a Direct-only device, whose regular
+  plan plays only on its Local route). A network change (lost, or another network
   handle, transport, metering, VPN state, or this server's local route coming
   or going) or a server change discards the readings in hand, and the next
   check looks for the new connection's.

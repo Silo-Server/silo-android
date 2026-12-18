@@ -196,6 +196,8 @@ val playerInfraModule = module {
             bufferingQualityMode = { playerSettings.bufferingQualityModeFlow.first() },
             // Only this manager's plans play in this process's player.
             routes = get<org.siloserver.silo.common.direct.SiloDirectPlayback>(),
+            directOnlyUpdates = org.siloserver.silo.common.direct.SiloDirect.states
+                .map { it?.directOnly == true }.distinctUntilChanged(),
         ).also { manager ->
             // The process's one handler of Silo Direct plan actions, from the moment the
             // video session manager exists (contract v1 step 8).
