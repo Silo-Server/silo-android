@@ -38,8 +38,36 @@ fun interface PlaybackMediaTransport {
      * [MediaTransportAdvice.Send]. A Direct-only device follows Silo rule 5
      * there too: [MediaTransportAdvice.LocalOnly] or
      * [MediaTransportAdvice.Stop]. Everything else is not eligible.
+     * [decided]: the start already waited for [scope] before its journal lock
+     * ([awaitDirect] or [awaitRuleFive]), so the wait for its stored path and
+     * client is not made again.
      */
-    suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot): MediaTransportAdvice = MediaTransportAdvice.NotEligible
+    suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot, decided: Boolean = false): MediaTransportAdvice = MediaTransportAdvice.NotEligible
+
+    /**
+     * [awaitDirect] for a Watch Party start, which asks Silo Direct on a
+     * Direct-only device alone: the one wait such a start makes, before its
+     * journal lock, and only while [followsRuleFive] answers true. It waits
+     * as [awaitDirect] does for the stored connection path and the client,
+     * never for Direct on an Automatic device. Asks no advice. Answers
+     * whether it made that wait for [scope] (false: the start did not follow
+     * rule 5 then, and nothing was waited for).
+     */
+    suspend fun awaitRuleFive(scope: AuthScopeSnapshot): Boolean = false
+
+    /**
+     * Whether a start [scope] sends must follow Silo rule 5, as the setting
+     * stands now: its account's connection path is Direct only, or not known
+     * yet. Waits for nothing and asks the client nothing, so it may be read
+     * under the journal lock, before the advice and again after it. A Watch
+     * Party start asks Silo Direct only while this holds before the advice,
+     * and keeps the answer only while it still holds after. A start that may
+     * ask and goes out with no answer from Silo Direct is marked: Local-only
+     * ([org.siloserver.silo.model.playback.PlaybackPlanV3.localOnlyScope])
+     * when this held at both reads, else unanswered
+     * ([org.siloserver.silo.model.playback.PlaybackPlanV3.unansweredScope]).
+     */
+    fun followsRuleFive(scope: AuthScopeSnapshot): Boolean = false
 
     companion object {
         /** No Silo Direct: every request goes out without `media_transport`. */

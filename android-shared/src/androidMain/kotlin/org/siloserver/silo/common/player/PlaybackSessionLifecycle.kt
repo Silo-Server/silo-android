@@ -401,6 +401,33 @@ class PlaybackSessionLifecycle(
             pendingActiveSessionPublication?.replacementSessionId == sessionId
     }
 
+    /**
+     * Rolls back, with the manager's, a deferred replacement whose
+     * predecessor is [sessionId] (a next item or another version staged while
+     * [sessionId] plays): its session stops, and [sessionId] is this
+     * lifecycle's own again, its reporter not restarted. Nothing when no
+     * replacement is staged over [sessionId]. When the manager no longer
+     * holds the replacement as staged (it stopped it on its own, or settled
+     * it), the replacement is stopped here instead: either way [sessionId] is
+     * this lifecycle's own for the stop that follows, and no reporter runs
+     * for the replacement.
+     */
+    private suspend fun rollbackStagedOver(sessionId: String) = mutex.withLock {
+        val pending = pendingActiveSessionPublication
+            ?.takeIf { it.predecessor.lastAdoptedSessionId == sessionId }
+            ?: return@withLock
+        val replacement = pending.replacementSessionId
+        if ((_state.value as? SessionState.Active)?.session?.sessionId != replacement) return@withLock
+        if (!sessionManager.rollbackUnpublishedVideoSession(replacement) && replacement != sessionId) {
+            withContext(NonCancellable) { sessionManager.stopSession(replacement) }
+        }
+        pendingActiveSessionPublication = null
+        cancelRecoveryJobs()
+        reporterJob?.cancel()
+        reporterJob = null
+        restoreActiveSessionSnapshot(pending.predecessor, restartReporter = false)
+    }
+
     private fun captureActiveSessionSnapshot(): ActiveSessionSnapshot =
         ActiveSessionSnapshot(
             state = _state.value,
@@ -659,7 +686,16 @@ class PlaybackSessionLifecycle(
     suspend fun stopTerminalSessionIfCurrent(
         expectedSessionId: String,
         isCurrent: () -> Boolean,
+        /**
+         * The stop is the screen's own (Silo Direct's stop or restart): a replacement
+         * staged over [expectedSessionId] is rolled back first
+         * ([rollbackStagedOver]), so the session on screen is stopped and not
+         * skipped as one whose ownership moved, and nothing staged publishes
+         * over the stop.
+         */
+        endStaged: Boolean = false,
     ): Boolean {
+        if (endStaged) rollbackStagedOver(expectedSessionId)
         stop(expectedSessionId = expectedSessionId)
         currentCoroutineContext().ensureActive()
         return isCurrent()

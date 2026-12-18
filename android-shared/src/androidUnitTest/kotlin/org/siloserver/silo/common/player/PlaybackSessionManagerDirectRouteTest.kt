@@ -190,6 +190,8 @@ class PlaybackSessionManagerDirectRouteTest {
         @Volatile
         var nowMs = 1_700_000_000_000L
         val startBodies = Collections.synchronizedList(mutableListOf<JsonObject>())
+        /** Per start: whether its request was kept on the saved address. */
+        val startsOnSavedAddress = Collections.synchronizedList(mutableListOf<Boolean>())
         val replanBodies = Collections.synchronizedList(mutableListOf<JsonObject>())
         val stopped = Collections.synchronizedList(mutableListOf<String>())
         val routeEvents = Collections.synchronizedList(mutableListOf<JsonObject>())
@@ -197,9 +199,15 @@ class PlaybackSessionManagerDirectRouteTest {
         var probeEstimate: Int? = null
         /** How many replans the server still refuses with a problem and no decision. */
         val replanRefusals = java.util.concurrent.atomic.AtomicInteger(0)
+        /** Holds the server's reply to the next start until completed, as a slow server. */
+        @Volatile
+        var startGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         /** Holds the server's reply to the next replan until completed, as a slow server; a replan cancelled meanwhile got none. */
         @Volatile
         var replanGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        /** Holds the server's reply to the next stop, once it is in [stopped], until completed. */
+        @Volatile
+        var stopGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         private val identity = Identity()
         private val journal = object : PlaybackJournalStore {
             var entries = emptyList<PlaybackJournalEntry>()
@@ -228,6 +236,8 @@ class PlaybackSessionManagerDirectRouteTest {
                     path == "/api/v2/account/me" -> reply("""{"id":"account-1","username":"test","email":"","role":"user"}""")
                     path == "/api/v2/playback/start" -> {
                         startBodies += body()
+                        startsOnSavedAddress += request.headers[org.siloserver.silo.network.localroute.LocalRouteHeaders.SAVED_ADDRESS] == "1"
+                        startGate?.also { startGate = null }?.await()
                         starts.removeFirstOrNull()?.let { reply(wire(it), HttpStatusCode.Created) } ?: unqueued("start")
                     }
                     path.endsWith("/replan") -> {
@@ -250,6 +260,7 @@ class PlaybackSessionManagerDirectRouteTest {
                     request.method == HttpMethod.Delete -> {
                         val stop = body()
                         stopped += path.substringAfterLast('/')
+                        stopGate?.also { stopGate = null }?.await()
                         reply("""{"stop_id":${stop["stop_id"]},"outcome":"stopped"}""")
                     }
                     else -> error("Unexpected request ${request.method.value} $path")
@@ -258,6 +269,8 @@ class PlaybackSessionManagerDirectRouteTest {
         ) { install(ContentNegotiation) { json(SiloJson) } }
         /** The app's active Local route, as the manager watches it. */
         val localRoutes = kotlinx.coroutines.flow.MutableStateFlow<org.siloserver.silo.network.localroute.LocalRoute?>(null)
+        /** The connection path's changes, as the manager watches them ([directOnly]). */
+        val directOnlyChanges = kotlinx.coroutines.flow.MutableStateFlow(false)
         private val sequenced = SequencedPlayback(
             PlaybackV2Api(client, ApiV2Gate.Unrestricted), identity, identity, journal,
             mediaTransport = object : PlaybackMediaTransport {
@@ -266,6 +279,13 @@ class PlaybackSessionManagerDirectRouteTest {
                     directWait?.also { directWait = null }?.await()
                 }
                 override suspend fun advise(scope: AuthScopeSnapshot): MediaTransportAdvice { asked++; return advice }
+                // The coordinator's setting, which the session manager reads from the opener.
+                override fun followsRuleFive(scope: AuthScopeSnapshot): Boolean = opener.directOnly
+                // A party start waits as any start does, only while it follows rule 5.
+                override suspend fun awaitRuleFive(scope: AuthScopeSnapshot): Boolean {
+                    if (opener.directOnly) awaitDirect(scope)
+                    return opener.directOnly
+                }
             },
         ) { java.util.UUID.randomUUID().toString() }
         val manager = PlaybackSessionManager(
@@ -279,15 +299,28 @@ class PlaybackSessionManagerDirectRouteTest {
             routes = opener,
             localRoute = { localRoute },
             localRouteUpdates = localRoutes,
+            directOnlyUpdates = directOnlyChanges,
             nowEpochMillis = { nowMs },
         )
+
+        /** Sets the device's connection path, and tells the manager as the app does. */
+        fun directOnly(on: Boolean) {
+            opener.directOnly = on
+            directOnlyChanges.value = on
+        }
 
         /** The app's active Local route. */
         var localRoute: org.siloserver.silo.network.localroute.LocalRoute?
             get() = localRoutes.value
             set(value) { localRoutes.value = value }
 
-        suspend fun start(deferPublication: Boolean = false, watchParty: Boolean = false): ApiResult<VideoSessionStartV3> = manager.startVideoSessionV3(
+        suspend fun start(
+            deferPublication: Boolean = false,
+            watchParty: Boolean = false,
+            preparation: org.siloserver.silo.model.playback.WatchPartyPreparation? = null,
+            /** False: an attempt that never asks Silo Direct (as Cast or an audiobook). */
+            headerAuthenticatedMedia: Boolean = true,
+        ): ApiResult<VideoSessionStartV3> = manager.startVideoSessionV3(
             fileId = 42,
             profileId = "profile-1",
             capabilities = ClientCodecCapabilities(codecsVideo = listOf("hevc"), codecsAudio = listOf("eac3"), containers = listOf("mkv")),
@@ -298,12 +331,18 @@ class PlaybackSessionManagerDirectRouteTest {
             startPosition = 0.0,
             subtitleFidelityPreference = SubtitleFidelityPreference.PRESERVE,
             deferPublication = deferPublication,
-            headerAuthenticatedMedia = true,
-            watchParty = watchParty,
+            headerAuthenticatedMedia = headerAuthenticatedMedia,
+            watchPartyPreparation = preparation,
+            watchParty = watchParty || preparation != null,
         )
 
-        suspend fun ready(deferPublication: Boolean = false, watchParty: Boolean = false) =
-            assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(start(deferPublication, watchParty)).data)
+        suspend fun ready(
+            deferPublication: Boolean = false,
+            watchParty: Boolean = false,
+            preparation: org.siloserver.silo.model.playback.WatchPartyPreparation? = null,
+            headerAuthenticatedMedia: Boolean = true,
+        ) = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(
+            start(deferPublication, watchParty, preparation, headerAuthenticatedMedia)).data)
 
         suspend fun stage(classification: String = "video_decoder_failed"): StagedVideoReplan = assertIs<ApiResult.Success<StagedVideoReplan>>(
             manager.stageActiveVideoSessionReplan(
@@ -1493,10 +1532,12 @@ class PlaybackSessionManagerDirectRouteTest {
         val automatic = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)))
         automatic.opener.answers += { app(it) }
         automatic.ready()
-        // Direct-only, but the attempt never reached Silo Direct (a borrowed identity, Watch Party).
+        // Direct-only, but the attempt never reached Silo Direct (no header-authenticated media, as Cast).
         val unasked = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.NotEligible)
         unasked.opener.directOnly = true
-        unasked.ready()
+        val plan = unasked.ready(headerAuthenticatedMedia = false).plan
+        kotlin.test.assertNull(plan.localOnlyScope)
+        kotlin.test.assertNull(plan.unansweredScope)
         assertEquals(emptyList(), unasked.opener.opened)
     }
 
@@ -2119,13 +2160,13 @@ class PlaybackSessionManagerDirectRouteTest {
         val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
         assertIs<ApiResult.Success<VideoSessionStartV3.Ready>>(harness.manager.commitStagedVideoReplan(harness.stage(), deferPublication = true))
         harness.localRoute = coveringRoute.copy(generation = 2)
-        onDefault { kotlinx.coroutines.delay(100) }
-        assertEquals(emptyList(), screen.restarts, "the replacement has not mounted")
-
-        assertTrue(harness.manager.rollbackUnpublishedVideoSession("s1"))
-
+        // The predecessor is what the screen shows while the replacement is staged: it is the one judged.
         until { screen.restarts.isNotEmpty() }
         assertEquals(listOf("s1"), screen.restarts)
+
+        assertTrue(harness.manager.rollbackUnpublishedVideoSession("s1"))
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(listOf("s1"), screen.restarts, "acted on once")
     }
 
     @Test
@@ -2159,5 +2200,822 @@ class PlaybackSessionManagerDirectRouteTest {
         val refused = assertIs<ApiResult.Error>(harness.start())
         assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, refused.error)
         assertEquals(1, harness.startBodies.size, "no second start over regular")
+    }
+
+    // Silo rule 5 in a Watch Party: a Direct-only member's start, plans and Local route.
+
+    @Test
+    fun `a Direct-only Watch Party start with a path waits, sends direct and opens its plan over Direct`() = runTest {
+        val next = org.siloserver.silo.model.playback.WatchPartyPreparation("room", "transition")
+        for (preparation in listOf(null, next)) {
+            val harness = Harness(decisions(plan("s1")))
+            harness.opener.directOnly = true
+            val ready = harness.ready(watchParty = true, preparation = preparation)
+            assertEquals(1, harness.awaited, "$preparation")
+            assertEquals(1, harness.asked, "$preparation")
+            assertEquals("direct", harness.startBodies.single()["media_transport"]!!.jsonPrimitive.content)
+            assertEquals(listOf("plan-s1"), harness.opener.opened)
+            assertEquals("http://127.0.0.1:41234/d/T1/api/v2/playback/transcode/s1/master.m3u8", ready.plan.stream.url)
+        }
+    }
+
+    @Test
+    fun `a Direct-only Watch Party start with no path gets the stop before anything is sent`() = runTest {
+        val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.Stop)
+        harness.opener.directOnly = true
+        val refused = assertIs<ApiResult.Error>(harness.start(watchParty = true))
+        assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, refused.error)
+        assertEquals(emptyList(), harness.startBodies)
+        assertEquals(emptyList(), harness.stopped, "nothing was allocated")
+        assertEquals(emptyList(), harness.opener.opened)
+    }
+
+    @Test
+    fun `a Direct-only Watch Party start on the Local route plays its regular plan there`() = runTest {
+        for (advice in listOf(MediaTransportAdvice.LocalOnly, MediaTransportAdvice.Send(MEDIA_TRANSPORT_REGULAR, Binding))) {
+            val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = advice)
+            harness.opener.directOnly = true
+            harness.localRoute = coveringRoute
+            harness.opener.answers += { app(it) }
+            val ready = harness.ready(watchParty = true)
+            assertEquals("/api/v2/playback/transcode/s1/master.m3u8", ready.plan.stream.url, "$advice")
+            // The screens mount it on the route, and mounted there it plays on.
+            assertTrue(streamMayTakeLocalRoute(inWatchParty = true, ready.session.playbackPlan), "$advice")
+            val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+            harness.manager.streamMounted(ready.plan.stream.url, coveringRoute.generation)
+            onDefault { kotlinx.coroutines.delay(100) }
+            assertEquals(emptyList(), screen.restarts + screen.stops, "$advice")
+        }
+    }
+
+    @Test
+    fun `a Direct-only Watch Party member's regular plan off the Local route is refused with the stop`() = runTest {
+        for (advice in listOf(MediaTransportAdvice.LocalOnly, MediaTransportAdvice.Send(MEDIA_TRANSPORT_REGULAR, Binding))) {
+            for (route in listOf(null, otherRoute)) {
+                val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = advice)
+                harness.opener.directOnly = true
+                harness.localRoute = route
+                val refused = assertIs<ApiResult.Error>(harness.start(watchParty = true), "$advice $route")
+                assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, refused.error, "$advice $route")
+                assertEquals(listOf("s1"), harness.stopped, "$advice $route")
+                assertEquals(1, harness.startBodies.size, "no second start over regular")
+            }
+        }
+    }
+
+    @Test
+    fun `a Direct-only Watch Party member whose Local route drops is restarted once, then stopped`() = runTest {
+        val harness = Harness(
+            decisions(*(1..2).map { plan("s$it", transport = MEDIA_TRANSPORT_REGULAR) }.toTypedArray()),
+            advice = MediaTransportAdvice.LocalOnly,
+        )
+        harness.opener.directOnly = true
+        val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+        suspend fun playThenDrop(after: Long) {
+            harness.localRoute = coveringRoute
+            onDefault { kotlinx.coroutines.delay(100) }
+            val ready = harness.ready(watchParty = true)
+            harness.manager.streamMounted(ready.plan.stream.url, coveringRoute.generation)
+            harness.nowMs += after
+            harness.localRoute = null
+        }
+        playThenDrop(0)
+        until { screen.restarts.size == 1 }
+        // The restart's party start plays on the route again, which fails again within 30 seconds.
+        playThenDrop(PlaybackSessionManager.OFF_LOCAL_ROUTE_RESTART_INTERVAL_MS - 1)
+        until { screen.stops.isNotEmpty() }
+        assertEquals(listOf("s1"), screen.restarts)
+        assertEquals(listOf("s2"), screen.stops)
+    }
+
+    @Test
+    fun `Retry and Switch to Automatic in a room start through the party path under the setting as it is then`() = runTest {
+        val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.Stop)
+        harness.opener.directOnly = true
+        assertIs<ApiResult.Error>(harness.start(watchParty = true))
+        // Retry (TV): asked again, and the stop again.
+        assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(harness.start(watchParty = true)).error)
+        assertEquals(2, harness.asked)
+        assertEquals(emptyList(), harness.startBodies)
+        // Switch to Automatic: an Automatic party start, as today.
+        harness.opener.directOnly = false
+        harness.localRoute = coveringRoute
+        val ready = harness.ready(watchParty = true)
+        assertEquals(2, harness.asked)
+        assertEquals(2, harness.awaited)
+        assertTrue("media_transport" !in harness.startBodies.single())
+        assertEquals(emptyList(), harness.opener.opened)
+        assertFalse(streamMayTakeLocalRoute(inWatchParty = true, ready.session.playbackPlan), "an Automatic member stays on the saved address")
+    }
+
+    @Test
+    fun `only a plan Silo rule 5 judges takes the Local route in a room`() {
+        val regular = plan("s1", transport = MEDIA_TRANSPORT_REGULAR)
+        val scope = Identity().scope
+        /** The plan as the screens get it. */
+        fun PlaybackPlanV3.onScreen() = toSessionResponse(sessionId = "s1", profileId = "profile-1", mediaFileId = 42).playbackPlan
+        assertTrue(streamMayTakeLocalRoute(inWatchParty = false, regular.onScreen()))
+        assertTrue(streamMayTakeLocalRoute(inWatchParty = false, null))
+        assertFalse(streamMayTakeLocalRoute(inWatchParty = true, regular.onScreen()), "an attempt that did not ask")
+        assertFalse(streamMayTakeLocalRoute(inWatchParty = true, null))
+        assertTrue(streamMayTakeLocalRoute(inWatchParty = true, regular.copy(localOnlyScope = scope).onScreen()))
+        assertTrue(streamMayTakeLocalRoute(inWatchParty = true, regular.copy(directSource = org.siloserver.silo.model.playback.DirectPlanSource("{}", Binding, scope)).onScreen()))
+    }
+
+    // An Automatic member whose device is switched to Direct only while it plays (Silo rule 5)
+
+    /** An Automatic member's party play of a regular plan, mounted on the saved address as the screens mount it. */
+    private suspend fun Harness.automaticPartyPlay(): VideoSessionStartV3.Ready {
+        val ready = ready(watchParty = true)
+        assertFalse(streamMayTakeLocalRoute(inWatchParty = true, ready.session.playbackPlan), "an Automatic member stays on the saved address")
+        manager.streamMounted(ready.plan.stream.url, null)
+        // The mount's own check runs and finds nothing while the device is Automatic: only the switch can act.
+        onDefault { kotlinx.coroutines.delay(100) }
+        return ready
+    }
+
+    @Test
+    fun `an Automatic member switched to Direct only is restarted through the party path and then plays over Direct`() = runTest {
+        val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR), plan("s2")))
+        val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+        harness.automaticPartyPlay()
+        assertEquals(0, harness.asked)
+        harness.directOnly(true)
+        until { screen.restarts.isNotEmpty() }
+        assertEquals(listOf("s1"), screen.restarts)
+        // The restart is the room's Retry, a party start, which asks now.
+        val ready = harness.ready(watchParty = true)
+        assertEquals(1, harness.awaited)
+        assertEquals(1, harness.asked)
+        assertEquals("direct", harness.startBodies.last()["media_transport"]!!.jsonPrimitive.content)
+        assertEquals(listOf("plan-s2"), harness.opener.opened)
+        assertEquals("http://127.0.0.1:41234/d/T1/api/v2/playback/transcode/s2/master.m3u8", ready.plan.stream.url)
+        assertEquals(emptyList(), screen.stops)
+    }
+
+    @Test
+    fun `an Automatic member switched to Direct only with no path gets the stop on its restart`() = runTest {
+        val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.Stop)
+        val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+        harness.automaticPartyPlay()
+        harness.directOnly(true)
+        until { screen.restarts.isNotEmpty() }
+        val refused = assertIs<ApiResult.Error>(harness.start(watchParty = true))
+        assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, refused.error)
+        assertEquals(1, harness.startBodies.size, "nothing sent over regular")
+    }
+
+    @Test
+    fun `an Automatic member switched to Direct only on the Local route plays on there after one restart`() = runTest {
+        val harness = Harness(
+            decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR), plan("s2", transport = MEDIA_TRANSPORT_REGULAR)),
+            advice = MediaTransportAdvice.LocalOnly,
+        )
+        harness.localRoute = coveringRoute
+        val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+        harness.automaticPartyPlay()
+        // Its stream was mounted on the saved address, which rule 5 does not allow: once restarted, it takes the route.
+        harness.directOnly(true)
+        until { screen.restarts.isNotEmpty() }
+        val ready = harness.ready(watchParty = true)
+        assertTrue(streamMayTakeLocalRoute(inWatchParty = true, ready.session.playbackPlan))
+        harness.manager.streamMounted(ready.plan.stream.url, coveringRoute.generation)
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(listOf("s1"), screen.restarts)
+        assertEquals(emptyList(), screen.stops)
+        assertEquals(listOf(true, false), harness.startsOnSavedAddress, "the restart's admission takes the route with its stream")
+    }
+
+    @Test
+    fun `an Automatic member that stays Automatic is never judged, asks nothing and stays on the saved address`() = runTest {
+        val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)))
+        harness.localRoute = coveringRoute
+        val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+        harness.automaticPartyPlay()
+        harness.localRoute = null
+        harness.localRoute = otherRoute
+        harness.directOnly(false)
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(emptyList(), screen.restarts + screen.stops)
+        assertEquals(0, harness.asked)
+        assertEquals(0, harness.awaited)
+        assertTrue("media_transport" !in harness.startBodies.single())
+        assertEquals(listOf(true), harness.startsOnSavedAddress)
+        assertEquals(emptyList(), harness.opener.opened)
+    }
+
+    @Test
+    fun `a next episode prepared while Automatic is judged once the device is Direct only`() = runTest {
+        val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR), plan("s2", transport = MEDIA_TRANSPORT_REGULAR)))
+        // As the real screens: it shows s1, and takes a restart for s1 alone.
+        val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+        harness.automaticPartyPlay()
+        val next = harness.ready(deferPublication = true, preparation = org.siloserver.silo.model.playback.WatchPartyPreparation("room", "transition"))
+        assertEquals(0, harness.asked)
+        harness.directOnly(true)
+        // The episode on screen is restarted through its screen; the staged one is left as it is.
+        until { screen.restarts.isNotEmpty() }
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(listOf("s1"), screen.restarts)
+        assertEquals(emptyList(), screen.stops)
+        assertEquals(emptyList(), harness.stopped, "nothing stopped by the manager, the staged session least of all")
+        assertEquals("s2", harness.manager.activeSessionIdForTest())
+        // Committed after the switch, the next episode is judged at the commit and where the player mounts it.
+        screen.shows = "s2"
+        assertTrue(harness.manager.confirmVideoSessionPublication("s2"))
+        harness.manager.streamMounted(next.plan.stream.url, null)
+        until { screen.restarts.size == 2 }
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(listOf("s1", "s2"), screen.restarts, "each acted on once")
+        assertEquals(emptyList(), screen.stops)
+    }
+
+    // A next episode staged (deferred publication) when rule 5 judges the play: the episode on screen is judged
+
+    @Test
+    fun `a Local route that drops while a next episode is staged restarts the episode on screen, and the next is judged at its commit and mount`() = runTest {
+        val harness = Harness(
+            decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR), plan("s2", transport = MEDIA_TRANSPORT_REGULAR)),
+            advice = MediaTransportAdvice.LocalOnly,
+        )
+        harness.opener.directOnly = true
+        harness.localRoute = coveringRoute
+        val playing = harness.ready()
+        harness.manager.streamMounted(playing.plan.stream.url, coveringRoute.generation)
+        // As the real screens: it shows s1, and takes a restart for s1 alone.
+        val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+        val next = harness.ready(deferPublication = true)
+        assertEquals("s2", harness.manager.activeSessionIdForTest(), "the next episode is the active attempt, not yet on screen")
+        harness.localRoute = null
+        until { screen.restarts.isNotEmpty() }
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(listOf("s1"), screen.restarts)
+        assertEquals(emptyList(), screen.stops)
+        assertEquals(emptyList(), harness.stopped, "the staged session is not stopped")
+        // The next episode is committed and mounted: judged then, off the route, so restarted in turn.
+        harness.nowMs += PlaybackSessionManager.OFF_LOCAL_ROUTE_RESTART_INTERVAL_MS
+        screen.shows = "s2"
+        assertTrue(harness.manager.confirmVideoSessionPublication("s2"))
+        harness.manager.streamMounted(next.plan.stream.url, coveringRoute.generation)
+        until { screen.restarts.size == 2 }
+        assertEquals(listOf("s1", "s2"), screen.restarts)
+        assertEquals(emptyList(), screen.stops)
+    }
+
+    @Test
+    fun `with a next episode staged and nothing of the manager's on screen, only the commit judges it`() = runTest {
+        val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.LocalOnly)
+        harness.opener.directOnly = true
+        harness.localRoute = coveringRoute
+        val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+        harness.ready(deferPublication = true)
+        harness.localRoute = null
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(emptyList(), screen.restarts + screen.stops, "not stopped for being staged")
+        assertEquals(emptyList(), harness.stopped)
+        assertTrue(harness.manager.confirmVideoSessionPublication("s1"))
+        until { screen.restarts.isNotEmpty() }
+        assertEquals(listOf("s1"), screen.restarts)
+    }
+
+    // Item 2: every regular start an Automatic device sent with no answer from Silo Direct is marked
+
+    @Test
+    fun `an ordinary Automatic start answered not eligible is judged once the device is Direct only`() = runTest {
+        val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.NotEligible)
+        val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+        val ready = harness.ready()
+        kotlin.test.assertNotNull(ready.plan.unansweredScope)
+        assertFalse(streamMayTakeLocalRoute(inWatchParty = true, ready.session.playbackPlan), "the mark is no ask")
+        harness.manager.streamMounted(ready.plan.stream.url, null)
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(emptyList(), screen.restarts)
+        harness.directOnly(true)
+        until { screen.restarts.isNotEmpty() }
+        assertEquals(listOf("s1"), screen.restarts)
+        // The restart's start gets what a Direct-only start with no client gets off the Local route: the stop.
+        harness.advice = MediaTransportAdvice.Stop
+        assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(harness.start()).error)
+        assertEquals(1, harness.startBodies.size, "nothing sent over regular")
+        assertEquals(emptyList(), screen.stops)
+    }
+
+    @Test
+    fun `the same play on a device that stays Automatic is untouched, and a Direct-only start is answered as before`() = runTest {
+        val automatic = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.NotEligible)
+        val screen = Screen(automatic.manager).apply { shows = "s1" }.also(automatic.manager::attachDirectRecoveryTarget)
+        val ready = automatic.ready()
+        automatic.manager.streamMounted(ready.plan.stream.url, null)
+        automatic.localRoute = coveringRoute
+        automatic.localRoute = null
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(emptyList(), screen.restarts + screen.stops)
+        assertTrue("media_transport" !in automatic.startBodies.single())
+        // Direct only from the start, not eligible: Local-only (round 6, item 2), so refused off the
+        // Local route and played on it, never with the unanswered mark.
+        val offRoute = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.NotEligible)
+        offRoute.directOnly(true)
+        assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(offRoute.start()).error)
+        val directOnly = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.NotEligible)
+        directOnly.directOnly(true)
+        directOnly.localRoute = coveringRoute
+        val local = directOnly.ready()
+        kotlin.test.assertNull(local.plan.unansweredScope)
+        kotlin.test.assertNotNull(local.plan.localOnlyScope)
+    }
+
+    // Item 4: the setting's own changes
+
+    @Test
+    fun `flips back and forth within 30 seconds restart each time, and never stop`() = runTest {
+        val harness = Harness(
+            decisions(*(1..3).map { plan("s$it", transport = MEDIA_TRANSPORT_REGULAR) }.toTypedArray()),
+            advice = MediaTransportAdvice.NotEligible,
+        )
+        val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+        for ((i, id) in listOf("s1", "s2", "s3").withIndex()) {
+            // Back to Automatic: the restart's start goes out as an Automatic start, marked.
+            harness.directOnly(false)
+            screen.shows = id
+            val ready = harness.ready()
+            harness.manager.streamMounted(ready.plan.stream.url, null)
+            harness.nowMs += 1_000
+            harness.directOnly(true)
+            until { screen.restarts.size == i + 1 }
+        }
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(listOf("s1", "s2", "s3"), screen.restarts)
+        assertEquals(emptyList(), screen.stops)
+    }
+
+    @Test
+    fun `a Local route that fails right after a restart the setting caused is restarted, not stopped`() = runTest {
+        val harness = Harness(
+            decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR), plan("s2", transport = MEDIA_TRANSPORT_REGULAR)),
+            advice = MediaTransportAdvice.NotEligible,
+        )
+        val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+        harness.manager.streamMounted(harness.ready().plan.stream.url, null)
+        harness.directOnly(true)
+        until { screen.restarts.isNotEmpty() }
+        // The restart's start plays on the Local route, which fails within 30 seconds: no restart was the route's.
+        harness.advice = MediaTransportAdvice.LocalOnly
+        harness.localRoute = coveringRoute
+        onDefault { kotlinx.coroutines.delay(100) }
+        screen.shows = "s2"
+        harness.manager.streamMounted(harness.ready().plan.stream.url, coveringRoute.generation)
+        harness.nowMs += 1_000
+        harness.localRoute = null
+        until { screen.restarts.size == 2 }
+        assertEquals(listOf("s1", "s2"), screen.restarts)
+        assertEquals(emptyList(), screen.stops)
+    }
+
+    @Test
+    fun `Direct only to Automatic restarts nothing, on regular, Direct or the Local route`() = runTest {
+        // The last: an Automatic device's marked play on the Local route, which Direct only lets play on there.
+        for (kind in listOf("regular", "direct", "local route", "marked, on the local route")) {
+            val onRoute = kind.endsWith("local route")
+            val harness = when (kind) {
+                "regular", "marked, on the local route" ->
+                    Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.NotEligible)
+                "direct" -> Harness(decisions(plan("s1")))
+                else -> Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.LocalOnly)
+            }
+            if (onRoute) harness.localRoute = coveringRoute
+            val marked = kind.startsWith("marked")
+            if (!marked) harness.directOnly(true)
+            onDefault { kotlinx.coroutines.delay(50) }
+            val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+            // "regular": an attempt that never asked Silo Direct, which a Direct-only device does not judge.
+            val ready = harness.ready(headerAuthenticatedMedia = kind != "regular")
+            assertEquals(marked, ready.plan.unansweredScope != null, kind)
+            harness.manager.streamMounted(ready.plan.stream.url, coveringRoute.generation.takeIf { onRoute })
+            if (marked) harness.directOnly(true)
+            onDefault { kotlinx.coroutines.delay(100) }
+            assertEquals(emptyList(), screen.restarts + screen.stops, "$kind plays under Direct only")
+            // A change of the setting, through the flow the manager follows.
+            harness.directOnly(false)
+            onDefault { kotlinx.coroutines.delay(100) }
+            assertEquals(emptyList(), screen.restarts + screen.stops, kind)
+            assertEquals(emptyList(), harness.stopped, kind)
+        }
+    }
+
+    // The setting changed while other work of the session is in flight: the adopted plan is judged
+
+    @Test
+    fun `the setting changing while a start is in flight leaves its plan judged at adoption`() = runTest {
+        val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.NotEligible)
+        val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+        val reply = kotlinx.coroutines.CompletableDeferred<Unit>()
+        harness.startGate = reply
+        val start = async { harness.start() }
+        until { harness.startBodies.size == 1 }
+        assertTrue("media_transport" !in harness.startBodies.single(), "sent as an Automatic start")
+        harness.directOnly(true)
+        onDefault { kotlinx.coroutines.delay(100) }
+        reply.complete(Unit)
+        // Marked as sent: refused where it is adopted, never played over the regular path.
+        assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(start.within()).error)
+        assertEquals(listOf("s1"), harness.stopped)
+        assertEquals(emptyList(), screen.restarts)
+    }
+
+    /** An Automatic play of s1, marked and mounted, whose next replan the server holds until the returned gate opens. */
+    private suspend fun Harness.automaticPlayWithReplanHeld(): kotlinx.coroutines.CompletableDeferred<Unit> {
+        manager.streamMounted(ready().plan.stream.url, null)
+        return kotlinx.coroutines.CompletableDeferred<Unit>().also { replanGate = it }
+    }
+
+    @Test
+    fun `the setting changing while the viewer's replan or a recovery is in flight restarts the play, and the replan's plan is refused where it is adopted`() = runTest {
+        // A re-anchor's plan keeps the plan ID; the others get a new one.
+        val operations: List<Pair<String, suspend PlaybackSessionManager.() -> ApiResult<*>>> = listOf(
+            "quality pick" to {
+                replanActiveVideoSession(classification = "quality_changed", positionSeconds = 10.0, audioTrackIndex = null, subtitleTrackIndex = null, qualityPreference = "1080p")
+            },
+            "audio pick" to {
+                replanActiveVideoSession(classification = "audio_track_changed", positionSeconds = 10.0, audioTrackIndex = 1, subtitleTrackIndex = null)
+            },
+            "re-anchor" to { reanchorActiveVideoSession(positionSeconds = 45.0) },
+            "reload after an error" to {
+                replanActiveVideoSession(classification = "transport_stall", positionSeconds = 10.0, audioTrackIndex = null, subtitleTrackIndex = null)
+            },
+        )
+        for ((name, operation) in operations) {
+            val harness = Harness(
+                ArrayDeque(listOf(decision(plan("s1", transport = MEDIA_TRANSPORT_REGULAR), seek = true))),
+                replans = ArrayDeque(listOf(decision(plan("s1", planId = if (name == "re-anchor") "plan-s1" else "plan-r1", transport = MEDIA_TRANSPORT_REGULAR), seek = true))),
+                advice = MediaTransportAdvice.NotEligible,
+            )
+            val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+            val reply = harness.automaticPlayWithReplanHeld()
+            val inFlight = async { harness.manager.operation() }
+            until { harness.replanBodies.size == 1 }
+            harness.directOnly(true)
+            // The plan on screen is judged at once, while the replan waits.
+            until { screen.restarts.isNotEmpty() }
+            reply.complete(Unit)
+            // The replan's plan, of the same marked attempt, is refused where it would be adopted.
+            assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(inFlight.within(), name).error, name)
+            assertEquals(listOf("s1"), screen.restarts, name)
+        }
+    }
+
+    // Round 4, item 1: the pair a check reads names the episode on screen at every moment
+
+    @Test
+    fun `every state a check can read between two writes names the episode on screen`() = runTest {
+        val harness = Harness(
+            decisions(*(1..3).map { plan("s$it", transport = MEDIA_TRANSPORT_REGULAR) }.toTypedArray()),
+            replans = decisions(plan("s1", planId = "plan-r1", transport = MEDIA_TRANSPORT_REGULAR)),
+            advice = MediaTransportAdvice.NotEligible,
+        )
+        harness.ready()
+        // The plan on screen, read by the check as each write lands.
+        val seen = Collections.synchronizedList(mutableListOf<String?>())
+        harness.manager.betweenScreenWritesForTest = { seen += harness.manager.onScreenPlanIdForTest() }
+        // A replan committed with its publication deferred, then rolled back.
+        assertIs<ApiResult.Success<*>>(harness.manager.commitStagedVideoReplan(harness.stage(), deferPublication = true))
+        assertEquals("plan-r1", harness.manager.activePlanForTest()?.planId)
+        assertEquals(listOf("plan-s1"), seen.snapshot(), "commit")
+        assertTrue(harness.manager.rollbackUnpublishedVideoSession("s1"))
+        assertEquals(listOf("plan-s1", "plan-s1"), seen.snapshot(), "rollback of the commit")
+        // A next item staged (the start's install), then rolled back.
+        harness.ready(deferPublication = true)
+        assertEquals("s2", harness.manager.activeSessionIdForTest())
+        assertTrue(harness.manager.rollbackUnpublishedVideoSession("s2"))
+        assertEquals(List(4) { "plan-s1" }, seen.snapshot(), "install and rollback")
+        // Another staged, and the episode on screen stopped meanwhile: nothing on screen, never the staged one.
+        harness.ready(deferPublication = true)
+        harness.manager.stopSession("s1")
+        assertEquals(List(5) { "plan-s1" } + listOf(null), seen.snapshot(), "stop of the episode on screen")
+        assertEquals(null, harness.manager.onScreenPlanIdForTest())
+    }
+
+    @Test
+    fun `a start whose first plan is replanned before its publication is deferred leaves the episode on screen the one judged`() = runTest {
+        val needsReplan = plan("s2", transport = MEDIA_TRANSPORT_REGULAR).copy(runtimeCorrections = listOf("future_runtime_fix"))
+        val harness = Harness(
+            ArrayDeque(listOf(decision(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), decision(needsReplan))),
+            replans = decisions(plan("s2", planId = "plan-r2", transport = MEDIA_TRANSPORT_REGULAR)),
+            advice = MediaTransportAdvice.LocalOnly,
+        )
+        harness.opener.directOnly = true
+        harness.localRoute = coveringRoute
+        val playing = harness.ready()
+        harness.manager.streamMounted(playing.plan.stream.url, coveringRoute.generation)
+        // As the TV screen: it shows s1 while the next is staged, and takes a restart for s1 alone.
+        val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        harness.replanGate = held
+        val next = async { harness.start(deferPublication = true) }
+        // s2 is the active attempt while its first plan's replan waits on the server.
+        until { harness.replanBodies.size == 1 }
+        assertEquals("s2", harness.manager.activeSessionIdForTest())
+        assertEquals("plan-s1", harness.manager.onScreenPlanIdForTest())
+        harness.localRoute = null
+        until { screen.restarts.isNotEmpty() }
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(listOf("s1"), screen.restarts)
+        assertEquals(emptyList(), screen.stops)
+        assertEquals(emptyList(), harness.stopped.snapshot(), "the staged session is not stopped for being staged")
+        held.complete(Unit)
+        next.within()
+    }
+
+    // Round 4, item 2: the episode on screen ended while another is staged, or after the screen moved on
+
+    @Test
+    fun `a screen that has moved on to the staged successor gets it judged on its own plan, and a fine one plays on`() = runTest {
+        val harness = Harness(
+            decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR), plan("s2")),
+            advice = MediaTransportAdvice.NotEligible,
+        )
+        // As the TV screen once the successor is published and before the manager's confirmation:
+        // it shows s2 and refuses a restart or a stop for s1.
+        val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+        val playing = harness.ready()
+        assertTrue(playing.plan.unansweredScope != null)
+        harness.manager.streamMounted(playing.plan.stream.url, null)
+        harness.advice = MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding)
+        val next = harness.ready(deferPublication = true)
+        screen.shows = "s2"
+        // s1 is off the rule once Direct only; s2 is Direct.
+        harness.directOnly(true)
+        until { screen.stops.isNotEmpty() }
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(listOf("s1"), screen.restarts)
+        assertEquals(listOf("s1"), screen.stops)
+        assertEquals(emptyList(), harness.stopped.snapshot(), "neither the successor nor, yet, its predecessor")
+        // The confirmation goes through, judges s2 (fine), and ends s1 with it.
+        assertTrue(harness.manager.confirmVideoSessionPublication("s2"))
+        harness.manager.streamMounted(next.plan.stream.url, null)
+        until { "s1" in harness.stopped.snapshot() }
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(listOf("s1"), screen.restarts)
+        assertEquals(listOf("s1"), screen.stops)
+        assertEquals(listOf("s1"), harness.stopped.snapshot())
+        assertEquals("s2", harness.manager.activeSessionIdForTest())
+    }
+
+    @Test
+    fun `a screen that moved on to a successor off the rule gets it restarted once it is confirmed, and a rollback has its predecessor judged again`() = runTest {
+        for (settle in listOf("confirm", "rollback")) {
+            val harness = Harness(
+                decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR), plan("s2", transport = MEDIA_TRANSPORT_REGULAR)),
+                advice = MediaTransportAdvice.NotEligible,
+            )
+            val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+            harness.manager.streamMounted(harness.ready().plan.stream.url, null)
+            harness.ready(deferPublication = true)
+            screen.shows = "s2"
+            harness.directOnly(true)
+            until { screen.stops.isNotEmpty() }
+            onDefault { kotlinx.coroutines.delay(100) }
+            assertEquals(emptyList(), harness.stopped.snapshot(), settle)
+            if (settle == "confirm") {
+                assertTrue(harness.manager.confirmVideoSessionPublication("s2"))
+                until { screen.restarts.size == 2 }
+                assertEquals(listOf("s1", "s2"), screen.restarts, settle)
+            } else {
+                // The screen goes back to s1, whose plan is judged again.
+                screen.shows = "s1"
+                assertTrue(harness.manager.rollbackUnpublishedVideoSession("s2"))
+                until { screen.restarts.size == 2 }
+                assertEquals(listOf("s1", "s1"), screen.restarts, settle)
+            }
+        }
+    }
+
+    @Test
+    fun `with no screen the episode on screen and what is staged over it are both stopped`() = runTest {
+        val harness = Harness(
+            decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR), plan("s2", transport = MEDIA_TRANSPORT_REGULAR)),
+            advice = MediaTransportAdvice.NotEligible,
+        )
+        harness.manager.streamMounted(harness.ready().plan.stream.url, null)
+        harness.ready(deferPublication = true)
+        harness.directOnly(true)
+        until { harness.stopped.snapshot().toSet() == setOf("s1", "s2") }
+        assertFalse(harness.manager.confirmVideoSessionPublication("s2"))
+    }
+
+    // Round 4, item 5: a plan an Automatic device's start asked for, and Direct only to Automatic as the route drops
+
+    @Test
+    fun `a plan an Automatic device's start was answered regular for is restarted, not stopped, within 30 seconds of a route's restart`() = runTest {
+        val harness = Harness(
+            decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR), plan("s2", transport = MEDIA_TRANSPORT_REGULAR)),
+            advice = MediaTransportAdvice.LocalOnly,
+        )
+        val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+        // A Direct-only play on the Local route, restarted when the route drops: the route's restart.
+        harness.directOnly(true)
+        harness.localRoute = coveringRoute
+        onDefault { kotlinx.coroutines.delay(100) }
+        harness.manager.streamMounted(harness.ready().plan.stream.url, coveringRoute.generation)
+        harness.localRoute = null
+        until { screen.restarts.isNotEmpty() }
+        // Back to Automatic: a start the client answers regular, so its plan carries the answer, not the mark.
+        harness.directOnly(false)
+        harness.advice = MediaTransportAdvice.Send(MEDIA_TRANSPORT_REGULAR, Binding)
+        screen.shows = "s2"
+        val automatic = harness.ready()
+        assertEquals(true, automatic.plan.directSource?.sentAutomatic)
+        harness.manager.streamMounted(automatic.plan.stream.url, null)
+        onDefault { kotlinx.coroutines.delay(100) }
+        // Direct only again, 1 s after the route's restart; a route change's check reaches it first.
+        harness.nowMs += 1_000
+        harness.opener.directOnly = true
+        harness.localRoute = otherRoute
+        until { screen.restarts.size == 2 }
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(listOf("s1", "s2"), screen.restarts)
+        assertEquals(emptyList(), screen.stops)
+    }
+
+    @Test
+    fun `Direct only to Automatic at the moment the Local route drops under a Local-only play restarts, stops and refuses nothing`() = runTest {
+        val harness = playingOnLocalRoute(localOnly = true)
+        val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+        harness.directOnlyChanges.value = true
+        onDefault { kotlinx.coroutines.delay(100) }
+        harness.manager.streamMounted(assertIs<PlaybackPlanV3>(harness.manager.activePlanForTest()).stream.url, coveringRoute.generation)
+        onDefault { kotlinx.coroutines.delay(100) }
+        // The setting and the route move together.
+        harness.opener.directOnly = false
+        harness.localRoute = null
+        harness.directOnlyChanges.value = false
+        onDefault { kotlinx.coroutines.delay(200) }
+        assertEquals(emptyList(), screen.restarts + screen.stops)
+        assertEquals(emptyList(), harness.stopped.snapshot())
+        assertEquals("s1", harness.manager.activeSessionIdForTest())
+    }
+
+    // Round 5, item 4: a change while a deferred start's replan has failed at once
+
+    @Test
+    fun `a change while a deferred start's first replan fails at once is judged once the episode on screen is back`() = runTest {
+        val needsReplan = plan("s2", transport = MEDIA_TRANSPORT_REGULAR).copy(runtimeCorrections = listOf("future_runtime_fix"))
+        val harness = Harness(
+            ArrayDeque(listOf(decision(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), decision(needsReplan))),
+            replans = ArrayDeque(listOf(terminal("adaptation_unavailable", retryable = false))),
+            advice = MediaTransportAdvice.NotEligible,
+        )
+        val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+        val playing = harness.ready()
+        assertTrue(playing.plan.unansweredScope != null)
+        harness.manager.streamMounted(playing.plan.stream.url, null)
+        // The failed replan's stop of s2 waits on the server: no attempt is active meanwhile.
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        harness.stopGate = held
+        val next = async { harness.start(deferPublication = true) }
+        until { "s2" in harness.stopped.snapshot() }
+        assertEquals(null, harness.manager.onScreenPlanIdForTest(), "the window")
+        // Direct only inside the window: s1, off the Local route, is not judged yet.
+        harness.directOnly(true)
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(emptyList(), screen.restarts + screen.stops)
+        held.complete(Unit)
+        next.within()
+        // s1 is the one on screen again, and judged.
+        assertEquals("s1", harness.manager.activeSessionIdForTest())
+        until { screen.restarts.isNotEmpty() }
+        assertEquals(listOf("s1"), screen.restarts)
+    }
+
+    // Round 5, item 5: a deferred start cancelled inside its replan leaves no hold
+
+    @Test
+    fun `a deferred start cancelled inside its replan puts the episode on screen back and ends its hold`() = runTest {
+        val needsReplan = plan("s2", transport = MEDIA_TRANSPORT_REGULAR).copy(runtimeCorrections = listOf("future_runtime_fix"))
+        val harness = Harness(
+            ArrayDeque(listOf(decision(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), decision(needsReplan))),
+            replans = decisions(plan("s2", planId = "plan-r2", transport = MEDIA_TRANSPORT_REGULAR)),
+            advice = MediaTransportAdvice.NotEligible,
+        )
+        val playing = harness.ready()
+        harness.manager.streamMounted(playing.plan.stream.url, null)
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        harness.replanGate = held
+        val next = async { harness.start(deferPublication = true) }
+        until { harness.replanBodies.size == 1 }
+        assertEquals("s2", harness.manager.activeSessionIdForTest())
+        // As TV at a Direct stop or restart: the start in flight is cancelled.
+        next.cancel()
+        onDefault { next.join() }
+        held.complete(Unit)
+        // The pair a reader sees: s1 is the active attempt again, on screen and not staged.
+        assertEquals("s1", harness.manager.activeSessionIdForTest())
+        assertEquals("plan-s1", harness.manager.onScreenPlanIdForTest())
+        // So a screen that refuses s1 has it stopped here, as for any plan not staged over.
+        val screen = Screen(harness.manager).apply { shows = "other" }.also(harness.manager::attachDirectRecoveryTarget)
+        harness.directOnly(true)
+        until { "s1" in harness.stopped.snapshot() }
+        assertEquals(listOf("s1"), screen.stops)
+    }
+
+    @Test
+    fun `a deferred start whose first plan is replanned keeps its replacement staged once it returns`() = runTest {
+        val needsReplan = plan("s2", transport = MEDIA_TRANSPORT_REGULAR).copy(runtimeCorrections = listOf("future_runtime_fix"))
+        val harness = Harness(
+            ArrayDeque(listOf(decision(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), decision(needsReplan))),
+            replans = decisions(plan("s2", planId = "plan-r2", transport = MEDIA_TRANSPORT_REGULAR)),
+            advice = MediaTransportAdvice.NotEligible,
+        )
+        harness.ready()
+        assertIs<ApiResult.Success<VideoSessionStartV3>>(harness.start(deferPublication = true))
+        // The start's end leaves its hold: the replacement is the active attempt, s1 is on screen.
+        assertEquals("s2", harness.manager.activeSessionIdForTest())
+        assertEquals("plan-s1", harness.manager.onScreenPlanIdForTest())
+        assertTrue(harness.manager.confirmVideoSessionPublication("s2"))
+        assertEquals("plan-r2", harness.manager.onScreenPlanIdForTest())
+    }
+
+    // Round 6: a deferred start cancelled while no attempt is active. The stop it waits on there runs
+    // to its end (NonCancellable), so the replan's own revert and check run before the hold's end:
+    // this does not single out the check endHoldWithoutPublication makes, which no deterministic
+    // cancellation point here reaches with a change still unjudged.
+
+    @Test
+    fun `a change while no attempt is active is judged when a deferred start is cancelled in that window`() = runTest {
+        val needsReplan = plan("s2", transport = MEDIA_TRANSPORT_REGULAR).copy(runtimeCorrections = listOf("future_runtime_fix"))
+        val harness = Harness(
+            ArrayDeque(listOf(decision(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), decision(needsReplan))),
+            replans = ArrayDeque(listOf(terminal("adaptation_unavailable", retryable = false))),
+            advice = MediaTransportAdvice.NotEligible,
+        )
+        val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+        val playing = harness.ready()
+        harness.manager.streamMounted(playing.plan.stream.url, null)
+        // The failed replan's stop of s2 waits on the server: no attempt is active meanwhile.
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        harness.stopGate = held
+        val next = async { harness.start(deferPublication = true) }
+        until { "s2" in harness.stopped.snapshot() }
+        assertEquals(null, harness.manager.onScreenPlanIdForTest(), "the window")
+        // Direct only inside the window: s1, off the Local route, is not judged yet.
+        harness.directOnly(true)
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(emptyList(), screen.restarts + screen.stops)
+        // As TV at a Direct stop or restart: the start is cancelled there, so only its hold's end runs.
+        next.cancel()
+        held.complete(Unit)
+        onDefault { next.join() }
+        assertEquals("s1", harness.manager.activeSessionIdForTest())
+        until { screen.restarts.isNotEmpty() }
+        assertEquals(listOf("s1"), screen.restarts)
+    }
+
+    // Round 6, item 2: a Direct-only device's start Silo Direct gave no answer to is judged by rule 5
+
+    @Test
+    fun `a Direct-only start Silo Direct gave no answer to is refused off the Local route`() = runTest {
+        for (watchParty in listOf(false, true)) for (route in listOf(null, otherRoute)) {
+            val case = "party: $watchParty, route: $route"
+            val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.NotEligible)
+            harness.opener.directOnly = true
+            harness.localRoute = route
+            val refused = assertIs<ApiResult.Error>(harness.start(watchParty = watchParty), case)
+            assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, refused.error, case)
+            assertEquals(listOf("s1"), harness.stopped, case)
+            assertEquals(1, harness.startBodies.size, "$case: no second start over regular")
+        }
+    }
+
+    @Test
+    fun `a Direct-only start Silo Direct gave no answer to plays on the Local route, and its restart follows the interval`() = runTest {
+        for (watchParty in listOf(false, true)) {
+            val case = "party: $watchParty"
+            val harness = Harness(
+                decisions(*(1..2).map { plan("s$it", transport = MEDIA_TRANSPORT_REGULAR) }.toTypedArray()),
+                advice = MediaTransportAdvice.NotEligible,
+            )
+            harness.opener.directOnly = true
+            val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+            suspend fun playThenDrop(after: Long) {
+                harness.localRoute = coveringRoute
+                onDefault { kotlinx.coroutines.delay(100) }
+                val ready = harness.ready(watchParty = watchParty)
+                kotlin.test.assertNotNull(ready.plan.localOnlyScope, case)
+                kotlin.test.assertNull(ready.plan.unansweredScope, case)
+                // Its stream may take the route, in a room too.
+                assertTrue(streamMayTakeLocalRoute(inWatchParty = watchParty, ready.session.playbackPlan), case)
+                harness.manager.streamMounted(ready.plan.stream.url, coveringRoute.generation)
+                // Kept while the route carries it.
+                onDefault { kotlinx.coroutines.delay(100) }
+                harness.nowMs += after
+                harness.localRoute = null
+            }
+            playThenDrop(0)
+            until { screen.restarts.size == 1 }
+            // Not a change of the setting: a route that fails again within the interval gets the stop.
+            playThenDrop(PlaybackSessionManager.OFF_LOCAL_ROUTE_RESTART_INTERVAL_MS - 1)
+            until { screen.stops.isNotEmpty() }
+            assertEquals(listOf("s1"), screen.restarts, case)
+            assertEquals(listOf("s2"), screen.stops, case)
+        }
     }
 }

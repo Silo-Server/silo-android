@@ -475,12 +475,28 @@ data class PlaybackPlanV3(
     @Transient val directSource: DirectPlanSource? = null,
     /**
      * The identity that sent this plan's attempt, when a Direct-only device
-     * with no Silo Direct client sent it on its active Local route
-     * ([org.siloserver.silo.repository.MediaTransportAdvice.LocalOnly]): the
-     * plan plays only on a URL that route covers. Not on the wire:
+     * sent it with no answer from Silo Direct: with no client, on its active
+     * Local route ([org.siloserver.silo.repository.MediaTransportAdvice.LocalOnly]),
+     * or answered not eligible (no account yet, or one not this start's) while
+     * the device followed rule 5 at both reads of the setting. The plan plays
+     * only on a URL that route covers, and a Watch Party start's request and
+     * stream may take that route. Not on the wire:
      * [org.siloserver.silo.repository.SequencedPlayback] sets it.
      */
     @Transient val localOnlyScope: org.siloserver.silo.network.AuthScopeSnapshot? = null,
+    /**
+     * The identity that sent this plan's attempt as a regular start Silo
+     * Direct gave no answer to, while the device was Automatic at either read
+     * of the setting: a Watch Party start, which does not ask there or drops
+     * the answer when the device is Automatic once it came, or an ordinary one
+     * answered not eligible (no client for the account, the client's call
+     * failed, or a server without header-authenticated media). Once the device
+     * is Direct only, Silo rule 5
+     * judges the plan as it judges one that asked. A party stream stays on the
+     * saved address all the same. Not on the wire:
+     * [org.siloserver.silo.repository.SequencedPlayback] sets it.
+     */
+    @Transient val unansweredScope: org.siloserver.silo.network.AuthScopeSnapshot? = null,
 )
 
 /**
@@ -502,6 +518,14 @@ data class DirectPlanSource(
      * (a stored probe reading or none) follows from it.
      */
     val sentTransport: String? = null,
+    /**
+     * The attempt's start was sent while the device was Automatic at either
+     * read of the setting, before the advice or after it (never a Watch Party
+     * start's, which keeps an answer only while the device follows rule 5 at
+     * both): only a change of the setting brings its plans under Silo rule 5,
+     * as a plan with [PlaybackPlanV3.unansweredScope]'s.
+     */
+    val sentAutomatic: Boolean = false,
 ) {
     // The JSON holds the media URLs; no log line shows it.
     override fun toString(): String = "DirectPlanSource(<redacted>)"
@@ -905,9 +929,10 @@ data class PlaybackStartRequestV3(
     /** Set only by [withMediaTransport], at encode; absent otherwise. */
     @SerialName("media_transport") val mediaTransport: String? = null,
     /**
-     * A Watch Party start, with or without a [watchPartyPreparation]: it never
-     * asks Silo Direct for a transport, so it and its replans go out as they
-     * did before Silo Direct. Not on the wire.
+     * A Watch Party start, with or without a [watchPartyPreparation]: on an
+     * Automatic device it never asks Silo Direct for a transport, so it and
+     * its replans go out as they did before Silo Direct; on a Direct-only
+     * device it asks as any start does (Silo rule 5). Not on the wire.
      */
     @Transient val watchParty: Boolean = false,
 )

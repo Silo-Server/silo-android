@@ -90,6 +90,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.withIndex
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.siloserver.silo.common.player.audio.PassthroughSuppressionRegistry
@@ -226,6 +230,11 @@ open class PlaybackSessionManager(
     private val localRoute: () -> LocalRoute? = { LocalRoutes.state.active.value },
     /** Each change of the app's active Local route, which [localRoute] then reads; see [watchLocalRoute]. */
     private val localRouteUpdates: Flow<LocalRoute?> = LocalRoutes.state.active,
+    /**
+     * Whether the device's connection path is Direct only ([PlaybackRouteOpener.isDirectOnly]),
+     * at each change: the playing plan is judged again then ([watchLocalRoute]).
+     */
+    private val directOnlyUpdates: Flow<Boolean> = emptyFlow(),
 ) : DirectSessionControl {
     private data class ActiveVideoAttempt(
         val fileId: Int,
@@ -423,6 +432,46 @@ open class PlaybackSessionManager(
     @Volatile
     private var pendingVideoPublication: PendingVideoPublication? = null
     private var contentResetInProgress = false
+
+    /**
+     * While a replacement is installed whose publication is deferred: its
+     * playback attempt, and the attempt the screen still shows ([shown],
+     * null when none of this manager's). Read with no lock ([onScreen]), so
+     * it is written before the replacement is installed, and cleared once
+     * the attempt the screen shows is back as the active one (a rollback; a
+     * deferred start that ends without its publication, which puts it back
+     * only when no attempt or the held one is active), once nothing is on
+     * screen (a stop of that attempt, which sets the active attempt to null),
+     * or when the replacement itself is on screen from then on (its
+     * confirmation, a later install that is not deferred, the settle
+     * timeout's rollback): every state a reader can see between the two
+     * writes names the attempt on screen, or none. Unlike
+     * [pendingVideoPublication], it is also set for a start whose first plan
+     * is replanned before its publication is deferred.
+     */
+    private class DeferredScreen(val replacementAttemptId: String, val shown: ActiveVideoAttempt?)
+
+    @Volatile
+    private var deferredScreen: DeferredScreen? = null
+
+    /** Test-only: runs between the two writes of the pair [onScreen] reads. */
+    @Volatile
+    internal var betweenScreenWritesForTest: (() -> Unit)? = null
+
+    /** Holds [shown] on screen, then installs the replacement of [replacementAttemptId] ([install]). */
+    private inline fun <T> deferScreen(replacementAttemptId: String, shown: ActiveVideoAttempt?, install: () -> T): T {
+        deferredScreen = DeferredScreen(replacementAttemptId, shown)
+        betweenScreenWritesForTest?.invoke()
+        return install()
+    }
+
+    /** Puts back the attempt the screen shows again ([restore]), then ends the hold. */
+    private inline fun <T> endDeferredScreen(restore: () -> T): T {
+        val restored = restore()
+        betweenScreenWritesForTest?.invoke()
+        deferredScreen = null
+        return restored
+    }
 
     /** The plan identity a `plan_summary` names, kept after the plan stops being active. */
     private data class PlanSummaryIdentity(
@@ -790,7 +839,7 @@ open class PlaybackSessionManager(
     /** The last session [restartIfOffLocalRoute] acted on, so it is acted on once. */
     private val leftLocalRoute = AtomicReference<String?>()
 
-    /** When [restartIfOffLocalRoute] last asked for a restart ([nowEpochMillis]), or null. */
+    /** When [restartIfOffLocalRoute] last asked for a restart a failing route caused ([nowEpochMillis]), or null. */
     @Volatile
     private var lastOffLocalRouteRestartAtMs: Long? = null
 
@@ -802,15 +851,20 @@ open class PlaybackSessionManager(
 
     /**
      * Contract v1 step 7 item 5 after adoption: from the first start on, the
-     * plan the active attempt plays is checked again at each change of the
-     * active Local route, at each mount, and when a rollback puts an earlier
-     * plan back. The bundle raises nothing for a regular plan, and the player
-     * by itself sends its stream on to the saved address once the route
-     * fails, so a Direct-only device's session is restarted here.
+     * plan on screen is checked again at each change of the active Local
+     * route or of the connection path, at each mount, when a deferred
+     * publication is confirmed, and when a rollback puts an earlier plan
+     * back. The bundle raises nothing for a regular plan, and the player by
+     * itself sends its stream on to the saved address once the route fails,
+     * so a Direct-only device's session is restarted here.
      */
     private fun watchLocalRoute() {
         if (routes === PlaybackRouteOpener.None || !localRouteWatched.compareAndSet(false, true)) return
-        directRecoveryScope.launch { localRouteUpdates.collect { restartIfOffLocalRoute() } }
+        directRecoveryScope.launch {
+            // The setting's first value is where the watch starts, not a change.
+            merge(localRouteUpdates.map { false }, directOnlyUpdates.withIndex().map { it.index > 0 })
+                .collect { settingChanged -> restartIfOffLocalRoute(settingChanged) }
+        }
     }
 
     /** [restartIfOffLocalRoute] off the caller's path, once the route is watched. */
@@ -825,18 +879,32 @@ open class PlaybackSessionManager(
      * ([directOnlyStreamLeftLocalRoute]). A stream that left a route stays
      * off it for the rest of its mount, so only a new start can use the route
      * again; that start waits for it ([org.siloserver.silo.common.direct.SiloDirectCoordinator.mediaTransport]).
-     * Within [OFF_LOCAL_ROUTE_RESTART_INTERVAL_MS] of the last restart asked,
-     * a route that keeps failing gets the Direct-unavailable stop instead. With
-     * no screen, or one that does not take the restart, the session stops.
+     * Within [OFF_LOCAL_ROUTE_RESTART_INTERVAL_MS] of the last restart a
+     * failing route caused, a route that keeps failing gets the
+     * Direct-unavailable stop instead. A restart the viewer's change of the
+     * connection path caused is always a restart, and does not start that
+     * interval: one asked as the setting changes ([settingChanged]), and any
+     * for a plan whose attempt an Automatic device sent
+     * ([PlaybackPlanV3.unansweredScope], [org.siloserver.silo.model.playback.DirectPlanSource.sentAutomatic]),
+     * which only a change of the setting brings under rule 5, whichever check
+     * (the setting's, a mount's, a route change's) gets to it first. A plan a
+     * Direct-only device sent with no answer from Silo Direct
+     * ([PlaybackPlanV3.localOnlyScope]) is not one of those: its restart
+     * follows the interval. With no
+     * screen, or one that does not take the restart, the session stops.
      *
      * Takes no lock: a start or a replan holds them across its network calls,
      * and the session playing meanwhile must not go on over the regular path
      * until those end. A plan adopted after a check is checked again when the
-     * player mounts it. While a staged replacement is the active attempt, the
-     * plan still mounted is not judged until the commit or the rollback.
+     * player mounts it. The plan judged is the one on screen ([onScreen]):
+     * while a replacement's publication is deferred (a next episode staged),
+     * its predecessor, restarted or stopped through the screen that shows it
+     * ([stopOnScreen]); the replacement is judged once its publication is
+     * confirmed and it mounts.
      */
-    private suspend fun restartIfOffLocalRoute() {
-        val active = activeVideoAttempt.get() ?: return
+    private suspend fun restartIfOffLocalRoute(settingChanged: Boolean = false) {
+        val onScreen = onScreen() ?: return
+        val active = onScreen.attempt
         val route = localRoute()
         val directOnly = routes.isDirectOnly
         val mount = lastMount?.takeIf { active.mounts(it.streamUrl) }
@@ -846,14 +914,17 @@ open class PlaybackSessionManager(
         if (!off || leftLocalRoute.getAndSet(active.sessionId) == active.sessionId) return
         val sessionId = active.sessionId
         val now = nowEpochMillis()
-        val restart = lastOffLocalRouteRestartAtMs.let { it == null || now - it >= OFF_LOCAL_ROUTE_RESTART_INTERVAL_MS }
-        Log.w(TAG, "direct_only_local_route_lost restart=$restart")
+        // A plan whose attempt an Automatic device sent: only a change of the setting brings it under rule 5.
+        val becameDirectOnly = settingChanged || active.plan.unansweredScope != null || active.plan.directSource?.sentAutomatic == true
+        val restart = becameDirectOnly ||
+            lastOffLocalRouteRestartAtMs.let { it == null || now - it >= OFF_LOCAL_ROUTE_RESTART_INTERVAL_MS }
+        Log.w(TAG, "direct_only_local_route_lost restart=$restart setting_changed=$becameDirectOnly")
         try {
             if (restart) {
-                lastOffLocalRouteRestartAtMs = now
-                if (directRecoveryTarget?.restartForDirect(sessionId) != true) stopDirectOnly(sessionId)
+                if (!becameDirectOnly) lastOffLocalRouteRestartAtMs = now
+                if (directRecoveryTarget?.restartForDirect(sessionId) != true) stopOnScreen(sessionId, onScreen.staged)
             } else {
-                stopDirectOnly(sessionId)
+                stopOnScreen(sessionId, onScreen.staged)
             }
         } catch (e: CancellationException) {
             throw e
@@ -861,6 +932,47 @@ open class PlaybackSessionManager(
             Log.w(TAG, "direct_only_restart_failed error=${e::class.simpleName}")
         }
     }
+
+    /**
+     * [stopDirectOnly] for the plan on screen. A screen attached that refuses
+     * the predecessor of a replacement still [staged] has moved on to that
+     * replacement (or shows neither): the replacement is judged on its own
+     * plan when its publication is confirmed, and the predecessor ends with
+     * that confirmation, or is the plan on screen again after a rollback and
+     * is judged then. So it is not stopped here, and the replacement with it.
+     */
+    private suspend fun stopOnScreen(sessionId: String, staged: Boolean) {
+        val target = directRecoveryTarget
+        if (target?.stopForDirect(sessionId) == true) return
+        if (staged && target != null) {
+            leftLocalRoute.compareAndSet(sessionId, null)
+            return
+        }
+        stopSession(sessionId)
+    }
+
+    /** The attempt whose plan the screen shows, and whether a replacement is staged over it ([DeferredScreen]). */
+    private class OnScreen(val attempt: ActiveVideoAttempt, val staged: Boolean)
+
+    /**
+     * The attempt whose plan the screen shows: the active one, or, while the
+     * active one is a replacement whose publication is deferred, the attempt
+     * the screen still shows (null when none of this manager's). The hold and
+     * the attempt are read as one pair: a hold that changed meanwhile is read
+     * again.
+     */
+    private fun onScreen(): OnScreen? {
+        while (true) {
+            val held = deferredScreen
+            val active = activeVideoAttempt.get()
+            if (deferredScreen !== held) continue
+            if (active == null) return null
+            if (held == null || held.replacementAttemptId != active.playbackAttemptId) return OnScreen(active, staged = false)
+            return held.shown?.let { OnScreen(it, staged = true) }
+        }
+    }
+
+    internal fun onScreenPlanIdForTest(): String? = onScreen()?.attempt?.plan?.planId
 
     override suspend fun reopenForDirect(route: PlaybackRoute): Boolean {
         val sessionId = sessionOf(route) ?: return false
@@ -1459,7 +1571,11 @@ open class PlaybackSessionManager(
         /**
          * Whether admission may take the local route: pass what the stream's
          * media gets, since the server caps the session for the network it
-         * was admitted through. Replans keep that cap.
+         * was admitted through. Replans keep that cap. False for a Watch
+         * Party start: the shared start lets it take the route when its
+         * attempt asks Silo Direct, as its stream then may
+         * ([streamMayTakeLocalRoute]); it carries no reading taken over the
+         * route.
          */
         allowsLocalRoute: Boolean = false,
         /**
@@ -1482,8 +1598,9 @@ open class PlaybackSessionManager(
         watchPartyPreparation: WatchPartyPreparation? = null,
         /**
          * A Watch Party start, room member or host, with or without
-         * [watchPartyPreparation]: it never asks Silo Direct, so it and its
-         * replans go out exactly as before Silo Direct.
+         * [watchPartyPreparation]. On an Automatic device it never asks Silo
+         * Direct, so it and its replans go out exactly as before Silo Direct;
+         * on a Direct-only device it asks as any start does (Silo rule 5).
          */
         watchParty: Boolean = watchPartyPreparation != null,
     ): ApiResult<VideoSessionStartV3> = contentStartMutex.withLock {
@@ -1518,6 +1635,8 @@ open class PlaybackSessionManager(
          * [videoAttemptMutex].
          */
         var leasedSessionId: String? = null
+        // The attempt this start holds the screen for ([deferredScreen]) before its publication is deferred.
+        var heldForAttemptId: String? = null
         try {
             if (progressPersistence == ProgressPersistenceV3.CLIENT && startPosition == null) {
                 return@withLock ApiResult.Error(
@@ -1715,7 +1834,16 @@ open class PlaybackSessionManager(
                             serverFeatures = result.data.serverFeatures.toSet(),
                             planAttemptId = planAttemptId,
                         )
-                        videoAttemptMutex.withLock { activeVideoAttempt.set(active) }
+                        videoAttemptMutex.withLock {
+                            // Deferred: the screen keeps the predecessor through the replan below,
+                            // whose network calls come before the publication is.
+                            if (deferPublication) {
+                                heldForAttemptId = active.playbackAttemptId
+                                deferScreen(active.playbackAttemptId, predecessorForPublication) { activeVideoAttempt.set(active) }
+                            } else {
+                                activeVideoAttempt.set(active)
+                            }
+                        }
                         // The lease STAYS ARMED across the nested replan. Being
                         // installed as the active attempt is not the same as
                         // being findable: nothing outside this call has the id
@@ -1739,11 +1867,14 @@ open class PlaybackSessionManager(
                         )
                         if (deferPublication) {
                             var abandonedSessionId: String? = null
+                            var reverted = false
                             videoAttemptMutex.withLock {
                                 val replacement = activeVideoAttempt.get()
                                 val ready = replanResult is ApiResult.Success &&
                                     replanResult.data is VideoSessionStartV3.Ready
                                 if (ready && replacement != null) {
+                                    // The hold from the install above, named for the attempt the replan left active.
+                                    deferredScreen = DeferredScreen(replacement.playbackAttemptId, predecessorForPublication)
                                     pendingVideoPublication = PendingVideoPublication(
                                         replacement = replacement,
                                         predecessor = predecessorForPublication,
@@ -1752,12 +1883,17 @@ open class PlaybackSessionManager(
                                     if (replacement?.sessionId == active.sessionId) {
                                         abandonedSessionId = active.sessionId
                                     }
-                                    revertRenderedPlanKeepingCursor(predecessorForPublication)
+                                    endDeferredScreen { revertRenderedPlanKeepingCursor(predecessorForPublication) }
+                                    reverted = true
                                     predecessorForPublication?.let {
                                         passthroughSuppression.beginAttempt(it.planAttemptKey)
                                     }
                                 }
                             }
+                            // The predecessor is on screen again with no adoption of its own: a replan that
+                            // failed at once left no attempt active meanwhile, so a change of the Local route
+                            // or the setting then judged nothing. It is judged now, as after a rollback.
+                            if (reverted) checkLocalRoute()
                             // The lock above decided this id's fate. Either it
                             // was abandoned — in which case the lease names it
                             // until the stop is acknowledged — or it is the
@@ -1798,6 +1934,9 @@ open class PlaybackSessionManager(
             }
         } finally {
             finishContentReset()
+            // However the start ended (a failure, a cancellation at any suspension point), the
+            // hold it took does not outlive it unless its publication is pending.
+            heldForAttemptId?.let { withContext(NonCancellable) { endHoldWithoutPublication(it) } }
             // NonCancellable because this runs precisely when the surrounding
             // work was cancelled. Failures stay queued in orphanedSessionIds so
             // the next content reset drains them.
@@ -1807,6 +1946,28 @@ open class PlaybackSessionManager(
                 }
             }
         }
+    }
+
+    /**
+     * Ends the hold a deferred start took for [attemptId] when no publication
+     * of that attempt is pending: when no attempt or the held one is active,
+     * the attempt the screen shows is put back as the active one first (any
+     * other active attempt is left as it is), then the hold ends
+     * ([endDeferredScreen]), and the plan on screen is judged again. Nothing
+     * when the hold names another attempt.
+     */
+    private suspend fun endHoldWithoutPublication(attemptId: String) {
+        val ended = videoAttemptMutex.withLock {
+            val held = deferredScreen?.takeIf { it.replacementAttemptId == attemptId } ?: return@withLock false
+            if (pendingVideoPublication?.replacement?.playbackAttemptId == attemptId) return@withLock false
+            endDeferredScreen {
+                val active = activeVideoAttempt.get()
+                if (active == null || active.playbackAttemptId == attemptId) revertRenderedPlanKeepingCursor(held.shown)
+            }
+            held.shown?.let { passthroughSuppression.beginAttempt(it.planAttemptKey) }
+            true
+        }
+        if (ended) checkLocalRoute()
     }
 
     private fun newActiveAttempt(
@@ -1864,17 +2025,17 @@ open class PlaybackSessionManager(
         predecessor: ActiveVideoAttempt?,
         deferPublication: Boolean,
     ) {
-        activeVideoAttempt.set(replacement)
-        pendingVideoPublication = if (deferPublication) {
-            PendingVideoPublication(
-                replacement = replacement,
-                predecessor = predecessor?.takeIf {
-                    it.sessionId != replacement.sessionId
-                },
-            )
-        } else {
-            null
+        if (!deferPublication) {
+            activeVideoAttempt.set(replacement)
+            pendingVideoPublication = null
+            deferredScreen = null
+            return
         }
+        val shown = predecessor?.takeIf { it.sessionId != replacement.sessionId }
+        // The publication and the hold first, then the attempt: a check between them reads the
+        // hold with the attempt still on screen ([onScreen] reads the hold, not the publication).
+        pendingVideoPublication = PendingVideoPublication(replacement = replacement, predecessor = shown)
+        deferScreen(replacement.playbackAttemptId, shown) { activeVideoAttempt.set(replacement) }
     }
 
     private suspend fun beginContentReset() {
@@ -1916,6 +2077,7 @@ open class PlaybackSessionManager(
                     pending.settled.complete(Unit)
                     videoAttemptMutex.withLock {
                         if (pendingVideoPublication === pending) pendingVideoPublication = null
+                        if (deferredScreen?.replacementAttemptId == pending.replacement.playbackAttemptId) deferredScreen = null
                     }
                 }
                 continue
@@ -2760,30 +2922,37 @@ open class PlaybackSessionManager(
         // firstFrameReported / localMutations are preserved rather than lost.
         var committed: ActiveVideoAttempt? = null
         var predecessorAtCommit: ActiveVideoAttempt? = null
-        activeVideoAttempt.updateAndGet { current ->
-            if (current == null ||
-                current.playbackAttemptId != staged.basePlaybackAttemptId ||
-                current.sessionId != staged.baseSessionId ||
-                current.planAttemptId != staged.basePlanAttemptId
-            ) {
-                committed = null
-                current
-            } else {
-                predecessorAtCommit = current
-                val candidateNext = if (inPlace) {
-                    adoptedAttempt.copy(
-                        firstFrameReported = current.firstFrameReported,
-                        startedAtElapsedRealtimeMs = current.startedAtElapsedRealtimeMs,
-                        localMutations = current.localMutations,
-                    )
+        val install = {
+            activeVideoAttempt.updateAndGet { current ->
+                if (current == null ||
+                    current.playbackAttemptId != staged.basePlaybackAttemptId ||
+                    current.sessionId != staged.baseSessionId ||
+                    current.planAttemptId != staged.basePlanAttemptId
+                ) {
+                    committed = null
+                    current
                 } else {
-                    adoptedAttempt
+                    predecessorAtCommit = current
+                    val candidateNext = if (inPlace) {
+                        adoptedAttempt.copy(
+                            firstFrameReported = current.firstFrameReported,
+                            startedAtElapsedRealtimeMs = current.startedAtElapsedRealtimeMs,
+                            localMutations = current.localMutations,
+                        )
+                    } else {
+                        adoptedAttempt
+                    }
+                    committed = candidateNext
+                    candidateNext
                 }
-                committed = candidateNext
-                candidateNext
             }
         }
+        // Deferred: the screen keeps the plan it showed before the commit until the publication is confirmed.
+        val heldBefore = deferredScreen
+        if (deferPublication) deferScreen(active.playbackAttemptId, active, install) else install()
         val next = committed ?: run {
+            // Not committed: nothing changed on screen.
+            deferredScreen = heldBefore
             stopCandidateSessionIfUnowned(activeVideoAttempt.get()?.sessionId, staged.candidateSessionId)
             return stagedVideoReplanUnavailable()
         }
@@ -2835,6 +3004,8 @@ open class PlaybackSessionManager(
                 ?: return@withLock null
             if (activeVideoAttempt.get()?.sessionId != sessionId) return@withLock null
             pendingVideoPublication = null
+            // The replacement, already the active attempt, is on screen from now on.
+            deferredScreen = null
             val predecessorSessionId = pending.predecessor?.sessionId
                 ?.takeIf { it != sessionId }
             predecessorSessionId?.let {
@@ -2845,6 +3016,8 @@ open class PlaybackSessionManager(
             true to predecessorSessionId
         } ?: return false
 
+        // The replacement is on screen from now on: judged now, and again where the player mounts it.
+        checkLocalRoute()
         val predecessorSessionId = confirmation.second
         if (predecessorSessionId != null) {
             scheduleRegisteredCommittedSessionCleanup(
@@ -3017,8 +3190,8 @@ open class PlaybackSessionManager(
                 }
             }
         } ?: return false
-        // The predecessor plays again with no adoption of its own: a route that went while the
-        // replacement was the active attempt was not checked against its plan.
+        // The predecessor plays again with no adoption of its own: its plan may have been opened
+        // again on new URLs, which are judged here (it was judged while staged as the plan on screen).
         checkLocalRoute()
         return try {
             try {
@@ -3108,8 +3281,11 @@ open class PlaybackSessionManager(
             ?: return null
         if (activeVideoAttempt.get()?.sessionId != sessionId) return null
 
-        pendingVideoPublication = null
-        revertRenderedPlanKeepingCursor(pending.predecessor)
+        // The predecessor back first, then the publication and the hold: a check between them sees it.
+        endDeferredScreen {
+            revertRenderedPlanKeepingCursor(pending.predecessor)
+            pendingVideoPublication = null
+        }
         pending.predecessor?.takeUnless { pending.inPlace }?.let {
             passthroughSuppression.beginAttempt(it.planAttemptKey)
         }
@@ -4679,8 +4855,11 @@ open class PlaybackSessionManager(
                     }
                     pending?.predecessor?.sessionId == sessionId -> {
                         sessionsRequiringReplanReconciliation -= sessionId
-                        pendingVideoPublication = null
-                        activeVideoAttempt.set(null)
+                        // Nothing on screen first, then the publication and the hold.
+                        endDeferredScreen {
+                            activeVideoAttempt.set(null)
+                            pendingVideoPublication = null
+                        }
                         val candidates = (
                             drainStagedCandidateSessionsLocked(
                                 protectedSessionIds = setOf(sessionId),
