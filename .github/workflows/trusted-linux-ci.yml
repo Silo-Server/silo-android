@@ -275,8 +275,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          # The debug variants of every module. The release variant's host
-          # tests (release behavior and BuildConfig values) run in the next step.
+          # The debug variant of every module with unit tests. The release
+          # variant's host tests (release behavior and BuildConfig values) run in
+          # the next step.
           ./gradlew \
             -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" \
             testDebugUnitTest \
@@ -312,10 +313,11 @@ jobs:
 
       # release.yml runs every unit-test variant (`./gradlew test`) before it
       # builds the bundles. The only difference from the step above is the
-      # release variant of the modules that have one. A test that passes in
-      # debug and fails in release (code under test that reads BuildConfig.DEBUG)
-      # would otherwise stay green here and on main and first fail at a release.
-      # Its own step, so its cost shows in the job's timings.
+      # release variant of the library modules (the apps switch release unit
+      # tests off). A test that passes in debug and fails in release (code under
+      # test that reads BuildConfig.DEBUG) would otherwise stay green here and
+      # on main and first fail at a release. Its own step, so its cost shows in
+      # the job's timings.
       - name: Run release-variant unit tests
         shell: bash
         run: |
@@ -339,8 +341,16 @@ jobs:
               suite = ET.parse(report).getroot()
               if suite.tag != 'testsuite':
                   raise SystemExit(f'Invalid JUnit suite: {report}')
+              cases = suite.findall('testcase')
+              actual = {'tests': len(cases), **{
+                  key: sum(case.find(tag) is not None for case in cases)
+                  for key, tag in (('failures', 'failure'), ('errors', 'error'), ('skipped', 'skipped'))
+              }}
               for key in totals:
-                  totals[key] += int(suite.attrib[key])
+                  count = int(suite.attrib[key])
+                  if count != actual[key]:
+                      raise SystemExit(f'Inconsistent JUnit {key}: {report}')
+                  totals[key] += count
           if totals['tests'] == 0 or totals['failures'] or totals['errors']:
               raise SystemExit(f'JUnit validation failed: {totals}')
           print('SILO_CI_RELEASE_TEST_TOTALS ' + json.dumps({**totals, 'reports': len(reports)}, sort_keys=True))
