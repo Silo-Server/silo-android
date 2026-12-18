@@ -18,9 +18,9 @@ internal const val UNREACHABLE_NODE_KEY = "nodekey:eae9adce7268c8f89ceda311707cc
 
 /**
  * [document] with the node key of its `api` host replaced by
- * [UNREACHABLE_NODE_KEY], every other field as it was. A document that does
- * not offer Direct, cannot be read or lists no `api` host with a node key
- * comes back unchanged, as the same string.
+ * [UNREACHABLE_NODE_KEY], every other field as it was and in its place. A
+ * document that does not offer Direct, cannot be read or lists no `api` host
+ * with a node key in text comes back unchanged, as the same string.
  */
 internal fun unreachableCapability(document: String): String {
     // Also refuses a document that is not a JSON object, so the cast below holds.
@@ -34,8 +34,10 @@ internal fun unreachableCapability(document: String): String {
     return Json.encodeToString(JsonObject.serializer(), JsonObject(head + ("hosts" to JsonArray(rewritten))))
 }
 
+// A key that is not text (null, a number) is one the bundle turns down: such a document stays as it came.
 private fun isKeyedApiHost(host: JsonElement): Boolean =
-    host is JsonObject && (host["host_id"] as? JsonPrimitive)?.content == API_HOST_ID && host["node_key"] is JsonPrimitive
+    host is JsonObject && (host["host_id"] as? JsonPrimitive)?.content == API_HOST_ID &&
+        (host["node_key"] as? JsonPrimitive)?.isString == true
 
 /** The `host_id` of the API host, the one the bundle connects to. */
 private const val API_HOST_ID = "api"

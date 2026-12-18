@@ -30,6 +30,8 @@ class DirectUnreachableTest {
         assertTrue(key.removePrefix("nodekey:").any { it != '0' }, "an all-zero key is no node key")
         assertNotEquals(apiHostKey(DOCUMENT), key)
         assertEquals(withoutApiKey(DOCUMENT), withoutApiKey(handed))
+        // Field order and the text of numbers too: the same document with the one key exchanged.
+        assertEquals(DOCUMENT.replace(FETCHED_KEY, UNREACHABLE_NODE_KEY), handed)
     }
 
     @Test
@@ -42,6 +44,10 @@ class DirectUnreachableTest {
             """{"state":"available","allowed":true}""",
             """{"state":"available","allowed":true,"hosts":{"host_id":"api","node_key":"$FETCHED_KEY"}}""",
             """{"state":"available","allowed":true,"hosts":[{"host_id":"api","state":"available"}]}""",
+            // A key that is not text is one the bundle turns down; it is not made into one it takes.
+            DOCUMENT.replace("\"$FETCHED_KEY\"", "null"),
+            DOCUMENT.replace("\"$FETCHED_KEY\"", "7"),
+            DOCUMENT.replace("\"$FETCHED_KEY\"", "true"),
             """{"state":"available","allowed":true,"hosts":[""",
             "[]",
             "",

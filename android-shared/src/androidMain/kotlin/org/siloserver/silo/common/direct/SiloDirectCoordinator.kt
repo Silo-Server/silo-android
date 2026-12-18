@@ -939,6 +939,7 @@ class SiloDirectCoordinator(
         capabilityFailed = false
         localRouteActive = false
         enrolled = false
+        if (BuildConfig.DEBUG) unreachableHandedOver = false
         publish(reason)
         return stopped
     }
@@ -1102,11 +1103,12 @@ class SiloDirectCoordinator(
 
     private suspend fun handOver(to: DirectClient, document: String) = guarded("capability") {
         var handed = document
-        if (BuildConfig.DEBUG && unreachable) {
-            handed = unreachableCapability(document)
-            if (handed !== document) log("debug: capability handed over with an API host key no host has")
-        }
+        if (BuildConfig.DEBUG && unreachable) handed = unreachableCapability(document)
         to.setCapability(handed)
+        if (BuildConfig.DEBUG) {
+            unreachableHandedOver = handed !== document
+            if (unreachableHandedOver) log("debug: capability handed over with an API host key no host has")
+        }
         log("capability handed over")
     }
 
@@ -1118,6 +1120,16 @@ class SiloDirectCoordinator(
      */
     @Volatile
     var unreachable = false
+        private set
+
+    /**
+     * Debug builds only: whether the document the client holds is one with the
+     * key replaced. It differs from [unreachable] until a fetch has brought a
+     * document after the switch changed (a fetch that fails, an account with
+     * none), and for a document that offered nothing to replace.
+     */
+    @Volatile
+    var unreachableHandedOver = false
         private set
 
     /** Debug builds only: sets [unreachable] and fetches the document again, so the client is handed the changed one. */

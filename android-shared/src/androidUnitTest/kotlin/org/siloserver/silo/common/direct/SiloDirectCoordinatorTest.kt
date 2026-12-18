@@ -1767,6 +1767,42 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
+    fun `the status tells the switch from what the client was handed`() = runTest {
+        // The first fetch brings the document; the fetch the switch asks for fails.
+        server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST)
+        server.capabilityAnswers += CapabilityAnswer.Failed("503")
+        server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST)
+        val direct = started()
+        assertFalse(direct.unreachableHandedOver)
+
+        direct.debugUnreachable(true)
+        runCurrent()
+        assertTrue(direct.unreachable)
+        assertFalse(direct.unreachableHandedOver, "the client still holds the document as fetched: $logs")
+        assertTrue(logs.none { it.startsWith("debug:") }, "$logs")
+
+        // The next fetch that brings one hands over the rewritten document.
+        direct.invalidateCapability()
+        runCurrent()
+        assertTrue(direct.unreachableHandedOver, "$logs")
+        assertEquals(1, logs.count { it.startsWith("debug:") }, "$logs")
+    }
+
+    @Test
+    fun `with the switch on, a document with nothing to replace is handed over as fetched and logs no rewrite`() = runTest {
+        val noApiHost = WITH_API_HOST.replace("\"host_id\":\"api\"", "\"host_id\":\"other\"")
+        server.capabilityAnswers += CapabilityAnswer.Document(noApiHost)
+        server.capabilityAnswers += CapabilityAnswer.Document(noApiHost)
+        val direct = started()
+        direct.debugUnreachable(true)
+        runCurrent()
+        assertTrue(direct.unreachable)
+        assertFalse(direct.unreachableHandedOver)
+        assertEquals("capability $noApiHost", clients.single().calls.last { it.startsWith("capability") })
+        assertTrue(logs.none { it.startsWith("debug:") }, "$logs")
+    }
+
+    @Test
     fun `with the switch on, a client made later is handed the rewritten document`() = runTest {
         server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST)
         val direct = coordinator()

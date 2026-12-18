@@ -176,8 +176,10 @@ class PlaybackDebugReceiver : BroadcastReceiver() {
     internal fun directJson(coordinator: SiloDirectCoordinator?): JSONObject? {
         val state = coordinator?.state?.value ?: return null
         val json = JSONObject().put("client", state.hasClient)
-        // The debug switch that keeps the direct path from coming up.
+        // The debug switch that keeps the direct path from coming up, and whether the document
+        // the client holds is the one with the key replaced (a fetch must bring it first).
         json.put("unreachable", coordinator.unreachable)
+        json.put("unreachableHandedOver", coordinator.unreachableHandedOver)
         // The playing plan's own transport and executor, never its URLs.
         SiloDirect.playing?.let { route ->
             json.put("playingTransport", route.mediaTransport)
