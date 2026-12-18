@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
@@ -1725,7 +1726,59 @@ class SiloDirectCoordinatorTest {
         assertEquals(held, direct.speedComparison())
     }
 
+    // Debug switch: a direct path that never comes up
+
+    @Test
+    fun `the unreachable switch off hands over the document as fetched`() = runTest {
+        server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST)
+        val direct = started()
+        assertFalse(direct.unreachable)
+        assertEquals(listOf("capability $WITH_API_HOST"), clients.single().calls.filter { it.startsWith("capability") })
+        assertTrue(logs.none { it.startsWith("debug:") })
+    }
+
+    @Test
+    fun `turning the unreachable switch on and off fetches and hands over again`() = runTest {
+        repeat(3) { server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST) }
+        val direct = started()
+        val client = clients.single()
+
+        direct.debugUnreachable(true)
+        runCurrent()
+        assertTrue(direct.unreachable)
+        assertEquals(2, server.capabilityCalls)
+        assertEquals("capability ${unreachableCapability(WITH_API_HOST)}", client.calls.last())
+        assertNotEquals(WITH_API_HOST, unreachableCapability(WITH_API_HOST))
+        assertEquals(1, logs.count { it.startsWith("debug:") })
+        // The log line names no key.
+        assertTrue(logs.none { "nodekey:" in it })
+
+        // The same value again changes nothing.
+        direct.debugUnreachable(true)
+        runCurrent()
+        assertEquals(2, server.capabilityCalls)
+
+        direct.debugUnreachable(false)
+        runCurrent()
+        assertFalse(direct.unreachable)
+        assertEquals(3, server.capabilityCalls)
+        assertEquals("capability $WITH_API_HOST", client.calls.last())
+        assertEquals(1, clients.size)
+    }
+
+    @Test
+    fun `with the switch on, a client made later is handed the rewritten document`() = runTest {
+        server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST)
+        val direct = coordinator()
+        direct.debugUnreachable(true)
+        runCurrent()
+        direct.update(account)
+        runCurrent()
+        assertEquals("capability ${unreachableCapability(WITH_API_HOST)}", clients.single().calls.last())
+    }
+
     private companion object {
         const val AVAILABLE = """{"state":"available","allowed":true,"hosts":[]}"""
+        val WITH_API_HOST = DirectUnreachableTest.DOCUMENT
     }
 }

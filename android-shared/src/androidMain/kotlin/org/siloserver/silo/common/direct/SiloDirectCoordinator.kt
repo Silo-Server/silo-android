@@ -25,6 +25,7 @@ import org.siloserver.direct.Intent
 import org.siloserver.direct.PlanRoute
 import org.siloserver.direct.Reading
 import org.siloserver.direct.SiloDirectException
+import org.siloserver.silo.common.BuildConfig
 import org.siloserver.silo.model.playback.MediaTransportBinding
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.repository.MediaTransportAdvice
@@ -1100,8 +1101,33 @@ class SiloDirectCoordinator(
     }
 
     private suspend fun handOver(to: DirectClient, document: String) = guarded("capability") {
-        to.setCapability(document)
+        var handed = document
+        if (BuildConfig.DEBUG && unreachable) {
+            handed = unreachableCapability(document)
+            if (handed !== document) log("debug: capability handed over with an API host key no host has")
+        }
+        to.setCapability(handed)
         log("capability handed over")
+    }
+
+    /**
+     * Debug builds only: whether each capability handover replaces the API
+     * host's node key with one no host has ([unreachableCapability]), so the
+     * direct path never comes up while enrollment and the engine stay real.
+     * Held in memory alone: a new process starts with it off.
+     */
+    @Volatile
+    var unreachable = false
+        private set
+
+    /** Debug builds only: sets [unreachable] and fetches the document again, so the client is handed the changed one. */
+    fun debugUnreachable(on: Boolean) {
+        if (!BuildConfig.DEBUG) return
+        scope.launch {
+            if (unreachable == on) return@launch
+            unreachable = on
+            lifecycle.withLock { fetchCapability() }
+        }
     }
 
     // Status and actions
