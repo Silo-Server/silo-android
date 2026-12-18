@@ -284,16 +284,20 @@ class SiloDirectCoordinator(
     /** The `playback.connection_path` setting on this device, as stored for the saved account [localAccountId] (null: none). */
     fun connectionPath(path: ConnectionPath, localAccountId: String?) {
         scope.launch {
-            if (path != connectionPath) {
+            val changed = path != connectionPath
+            if (changed) {
                 connectionPath = path
                 enrolled = false
+            }
+            // Before the state the session manager's check follows (`directOnly`): when that state
+            // says the setting changed, both values a reader on another thread reads (isDirectOnly,
+            // and this pair, which followsRuleFive reads) already hold it. Nothing here suspends, so
+            // a start waiting on this coroutine's thread reads all of it at once.
+            pathOwner.value = PathOwner(localAccountId, path)
+            if (changed) {
                 client?.let { guarded("connection path") { it.setConnectionPath(path) } }
                 _state.value = _state.value.copy(directOnly = isDirectOnly)
             }
-            // Last: a start waiting for it reads the published state next. The path is written
-            // before the state the session manager's check follows (`directOnly`), so that check
-            // reads the new value when the state says it changed.
-            pathOwner.value = PathOwner(localAccountId, path)
         }
     }
 

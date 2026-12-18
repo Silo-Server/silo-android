@@ -2645,4 +2645,195 @@ class PlaybackSessionManagerDirectRouteTest {
             assertEquals(listOf("s1"), screen.restarts, name)
         }
     }
+
+    // Round 4, item 1: the pair a check reads names the episode on screen at every moment
+
+    @Test
+    fun `every state a check can read between two writes names the episode on screen`() = runTest {
+        val harness = Harness(
+            decisions(*(1..3).map { plan("s$it", transport = MEDIA_TRANSPORT_REGULAR) }.toTypedArray()),
+            replans = decisions(plan("s1", planId = "plan-r1", transport = MEDIA_TRANSPORT_REGULAR)),
+            advice = MediaTransportAdvice.NotEligible,
+        )
+        harness.ready()
+        // The plan on screen, read by the check as each write lands.
+        val seen = Collections.synchronizedList(mutableListOf<String?>())
+        harness.manager.betweenScreenWritesForTest = { seen += harness.manager.onScreenPlanIdForTest() }
+        // A replan committed with its publication deferred, then rolled back.
+        assertIs<ApiResult.Success<*>>(harness.manager.commitStagedVideoReplan(harness.stage(), deferPublication = true))
+        assertEquals("plan-r1", harness.manager.activePlanForTest()?.planId)
+        assertEquals(listOf("plan-s1"), seen.snapshot(), "commit")
+        assertTrue(harness.manager.rollbackUnpublishedVideoSession("s1"))
+        assertEquals(listOf("plan-s1", "plan-s1"), seen.snapshot(), "rollback of the commit")
+        // A next item staged (the start's install), then rolled back.
+        harness.ready(deferPublication = true)
+        assertEquals("s2", harness.manager.activeSessionIdForTest())
+        assertTrue(harness.manager.rollbackUnpublishedVideoSession("s2"))
+        assertEquals(List(4) { "plan-s1" }, seen.snapshot(), "install and rollback")
+        // Another staged, and the episode on screen stopped meanwhile: nothing on screen, never the staged one.
+        harness.ready(deferPublication = true)
+        harness.manager.stopSession("s1")
+        assertEquals(List(5) { "plan-s1" } + listOf(null), seen.snapshot(), "stop of the episode on screen")
+        assertEquals(null, harness.manager.onScreenPlanIdForTest())
+    }
+
+    @Test
+    fun `a start whose first plan is replanned before its publication is deferred leaves the episode on screen the one judged`() = runTest {
+        val needsReplan = plan("s2", transport = MEDIA_TRANSPORT_REGULAR).copy(runtimeCorrections = listOf("future_runtime_fix"))
+        val harness = Harness(
+            ArrayDeque(listOf(decision(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), decision(needsReplan))),
+            replans = decisions(plan("s2", planId = "plan-r2", transport = MEDIA_TRANSPORT_REGULAR)),
+            advice = MediaTransportAdvice.LocalOnly,
+        )
+        harness.opener.directOnly = true
+        harness.localRoute = coveringRoute
+        val playing = harness.ready()
+        harness.manager.streamMounted(playing.plan.stream.url, coveringRoute.generation)
+        // As the TV screen: it shows s1 while the next is staged, and takes a restart for s1 alone.
+        val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        harness.replanGate = held
+        val next = async { harness.start(deferPublication = true) }
+        // s2 is the active attempt while its first plan's replan waits on the server.
+        until { harness.replanBodies.size == 1 }
+        assertEquals("s2", harness.manager.activeSessionIdForTest())
+        assertEquals("plan-s1", harness.manager.onScreenPlanIdForTest())
+        harness.localRoute = null
+        until { screen.restarts.isNotEmpty() }
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(listOf("s1"), screen.restarts)
+        assertEquals(emptyList(), screen.stops)
+        assertEquals(emptyList(), harness.stopped.snapshot(), "the staged session is not stopped for being staged")
+        held.complete(Unit)
+        next.within()
+    }
+
+    // Round 4, item 2: the episode on screen ended while another is staged, or after the screen moved on
+
+    @Test
+    fun `a screen that has moved on to the staged successor gets it judged on its own plan, and a fine one plays on`() = runTest {
+        val harness = Harness(
+            decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR), plan("s2")),
+            advice = MediaTransportAdvice.NotEligible,
+        )
+        // As the TV screen once the successor is published and before the manager's confirmation:
+        // it shows s2 and refuses a restart or a stop for s1.
+        val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+        val playing = harness.ready()
+        assertTrue(playing.plan.unansweredScope != null)
+        harness.manager.streamMounted(playing.plan.stream.url, null)
+        harness.advice = MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding)
+        val next = harness.ready(deferPublication = true)
+        screen.shows = "s2"
+        // s1 is off the rule once Direct only; s2 is Direct.
+        harness.directOnly(true)
+        until { screen.stops.isNotEmpty() }
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(listOf("s1"), screen.restarts)
+        assertEquals(listOf("s1"), screen.stops)
+        assertEquals(emptyList(), harness.stopped.snapshot(), "neither the successor nor, yet, its predecessor")
+        // The confirmation goes through, judges s2 (fine), and ends s1 with it.
+        assertTrue(harness.manager.confirmVideoSessionPublication("s2"))
+        harness.manager.streamMounted(next.plan.stream.url, null)
+        until { "s1" in harness.stopped.snapshot() }
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(listOf("s1"), screen.restarts)
+        assertEquals(listOf("s1"), screen.stops)
+        assertEquals(listOf("s1"), harness.stopped.snapshot())
+        assertEquals("s2", harness.manager.activeSessionIdForTest())
+    }
+
+    @Test
+    fun `a screen that moved on to a successor off the rule gets it restarted once it is confirmed, and a rollback has its predecessor judged again`() = runTest {
+        for (settle in listOf("confirm", "rollback")) {
+            val harness = Harness(
+                decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR), plan("s2", transport = MEDIA_TRANSPORT_REGULAR)),
+                advice = MediaTransportAdvice.NotEligible,
+            )
+            val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+            harness.manager.streamMounted(harness.ready().plan.stream.url, null)
+            harness.ready(deferPublication = true)
+            screen.shows = "s2"
+            harness.directOnly(true)
+            until { screen.stops.isNotEmpty() }
+            onDefault { kotlinx.coroutines.delay(100) }
+            assertEquals(emptyList(), harness.stopped.snapshot(), settle)
+            if (settle == "confirm") {
+                assertTrue(harness.manager.confirmVideoSessionPublication("s2"))
+                until { screen.restarts.size == 2 }
+                assertEquals(listOf("s1", "s2"), screen.restarts, settle)
+            } else {
+                // The screen goes back to s1, whose plan is judged again.
+                screen.shows = "s1"
+                assertTrue(harness.manager.rollbackUnpublishedVideoSession("s2"))
+                until { screen.restarts.size == 2 }
+                assertEquals(listOf("s1", "s1"), screen.restarts, settle)
+            }
+        }
+    }
+
+    @Test
+    fun `with no screen the episode on screen and what is staged over it are both stopped`() = runTest {
+        val harness = Harness(
+            decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR), plan("s2", transport = MEDIA_TRANSPORT_REGULAR)),
+            advice = MediaTransportAdvice.NotEligible,
+        )
+        harness.manager.streamMounted(harness.ready().plan.stream.url, null)
+        harness.ready(deferPublication = true)
+        harness.directOnly(true)
+        until { harness.stopped.snapshot().toSet() == setOf("s1", "s2") }
+        assertFalse(harness.manager.confirmVideoSessionPublication("s2"))
+    }
+
+    // Round 4, item 5: a plan an Automatic device's start asked for, and Direct only to Automatic as the route drops
+
+    @Test
+    fun `a plan an Automatic device's start was answered regular for is restarted, not stopped, within 30 seconds of a route's restart`() = runTest {
+        val harness = Harness(
+            decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR), plan("s2", transport = MEDIA_TRANSPORT_REGULAR)),
+            advice = MediaTransportAdvice.LocalOnly,
+        )
+        val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+        // A Direct-only play on the Local route, restarted when the route drops: the route's restart.
+        harness.directOnly(true)
+        harness.localRoute = coveringRoute
+        onDefault { kotlinx.coroutines.delay(100) }
+        harness.manager.streamMounted(harness.ready().plan.stream.url, coveringRoute.generation)
+        harness.localRoute = null
+        until { screen.restarts.isNotEmpty() }
+        // Back to Automatic: a start the client answers regular, so its plan carries the answer, not the mark.
+        harness.directOnly(false)
+        harness.advice = MediaTransportAdvice.Send(MEDIA_TRANSPORT_REGULAR, Binding)
+        screen.shows = "s2"
+        val automatic = harness.ready()
+        assertEquals(true, automatic.plan.directSource?.sentAutomatic)
+        harness.manager.streamMounted(automatic.plan.stream.url, null)
+        onDefault { kotlinx.coroutines.delay(100) }
+        // Direct only again, 1 s after the route's restart; a route change's check reaches it first.
+        harness.nowMs += 1_000
+        harness.opener.directOnly = true
+        harness.localRoute = otherRoute
+        until { screen.restarts.size == 2 }
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(listOf("s1", "s2"), screen.restarts)
+        assertEquals(emptyList(), screen.stops)
+    }
+
+    @Test
+    fun `Direct only to Automatic at the moment the Local route drops under a Local-only play restarts, stops and refuses nothing`() = runTest {
+        val harness = playingOnLocalRoute(localOnly = true)
+        val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+        harness.directOnlyChanges.value = true
+        onDefault { kotlinx.coroutines.delay(100) }
+        harness.manager.streamMounted(assertIs<PlaybackPlanV3>(harness.manager.activePlanForTest()).stream.url, coveringRoute.generation)
+        onDefault { kotlinx.coroutines.delay(100) }
+        // The setting and the route move together.
+        harness.opener.directOnly = false
+        harness.localRoute = null
+        harness.directOnlyChanges.value = false
+        onDefault { kotlinx.coroutines.delay(200) }
+        assertEquals(emptyList(), screen.restarts + screen.stops)
+        assertEquals(emptyList(), harness.stopped.snapshot())
+        assertEquals("s1", harness.manager.activeSessionIdForTest())
+    }
 }

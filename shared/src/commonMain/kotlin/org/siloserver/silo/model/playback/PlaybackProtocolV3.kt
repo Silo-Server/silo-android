@@ -513,6 +513,12 @@ data class DirectPlanSource(
      * (a stored probe reading or none) follows from it.
      */
     val sentTransport: String? = null,
+    /**
+     * The attempt's start was sent while the device was Automatic: only a
+     * change of the setting brings its plans under Silo rule 5, as a plan
+     * with [PlaybackPlanV3.unansweredScope]'s.
+     */
+    val sentAutomatic: Boolean = false,
 ) {
     // The JSON holds the media URLs; no log line shows it.
     override fun toString(): String = "DirectPlanSource(<redacted>)"

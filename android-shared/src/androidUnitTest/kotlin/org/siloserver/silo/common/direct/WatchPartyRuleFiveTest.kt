@@ -193,15 +193,22 @@ class WatchPartyRuleFiveTest {
     /** Per start: whether its request was kept on the saved address. */
     private val startsOnSavedAddress = Collections.synchronizedList(mutableListOf<Boolean>())
 
-    private class Identity(val scope: AuthScopeSnapshot) : TokenManager by TokenManagerImpl(), DurableLoginAuthorityProvider {
-        override suspend fun snapshotCurrentScope() = scope
+    private open class Identity(val scope: AuthScopeSnapshot) : TokenManager by TokenManagerImpl(), DurableLoginAuthorityProvider {
+        /** The scope current now; a token refresh changes it. */
+        open fun current() = scope
+        override suspend fun snapshotCurrentScope() = current()
         override suspend fun snapshotDurableLoginAuthority() =
-            if (scope.credentialGenerationId != null) null else DurableLoginAuthority("login-1", scope)
+            if (scope.credentialGenerationId != null) null else DurableLoginAuthority("login-1", current())
     }
 
     private val decision = """{"protocol_version":3,"server_features":["playback_plan_v3","neutral_playback_v3_contract_v1","sequenced_progress_v1"],"outcome":"playable","session_id":"session-1","playback_plan":{"plan_id":"plan-0001","plan_attempt_key":"plan-key-0001","session_id":"session-1","media_transport":"regular","delivery":"original_http","stream":{"url":"/api/v2/stream/session-1","protocol":"http_progressive"},"decision_reason":"direct","requested_media_file_id":"42","effective_media_file_id":"42","source":{"media_file_id":"42"}}}"""
 
-    private fun TestScope.journal(direct: SiloDirectCoordinator, scope: AuthScopeSnapshot = own, headerAuthenticatedMedia: Boolean = true): SequencedPlayback {
+    private fun TestScope.journal(
+        direct: SiloDirectCoordinator, scope: AuthScopeSnapshot = own, headerAuthenticatedMedia: Boolean = true,
+        identity: Identity = Identity(scope),
+        /** Runs as the advice under the journal lock is asked for. */
+        onAdvice: () -> Unit = {},
+    ): SequencedPlayback {
         val features = if (headerAuthenticatedMedia) """"sequenced_progress_v1","header_authenticated_media_v1"""" else """"sequenced_progress_v1""""
         val http = HttpClient(MockEngine { request ->
             fun reply(body: String, status: HttpStatusCode = HttpStatusCode.OK) =
@@ -229,12 +236,11 @@ class WatchPartyRuleFiveTest {
             override suspend fun awaitDirect(scope: AuthScopeSnapshot) = record("awaitDirect") { playback.awaitDirect(scope) }
             override suspend fun awaitRuleFive(scope: AuthScopeSnapshot) = record("awaitRuleFive") { playback.awaitRuleFive(scope) }
             override fun followsRuleFive(scope: AuthScopeSnapshot) = playback.followsRuleFive(scope).also { events += "followsRuleFive 0ms" }
-            override suspend fun advise(scope: AuthScopeSnapshot) = record("advise") { playback.advise(scope) }
-            override suspend fun adviseWithoutWait(scope: AuthScopeSnapshot) = record("adviseWithoutWait") { playback.adviseWithoutWait(scope) }
+            override suspend fun advise(scope: AuthScopeSnapshot) = record("advise") { onAdvice(); playback.advise(scope) }
+            override suspend fun adviseWithoutWait(scope: AuthScopeSnapshot) = record("adviseWithoutWait") { onAdvice(); playback.adviseWithoutWait(scope) }
             override suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot, decided: Boolean) =
-                record("adviseWithoutDirect") { playback.adviseWithoutDirect(scope, decided) }
+                record("adviseWithoutDirect") { onAdvice(); playback.adviseWithoutDirect(scope, decided) }
         }
-        val identity = Identity(scope)
         val store = object : PlaybackJournalStore {
             var entries = emptyList<PlaybackJournalEntry>()
             override suspend fun read() = entries
@@ -292,7 +298,7 @@ class WatchPartyRuleFiveTest {
             backgroundScope.launchAfter(1_000) { direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1") }
         })
         val plan = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(automatic.start(request(watchParty = true))).data.playbackPlan!!
-        assertEquals(listOf("awaitRuleFive 1000ms", "playback/capabilities", "account/me", "followsRuleFive 0ms", "playback/start"), events)
+        assertEquals(listOf("awaitRuleFive 1000ms", "playback/capabilities", "account/me", "followsRuleFive 0ms", "followsRuleFive 0ms", "playback/start"), events)
         assertNull(starts.single().transport())
         assertEquals(listOf(true), startsOnSavedAddress)
         assertNull(plan.directSource)
@@ -308,7 +314,7 @@ class WatchPartyRuleFiveTest {
             backgroundScope.launchAfter(1_000) { direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1") }
         })
         val direct = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(directOnly.start(request(watchParty = true))).data.playbackPlan!!
-        assertEquals(listOf("awaitRuleFive 1000ms", "playback/capabilities", "account/me", "followsRuleFive 0ms", "advise 0ms", "playback/start"), events)
+        assertEquals(listOf("awaitRuleFive 1000ms", "playback/capabilities", "account/me", "followsRuleFive 0ms", "advise 0ms", "followsRuleFive 0ms", "playback/start"), events)
         assertEquals("direct", starts.single().transport())
         assertEquals(listOf(false), startsOnSavedAddress)
         assertEquals(own, direct.directSource?.scope)
@@ -372,6 +378,9 @@ class WatchPartyRuleFiveTest {
     private fun kotlinx.coroutines.CoroutineScope.launchAfter(ms: Long, block: () -> Unit) =
         launch { delay(ms); block() }
 
+    /** The read of the setting a party start makes before its advice (whether it asks Silo Direct). */
+    private fun partyRead(watchParty: Boolean) = if (watchParty) listOf("followsRuleFive 0ms") else emptyList()
+
     // Item 3: after the wait made before the lock, the advice under it does not wait for the decision again
 
     /**
@@ -403,7 +412,8 @@ class WatchPartyRuleFiveTest {
                 assertEquals(DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(result).error)
             }
             assertEquals(
-                listOf("$wait ${SiloDirectCoordinator.DECISION_WAIT_MS}ms", "playback/capabilities", "account/me", "followsRuleFive 0ms", "adviseWithoutDirect 0ms"),
+                listOf("$wait ${SiloDirectCoordinator.DECISION_WAIT_MS}ms", "playback/capabilities", "account/me") + partyRead(watchParty) +
+                    listOf("adviseWithoutDirect 0ms"),
                 events, "party: $watchParty",
             )
             assertEquals(SiloDirectCoordinator.DECISION_WAIT_MS, took, "party: $watchParty")
@@ -415,8 +425,10 @@ class WatchPartyRuleFiveTest {
         for (watchParty in listOf(true, false)) {
             val wait = if (watchParty) "awaitRuleFive" else "awaitDirect"
             val (calls, result) = startWithoutDirect(watchParty, set = ConnectionPath.DIRECT_ONLY, readAt = 1_000, localRoute = true)
+            // A party start reads the setting before the advice (whether it asks); every start reads it after (the mark).
             assertEquals(
-                listOf("$wait 1000ms", "playback/capabilities", "account/me", "followsRuleFive 0ms", "adviseWithoutDirect 0ms", "playback/start"),
+                listOf("$wait 1000ms", "playback/capabilities", "account/me") + partyRead(watchParty) +
+                    listOf("adviseWithoutDirect 0ms", "followsRuleFive 0ms", "playback/start"),
                 calls, "party: $watchParty",
             )
             assertEquals(own, assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(result).data.playbackPlan!!.localOnlyScope)
@@ -430,16 +442,17 @@ class WatchPartyRuleFiveTest {
             // Direct only, no client usable on this server, the route not up: the route wait, at most its bound.
             val (calls, result) = startWithoutDirect(watchParty, set = ConnectionPath.DIRECT_ONLY)
             assertEquals(
-                listOf("$wait 0ms", "playback/capabilities", "account/me", "followsRuleFive 0ms", "adviseWithoutDirect ${SiloDirectCoordinator.LOCAL_ROUTE_WAIT_MS}ms"),
+                listOf("$wait 0ms", "playback/capabilities", "account/me") + partyRead(watchParty) +
+                    listOf("adviseWithoutDirect ${SiloDirectCoordinator.LOCAL_ROUTE_WAIT_MS}ms"),
                 calls, "party: $watchParty",
             )
             assertEquals(DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(result).error)
         }
         // Automatic, held: a party start waits for nothing and asks nothing; an ordinary one's advice under the lock waits for nothing.
         val (party, _) = startWithoutDirect(watchParty = true, set = ConnectionPath.AUTOMATIC)
-        assertEquals(listOf("awaitRuleFive 0ms", "playback/capabilities", "account/me", "followsRuleFive 0ms", "playback/start"), party)
+        assertEquals(listOf("awaitRuleFive 0ms", "playback/capabilities", "account/me", "followsRuleFive 0ms", "followsRuleFive 0ms", "playback/start"), party)
         val (ordinary, _) = startWithoutDirect(watchParty = false, set = ConnectionPath.AUTOMATIC)
-        assertEquals(listOf("playback/capabilities", "account/me", "followsRuleFive 0ms", "adviseWithoutDirect 0ms", "playback/start"), ordinary.drop(1))
+        assertEquals(listOf("playback/capabilities", "account/me", "adviseWithoutDirect 0ms", "followsRuleFive 0ms", "playback/start"), ordinary.drop(1))
     }
 
     // Item 2: an ordinary start an Automatic device sent with no answer from Silo Direct carries the mark
@@ -480,34 +493,38 @@ class WatchPartyRuleFiveTest {
     // Item 4: the coordinator's order, and an account switch half way
 
     @Test
-    fun `the stored path is written before the state the session manager follows says it changed`() = runTest {
+    fun `the stored path and its account are written before the state the session manager follows says it changed`() = runTest {
         val direct = coordinator()
-        val seen = Collections.synchronizedList(mutableListOf<Pair<Boolean, Boolean>>())
-        // Run where the state is set, as soon as it is: what the check reads at that moment.
+        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
+        runCurrent()
+        // Published, the path the manager's check reads, and what a start of the account reads (followsRuleFive).
+        val seen = Collections.synchronizedList(mutableListOf<Triple<Boolean, Boolean, Boolean>>())
+        // Run where the state is set, as soon as it is: what each reader reads at that moment.
         backgroundScope.launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
-            direct.state.collect { seen += it.directOnly to direct.isDirectOnly }
+            direct.state.collect { seen += Triple(it.directOnly, direct.isDirectOnly, direct.followsRuleFive(own)) }
         }
         for (path in listOf(ConnectionPath.DIRECT_ONLY, ConnectionPath.AUTOMATIC, ConnectionPath.DIRECT_ONLY)) {
             direct.connectionPath(path, "local-1")
             runCurrent()
         }
         assertTrue(seen.count { it.first } >= 2, "$seen")
-        assertTrue(seen.all { (published, read) -> published == read }, "$seen")
+        assertTrue(seen.all { (published, path, ruleFive) -> published == path && published == ruleFive }, "$seen")
     }
 
     @Test
     fun `half way through an account switch the new account's path is never read for the old account's start`() = runTest {
         val direct = coordinator()
-        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
         runCurrent()
         val read = mutableListOf<Boolean>()
-        // The bundle call sits between the device's path and the account it belongs to.
+        // The bundle call sits between the device's path and the state that says it changed.
         client.onConnectionPath = { read += direct.followsRuleFive(own) }
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-2")
+        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-2")
         runCurrent()
-        assertEquals(listOf(false), read, "local-1 is Automatic")
+        // Never local-2's Automatic for local-1: its own value (Direct only), or not held (unknown).
+        assertEquals(listOf(true), read)
         assertTrue(direct.followsRuleFive(own), "once local-2 is held, local-1's path is not held: unknown")
-        assertTrue(direct.followsRuleFive(own.copy(accountId = "local-2")))
+        assertFalse(direct.followsRuleFive(own.copy(accountId = "local-2")))
     }
 
     @Test
@@ -522,5 +539,50 @@ class WatchPartyRuleFiveTest {
         busy.runCurrent()
         // From here its thread runs nothing (a synchronous bundle call holds it).
         kotlin.test.assertNotNull(kotlinx.coroutines.withTimeoutOrNull(1_000) { direct.awaitRuleFive(own) })
+    }
+
+    // Round 4, item 3: the mark follows the setting as it stands once the advice has answered
+
+    @Test
+    fun `a start whose setting moves to Automatic while its advice waits for the Local route is marked`() = runTest {
+        for (headerAuthenticatedMedia in listOf(true, false)) for (watchParty in listOf(false, true)) {
+            val case = "header media: $headerAuthenticatedMedia, party: $watchParty"
+            events.clear()
+            starts.clear()
+            // Direct only and held, no usable client (its call fails), the Local route not up: the advice waits for the route.
+            client.fails = true
+            val direct = coordinator().also { it.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1"); runCurrent() }
+            // Automatic 1 s into the advice's wait.
+            val result = journal(direct, headerAuthenticatedMedia = headerAuthenticatedMedia, onAdvice = {
+                backgroundScope.launchAfter(1_000) { direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1") }
+            }).start(request(watchParty).copy(playbackAttemptId = java.util.UUID.randomUUID().toString()))
+            val plan = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(result, case).data.playbackPlan!!
+            val advice = if (headerAuthenticatedMedia) "advise" else "adviseWithoutDirect"
+            assertTrue("$advice 1000ms" in events, "$case: $events")
+            // Not eligible once Automatic: sent regular, with no transport, and marked.
+            assertNull(starts.single().transport(), case)
+            assertEquals(own, plan.unansweredScope, case)
+            assertNull(plan.localOnlyScope, case)
+        }
+    }
+
+    // Round 4, item 4: the identity waited for is the same identity across a token refresh
+
+    @Test
+    fun `a token refreshed between the wait and the journal lock is the identity waited for`() = runTest {
+        for (watchParty in listOf(false, true)) {
+            events.clear()
+            val direct = coordinator().also { it.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1"); runCurrent() }
+            var reads = 0
+            val refreshing = object : Identity(own) {
+                override fun current() = if (reads++ == 0) own else own.copy(profileToken = "refreshed")
+            }
+            assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(
+                journal(direct, identity = refreshing).start(request(watchParty).copy(playbackAttemptId = java.util.UUID.randomUUID().toString())),
+            )
+            // The advice for the identity already waited for, which waits for nothing: not the one for an identity that changed.
+            assertTrue("advise 0ms" in events, "party: $watchParty: $events")
+            assertTrue(events.none { it.startsWith("adviseWithoutWait") }, "party: $watchParty: $events")
+        }
     }
 }

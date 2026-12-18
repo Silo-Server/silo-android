@@ -390,6 +390,26 @@ class PlaybackSessionLifecycle(
         true
     }
 
+    /**
+     * Rolls back, with the manager's, a deferred replacement whose
+     * predecessor is [sessionId] (a next item or another version staged while
+     * [sessionId] plays): its session stops, and [sessionId] is this
+     * lifecycle's own again, its reporter not restarted. Nothing when no
+     * replacement is staged over [sessionId].
+     */
+    private suspend fun rollbackStagedOver(sessionId: String) = mutex.withLock {
+        val pending = pendingActiveSessionPublication
+            ?.takeIf { it.predecessor.lastAdoptedSessionId == sessionId }
+            ?: return@withLock
+        if ((_state.value as? SessionState.Active)?.session?.sessionId != pending.replacementSessionId) return@withLock
+        if (!sessionManager.rollbackUnpublishedVideoSession(pending.replacementSessionId)) return@withLock
+        pendingActiveSessionPublication = null
+        cancelRecoveryJobs()
+        reporterJob?.cancel()
+        reporterJob = null
+        restoreActiveSessionSnapshot(pending.predecessor, restartReporter = false)
+    }
+
     private fun captureActiveSessionSnapshot(): ActiveSessionSnapshot =
         ActiveSessionSnapshot(
             state = _state.value,
@@ -648,7 +668,16 @@ class PlaybackSessionLifecycle(
     suspend fun stopTerminalSessionIfCurrent(
         expectedSessionId: String,
         isCurrent: () -> Boolean,
+        /**
+         * The stop is the screen's own (Silo Direct's stop): a replacement
+         * staged over [expectedSessionId] is rolled back first
+         * ([rollbackStagedOver]), so the session on screen is stopped and not
+         * skipped as one whose ownership moved, and nothing staged publishes
+         * over the stop.
+         */
+        endStaged: Boolean = false,
     ): Boolean {
+        if (endStaged) rollbackStagedOver(expectedSessionId)
         stop(expectedSessionId = expectedSessionId)
         currentCoroutineContext().ensureActive()
         return isCurrent()

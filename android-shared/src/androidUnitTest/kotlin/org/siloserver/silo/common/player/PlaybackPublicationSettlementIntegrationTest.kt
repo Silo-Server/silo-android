@@ -109,6 +109,46 @@ class PlaybackPublicationSettlementIntegrationTest {
         }
 
     @Test
+    fun `the Direct stop of the session on screen while another is staged stops both and nothing staged publishes`() =
+        runTest {
+            val harness = SettlementHarness(
+                scope = backgroundScope,
+                starts = listOf(
+                    response(plan("session-a", 42)),
+                    response(plan("session-b", 84)),
+                    response(plan("session-c", 126)),
+                    response(plan("session-d", 168)),
+                ),
+            )
+            harness.startAndAdopt(fileId = 42, deferPublication = false)
+            harness.startAndAdopt(fileId = 84, deferPublication = true)
+            // A plain stop of A is a stale one while B is staged: B, which the lifecycle owns, plays on.
+            assertTrue(harness.lifecycle.stopTerminalSessionIfCurrent("session-a", isCurrent = { true }))
+            assertEquals(emptyMap(), harness.stopCounts())
+            assertEquals("session-b", harness.lifecycle.activeSessionId())
+
+            // The screen's own stop of A (Silo Direct's, on TV): B is rolled back first, and A stops.
+            assertTrue(harness.lifecycle.stopTerminalSessionIfCurrent("session-a", isCurrent = { true }, endStaged = true))
+            assertEquals(mapOf("session-a" to 1, "session-b" to 1), harness.stopCounts())
+            assertEquals(null, harness.manager.activeSessionIdForTest())
+            assertEquals(null, harness.lifecycle.activeSessionId())
+            // Nothing staged publishes over the stop.
+            assertFalse(
+                harness.lifecycle.settlePendingPublicationIfCurrent("session-b", confirm = true) {
+                    harness.manager.confirmVideoSessionPublication("session-b")
+                },
+            )
+            assertFalse(harness.manager.confirmVideoSessionPublication("session-b"))
+
+            // With nothing staged, the same stop is the ordinary one; the next load is not blocked.
+            harness.startAndAdopt(fileId = 126, deferPublication = false)
+            assertTrue(harness.lifecycle.stopTerminalSessionIfCurrent("session-c", isCurrent = { true }, endStaged = true))
+            assertEquals(1, harness.stopCounts()["session-c"])
+            harness.startAndAdopt(fileId = 168, deferPublication = true)
+            assertEquals("session-d", harness.lifecycle.activeSessionId())
+        }
+
+    @Test
     fun `joint rollback cancellation converges lifecycle before cancellation surfaces`() =
         runTest {
             val stopEntered = CompletableDeferred<Unit>()
