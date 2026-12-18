@@ -352,21 +352,15 @@ class TvLibraryDetailViewModel(
     private var collectionsJob: Job? = null
     private var recommendedJob: Job? = null
 
+    val libraryLayoutRevisions = sectionRepository.libraryLayoutRevisions
+    private var loadedLayoutRevision: Long? = null
+
     init {
         // Only the default Recommended tab loads eagerly. Filters (the genre
         // rail) are fetched lazily when Browse is first opened — the
         // `/catalog/filters` call is slow and is wasted work for the (common)
         // case where the user never leaves Recommended.
-        var revision = sectionRepository.libraryLayoutRevisions.value[libraryId]
         loadRecommended()
-        viewModelScope.launch {
-            sectionRepository.libraryLayoutRevisions.collect { revisions ->
-                if (revision != revisions[libraryId]) {
-                    revision = revisions[libraryId]
-                    loadRecommended()
-                }
-            }
-        }
         // Titles and descriptions are localized per metadata language.
         catalogLanguage?.let { language ->
             viewModelScope.launch {
@@ -719,7 +713,12 @@ class TvLibraryDetailViewModel(
         _uiState.update { it.copy(sections = emptyList(), membershipReadWitnesses = emptySet()) }
     }
 
+    fun refreshEditedLibrary() {
+        if (loadedLayoutRevision != libraryLayoutRevisions.value[libraryId]) loadRecommended()
+    }
+
     private fun loadRecommended() {
+        loadedLayoutRevision = libraryLayoutRevisions.value[libraryId]
         val run = ++recommendedGeneration
         loadedRecommended = true
         // A retry supersedes the running load; cancel it so its refill
