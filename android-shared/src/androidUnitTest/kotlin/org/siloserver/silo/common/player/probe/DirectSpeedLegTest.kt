@@ -11,7 +11,6 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.yield
 import org.siloserver.direct.Reading
 import org.siloserver.silo.common.direct.DirectBinding
 import org.siloserver.silo.common.direct.DirectClient
@@ -149,6 +148,7 @@ class DirectSpeedLegTest {
         var directAnswer: (suspend (suspend (BandwidthProbeResponseV2) -> BandwidthProbeResult) -> BandwidthProbeResult)? = null
         var directEndedAt = 0L
         val mediaActive = MutableStateFlow(false)
+        val activeServer = MutableStateFlow<String?>("server-1")
 
         /** What a no-path leg dropped of the serving client's readings, if one did. */
         val drop: DirectDrop? get() = scheduler.directDropped.value[direct.key]
@@ -159,7 +159,7 @@ class DirectSpeedLegTest {
             server = server,
             network = network,
             mediaActive = mediaActive,
-            activeServer = MutableStateFlow("server-1"),
+            activeServer = activeServer,
             scope = test.backgroundScope,
             profileSwitches = profileSwitches,
             localRoute = localRoute,
@@ -741,12 +741,38 @@ class DirectSpeedLegTest {
         // Playback starts while the client is taking the reading: the test is cut short there.
         harness.direct.afterTakingDirect = {
             harness.mediaActive.value = true
-            yield()
+            delay(1)
         }
         harness.scheduler.runNow()
         runCurrent()
         val taken = harness.direct.readings.last { it.transport == Reading.Transport.DIRECT }
         assertEquals(taken.startedUnixMs, harness.drop?.keptStartedUnixMs)
+        assertEquals(DirectLegOutcome.Unavailable, harness.scheduler.directLeg.value, "cut short: the outcome is what it was")
+    }
+
+    @Test
+    fun `a leg cut short by a network change as its client takes the reading leaves no outcome on the new network`() = runTest {
+        val harness = Harness(this)
+        // The change is taken in, and the test cancelled, while the client is still taking the reading.
+        harness.direct.afterTakingDirect = {
+            harness.network.state.value = WIFI.copy(networkId = 2)
+            delay(1)
+        }
+        harness.scheduler.runNow()
+        runCurrent()
+        assertTrue(harness.direct.readings.any { it.transport == Reading.Transport.DIRECT }, "the client took the reading")
+        assertNull(harness.scheduler.directLeg.value)
+    }
+
+    @Test
+    fun `no path answered after the server changed drops nothing either`() = runTest {
+        val harness = Harness(this)
+        harness.direct.openings += DirectProbeOpening.Unavailable(ACCOUNT)
+        harness.direct.onOpen = { harness.activeServer.value = "server-2" }
+        harness.scheduler.runNow()
+        runCurrent()
+        assertNull(harness.drop)
+        assertNull(harness.scheduler.directLeg.value)
     }
 
     @Test

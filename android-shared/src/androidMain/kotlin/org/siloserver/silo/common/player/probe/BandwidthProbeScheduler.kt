@@ -137,9 +137,9 @@ sealed interface DirectLegOutcome {
 /**
  * What a leg that found no direct path dropped for one Direct client: its
  * readings that began before [beforeUnixMs] (epoch milliseconds) no longer
- * stand; [EVERY] when what the client held could not be read. The reading
- * that began at [keptStartedUnixMs], measured and taken by its client since,
- * does stand: a clock set back can date it before the drop.
+ * stand; [EVERY], and from then on, when what the client held could not be
+ * read. The reading that began at [keptStartedUnixMs], measured and taken by
+ * its client since, does stand: a clock set back can date it before the drop.
  */
 data class DirectDrop(val beforeUnixMs: Long, val keptStartedUnixMs: Long? = null) {
     fun drops(startedUnixMs: Long): Boolean = startedUnixMs < beforeUnixMs && startedUnixMs != keptStartedUnixMs
@@ -1118,6 +1118,8 @@ class BandwidthProbeScheduler(
                 ?.let { direct.recordDirect(opened.binding, it) } == true
             if (taken) keepDirectReading(opened.clientKey, startedUnixMs)
         }
+        // Cut short meanwhile: as anywhere else in the leg, it sets no outcome.
+        currentCoroutineContext().ensureActive()
         directLegEnded(
             DirectLegOutcome.Measured(startedUnixMs, transport),
             "${measured.kbps} kbps" + (if (measured.lowerBound) " (lower bound)" else "") +
@@ -1133,7 +1135,8 @@ class BandwidthProbeScheduler(
      * from before now. The drop never moves earlier, and it passes the reading
      * kept from the earlier drop and the one the client holds, so a clock set
      * back since brings none of them back. When what the client holds could
-     * not be read, every reading is dropped, until a later leg's is kept.
+     * not be read, every reading is dropped but the one a later leg keeps, for
+     * as long as the app runs: only a leg gives the client a direct reading.
      */
     private fun dropDirectReadings(noPath: DirectProbeOpening.Unavailable) {
         _directDropped.update { dropped ->
