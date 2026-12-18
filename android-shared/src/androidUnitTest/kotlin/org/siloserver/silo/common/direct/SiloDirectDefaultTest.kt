@@ -13,10 +13,12 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.Assume.assumeTrue
 import org.siloserver.direct.ConnectionPath
 import org.siloserver.direct.Intent
 import org.siloserver.direct.MediaTransport
 import org.siloserver.direct.Reading
+import org.siloserver.silo.common.BuildConfig
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.repository.MediaTransportAdvice
 
@@ -735,6 +737,27 @@ class SiloDirectDefaultTest {
         server.enrollment = EnrollAnswer.Ticket("ticket", Long.MAX_VALUE)
         client.afterTicket = idle
         client.emit(status("off", "regular", "not_enrolled", actions = listOf(enroll("e2"))))
+        client.onPlay = searching
+        val answer = async { timed { direct.mediaTransport(own) } }
+        advanceTimeBy(1_000)
+        assertFalse(answer.isCompleted, "$logs")
+        client.emit(this@SiloDirectDefaultTest.direct)
+        assertEquals("direct" to 1_000L, answer.await())
+    }
+
+    @Test
+    fun `the debug switch forgets what the search found under its other state`() = runTest {
+        assumeTrue(BuildConfig.DEBUG) // the switch is not in a release build
+        val direct = started(searching)
+        advanceTimeBy(search + 1)
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+        assertTrue("direct wait: none (no_path_found)" in logs, "$logs")
+
+        // Turned off (or on), the next search is waited on again.
+        direct.debugUnreachable(true)
+        runCurrent()
+        assertTrue("direct wait: armed again (debug switch)" in logs, "$logs")
+        client.emit(idle)
         client.onPlay = searching
         val answer = async { timed { direct.mediaTransport(own) } }
         advanceTimeBy(1_000)

@@ -1138,6 +1138,8 @@ class SiloDirectCoordinator(
         scope.launch {
             if (unreachable == on) return@launch
             unreachable = on
+            // What the search found belongs to the other state of the switch.
+            search.rearm("debug switch")
             lifecycle.withLock { fetchCapability() }
         }
     }

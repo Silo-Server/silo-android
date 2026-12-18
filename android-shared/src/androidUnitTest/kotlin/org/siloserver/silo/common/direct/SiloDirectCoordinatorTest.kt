@@ -18,12 +18,14 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.Assume.assumeTrue
 import org.siloserver.direct.ConnectionPath
 import org.siloserver.direct.ErrorCode
 import org.siloserver.direct.FailureReason
 import org.siloserver.direct.Intent
 import org.siloserver.direct.MediaTransport
 import org.siloserver.direct.SiloDirectException
+import org.siloserver.silo.common.BuildConfig
 
 class SiloDirectCoordinatorTest {
 
@@ -1738,7 +1740,22 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
+    fun `the unreachable switch takes effect in a debug build and does nothing in a release build`() = runTest {
+        repeat(2) { server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST) }
+        val direct = started()
+        direct.debugUnreachable(true)
+        runCurrent()
+        // A release variant runs these tests too: there the call returns before it changes anything.
+        assertEquals(BuildConfig.DEBUG, direct.unreachable)
+        assertEquals(BuildConfig.DEBUG, direct.unreachableHandedOver)
+        val handed = if (BuildConfig.DEBUG) unreachableCapability(WITH_API_HOST) else WITH_API_HOST
+        assertEquals("capability $handed", clients.single().calls.last { it.startsWith("capability") })
+        assertEquals(if (BuildConfig.DEBUG) 2 else 1, server.capabilityCalls)
+    }
+
+    @Test
     fun `turning the unreachable switch on and off fetches and hands over again`() = runTest {
+        assumeTrue(BuildConfig.DEBUG) // the switch is not in a release build
         repeat(3) { server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST) }
         val direct = started()
         val client = clients.single()
@@ -1768,6 +1785,7 @@ class SiloDirectCoordinatorTest {
 
     @Test
     fun `the status tells the switch from what the client was handed`() = runTest {
+        assumeTrue(BuildConfig.DEBUG) // the switch is not in a release build
         // The first fetch brings the document; the fetch the switch asks for fails.
         server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST)
         server.capabilityAnswers += CapabilityAnswer.Failed("503")
@@ -1790,6 +1808,7 @@ class SiloDirectCoordinatorTest {
 
     @Test
     fun `with the switch on, a document with nothing to replace is handed over as fetched and logs no rewrite`() = runTest {
+        assumeTrue(BuildConfig.DEBUG) // the switch is not in a release build
         val noApiHost = WITH_API_HOST.replace("\"host_id\":\"api\"", "\"host_id\":\"other\"")
         server.capabilityAnswers += CapabilityAnswer.Document(noApiHost)
         server.capabilityAnswers += CapabilityAnswer.Document(noApiHost)
@@ -1804,6 +1823,7 @@ class SiloDirectCoordinatorTest {
 
     @Test
     fun `with the switch on, a client made later is handed the rewritten document`() = runTest {
+        assumeTrue(BuildConfig.DEBUG) // the switch is not in a release build
         server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST)
         val direct = coordinator()
         direct.debugUnreachable(true)

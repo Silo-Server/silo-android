@@ -13,10 +13,12 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assume.assumeTrue
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.siloserver.direct.ConnectionPath
+import org.siloserver.silo.common.BuildConfig
 import org.siloserver.silo.common.player.debug.PlaybackDebugReceiver
 
 class DirectUnreachableTest {
@@ -88,6 +90,7 @@ class DirectUnreachableStatusTest {
 
     @Test
     fun `the debug status says whether the switch is on`() = runTest {
+        assumeTrue(BuildConfig.DEBUG) // the switch is not in a release build
         val coordinator = SiloDirectCoordinator(
             scope = backgroundScope,
             clients = DirectClientFactory { error("no client is made without an account") },
