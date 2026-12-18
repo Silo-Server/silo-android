@@ -1674,18 +1674,8 @@ class TvPlayerViewModel(
      * the screen on the error a start that cannot run shows ("Playback is
      * unavailable right now."), with no new text.
      */
-    private fun stopDirectUnavailable(sessionId: String): Boolean {
-        if (_uiState.value.sessionId != sessionId) return false
-        // A load in flight (another version, a room's next epoch) has staged what would replace this
-        // session: until its publication is confirmed the lifecycle owns that replacement, and the
-        // load could still publish it over the stop. It ends first; the stop then rolls back what it
-        // staged, which stops its session, and stops this one as the lifecycle's own.
-        contentLoadGeneration++
-        startInFlight.cancel()
-        contentLoadJob?.cancel()
-        nextUpTransitionGate.cancel()
-        return endSessionForDirect(sessionId, restart = false) { restartAt, _ -> directStopRestartAt = restartAt }
-    }
+    private fun stopDirectUnavailable(sessionId: String): Boolean =
+        endSessionForDirect(sessionId, restart = false) { restartAt, _ -> directStopRestartAt = restartAt }
 
     /**
      * Stops [sessionId] for Silo Direct, then shows the Direct-unavailable
@@ -1696,6 +1686,15 @@ class TvPlayerViewModel(
      */
     private fun endSessionForDirect(sessionId: String, restart: Boolean, then: (restartAt: Double?, wasPaused: Boolean) -> Unit): Boolean {
         if (_uiState.value.sessionId != sessionId) return false
+        // A load in flight (another version, a room's next epoch) has staged what would replace this
+        // session: until its publication is confirmed the lifecycle owns that replacement, and the
+        // load could still publish it over the stop or the restart. It ends first; the stop below then
+        // rolls back what it staged, which stops its session, and stops this one as the lifecycle's
+        // own, so a restart leaves no session of the old play open on the server either.
+        contentLoadGeneration++
+        startInFlight.cancel()
+        contentLoadJob?.cancel()
+        nextUpTransitionGate.cancel()
         recoveryJob?.cancel()
         outageRecoveryJob?.cancel()
         val generation = contentLoadGeneration
@@ -1705,7 +1704,7 @@ class TvPlayerViewModel(
             val current = sessionLifecycle.stopTerminalSessionIfCurrent(
                 expectedSessionId = sessionId,
                 isCurrent = { generation == contentLoadGeneration && _uiState.value.sessionId == sessionId },
-                endStaged = !restart,
+                endStaged = true,
             )
             if (!current) return@launch
             lastAdoptedSessionId = null
