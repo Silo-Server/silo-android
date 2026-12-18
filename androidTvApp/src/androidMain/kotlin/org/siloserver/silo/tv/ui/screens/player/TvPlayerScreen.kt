@@ -28,7 +28,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,6 +70,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -200,7 +200,6 @@ import org.siloserver.silo.tv.cast.TvSiloCastPlayerAdapter
 import org.siloserver.silo.tv.cast.TvSiloCastReceiver
 import org.siloserver.silo.tv.data.preferences.PlaybackQuality
 import org.siloserver.silo.tv.ui.screens.cast.TvRemotePlaybackTransition
-import org.siloserver.silo.tv.ui.components.TvErrorScreen
 import org.siloserver.silo.tv.ui.components.TvMediaCard
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvFocusLog
@@ -473,6 +472,11 @@ fun TvPlayerScreen(
     val audioCaps by audioCapabilityManager.capabilities.collectAsState()
     val rootFocus = remember { FocusRequester() }
     var playerRootHasFocus by remember { mutableStateOf(false) }
+    // While an error shows, its first button holds the focus the root
+    // otherwise does (see tvPlayerRootFocusTarget).
+    val errorFocus = remember { FocusRequester() }
+    var errorHasFocus by remember { mutableStateOf(false) }
+    val showingError = state.error != null
     var exitRequested by remember { mutableStateOf(false) }
     // The open player menu and what Playback shows in its place. Kept while
     // the HUD is closed, so focus can return to the menu's button.
@@ -899,14 +903,17 @@ fun TvPlayerScreen(
     // pill's dismissal does: the scrubber with the controls up, otherwise the
     // player root, which must own focus while the overlay is hidden.
     suspend fun refocusAfterPillHides() {
-        if (viewModel.uiState.value.showControls) {
+        // Under an error screen, its first button stands in for the root.
+        val current = viewModel.uiState.value
+        val errorShown = current.error != null
+        if (current.showControls && !errorShown) {
             requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Scrubber)
         } else {
             requestFocusUntilObserved(
                 maxAttempts = TvContentInitialFocusMaxAttempts,
                 awaitAttempt = { withFrameNanos { } },
-                requestFocus = rootFocus::requestFocus,
-                isFocused = { playerRootHasFocus },
+                requestFocus = { (if (errorShown) errorFocus else rootFocus).requestFocus(FocusDirection.Enter) },
+                isFocused = { if (errorShown) errorHasFocus else playerRootHasFocus },
             )
         }
     }
@@ -2544,9 +2551,10 @@ fun TvPlayerScreen(
     }
 
     // Ensure the outer Box owns focus when the overlay is hidden so the first
-    // remote key press can reach onPreviewKeyEvent.
-    LaunchedEffect(state.showControls) {
-        if (!state.showControls) {
+    // remote key press can reach onPreviewKeyEvent. Not under an error screen,
+    // which takes focus for its first button.
+    LaunchedEffect(state.showControls, showingError) {
+        if (!state.showControls && !showingError) {
             // The outer Box must own focus while the overlay is hidden or the
             // first remote press never reaches onPreviewKeyEvent — the viewer
             // presses once, nothing happens, and presses again.
@@ -2607,19 +2615,14 @@ fun TvPlayerScreen(
                 },
             )
             .onGloballyPositioned { playerRootBounds = it.videoViewportBounds() }
-            .focusRequester(rootFocus)
-            .onFocusChanged { playerRootHasFocus = it.isFocused }
-            .focusable()
+            .tvPlayerRootFocusTarget(rootFocus, showingError) { playerRootHasFocus = it }
             .onPreviewKeyEvent { event ->
-                // Hidden Left/Right is classified from the complete Android
-                // press lifecycle by TvPlayerRemoteKeyBridge above. Handling it
-                // again here would turn the initial Down into an eager skip and
-                // make a 300ms hold impossible to distinguish from a tap.
-                if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
-                    event.nativeKeyEvent.keyCode != KeyEvent.KEYCODE_BACK &&
-                    event.nativeKeyEvent.keyCode != KeyEvent.KEYCODE_DPAD_LEFT &&
-                    event.nativeKeyEvent.keyCode != KeyEvent.KEYCODE_DPAD_RIGHT &&
-                    !state.showControls
+                if (tvPlayerRootKeyRevealsControls(
+                        keyCode = event.nativeKeyEvent.keyCode,
+                        action = event.nativeKeyEvent.action,
+                        showControls = state.showControls,
+                        showingError = showingError,
+                    )
                 ) {
                     viewModel.setControlsVisible(true)
                 }
@@ -2627,7 +2630,7 @@ fun TvPlayerScreen(
             },
     ) {
         when {
-            state.error != null -> TvErrorScreen(
+            state.error != null -> TvPlayerErrorScreen(
                 message = tvPlayerErrorText(state.error!!, state.errorRes),
                 // Server-unreachable: Retry re-probes then reloads, and Try Anyway
                 // bypasses the gate (issue #33). Other errors keep the plain retry.
@@ -2646,6 +2649,9 @@ fun TvPlayerScreen(
                     state.error == state.directUnavailableStop -> viewModel::switchToAutomatic
                     else -> null
                 },
+                focusRequester = errorFocus,
+                hasFocus = { errorHasFocus },
+                onHasFocusChange = { errorHasFocus = it },
             )
             state.streamUrl != null -> {
                 val controller = mediaController
@@ -3139,8 +3145,9 @@ fun TvPlayerScreen(
                 watchParty = watchParty,
                 panelOpen = showPartyPanel,
                 isInPictureInPictureMode = isInPictureInPictureMode,
-                playerFocus = rootFocus,
-                playerFocused = playerRootHasFocus,
+                // Closing the panel returns focus where the player holds it.
+                playerFocus = if (showingError) errorFocus else rootFocus,
+                playerFocused = if (showingError) errorHasFocus else playerRootHasFocus,
                 onPanelOpenChange = { showPartyPanel = it },
                 exit = stopPlaybackAndExit,
             )
