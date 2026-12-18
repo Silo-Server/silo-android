@@ -3,7 +3,6 @@ package org.siloserver.silo.android.ui.screens.settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -93,10 +92,9 @@ fun PinnedSubtitlePreview(
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 112.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(
                     Brush.linearGradient(
@@ -105,10 +103,10 @@ fun PinnedSubtitlePreview(
                 )
                 .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
-            // Live luminance badge in top-end corner
+            // Reserve the badge’s actual height so a wrapped preview cannot cover it.
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
+                    .align(Alignment.End)
                     .clip(RoundedCornerShape(6.dp))
                     .background(Color.Black.copy(alpha = 0.55f))
                     .border(BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)), RoundedCornerShape(6.dp))
@@ -122,40 +120,42 @@ fun PinnedSubtitlePreview(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .align(
-                        when (safe.position) {
-                            SubtitlePositionPreset.Top -> Alignment.TopCenter
-                            SubtitlePositionPreset.LowerThird -> Alignment.Center
-                            SubtitlePositionPreset.Bottom -> Alignment.BottomCenter
-                        },
-                    )
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(boxColor)
-                    .padding(horizontal = if (boxed) 8.dp else 0.dp, vertical = if (boxed) 3.dp else 0.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (showOutline) {
-                    listOf(-1 to -1, -1 to 1, 1 to -1, 1 to 1).forEach { (x, y) ->
-                        Text(
-                            text = previewText,
-                            color = outline,
-                            fontFamily = fontFamily,
-                            fontSize = fontSize,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.offset(x.dp, y.dp).clearAndSetSemantics { },
+            Box(Modifier.fillMaxWidth().padding(top = 4.dp).heightIn(min = 62.dp)) {
+                Box(
+                    modifier = Modifier
+                        .align(
+                            when (safe.position) {
+                                SubtitlePositionPreset.Top -> Alignment.TopCenter
+                                SubtitlePositionPreset.LowerThird -> Alignment.Center
+                                SubtitlePositionPreset.Bottom -> Alignment.BottomCenter
+                            },
                         )
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(boxColor)
+                        .padding(horizontal = if (boxed) 8.dp else 0.dp, vertical = if (boxed) 3.dp else 0.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (showOutline) {
+                        listOf(-1 to -1, -1 to 1, 1 to -1, 1 to 1).forEach { (x, y) ->
+                            Text(
+                                text = previewText,
+                                color = outline,
+                                fontFamily = fontFamily,
+                                fontSize = fontSize,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.offset(x.dp, y.dp).clearAndSetSemantics { },
+                            )
+                        }
                     }
+                    Text(
+                        text = previewText,
+                        color = foreground,
+                        fontFamily = fontFamily,
+                        fontSize = fontSize,
+                        fontWeight = FontWeight.SemiBold,
+                        style = TextStyle(shadow = shadow),
+                    )
                 }
-                Text(
-                    text = previewText,
-                    color = foreground,
-                    fontFamily = fontFamily,
-                    fontSize = fontSize,
-                    fontWeight = FontWeight.SemiBold,
-                    style = TextStyle(shadow = shadow),
-                )
             }
         }
 
