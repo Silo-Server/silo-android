@@ -171,6 +171,18 @@ internal data class TvSubtitleCommittedPlayback(
     val outputRouteGeneration: Long = 0L,
 )
 
+internal enum class TvSubtitleCommittedRollback {
+    /** The predecessor is back in the manager and the lifecycle. */
+    RolledBack,
+
+    /**
+     * A stop had already ended the replacement and its predecessor: neither
+     * the manager nor the lifecycle holds it, and no predecessor is left to
+     * put back on screen.
+     */
+    Released,
+}
+
 internal interface TvSubtitleStagedReplanPort {
     suspend fun stage(request: TvSubtitleStageRequest): ApiResult<TvStagedSubtitleCandidate>
 
@@ -183,6 +195,16 @@ internal interface TvSubtitleStagedReplanPort {
     suspend fun confirmCommitted(playback: TvSubtitleCommittedPlayback) = Unit
 
     suspend fun abandonCommitted(playback: TvSubtitleCommittedPlayback)
+
+    /**
+     * [abandonCommitted], answering how it ended: [TvSubtitleCommittedRollback.Released]
+     * when a stop had already taken [playback] from everyone who held it.
+     * Throws, as [abandonCommitted] does, when it is still held and cannot be rolled back.
+     */
+    suspend fun rollBackCommitted(playback: TvSubtitleCommittedPlayback): TvSubtitleCommittedRollback {
+        abandonCommitted(playback)
+        return TvSubtitleCommittedRollback.RolledBack
+    }
 
     /** [playback] was abandoned before the player adopted it, so no plan summary will name its plan. */
     fun forgetCommitted(playback: TvSubtitleCommittedPlayback) = Unit
@@ -1601,7 +1623,7 @@ internal class TvSubtitleTransactionAdapter(
                         adoptionContext = adoptionContext,
                     )
                     AdoptionOutcome.Superseded -> {
-                        if (rollbackCommittedPlayback(playback, restoreUi = false)) {
+                        if (rollbackCommittedPlayback(playback, restoreUi = false) != null) {
                             finishSupersededAdoption()
                         } else {
                             retainFailedAdoptionPublication(
@@ -1614,7 +1636,7 @@ internal class TvSubtitleTransactionAdapter(
                     }
                     is AdoptionOutcome.Failed -> {
                         val message = TvSubtitleFailure.AdoptionFailed.english
-                        if (rollbackCommittedPlayback(playback, restoreUi = false)) {
+                        if (rollbackCommittedPlayback(playback, restoreUi = false) != null) {
                             commitInFlight = false
                             finishFailedCommit(requested.generation, message)
                         } else {
@@ -1991,7 +2013,8 @@ internal class TvSubtitleTransactionAdapter(
                 return@launch
             }
             settlement.phase = PublicationSettlementPhase.Compensating
-            if (!rollbackCommittedPlayback(playback, restoreUi = true)) {
+            val rollback = rollbackCommittedPlayback(playback, restoreUi = true)
+            if (rollback == null) {
                 failureMessage = TvSubtitleFailure.RollbackFailed.english
                 publish()
                 finishSettlement(settlement, false)
@@ -2003,13 +2026,7 @@ internal class TvSubtitleTransactionAdapter(
                 finishSettlement(settlement, false)
                 return@launch
             }
-            restoreRollbackOwner(compensatedOwner)
-            failureMessage = TvSubtitleFailure.NotMounted.english
-            drainSettledPublication(
-                owner = compensatedOwner,
-                confirmed = false,
-                compensating = true,
-            )
+            finishRolledBackSettlement(compensatedOwner, rollback, compensating = true)
             finishSettlement(settlement, true)
         }
     }
@@ -2024,33 +2041,26 @@ internal class TvSubtitleTransactionAdapter(
             phase = PublicationSettlementPhase.RollingBack,
         )
         settlementScope.launch {
-            val settled = owner.committedPlayback?.let { playback ->
-                if (owner.rollbackIncludesLifecycle) {
-                    rollbackCommittedPlayback(playback, restoreUi)
-                } else {
-                    abandonCommittedPlayback(playback)
-                }
-            } ?: true
+            val playback = owner.committedPlayback
+            val rollback = when {
+                playback == null -> TvSubtitleCommittedRollback.RolledBack
+                owner.rollbackIncludesLifecycle -> rollbackCommittedPlayback(playback, restoreUi)
+                abandonCommittedPlayback(playback) -> TvSubtitleCommittedRollback.RolledBack
+                else -> null
+            }
             val currentOwner = currentSettlementOwner(settlement)
             if (currentOwner == null) {
                 drainOrphanedSettlement(settlement)
-                finishSettlement(settlement, settled)
+                finishSettlement(settlement, rollback != null)
                 return@launch
             }
-            if (!settled) {
+            if (rollback == null) {
                 failureMessage = TvSubtitleFailure.RollbackFailed.english
                 publish()
                 finishSettlement(settlement, false)
                 return@launch
             }
-
-            restoreRollbackOwner(currentOwner)
-            failureMessage = null
-            drainSettledPublication(
-                owner = currentOwner,
-                confirmed = false,
-                compensating = false,
-            )
+            finishRolledBackSettlement(currentOwner, rollback, compensating = false)
             finishSettlement(settlement, true)
         }
         return settlement.completion
@@ -2066,27 +2076,24 @@ internal class TvSubtitleTransactionAdapter(
         )
         settlementScope.launch {
             val playback = owner.committedPlayback
-            val rolledBack = playback == null ||
+            val rollback = if (playback == null) {
+                TvSubtitleCommittedRollback.RolledBack
+            } else {
                 rollbackCommittedPlayback(playback, restoreUi = true)
+            }
             val currentOwner = currentSettlementOwner(settlement)
             if (currentOwner == null) {
                 drainOrphanedSettlement(settlement)
-                finishSettlement(settlement, rolledBack)
+                finishSettlement(settlement, rollback != null)
                 return@launch
             }
-            if (!rolledBack) {
+            if (rollback == null) {
                 failureMessage = TvSubtitleFailure.RollbackFailed.english
                 publish()
                 finishSettlement(settlement, false)
                 return@launch
             }
-            restoreRollbackOwner(currentOwner)
-            failureMessage = TvSubtitleFailure.NotMounted.english
-            drainSettledPublication(
-                owner = currentOwner,
-                confirmed = false,
-                compensating = true,
-            )
+            finishRolledBackSettlement(currentOwner, rollback, compensating = true)
             finishSettlement(settlement, true)
         }
         return settlement.completion
@@ -2290,23 +2297,49 @@ internal class TvSubtitleTransactionAdapter(
         }
     }
 
+    /** How the rollback ended, or null when it failed. */
     private suspend fun rollbackCommittedPlayback(
         playback: TvSubtitleCommittedPlayback,
         restoreUi: Boolean,
-    ): Boolean = withContext(NonCancellable) {
-        val managerRolledBack = try {
-            stagedPort.abandonCommitted(playback)
-            true
+    ): TvSubtitleCommittedRollback? = withContext(NonCancellable) {
+        val rollback = try {
+            stagedPort.rollBackCommitted(playback)
         } catch (_: Exception) {
-            false
+            return@withContext null
         }
-        if (!managerRolledBack) return@withContext false
+        // A released replacement's predecessor was stopped too, and the screen
+        // shows that stop: putting the predecessor's stream back would hide it.
         val playbackRolledBack = try {
-            onCommittedPlaybackRollback(playback, restoreUi)
+            onCommittedPlaybackRollback(
+                playback,
+                restoreUi && rollback == TvSubtitleCommittedRollback.RolledBack,
+            )
         } catch (_: Exception) {
             false
         }
-        playbackRolledBack
+        rollback.takeIf { playbackRolledBack }
+    }
+
+    /**
+     * Ends a settlement whose rollback succeeded. A released replacement
+     * leaves no session to retry, restore or compensate on, so it ends as a
+     * plain rollback with no subtitle failure over the stop.
+     */
+    private fun finishRolledBackSettlement(
+        owner: PendingLocalSelection,
+        rollback: TvSubtitleCommittedRollback,
+        compensating: Boolean,
+    ) {
+        restoreRollbackOwner(owner)
+        val released = rollback == TvSubtitleCommittedRollback.Released
+        // Ends any retry the failed mount waits to start on that session.
+        if (released) subtitleIntentGeneration += 1
+        failureMessage = TvSubtitleFailure.NotMounted.english.takeIf { compensating && !released }
+        drainSettledPublication(
+            owner = owner,
+            confirmed = false,
+            compensating = compensating && !released,
+        )
     }
 
     private suspend fun discardCandidateBestEffort(candidate: TvStagedSubtitleCandidate) {
@@ -2811,18 +2844,31 @@ internal class PlaybackSessionManagerTvSubtitleStagedReplanPort(
     }
 
     override suspend fun abandonCommitted(playback: TvSubtitleCommittedPlayback) {
+        rollBackCommitted(playback)
+    }
+
+    /**
+     * A stop of the session on screen rolls an unsettled replacement back in
+     * the lifecycle and the manager and ends both sessions, so nothing is left
+     * to roll back. That counts as [TvSubtitleCommittedRollback.Released] only
+     * when neither of them still holds the session in any form; a rollback
+     * either of them refuses while holding it fails as before.
+     */
+    override suspend fun rollBackCommitted(playback: TvSubtitleCommittedPlayback): TvSubtitleCommittedRollback {
+        val sessionId = playback.sessionId
         val jointlyRolledBack = lifecycle.settlePendingPublicationIfCurrent(
-            sessionId = playback.sessionId,
+            sessionId = sessionId,
             confirm = false,
             settleManager = {
-                manager.rollbackUnpublishedVideoSession(playback.sessionId)
+                manager.rollbackUnpublishedVideoSession(sessionId)
             },
         )
-        check(
-            jointlyRolledBack ||
-                manager.rollbackUnpublishedVideoSession(playback.sessionId),
-        ) {
-            "The staged subtitle session was no longer awaiting rollback."
+        return when {
+            jointlyRolledBack || manager.rollbackUnpublishedVideoSession(sessionId) ->
+                TvSubtitleCommittedRollback.RolledBack
+            !manager.holdsVideoSession(sessionId) && !lifecycle.holdsSession(sessionId) ->
+                TvSubtitleCommittedRollback.Released
+            else -> error("The staged subtitle session was no longer awaiting rollback.")
         }
     }
 

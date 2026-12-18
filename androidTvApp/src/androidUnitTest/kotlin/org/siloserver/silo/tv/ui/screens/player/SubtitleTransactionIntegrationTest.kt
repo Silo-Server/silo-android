@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -529,6 +530,89 @@ class SubtitleTransactionIntegrationTest {
         assertTrue(harness.replanBodies.isEmpty())
     }
 
+    @Test
+    fun `a stop while a committed change waits for its mount lets the next load run`() = runTest {
+        val harness = harness(
+            replanResponse = { _, _ -> response(sidecarPlan("s1", FILE_ID, B_INDEX).asReplan("s2")) },
+        )
+        harness.start(sidecarA)
+        harness.adapter.select(sidecarB)
+        runCurrent()
+        harness.awaitReplans(1)
+        harness.awaitAdoptions(1)
+        runCurrent()
+        assertEquals(B_INDEX, (harness.adapter.snapshot.localMountIdentity as? SubtitleIdentity.ServerSidecar)?.serverIndex)
+
+        // The Direct-unavailable stop: it takes the replacement from the
+        // lifecycle and the manager, and the screen shows the stop.
+        assertTrue(harness.lifecycle.stop(expectedSessionId = "s1"))
+        harness.awaitStopped("s1")
+        harness.screen = STOP_SCREEN
+
+        // The load behind Retry or Switch to Automatic asks first.
+        assertTrue(harness.adapter.invalidateAndAwaitSettlement())
+
+        harness.assertNothingPending()
+        assertEquals(sidecarA, harness.adapter.snapshot.committedIdentity)
+        assertEquals(listOf("s1" to false), harness.rollbacks)
+        assertEquals(STOP_SCREEN, harness.screen)
+        assertTrue(harness.persistence.isEmpty())
+        assertTrue(harness.adapter.invalidateAndAwaitSettlement())
+        assertEquals(1, harness.replanBodies.size)
+    }
+
+    @Test
+    fun `a stop that outlives the mount deadline settles without a restore on the stopped session`() = runTest {
+        val harness = harness(
+            replanResponse = { _, _ -> response(sidecarPlan("s1", FILE_ID, B_INDEX).asReplan("s2")) },
+        )
+        harness.start(sidecarA)
+        harness.adapter.select(sidecarB)
+        runCurrent()
+        harness.awaitReplans(1)
+        harness.awaitAdoptions(1)
+        runCurrent()
+
+        assertTrue(harness.lifecycle.stop(expectedSessionId = "s1"))
+        harness.awaitStopped("s1")
+        harness.screen = STOP_SCREEN
+        advanceTimeBy(MOUNT_DEADLINE_MS)
+        runCurrent()
+
+        harness.assertNothingPending()
+        assertEquals(sidecarA, harness.adapter.snapshot.committedIdentity)
+        assertEquals(listOf("s1" to false), harness.rollbacks)
+        assertEquals(STOP_SCREEN, harness.screen)
+        // No compensating replan goes to the stopped session.
+        assertEquals(1, harness.replanBodies.size)
+        assertTrue(harness.adapter.invalidateAndAwaitSettlement())
+    }
+
+    @Test
+    fun `a replacement still held when its rollback fails keeps the settlement failing`() = runTest {
+        val harness = harness(
+            replanResponse = { _, _ -> response(sidecarPlan("s1", FILE_ID, B_INDEX).asReplan("s2")) },
+        )
+        harness.start(sidecarA)
+        harness.adapter.select(sidecarB)
+        runCurrent()
+        harness.awaitReplans(1)
+        harness.awaitAdoptions(1)
+        runCurrent()
+        // The manager settles its half alone and still plays s1, so there is
+        // no publication left to roll back and the lifecycle keeps its own.
+        assertTrue(harness.manager.confirmVideoSessionPublication("s1"))
+
+        assertFalse(harness.adapter.invalidateAndAwaitSettlement())
+
+        assertTrue(harness.adapter.hasActiveTransaction)
+        assertEquals(TvSubtitleFailure.RollbackFailed.english, harness.adapter.snapshot.failureMessage)
+        assertTrue(harness.rollbacks.isEmpty())
+        assertEquals("s1", harness.screen.sessionId)
+        harness.assertActiveSession("s1")
+        assertTrue(harness.lifecycle.holdsSession("s1"))
+    }
+
     /** The pair an Auto picked in the player sends with a saved 2 Mbps cap. */
     private suspend fun savedAutoPair(preference: String?): PlaybackQualityPair? =
         PlaybackQualityPair(PLAYBACK_QUALITY_AUTO, 2_000)
@@ -562,6 +646,15 @@ class SubtitleTransactionIntegrationTest {
         private val startPlan: PlaybackPlanV3? = null,
         private val canSwitchInPlace: (SubtitleIdentity, SubtitleIdentity) -> Boolean = { _, _ -> false },
     ) {
+        /** The playback fields the TV screen shows, as its adoption and rollback write them. */
+        data class Screen(val sessionId: String?, val streamUrl: String?, val error: String?)
+
+        var screen = Screen(sessionId = "s1", streamUrl = "/api/v2/stream/s1/master.m3u8", error = null)
+        private val unpublishedScreens = mutableMapOf<String, Screen>()
+
+        /** Each rollback the adapter asked of the screen: the session and whether to restore it. */
+        val rollbacks: MutableList<Pair<String, Boolean>> = Collections.synchronizedList(mutableListOf())
+
         /** Whether each adopted candidate was marked to keep the playing transport. */
         val adoptedInPlace: MutableList<Boolean> = Collections.synchronizedList(mutableListOf())
         val stoppedSessions: MutableList<String> =
@@ -763,14 +856,24 @@ class SubtitleTransactionIntegrationTest {
                         adoptedPlaybackRows[candidate.session.sessionId] =
                             adoption.playback.subtitleTracks
                         mountedSubtitleIdentity = adoption.committed.identity
+                        unpublishedScreens[candidate.session.sessionId] = screen
+                        screen = Screen(candidate.session.sessionId, candidate.plan.stream.url, error = null)
                         adoptions.incrementAndGet()
                         TvSubtitleAdoptionResult.Adopted
                     } else {
                         TvSubtitleAdoptionResult.Superseded
                     }
                 },
-                onCommittedPlaybackConfirmed = { true },
-                onCommittedPlaybackRollback = { _, _ -> true },
+                onCommittedPlaybackConfirmed = { playback ->
+                    unpublishedScreens.remove(playback.sessionId)
+                    true
+                },
+                onCommittedPlaybackRollback = { playback, restoreUi ->
+                    rollbacks += playback.sessionId to restoreUi
+                    val predecessor = unpublishedScreens.remove(playback.sessionId)
+                    if (restoreUi && predecessor != null) screen = predecessor
+                    true
+                },
             )
             adapter.resetContent(
                 context = context(
@@ -955,6 +1058,14 @@ class SubtitleTransactionIntegrationTest {
             }
         }
 
+        fun assertNothingPending() {
+            val snapshot = adapter.snapshot
+            assertFalse(adapter.hasActiveTransaction)
+            assertNull(snapshot.pendingIdentity)
+            assertNull(snapshot.localMountIdentity)
+            assertNull(snapshot.failureMessage)
+        }
+
         fun stopCounts(): Map<String, Int> =
             stoppedSessions.groupingBy { it }.eachCount()
 
@@ -985,6 +1096,11 @@ class SubtitleTransactionIntegrationTest {
         // short deadlock backstop: hosted scheduling must not require a wider
         // wall-clock allowance.
         const val EVENT_TIMEOUT_MS = 5_000L
+
+        /** Past the adapter's mount deadline once tracks are there. */
+        const val MOUNT_DEADLINE_MS = 5_001L
+
+        val STOP_SCREEN = Harness.Screen(sessionId = null, streamUrl = null, error = "Playback is unavailable right now.")
 
         const val CONTENT_ID = "content-1"
         const val FILE_ID = 42

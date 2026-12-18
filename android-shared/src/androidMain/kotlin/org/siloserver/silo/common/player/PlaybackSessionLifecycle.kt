@@ -390,6 +390,17 @@ class PlaybackSessionLifecycle(
         true
     }
 
+    /**
+     * Whether this lifecycle still owns [sessionId]: presents it, holds its
+     * ownership token, or has it as an unsettled replacement. False after a
+     * [stop] that tore it down.
+     */
+    suspend fun holdsSession(sessionId: String): Boolean = mutex.withLock {
+        lastAdoptedSessionId == sessionId ||
+            (_state.value as? SessionState.Active)?.session?.sessionId == sessionId ||
+            pendingActiveSessionPublication?.replacementSessionId == sessionId
+    }
+
     private fun captureActiveSessionSnapshot(): ActiveSessionSnapshot =
         ActiveSessionSnapshot(
             state = _state.value,
