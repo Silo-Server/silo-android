@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.overlays
 
+import androidx.compose.ui.unit.dp
 import org.siloserver.silo.model.settings.CardPosterSize
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -48,5 +49,26 @@ class OverlayScaleTest {
         assertEquals(1.2f * 1.35f, OverlayScale.value(cardScale = 1.2f, fontScale = 1.6f))
         assertEquals(0.86f, OverlayScale.value(cardScale = 0.86f, fontScale = 0.9f))
         assertEquals(1.3f, OverlayScale.value(cardScale = 1f, fontScale = 1.3f))
+    }
+
+    @Test
+    fun artworkSetsIndependentWatchSizesBeforeTextGrowth() {
+        val poster = WatchStatusMetrics(140.dp, 210.dp, CardOverlayVariant.Poster, isTv = false, fontScale = 1f)
+        assertEquals(16.dp, poster.checkDiameter)
+        assertEquals(20.dp, poster.countHeight)
+        assertEquals(12.dp, poster.fontSize)
+
+        val dense = WatchStatusMetrics(88.dp, 132.dp, CardOverlayVariant.Poster, isTv = true, fontScale = 2f)
+        assertEquals(12.dp * 1.35f, dense.checkDiameter)
+        assertEquals(17.dp * 1.35f, dense.countHeight)
+        assertEquals(11.5.dp * 1.35f, dense.fontSize)
+    }
+
+    @Test
+    fun wideCheckUsesStillHeightAndViewingDistance() {
+        val wide = CardOverlayVariant.Wide
+        assertEquals(18.dp, WatchStatusMetrics(240.dp, 135.dp, wide, isTv = false, fontScale = 1f).checkDiameter)
+        assertEquals(24.dp, WatchStatusMetrics(480.dp, 270.dp, wide, isTv = false, fontScale = 1f).checkDiameter)
+        assertEquals(12.5.dp, WatchStatusMetrics(180.dp, 100.dp, wide, isTv = true, fontScale = 1f).checkDiameter)
     }
 }
