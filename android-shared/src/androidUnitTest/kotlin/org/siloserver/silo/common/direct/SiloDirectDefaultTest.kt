@@ -502,6 +502,45 @@ class SiloDirectDefaultTest {
     }
 
     @Test
+    fun `a hold on a path that is there leaves no finding, whenever the engine stops`() = runTest {
+        // Automatic: the bundle holds the path unfit (it lost to the regular path) while the path stays up.
+        val slow = status("active", "direct", "udp_slow", facts = listOf("udp_slow"))
+        started(this@SiloDirectDefaultTest.direct)
+        client.emit(slow)
+        advanceTimeBy(search + 1)
+        client.emit(slow.copy(engine = "off"))
+        advanceTimeBy(search + 1)
+        assertTrue(logs.none { it.startsWith("direct search: began") || it.contains("starts do not wait") }, "$logs")
+
+        // Direct only: the server answered 421 on a working path, which notes the fact with the path still up.
+        logs.clear()
+        clients.clear()
+        val misdirected = status("active", "direct", "", facts = listOf("direct_unavailable"))
+        val direct = onDirectOnly(this@SiloDirectDefaultTest.direct)
+        client.emit(misdirected)
+        advanceTimeBy(search + 1)
+        client.emit(misdirected.copy(engine = "off"))
+        advanceTimeBy(search + 1)
+        assertTrue(logs.none { it.startsWith("direct search: began") || it.contains("starts do not wait") }, "$logs")
+        // The switch to Automatic then: the fact ends the wait, and nothing was found missing.
+        toAutomatic(direct, status("off", "direct", "not_enrolled", facts = listOf("direct_unavailable")))
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+        assertTrue("direct wait: none (direct_unavailable)" in logs, "$logs")
+    }
+
+    @Test
+    fun `a stop the statuses skipped leaves no finding for the search it ended`() = runTest {
+        started(searching)
+        advanceTimeBy(5_000)
+        client.emit(starting) // stopped and started again; the stop itself was never reported
+        advanceTimeBy(3_500) // past where the search the stop ended would have run out
+        assertTrue(logs.none { it.contains("starts do not wait") }, "$logs")
+        client.emit(searching)
+        advanceTimeBy(4_501) // the new search runs out a full bound after it was seen to begin
+        assertEquals(1, logs.count { it.startsWith("direct search: no path within $search ms (engine start)") }, "$logs")
+    }
+
+    @Test
     fun `an engine seen active and then starting was stopped in between, and its search begins again`() = runTest {
         val direct = started(searching)
         advanceTimeBy(5_000)
