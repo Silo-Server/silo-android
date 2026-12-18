@@ -539,6 +539,16 @@ class BandwidthProbeScheduler(
     /** The last Direct leg's outcome on the active server and network; null once either changes. */
     val directLeg: StateFlow<DirectLegOutcome?> = _directLeg.asStateFlow()
 
+    private val _directDroppedBefore = MutableStateFlow<Long?>(null)
+
+    /**
+     * When the last Direct leg on this account that ran ended with no direct
+     * reading (epoch milliseconds): the bundle keeps the readings from before
+     * it, which no longer stand. Kept across network changes; null once the
+     * account changes.
+     */
+    val directDroppedBeforeUnixMs: StateFlow<Long?> = _directDroppedBefore.asStateFlow()
+
     /** The bundle's direct and regular readings, or null without a Direct client. Reads the bundle now. */
     fun directComparison(): DirectSpeedComparison? = direct.comparison()
 
@@ -690,6 +700,7 @@ class BandwidthProbeScheduler(
     }
 
     private fun onServerChanged(serverId: String?) {
+        _directDroppedBefore.value = null
         if (serverId == null || cached?.serverId != serverId) forget()
         cancelInFlight(ProbeOutcome.Interrupted)
         if (serverId != null) check() else checkJob?.cancel()
@@ -699,6 +710,7 @@ class BandwidthProbeScheduler(
     private fun onProfileSwitched() {
         _parallelMeasurement.value = null
         _directLeg.value = null
+        _directDroppedBefore.value = null
         cancelInFlight(ProbeOutcome.Interrupted)
         if (activeServer.value != null) check()
     }
@@ -993,8 +1005,10 @@ class BandwidthProbeScheduler(
             // Like the comparison: media starting or Silo leaving the
             // foreground stops this leg, not the result already measured.
             run.reporting = true
-            coroutineScope { run.comparison = launch { measureDirect(target, networkKey, estimate.transport) } }
+            var directRetryAt: Long? = null
+            coroutineScope { run.comparison = launch { directRetryAt = measureDirect(target, networkKey, estimate.transport) } }
             run.reporting = false
+            retryAt = listOfNotNull(retryAt, directRetryAt).maxOrNull()
         }
         val remainingMs = retryAt?.let { it - elapsedClock() }?.takeIf { it > 0 }
         return ProbeOutcome.Measured(
@@ -1009,13 +1023,16 @@ class BandwidthProbeScheduler(
      * bundle's probe, downloads it at once, POSTs the result with its
      * receipt (nothing without one) and records the reading. Its outcome is
      * [directLeg]'s; it does not touch the regular readings.
+     *
+     * A leg the server refused (`429`) leaves [directLeg] as it was, sends and
+     * records nothing, and returns when its wait ends ([elapsedClock]); else null.
      */
-    private suspend fun measureDirect(target: BandwidthProbeTarget, networkKey: String, transport: String) {
+    private suspend fun measureDirect(target: BandwidthProbeTarget, networkKey: String, transport: String): Long? {
         val opened = when (val opening = direct.openProbe(target.scope, DIRECT_LEG_BYTES)) {
-            DirectProbeOpening.NoLeg -> return
+            DirectProbeOpening.NoLeg -> return null
             DirectProbeOpening.Unavailable -> {
                 directLegEnded(null, "unavailable")
-                return
+                return null
             }
             is DirectProbeOpening.Opened -> opening
         }
@@ -1024,16 +1041,23 @@ class BandwidthProbeScheduler(
         val result = probe.measure(SpeedTestMode.ACCURATE, null, limits, DIRECT_PROBE_READ_WITHIN_MS) { read ->
             directDownload.download(opened.probe, read)
         }
-        if (networkKey(network.snapshot(), localRoute.value) != networkKey || activeServer.value != target.serverId) return
+        if (networkKey(network.snapshot(), localRoute.value) != networkKey || activeServer.value != target.serverId) return null
         val readings = when (result) {
             is BandwidthProbeResult.Measured -> result
+            // A refused test says nothing of the direct path: the row keeps what it showed.
             is BandwidthProbeResult.RateLimited -> {
-                noteRateLimit(target.serverId, result.retryAfterSeconds)
-                return directLegEnded(null, "rate limited")
+                log("bandwidth probe: direct leg rate limited")
+                return noteRateLimit(target.serverId, result.retryAfterSeconds)
             }
             // The class alone: a failure's message can name the probe URL.
-            is BandwidthProbeResult.NetworkError -> return directLegEnded(null, "failed (${result.cause?.let { it::class.simpleName }})")
-            else -> return directLegEnded(null, "measured nothing (${result::class.simpleName})")
+            is BandwidthProbeResult.NetworkError -> {
+                directLegEnded(null, "failed (${result.cause?.let { it::class.simpleName }})")
+                return null
+            }
+            else -> {
+                directLegEnded(null, "measured nothing (${result::class.simpleName})")
+                return null
+            }
         }
         val measured = readings.measurement
         val receipt = readings.connectionReceipt
@@ -1066,9 +1090,12 @@ class BandwidthProbeScheduler(
             "${measured.kbps} kbps" + (if (measured.lowerBound) " (lower bound)" else "") +
                 " over ${measured.durationMs} ms, report ${report?.name?.lowercase() ?: "not sent: no receipt"}",
         )
+        return null
     }
 
+    /** Ends a leg that ran: null [outcome] is Unavailable, and drops the direct readings from before it. */
     private fun directLegEnded(outcome: DirectLegOutcome?, said: String) {
+        if (outcome == null) _directDroppedBefore.value = wallClock()
         _directLeg.value = outcome ?: DirectLegOutcome.Unavailable
         log("bandwidth probe: direct leg $said")
     }

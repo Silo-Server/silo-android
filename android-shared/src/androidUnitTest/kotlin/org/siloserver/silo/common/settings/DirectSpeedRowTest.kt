@@ -34,6 +34,17 @@ class DirectSpeedRowTest {
         assertEquals(DirectSpeedRow(unavailable = true), directSpeedRow(true, DirectLegOutcome.Unavailable, held, NOW))
     }
 
+    @Test
+    fun `a reading from before a leg that found no direct connection is not shown, one from after it is`() {
+        // The leg's outcome is gone (another network), not the drop.
+        assertEquals(DirectSpeedRow(), directSpeedRow(true, null, held, NOW, droppedBeforeUnixMs = 5_001))
+        assertEquals(90_000, directSpeedRow(true, null, held, NOW, droppedBeforeUnixMs = 5_000)?.reading?.kbps)
+        assertEquals(
+            90_000,
+            directSpeedRow(true, DirectLegOutcome.Measured(5_000, "wifi"), held, NOW, droppedBeforeUnixMs = 4_000)?.reading?.kbps,
+        )
+    }
+
     private companion object {
         const val NOW = 1_760_000_000_000L
     }

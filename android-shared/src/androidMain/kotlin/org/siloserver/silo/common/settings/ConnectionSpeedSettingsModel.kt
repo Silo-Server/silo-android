@@ -90,17 +90,21 @@ data class DirectSpeedRow(val reading: ConnectionSpeedReading? = null, val unava
  * connection ([leg]), else the bundle's direct reading, dated by its own age
  * as of [readAtEpochMs], the time [comparison] was read. It names the network
  * the leg ran on when it is the reading that leg took, else none ("this
- * connection").
+ * connection"). A reading that began before [droppedBeforeUnixMs], when a leg
+ * last found no direct connection, no longer stands and is not shown.
  */
 internal fun directSpeedRow(
     hasClient: Boolean,
     leg: DirectLegOutcome?,
     comparison: DirectSpeedComparison?,
     readAtEpochMs: Long,
+    droppedBeforeUnixMs: Long? = null,
 ): DirectSpeedRow? {
     if (!hasClient) return null
     if (leg == DirectLegOutcome.Unavailable) return DirectSpeedRow(unavailable = true)
-    val held = comparison?.direct ?: return DirectSpeedRow()
+    val held = comparison?.direct
+        ?.takeUnless { droppedBeforeUnixMs != null && it.startedUnixMs < droppedBeforeUnixMs }
+        ?: return DirectSpeedRow()
     val transport = (leg as? DirectLegOutcome.Measured)?.takeIf { it.startedUnixMs == held.startedUnixMs }?.transport
     return DirectSpeedRow(
         ConnectionSpeedReading(
@@ -197,8 +201,10 @@ class ConnectionSpeedSettingsModel(
     /** The server's state as last read: null before the first read, or when one failed. */
     val settings: StateFlow<PlaybackConnectionSettings?> = server.asStateFlow()
 
-    private val directRow = combine(directClient, probe.directLeg, directRead) { hasClient, leg, read ->
-        directSpeedRow(hasClient, leg, read.comparison, read.atEpochMs)
+    private val directRow = combine(
+        directClient, probe.directLeg, directRead, probe.directDroppedBeforeUnixMs,
+    ) { hasClient, leg, read, droppedBefore ->
+        directSpeedRow(hasClient, leg, read.comparison, read.atEpochMs, droppedBefore)
     }
 
     val state: StateFlow<ConnectionSpeedUiState> =

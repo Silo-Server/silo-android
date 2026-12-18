@@ -45,7 +45,13 @@ import org.siloserver.silo.repository.PlaybackConnectionRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import org.siloserver.direct.Reading
+import java.lang.reflect.Proxy
 import org.siloserver.silo.common.direct.DirectBinding
+import org.siloserver.silo.common.direct.DirectClient
+import org.siloserver.silo.common.direct.DirectProbeUrl
+import org.siloserver.silo.common.player.probe.BandwidthProbe
+import org.siloserver.silo.common.player.probe.DirectProbeDownload
+import org.siloserver.silo.network.apiv2.ProbeHttpProtocol
 import org.siloserver.silo.common.direct.DirectProbeOpening
 import org.siloserver.silo.common.direct.DirectSpeedComparison
 import org.siloserver.silo.common.direct.DirectSpeedReading
@@ -53,35 +59,55 @@ import org.siloserver.silo.common.player.probe.DirectSpeedTests
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ConnectionSpeedSettingsModelTest {
-    /** The probe's server side: every download is refused with a `429`. */
+    /** The probe's server side: every download is refused with a `429`, unless [refused] is false. */
     private class ProbeServer : BandwidthProbeServer {
+        var refused = true
+        val reports = mutableListOf<PlaybackBandwidthProbeResultV2>()
+
         override suspend fun target() = BandwidthProbeTargetLookup.Found(BandwidthProbeTarget(PROBE_URL, SCOPE))
 
         override suspend fun download(
             target: BandwidthProbeTarget,
             mode: SpeedTestMode,
             read: suspend (BandwidthProbeResponseV2) -> BandwidthProbeResult,
-        ): BandwidthProbeResult = read(BandwidthProbeResponseV2.RateLimited(RETRY_AFTER_SECONDS))
+        ): BandwidthProbeResult = read(if (refused) BandwidthProbeResponseV2.RateLimited(RETRY_AFTER_SECONDS) else body())
 
         override suspend fun report(target: BandwidthProbeTarget, result: PlaybackBandwidthProbeResultV2) =
-            ProbeReport.STORED
+            ProbeReport.STORED.also { reports += result }
 
         override suspend fun storedReading(target: BandwidthProbeTarget) = StoredReadingLookup.Found(null, null)
     }
 
-    /** The bundle as the speed test sees it: a Direct client whose direct reading is [direct]. */
+    /**
+     * The bundle as the speed test sees it: a Direct client whose direct
+     * reading is [direct]. With [runsLeg], Test speed runs a Direct leg, whose
+     * probe opens unless [noPath], and whose download is [directAnswer].
+     */
     private class Bundle : DirectSpeedTests {
         var direct: DirectSpeedReading? = null
         var comparisons = 0
-        override suspend fun runsDirectLeg(scope: AuthScopeSnapshot) = false
-        override suspend fun openProbe(scope: AuthScopeSnapshot, sizeBytes: Long) = DirectProbeOpening.NoLeg
+        var runsLeg = false
+        var noPath = false
+        var directAnswer: () -> BandwidthProbeResponseV2 = { body(receipt = "direct-receipt") }
+        val directRecorded = mutableListOf<Reading>()
+        override suspend fun runsDirectLeg(scope: AuthScopeSnapshot) = runsLeg
+        override suspend fun openProbe(scope: AuthScopeSnapshot, sizeBytes: Long) = when {
+            !runsLeg -> DirectProbeOpening.NoLeg
+            noPath -> DirectProbeOpening.Unavailable
+            else -> DirectProbeOpening.Opened(DirectProbeUrl("http://127.0.0.1:1/probe"), binding())
+        }
         override suspend fun record(scope: AuthScopeSnapshot, reading: Reading) = Unit
-        override suspend fun recordDirect(binding: DirectBinding, reading: Reading) = Unit
+        override suspend fun recordDirect(binding: DirectBinding, reading: Reading) {
+            directRecorded += reading
+            direct = DirectSpeedReading(reading.kbps, reading.lowerBound, reading.startedUnixMs, ageSeconds = 0)
+        }
         override fun comparison() = DirectSpeedComparison(direct, null).also { comparisons++ }
     }
 
@@ -93,7 +119,7 @@ class ConnectionSpeedSettingsModelTest {
         }
     }
 
-    private class Harness(test: TestScope, bundleDispatcher: CoroutineDispatcher = StandardTestDispatcher(test.testScheduler)) {
+    private class Harness(val test: TestScope, bundleDispatcher: CoroutineDispatcher = StandardTestDispatcher(test.testScheduler)) {
         /** How each `GET /api/v2/playback/connection` answers, by its number from 1: the body. */
         var connection: suspend (read: Int) -> String = { "{\"connection\":\"local\"}" }
         private var reads = 0
@@ -128,9 +154,11 @@ class ConnectionSpeedSettingsModelTest {
             override suspend fun snapshotCurrentScope() = SCOPE
         }
 
+        val server = ProbeServer()
+
         val model = ConnectionSpeedSettingsModel(
             probe = BandwidthProbeScheduler(
-                server = ProbeServer(),
+                server = server,
                 network = object : PlaybackNetworkEvidenceProvider {
                     override fun snapshot() = network.value
                     override val updates: Flow<PlaybackNetworkSnapshot> get() = network
@@ -139,7 +167,10 @@ class ConnectionSpeedSettingsModelTest {
                 activeServer = MutableStateFlow(SCOPE.serverId),
                 scope = test.backgroundScope,
                 elapsedClock = { test.testScheduler.currentTime },
+                wallClock = { WALL + test.testScheduler.currentTime },
+                probe = BandwidthProbe(clock = { test.testScheduler.currentTime }),
                 direct = bundle,
+                directDownload = DirectProbeDownload { _, read -> read(bundle.directAnswer()) },
             ),
             connection = PlaybackConnectionRepository(PlaybackV2Api(client, ApiV2Gate.Unrestricted), tokens),
             scope = test.backgroundScope,
@@ -150,6 +181,17 @@ class ConnectionSpeedSettingsModelTest {
 
         val learnedLimitKbps: Int? get() = model.settings.value?.connection?.learnedLimit?.kbps
         val message: ConnectionSpeedMessage? get() = model.state.value.message
+        val direct: DirectSpeedRow? get() = model.state.value.direct
+
+        /** Presses Test speed and waits, in test time, until it ends. */
+        fun testSpeed() {
+            model.testSpeed()
+            test.runCurrent()
+            while (model.state.value.testing) {
+                test.advanceTimeBy(100)
+                test.runCurrent()
+            }
+        }
     }
 
     @Test
@@ -288,10 +330,118 @@ class ConnectionSpeedSettingsModelTest {
         assertEquals(50_000, harness.model.state.value.direct?.reading?.kbps)
     }
 
+    // Only the Direct leg refused, and what comes before and after it
+
+    @Test
+    fun aRefusedDirectLegKeepsTheEarlierReadingAndSaysWhenToTryAgain() = runTest {
+        val harness = Harness(this)
+        harness.server.refused = false
+        harness.bundle.runsLeg = true
+        harness.bundle.direct = DirectSpeedReading(50_000, lowerBound = false, startedUnixMs = 1, ageSeconds = 600)
+        harness.model.read()
+        runCurrent()
+        val before = assertNotNull(harness.direct?.reading)
+
+        harness.bundle.directAnswer = { BandwidthProbeResponseV2.RateLimited(RETRY_AFTER_SECONDS) }
+        harness.testSpeed()
+        assertEquals(DirectSpeedRow(before.copy(measuredAtEpochMs = harness.direct?.reading?.measuredAtEpochMs)), harness.direct)
+        val shownAt = assertNotNull(harness.direct?.reading?.measuredAtEpochMs)
+        assertTrue(shownAt <= System.currentTimeMillis() - 600_000, "still 10 minutes old")
+        assertIs<ConnectionSpeedMessage.TryAgainIn>(harness.message)
+        assertEquals(1, harness.server.reports.size, "only the regular result was sent")
+        assertTrue(harness.bundle.directRecorded.isEmpty())
+    }
+
+    @Test
+    fun aRefusedDirectLegWithNoEarlierReadingIsStillNotMeasured() = runTest {
+        val harness = Harness(this)
+        harness.server.refused = false
+        harness.bundle.runsLeg = true
+        harness.bundle.directAnswer = { BandwidthProbeResponseV2.RateLimited(RETRY_AFTER_SECONDS) }
+        harness.testSpeed()
+        assertEquals(DirectSpeedRow(), harness.direct)
+        assertIs<ConnectionSpeedMessage.TryAgainIn>(harness.message)
+    }
+
+    @Test
+    fun aRefusedTestKeepsTheDirectRowAsItWas() = runTest {
+        val harness = Harness(this)
+        harness.bundle.runsLeg = true
+        harness.bundle.direct = DirectSpeedReading(50_000, lowerBound = false, startedUnixMs = 1, ageSeconds = 600)
+        harness.testSpeed()
+        assertEquals(50_000, harness.direct?.reading?.kbps)
+        assertFalse(harness.direct?.unavailable == true)
+        assertEquals(ConnectionSpeedMessage.TryAgainIn(RETRY_AFTER_SECONDS), harness.message)
+        assertTrue(harness.server.reports.isEmpty())
+    }
+
+    @Test
+    fun noPathDropsTheEarlierReadingAndARefusedLegDoesNotBringItBack() = runTest {
+        val harness = Harness(this)
+        harness.server.refused = false
+        harness.bundle.runsLeg = true
+        harness.testSpeed()
+        assertEquals(80_000, harness.direct?.reading?.kbps)
+
+        harness.bundle.noPath = true
+        harness.testSpeed()
+        assertEquals(DirectSpeedRow(unavailable = true), harness.direct)
+
+        harness.bundle.noPath = false
+        harness.bundle.directAnswer = { BandwidthProbeResponseV2.RateLimited(RETRY_AFTER_SECONDS) }
+        harness.testSpeed()
+        assertEquals(DirectSpeedRow(unavailable = true), harness.direct)
+        assertIs<ConnectionSpeedMessage.TryAgainIn>(harness.message)
+    }
+
+    @Test
+    fun aDirectLegThatMeasuresAfterNoPathOrARefusalShowsItsReading() = runTest {
+        val harness = Harness(this)
+        harness.server.refused = false
+        harness.bundle.runsLeg = true
+        harness.bundle.noPath = true
+        harness.testSpeed()
+        assertEquals(DirectSpeedRow(unavailable = true), harness.direct)
+
+        harness.bundle.noPath = false
+        harness.testSpeed()
+        assertEquals(80_000, harness.direct?.reading?.kbps)
+        assertNull(harness.message)
+
+        harness.bundle.directAnswer = { BandwidthProbeResponseV2.RateLimited(RETRY_AFTER_SECONDS) }
+        harness.testSpeed()
+        assertIs<ConnectionSpeedMessage.TryAgainIn>(harness.message)
+        assertEquals(false, harness.direct?.reading?.lowerBound)
+        harness.bundle.directAnswer = { body(receipt = "direct-receipt", endAfterMs = 4_000) }
+        harness.testSpeed()
+        assertFalse(harness.direct?.unavailable == true)
+        assertEquals(true, harness.direct?.reading?.lowerBound, "the new, shorter reading")
+        assertNull(harness.message)
+    }
+
     private companion object {
+        const val WALL = 1_760_000_000_000L
         const val RETRY_AFTER_SECONDS = 30
         const val PROBE_URL = "https://silo.example/api/v2/playback/bandwidth-probe"
         val SCOPE = AuthScopeSnapshot("server-1", "profile-1", "https://silo.example", null)
         val WIFI = PlaybackNetworkSnapshot(connected = true, validated = true, transport = "wifi", networkId = 1)
+
+        /** 1 MB every 100 ms of test time (80 Mbps), ending after [endAfterMs] when given. */
+        fun body(receipt: String? = null, endAfterMs: Long? = null): BandwidthProbeResponseV2 {
+            var elapsed = 0L
+            return BandwidthProbeResponseV2.Body(connectionReceipt = receipt, protocol = ProbeHttpProtocol.H2) {
+                delay(100)
+                elapsed += 100
+                if (endAfterMs != null && elapsed > endAfterMs) -1 else 1_000_000
+            }
+        }
+
+        /** A binding to a client no test calls: the scheduler only hands it back. */
+        fun binding() = DirectBinding(
+            Proxy.newProxyInstance(DirectClient::class.java.classLoader, arrayOf(DirectClient::class.java)) { _, _, _ ->
+                error("not called")
+            } as DirectClient,
+            generation = 0,
+        ) { true }
     }
 }
