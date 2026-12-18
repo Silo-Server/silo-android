@@ -3149,6 +3149,17 @@ open class PlaybackSessionManager(
         return true
     }
 
+    /**
+     * Whether [sessionId] is still the active attempt, or either side of an
+     * unsettled publication. False once a stop or a settlement let it go.
+     */
+    suspend fun holdsVideoSession(sessionId: String): Boolean = videoAttemptMutex.withLock {
+        val pending = pendingVideoPublication
+        activeVideoAttempt.get()?.sessionId == sessionId ||
+            pending?.replacement?.sessionId == sessionId ||
+            pending?.predecessor?.sessionId == sessionId
+    }
+
     suspend fun rollbackUnpublishedVideoSession(sessionId: String): Boolean {
         val rollback = videoAttemptMutex.withLock {
             val replacement = pendingVideoPublication?.replacement?.takeIf { it.sessionId == sessionId }
@@ -4833,7 +4844,9 @@ open class PlaybackSessionManager(
             pendingPublicationStop = videoAttemptMutex.withLock {
                 val pending = pendingVideoPublication
                 when {
-                    pending?.replacement?.sessionId == sessionId -> {
+                    // Only a different session can survive the stop. A same-ID
+                    // replan must release both plans in the predecessor branch.
+                    pending?.replacement?.sessionId == sessionId && pending.predecessor?.sessionId != sessionId -> {
                         rollbackPendingPublicationLocked(sessionId)?.let {
                             Triple(
                                 it.replacementSessionId,
