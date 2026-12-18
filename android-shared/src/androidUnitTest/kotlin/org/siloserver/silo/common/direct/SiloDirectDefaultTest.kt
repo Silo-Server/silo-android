@@ -524,8 +524,12 @@ class SiloDirectDefaultTest {
         assertEquals("regular" to 2_000L, waiting.await())
     }
 
+    // A network change. The bundle may notice it later than the app: until it reports without them, the facts
+    // it listed at the change are the old network's. They still end the waits; they neither mark nor end the
+    // search the change began, so that starts wait on it once the bundle has caught up.
+
     @Test
-    fun `a network change forgets the old network's fact until the bundle reports again`() = runTest {
+    fun `the old network's fact does not mark the search a network change began`() = runTest {
         // After a stop during a play and the switch: the reason reads not_enrolled, the fact is the old network's.
         val direct = onDirectOnly(this@SiloDirectDefaultTest.direct)
         client.emit(strictNoPath)
@@ -533,13 +537,13 @@ class SiloDirectDefaultTest {
         toAutomatic(direct, gone)
         assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
 
-        // The device moves to another network before the bundle has noticed: the start waits for a path there,
-        // also when the bundle reports once more with the old network's fact still listed.
+        // The device moves to another network; the bundle reports once more before it has noticed, then without the fact.
         direct.networkAvailable()
         runCurrent()
         advanceTimeBy(1_000)
         client.emit(gone)
         advanceTimeBy(1_000)
+        client.emit(enrolling)
         val answer = async { timed { direct.mediaTransport(own) } }
         advanceTimeBy(1_000)
         assertFalse(answer.isCompleted, "$logs")
@@ -553,27 +557,24 @@ class SiloDirectDefaultTest {
     }
 
     @Test
-    fun `on Automatic a network change is not answered with the old network's fact, as a fact or as the reason`() = runTest {
+    fun `on Automatic the old network's fact as the reason does not end the search a network change began`() = runTest {
         // Enrolled on Automatic, a path lost under a play: the fact is the advice's reason too.
         val held = status("active", "regular", "direct_unavailable", facts = listOf("direct_unavailable"))
         val direct = started(this@SiloDirectDefaultTest.direct)
         client.emit(held)
         assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
 
-        // The device moves to another network. Before the bundle has reported, and when it reports
-        // once more with the old network's fact, a start waits for the path there.
         direct.networkAvailable()
         runCurrent()
+        advanceTimeBy(1_000)
+        client.emit(held) // once more, before the bundle has noticed
+        advanceTimeBy(1_000)
+        client.emit(searching) // it noticed
         val answer = async { timed { direct.mediaTransport(own) } }
         advanceTimeBy(1_000)
         assertFalse(answer.isCompleted, "$logs")
-        client.emit(held)
-        advanceTimeBy(1_000)
-        assertFalse(answer.isCompleted, "$logs")
-        client.emit(searching) // the bundle noticed
-        advanceTimeBy(1_000)
         client.emit(this@SiloDirectDefaultTest.direct)
-        assertEquals("direct" to 3_000L, answer.await())
+        assertEquals("direct" to 1_000L, answer.await())
         assertEquals(listOf("direct search: began (network change)", "direct search: path direct"), logs.filter { it.startsWith("direct search:") }, "$logs")
     }
 
@@ -581,35 +582,60 @@ class SiloDirectDefaultTest {
     fun `a fact the bundle lists again after it noticed the network change is the new network's`() = runTest {
         val held = status("active", "regular", "direct_unavailable", facts = listOf("direct_unavailable"))
         val direct = started(held)
+        logs.clear()
         direct.networkAvailable()
         runCurrent()
         advanceTimeBy(1_000)
         client.emit(searching) // the bundle noticed: nothing is listed
         advanceTimeBy(1_000)
         client.emit(held)
+        assertEquals(listOf("direct search: began (network change)", "direct search: ended (direct_unavailable)"), logs.filter { it.startsWith("direct search:") })
         assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
         assertTrue("direct wait: none (direct_unavailable)" in logs, "$logs")
     }
 
     @Test
-    fun `the old network's fact is set aside only for the search the network change began`() = runTest {
+    fun `a fact the bundle goes on listing after a network change is this network's, and leaves no finding`() = runTest {
         val held = status("active", "regular", "direct_unavailable", facts = listOf("direct_unavailable"))
+        // Two changes in a row and a bundle that goes on listing the fact: starts do not wait, and the
+        // search runs out with the engine not looking.
         val direct = started(held)
-        // Two changes in a row, and a bundle that goes on reporting the fact: it is this network's after all.
         direct.networkAvailable()
         runCurrent()
         advanceTimeBy(2_000)
         client.emit(held)
         direct.networkAvailable()
         runCurrent()
-        advanceTimeBy(3_000)
-        client.emit(held)
-        assertEquals("regular" to search - 3_000, timed { direct.mediaTransport(own) })
-        assertTrue(logs.any { it.startsWith("direct search: no path within $search ms (network change)") }, "$logs")
-
-        // That search over, the fact counts again.
         assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
-        assertTrue("direct wait: none (direct_unavailable)" in logs, "$logs")
+        advanceTimeBy(search + 1)
+        assertTrue(logs.any { it.startsWith("direct search: ended (bound passed, direct_unavailable") }, "$logs")
+        assertTrue(logs.none { it.contains("starts do not wait") }, "$logs")
+
+        // The engine is stopped and started again during such a search: the fact is not the old network's
+        // for the search that begins then, and its reason ends it.
+        logs.clear()
+        direct.networkAvailable()
+        runCurrent()
+        advanceTimeBy(2_000)
+        client.emit(held.copy(engine = "starting"))
+        assertEquals(
+            listOf("direct search: began (network change)", "direct search: ended (engine stopped)", "direct search: began (engine start)", "direct search: ended (direct_unavailable)"),
+            logs.filter { it.startsWith("direct search:") },
+        )
+    }
+
+    @Test
+    fun `a network change with the engine not running takes no fact for the old network's`() = runTest {
+        val held = status("off", "regular", "direct_unavailable", facts = listOf("direct_unavailable"))
+        val direct = started(held)
+        direct.networkAvailable()
+        runCurrent()
+        assertTrue(logs.none { it.startsWith("direct search: began (network change)") }, "$logs")
+        // The engine starts with the fact still listed: its reason ends the search, and a start does not wait.
+        logs.clear()
+        client.emit(held.copy(engine = "starting"))
+        assertEquals(listOf("direct search: began (engine start)", "direct search: ended (direct_unavailable)"), logs.filter { it.startsWith("direct search:") })
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
     }
 
     @Test
