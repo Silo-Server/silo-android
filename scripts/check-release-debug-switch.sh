@@ -23,7 +23,7 @@ die() { echo "check-release-debug-switch: $*" >&2; exit 1; }
 
 command_name='directUnreachable'
 log_line='an API host key no host has'
-key="$(grep -o 'nodekey:[0-9a-f]\{64\}' "$direct/DirectUnreachable.kt" | sort -u)"
+key="$(grep -o 'nodekey:[0-9a-f]\{64\}' "$direct/DirectUnreachable.kt" | sort -u || true)"
 [ "$(printf '%s\n' "$key" | grep -c .)" = 1 ] || die "DirectUnreachable.kt no longer holds exactly one replacement key"
 grep -q "\"$command_name\"" "$receiver" || die "PlaybackDebugReceiver no longer names the $command_name command"
 grep -q "$log_line" "$direct/SiloDirectCoordinator.kt" || die "SiloDirectCoordinator no longer logs \"$log_line\""
@@ -58,25 +58,37 @@ check() {
 }
 
 self_test() {
-  local tmp
+  local tmp name mark n=0
   tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
-  mkdir -p "$tmp/clean/base/dex" "$tmp/marked/base/dex" "$tmp/empty"
+  # On every way out: a failed case ends the script from inside this function.
+  trap "rm -rf '$tmp'" EXIT
+  mkdir -p "$tmp/clean/base/dex" "$tmp/empty"
   printf 'dex\n035\0capability handed over\0' > "$tmp/clean/base/dex/classes.dex"
-  # The mark first and megabytes of lines after it, as in a real dex file: the search must read past a match.
-  { printf 'dex\n035\0%s\0\n' "$key"; seq 1 1000000; } > "$tmp/marked/base/dex/classes2.dex"
   printf 'x' > "$tmp/empty/resources.pb"
-  local name
-  for name in clean marked empty; do (cd "$tmp/$name" && zip -q -r "$tmp/$name.aab" .); done
+  for name in clean empty; do (cd "$tmp/$name" && zip -q -r "$tmp/$name.aab" .); done
   [ -z "$(marks_in "$tmp/clean.aab")" ] || die "self-test: a clean archive was reported"
-  [ -n "$(marks_in "$tmp/marked.aab")" ] || die "self-test: a marked archive passed"
   if marks_in "$tmp/empty.aab" >/dev/null; then die "self-test: an archive with no dex file passed"; fi
+  ( check "$tmp/clean.aab" ) >/dev/null 2>&1 || die "self-test: the check failed a clean archive"
+  if ( check "$tmp/empty.aab" ) >/dev/null 2>&1; then die "self-test: the check passed an archive with no dex file"; fi
+
+  # Each mark on its own, first in the file with megabytes of lines after it, as in a
+  # real dex file: the search must look for every mark and read past a match.
+  for mark in "$command_name" "$key" "$log_line"; do
+    n=$((n + 1))
+    mkdir -p "$tmp/marked$n/base/dex"
+    { printf 'dex\n035\0%s\0\n' "$mark"; seq 1 1000000; } > "$tmp/marked$n/base/dex/classes2.dex"
+    (cd "$tmp/marked$n" && zip -q -r "$tmp/marked$n.aab" .)
+    [ -n "$(marks_in "$tmp/marked$n.aab")" ] || die "self-test: an archive holding \"$mark\" passed"
+    if ( check "$tmp/marked$n.aab" ) >/dev/null 2>&1; then die "self-test: the check passed an archive holding \"$mark\""; fi
+  done
+
   # A dex entry whose bytes no longer match its checksum: the mark is gone from it, and so is the proof.
   mkdir -p "$tmp/stored/base/dex"
   printf 'dex\n035\0%s\0\n' "$key" > "$tmp/stored/base/dex/classes.dex"
   (cd "$tmp/stored" && zip -q -0 -r "$tmp/damaged.aab" .)
   LC_ALL=C perl -pi -e 's/nodekey:[0-9a-f]{64}/"x" x 72/e' "$tmp/damaged.aab"
   if marks_in "$tmp/damaged.aab" >/dev/null; then die "self-test: an archive with an unreadable dex file passed"; fi
+  if ( check "$tmp/damaged.aab" ) >/dev/null 2>&1; then die "self-test: the check passed an archive with an unreadable dex file"; fi
   echo "check-release-debug-switch: self-test passed"
 }
 

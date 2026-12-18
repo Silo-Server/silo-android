@@ -1822,6 +1822,22 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
+    fun `what the client was handed is forgotten with the client`() = runTest {
+        assumeTrue(BuildConfig.DEBUG) // the switch is not in a release build
+        repeat(2) { server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST) }
+        val direct = started()
+        direct.debugUnreachable(true)
+        runCurrent()
+        assertTrue(direct.unreachableHandedOver)
+
+        // No account, no client: nothing holds the changed document. The switch itself stays as it was set.
+        direct.update(null)
+        runCurrent()
+        assertFalse(direct.unreachableHandedOver, "$logs")
+        assertTrue(direct.unreachable)
+    }
+
+    @Test
     fun `with the switch on, a client made later is handed the rewritten document`() = runTest {
         assumeTrue(BuildConfig.DEBUG) // the switch is not in a release build
         server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST)
