@@ -188,8 +188,15 @@ sealed interface DirectProbeOpening {
     /** No client serves the identity, or the Local route is active: no Direct leg, and nothing was asked of the bundle. */
     data object NoLeg : DirectProbeOpening
 
-    /** The bundle found no direct path (`not_ready` twice) or refused: Direct unavailable. */
+    /** The bundle found no direct path: `not_ready` again after the wait, or no path within it. */
     data object Unavailable : DirectProbeOpening
+
+    /**
+     * Not opened for a reason that says nothing of the path: no media
+     * authorization, a client replaced while it opened, or a bundle error other
+     * than `not_ready`.
+     */
+    data object Failed : DirectProbeOpening
 
     /** Opened by the client [binding] names: the leg's reading goes to that client alone. */
     class Opened(val probe: DirectProbeUrl, val binding: DirectBinding) : DirectProbeOpening {

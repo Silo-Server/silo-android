@@ -25,7 +25,7 @@ class SiloDirectSpeedTests(
             throw e
         } catch (e: Exception) {
             null
-        } ?: return DirectProbeOpening.Unavailable
+        } ?: return DirectProbeOpening.Failed
         return owner.openSpeedProbe(scope, sizeBytes, token)
     }
 

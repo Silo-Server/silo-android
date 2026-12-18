@@ -395,6 +395,54 @@ class ConnectionSpeedSettingsModelTest {
     }
 
     @Test
+    fun aDirectLegThatHadAPathAndFailedKeepsTheEarlierReading() = runTest {
+        val harness = Harness(this)
+        harness.server.refused = false
+        harness.bundle.runsLeg = true
+        harness.bundle.direct = DirectSpeedReading(50_000, lowerBound = false, startedUnixMs = 1, ageSeconds = 600)
+        harness.model.read()
+        runCurrent()
+
+        // The probe answered with a status that is neither a body nor a refusal to wait out.
+        harness.bundle.directAnswer = { BandwidthProbeResponseV2.Unavailable(503) }
+        harness.testSpeed()
+        assertEquals(50_000, harness.direct?.reading?.kbps)
+        assertFalse(harness.direct?.unavailable == true)
+        val shownAt = assertNotNull(harness.direct?.reading?.measuredAtEpochMs)
+        assertTrue(shownAt <= System.currentTimeMillis() - 600_000, "still 10 minutes old")
+        assertNull(harness.message)
+        assertTrue(harness.bundle.directRecorded.isEmpty())
+    }
+
+    @Test
+    fun aDirectLegThatFailedWithNoEarlierReadingIsNotMeasuredYet() = runTest {
+        val harness = Harness(this)
+        harness.server.refused = false
+        harness.bundle.runsLeg = true
+        harness.bundle.directAnswer = { BandwidthProbeResponseV2.Unavailable(503) }
+        harness.testSpeed()
+        assertEquals(DirectSpeedRow(), harness.direct)
+    }
+
+    @Test
+    fun afterNoPathALegThatHadAPathAndFailedReadsNotMeasuredYet() = runTest {
+        val harness = Harness(this)
+        harness.server.refused = false
+        harness.bundle.runsLeg = true
+        harness.testSpeed()
+        assertEquals(80_000, harness.direct?.reading?.kbps)
+        harness.bundle.noPath = true
+        harness.testSpeed()
+        assertEquals(DirectSpeedRow(unavailable = true), harness.direct)
+
+        // There is a path now, so "unavailable" goes; the reading no path dropped does not come back.
+        harness.bundle.noPath = false
+        harness.bundle.directAnswer = { BandwidthProbeResponseV2.Unavailable(503) }
+        harness.testSpeed()
+        assertEquals(DirectSpeedRow(), harness.direct)
+    }
+
+    @Test
     fun aDirectLegThatMeasuresAfterNoPathOrARefusalShowsItsReading() = runTest {
         val harness = Harness(this)
         harness.server.refused = false

@@ -1669,12 +1669,23 @@ class SiloDirectCoordinatorTest {
         assertEquals(DirectProbeOpening.Unavailable, direct.openSpeedProbe(own, 500, "bearer"))
         assertEquals(2, client.calls.count { it.startsWith("openProbe") })
 
-        // Any other failure is not retried.
+        // Any other failure is not retried, and is not "no path".
         client.probeAnswers.clear()
         client.calls.clear()
         client.probeAnswers += SiloDirectException(ErrorCode.INTERNAL)
-        assertEquals(DirectProbeOpening.Unavailable, direct.openSpeedProbe(own, 500, "bearer"))
+        assertEquals(DirectProbeOpening.Failed, direct.openSpeedProbe(own, 500, "bearer"))
         assertEquals(1, client.calls.count { it.startsWith("openProbe") })
+    }
+
+    @Test
+    fun `a speed probe with no media authorization is not opened, and that is not no path`() = runTest {
+        val direct = started()
+        assertEquals(DirectProbeOpening.Failed, SiloDirectSpeedTests(coordinator = { direct }, bearer = { null }).openProbe(own, 500))
+        assertEquals(
+            DirectProbeOpening.Failed,
+            SiloDirectSpeedTests(coordinator = { direct }, bearer = { error("no token") }).openProbe(own, 500),
+        )
+        assertTrue(clients.single().calls.none { it.startsWith("openProbe") })
     }
 
     @Test

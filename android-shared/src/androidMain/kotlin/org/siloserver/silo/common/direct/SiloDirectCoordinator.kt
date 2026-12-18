@@ -675,8 +675,9 @@ class SiloDirectCoordinator(
      * [scope], with [bearer] as its media authorization. A cold engine can
      * answer `not_ready` just before its path comes up: then it waits, at most
      * [PROBE_PATH_WAIT_MS], for the status to show a direct path and asks once
-     * more. No path by then, a second `not_ready` or any other failure is
-     * [DirectProbeOpening.Unavailable].
+     * more. No path by then, or a second `not_ready`, is
+     * [DirectProbeOpening.Unavailable]. Any other failure, or a client replaced
+     * meanwhile, is [DirectProbeOpening.Failed]: it says nothing of the path.
      */
     suspend fun openSpeedProbe(scope: AuthScopeSnapshot, sizeBytes: Long, bearer: String): DirectProbeOpening {
         val bound = withContext(confined) { speedClient(scope)?.let { DirectBinding(it, generation, ::isServed) } }
@@ -685,18 +686,20 @@ class SiloDirectCoordinator(
         while (true) {
             try {
                 val probe = bound.client.openProbe(sizeBytes, bearer)
-                return if (isServed(bound)) DirectProbeOpening.Opened(probe, bound) else DirectProbeOpening.Unavailable
+                return if (isServed(bound)) DirectProbeOpening.Opened(probe, bound) else DirectProbeOpening.Failed
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 log("speed probe not opened: ${nameOf(e)}")
-                if (retried || (e as? SiloDirectException)?.code != ErrorCode.NOT_READY) return DirectProbeOpening.Unavailable
+                if ((e as? SiloDirectException)?.code != ErrorCode.NOT_READY) return DirectProbeOpening.Failed
+                if (retried) return DirectProbeOpening.Unavailable
             }
             retried = true
             val pathUp = withTimeoutOrNull(PROBE_PATH_WAIT_MS) {
                 _state.first { !isServed(bound) || it.status?.path == DIRECT_PATH }
             }
-            if (pathUp == null || !isServed(bound)) return DirectProbeOpening.Unavailable
+            if (!isServed(bound)) return DirectProbeOpening.Failed
+            if (pathUp == null) return DirectProbeOpening.Unavailable
         }
     }
 

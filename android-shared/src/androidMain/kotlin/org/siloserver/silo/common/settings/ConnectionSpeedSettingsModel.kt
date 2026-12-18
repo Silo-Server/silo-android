@@ -91,7 +91,8 @@ data class DirectSpeedRow(val reading: ConnectionSpeedReading? = null, val unava
  * as of [readAtEpochMs], the time [comparison] was read. It names the network
  * the leg ran on when it is the reading that leg took, else none ("this
  * connection"). A reading that began before [droppedBeforeUnixMs], when a leg
- * last found no direct connection, no longer stands and is not shown.
+ * last found no direct connection, no longer stands and is not shown, unless
+ * it is the one the last leg took (a clock set back must not hide it).
  */
 internal fun directSpeedRow(
     hasClient: Boolean,
@@ -102,10 +103,13 @@ internal fun directSpeedRow(
 ): DirectSpeedRow? {
     if (!hasClient) return null
     if (leg == DirectLegOutcome.Unavailable) return DirectSpeedRow(unavailable = true)
+    val measured = leg as? DirectLegOutcome.Measured
     val held = comparison?.direct
-        ?.takeUnless { droppedBeforeUnixMs != null && it.startedUnixMs < droppedBeforeUnixMs }
+        ?.takeUnless {
+            it.startedUnixMs != measured?.startedUnixMs && droppedBeforeUnixMs != null && it.startedUnixMs < droppedBeforeUnixMs
+        }
         ?: return DirectSpeedRow()
-    val transport = (leg as? DirectLegOutcome.Measured)?.takeIf { it.startedUnixMs == held.startedUnixMs }?.transport
+    val transport = measured?.takeIf { it.startedUnixMs == held.startedUnixMs }?.transport
     return DirectSpeedRow(
         ConnectionSpeedReading(
             kbps = held.kbps.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(),

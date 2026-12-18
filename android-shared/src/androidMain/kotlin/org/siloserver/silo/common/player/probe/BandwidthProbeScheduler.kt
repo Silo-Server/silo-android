@@ -125,7 +125,7 @@ data class PlaybackSample(val kbps: Int, val measuredAtEpochMs: Long)
 
 /** What the last Direct leg of a **Test speed** on this network came to, for Settings. */
 sealed interface DirectLegOutcome {
-    /** No direct path to measure, or the leg measured nothing. */
+    /** No direct path to measure. A leg that had a path and failed is not this. */
     data object Unavailable : DirectLegOutcome
 
     /** Measured: the bundle holds the reading that began at [startedUnixMs], taken on [transport]. */
@@ -447,6 +447,8 @@ class PlaybackV2BandwidthProbeServer(
  *   profile, else null.
  * @param profileSwitches emits when the profile changes on the same server
  *   ([profileSwitches]).
+ * @param accountSwitches emits when the account changes on the same server.
+ *   The Direct client and its readings are the account's, not the profile's.
  * @param localRoute the local route requests take now ([LocalRouteState.active]).
  */
 class BandwidthProbeScheduler(
@@ -456,6 +458,7 @@ class BandwidthProbeScheduler(
     private val activeServer: StateFlow<String?>,
     private val scope: CoroutineScope,
     private val profileSwitches: Flow<Unit> = emptyFlow(),
+    private val accountSwitches: Flow<Unit> = emptyFlow(),
     private val localRoute: StateFlow<LocalRoute?> = MutableStateFlow(null),
     private val probe: BandwidthProbe = BandwidthProbe(),
     private val direct: DirectSpeedTests = DirectSpeedTests.None,
@@ -542,10 +545,9 @@ class BandwidthProbeScheduler(
     private val _directDroppedBefore = MutableStateFlow<Long?>(null)
 
     /**
-     * When the last Direct leg on this account that ran ended with no direct
-     * reading (epoch milliseconds): the bundle keeps the readings from before
-     * it, which no longer stand. Kept across network changes; null once the
-     * account changes.
+     * When a Direct leg on this account last found no direct path (epoch
+     * milliseconds): the bundle keeps the readings from before it, which no
+     * longer stand. Kept across network changes; null once the account changes.
      */
     val directDroppedBeforeUnixMs: StateFlow<Long?> = _directDroppedBefore.asStateFlow()
 
@@ -600,6 +602,10 @@ class BandwidthProbeScheduler(
         }
         scope.launch {
             profileSwitches.collect { onProfileSwitched() }
+        }
+        scope.launch {
+            // Another account has another Direct client, with readings of its own.
+            accountSwitches.collect { _directDroppedBefore.value = null }
         }
         scope.launch {
             var wasActive = mediaActive.value
@@ -710,7 +716,6 @@ class BandwidthProbeScheduler(
     private fun onProfileSwitched() {
         _parallelMeasurement.value = null
         _directLeg.value = null
-        _directDroppedBefore.value = null
         cancelInFlight(ProbeOutcome.Interrupted)
         if (activeServer.value != null) check()
     }
@@ -1026,12 +1031,19 @@ class BandwidthProbeScheduler(
      *
      * A leg the server refused (`429`) leaves [directLeg] as it was, sends and
      * records nothing, and returns when its wait ends ([elapsedClock]); else null.
+     * Only a leg that finds no path says "unavailable": one that had a path and
+     * failed, measured nothing, or was not stored keeps the reading from before.
      */
     private suspend fun measureDirect(target: BandwidthProbeTarget, networkKey: String, transport: String): Long? {
         val opened = when (val opening = direct.openProbe(target.scope, DIRECT_LEG_BYTES)) {
             DirectProbeOpening.NoLeg -> return null
+            // Not opened, and not for want of a path: the row stays as it was.
+            DirectProbeOpening.Failed -> {
+                log("bandwidth probe: direct leg not opened")
+                return null
+            }
             DirectProbeOpening.Unavailable -> {
-                directLegEnded(null, "unavailable")
+                directLegEnded(DirectLegOutcome.Unavailable, "unavailable")
                 return null
             }
             is DirectProbeOpening.Opened -> opening
@@ -1050,14 +1062,9 @@ class BandwidthProbeScheduler(
                 return noteRateLimit(target.serverId, result.retryAfterSeconds)
             }
             // The class alone: a failure's message can name the probe URL.
-            is BandwidthProbeResult.NetworkError -> {
-                directLegEnded(null, "failed (${result.cause?.let { it::class.simpleName }})")
-                return null
-            }
-            else -> {
-                directLegEnded(null, "measured nothing (${result::class.simpleName})")
-                return null
-            }
+            is BandwidthProbeResult.NetworkError ->
+                return directLegKeptNothing("failed (${result.cause?.let { it::class.simpleName }})")
+            else -> return directLegKeptNothing("measured nothing (${result::class.simpleName})")
         }
         val measured = readings.measurement
         val receipt = readings.connectionReceipt
@@ -1082,6 +1089,10 @@ class BandwidthProbeScheduler(
                 ProbeReport.UNSENT
             }
         }
+        // What the server would not store is not kept here either, as on the regular leg.
+        if (report == ProbeReport.REFUSED) {
+            return directLegKeptNothing("${measured.kbps} kbps over ${measured.durationMs} ms, report refused, not kept")
+        }
         // Only the client that opened the probe: a replaced or closed one gets nothing.
         reading(Reading.Transport.DIRECT, Reading.Source.MANUAL, readings, startedUnixMs)
             ?.let { direct.recordDirect(opened.binding, it) }
@@ -1093,11 +1104,24 @@ class BandwidthProbeScheduler(
         return null
     }
 
-    /** Ends a leg that ran: null [outcome] is Unavailable, and drops the direct readings from before it. */
-    private fun directLegEnded(outcome: DirectLegOutcome?, said: String) {
-        if (outcome == null) _directDroppedBefore.value = wallClock()
-        _directLeg.value = outcome ?: DirectLegOutcome.Unavailable
+    /** Ends a leg with [outcome]. Unavailable, a leg that found no path, also drops the direct readings from before it. */
+    private fun directLegEnded(outcome: DirectLegOutcome, said: String) {
+        if (outcome == DirectLegOutcome.Unavailable) _directDroppedBefore.value = wallClock()
+        _directLeg.value = outcome
         log("bandwidth probe: direct leg $said")
+    }
+
+    /**
+     * Ends a leg that had a path and brought no reading to keep: the download
+     * failed, measured nothing, or the server would not store the result. That
+     * is no evidence the path is missing, so the row keeps the reading it had.
+     * Only an "unavailable" left by an earlier leg goes, since this leg had a
+     * path; what that leg dropped stays dropped.
+     */
+    private fun directLegKeptNothing(said: String): Long? {
+        if (_directLeg.value == DirectLegOutcome.Unavailable) _directLeg.value = null
+        log("bandwidth probe: direct leg $said")
+        return null
     }
 
     /**
