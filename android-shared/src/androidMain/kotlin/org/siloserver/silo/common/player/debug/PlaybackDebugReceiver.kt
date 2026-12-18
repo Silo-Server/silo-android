@@ -39,7 +39,8 @@ import org.siloserver.silo.repository.WatchTogetherRepository
  * Force the next IEC 61937 open to fail, to see the decode fallback (`--ez on false` undoes it):
  *   ... -a org.siloserver.silo.debug.PLAYBACK_COMMAND --es cmd iecFailOpen --ez on true
  * Keep the Silo Direct path from coming up (the API host's node key is replaced
- * with one no host has; `--ez on false` undoes it, as does a new process):
+ * with one no host has; `--ez on false` undoes it, as does a new process). Not a
+ * cut network: the engine may still hold a path to the real host.
  *   ... -a org.siloserver.silo.debug.PLAYBACK_COMMAND --es cmd directUnreachable --ez on true
  * Remote Control (emulators sit behind NAT that mDNS can't cross):
  *   ... -a org.siloserver.silo.debug.CAST_STATUS    (TV: the live port + TXT record)

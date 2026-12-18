@@ -11,8 +11,14 @@ import kotlinx.serialization.json.JsonPrimitive
  * `BuildConfig.DEBUG` branches alone, so R8 drops this file from release builds.
  *
  * A well-formed node key that no host has: with it in place of the API host's,
- * the device still enrolls and its engine runs and looks, but the path to the
- * host never confirms, as when a network drops the direct path.
+ * the device still enrolls and its engine runs and looks, but the path the app
+ * asks for never confirms.
+ *
+ * This is not a cut network. The engine still learns the real host as its peer
+ * and may hold a path to it; only the lookup by this key finds none, and the
+ * bundle notes no network fact (`udp_blocked`). A run with the switch shows
+ * what the app does with no direct path. It says nothing about how the engine
+ * behaves on a network that drops its packets.
  */
 internal const val UNREACHABLE_NODE_KEY = "nodekey:eae9adce7268c8f89ceda311707cc59a2fe6bee59bac6ee51bffddead712ee1b"
 

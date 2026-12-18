@@ -35,6 +35,8 @@
 #                               starts off. In status's "direct" object, "unreachable" shows the
 #                               switch and "unreachableHandedOver" whether the client holds the
 #                               changed document (a capability fetch must bring it first).
+#                               Not a cut network: the engine may still hold a path to the
+#                               real host, and no udp_blocked is noted.
 #                               adb shell am broadcast -n org.siloserver.silo/org.siloserver.silo.common.player.debug.PlaybackDebugReceiver \
 #                                 -a org.siloserver.silo.debug.PLAYBACK_COMMAND --es cmd directUnreachable --ez on true
 #   spread <serialA> <serialB> [samples] [intervalSec]
@@ -65,7 +67,7 @@ if [[ "${1:-}" == "-s" ]]; then
 fi
 
 CMD="${1:-}"
-[[ -n "$CMD" ]] || { sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+[[ -n "$CMD" ]] || { sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 shift
 
 adbx() {
