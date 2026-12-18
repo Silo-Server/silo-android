@@ -144,7 +144,7 @@ fun PlaybackVideoQualitySection(
         }
 
         if (learnedLimit != null) {
-            SettingsRow(label = learnedLimitLabel(learnedLimit)) {
+            SettingsRow(label = learnedLimitLabel(learnedLimit), textAction = true) {
                 TextButton(onClick = onResetLearnedLimit) {
                     Text(stringResource(CommonR.string.settings_learnedLimit_reset))
                 }
@@ -158,6 +158,7 @@ fun PlaybackVideoQualitySection(
             val skipped = connectionSpeed.skipped
             SettingsRow(
                 label = stringResource(CommonR.string.settings_connection_speed),
+                textAction = true,
                 description = if (skipped != null) {
                     connectionSpeedSkipLabel(skipped)
                 } else {

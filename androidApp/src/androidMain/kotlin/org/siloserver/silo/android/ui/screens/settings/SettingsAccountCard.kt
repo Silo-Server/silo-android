@@ -28,7 +28,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.android.ui.screens.profiles.ProfileAvatar
 import org.siloserver.silo.android.ui.theme.SettingsDimens
@@ -125,8 +124,6 @@ fun SettingsAccountCard(
                     text = name,
                     style = SettingsTextStyles.accountName,
                     color = colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 if (isAdministrator) {
                     Text(
@@ -141,10 +138,8 @@ fun SettingsAccountCard(
             }
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                style = SettingsTextStyles.rowDescription,
+                color = TheatreGlassColors.SecondaryText,
             )
         }
 

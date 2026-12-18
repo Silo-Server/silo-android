@@ -37,11 +37,11 @@ object TheatreGlassColors {
     /** Primary settings text (`#F4F4F7`). */
     val PrimaryText = Color(0xFFF4F4F7)
 
-    /** Secondary settings text (`rgba(244,244,247,0.58)`). */
-    val SecondaryText = Color(0xFFF4F4F7).copy(alpha = 0.58f)
+    /** Secondary settings text (`rgba(244,244,247,0.76)`). */
+    val SecondaryText = Color(0xFFF4F4F7).copy(alpha = 0.76f)
 
-    /** Muted/tertiary text (`rgba(244,244,247,0.38)`). */
-    val TertiaryText = Color(0xFFF4F4F7).copy(alpha = 0.38f)
+    /** Muted/tertiary text (`rgba(244,244,247,0.68)`). */
+    val TertiaryText = Color(0xFFF4F4F7).copy(alpha = 0.68f)
 
     /** Unified green switch track when ON (`#30D158`) — Phone, Tablet, and TV. */
     val SwitchOn = Color(0xFF30D158)

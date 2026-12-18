@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -96,7 +96,7 @@ fun PinnedSubtitlePreview(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(112.dp)
+                .heightIn(min = 112.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(
                     Brush.linearGradient(
@@ -116,7 +116,7 @@ fun PinnedSubtitlePreview(
             ) {
                 Text(
                     text = stringResource(CommonR.string.settings_subtitles_percent, brightness),
-                    fontSize = 11.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = TheatreGlassColors.PrimaryText.copy(alpha = 0.85f),
                 )
@@ -160,38 +160,13 @@ fun PinnedSubtitlePreview(
         }
 
         if (showRangeChips) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                SubtitleBrightnessLabels.ROWS.forEach { (range, _, chipRes) ->
-                    val selected = range == previewRange
-                    val chipShape = RoundedCornerShape(8.dp)
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(chipShape)
-                            .background(if (selected) TheatreGlassColors.PillSelected else TheatreGlassColors.PillTrack)
-                            .border(
-                                BorderStroke(
-                                    0.5.dp,
-                                    if (selected) Color.White.copy(alpha = 0.22f) else TheatreGlassColors.GlassBorder,
-                                ),
-                                chipShape,
-                            )
-                            .selectable(selected = selected) { onPreviewRangeChanged(range) }
-                            .padding(vertical = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = stringResource(chipRes),
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) TheatreGlassColors.PrimaryText else TheatreGlassColors.SecondaryText,
-                        )
-                    }
-                }
-            }
+            val rows = SubtitleBrightnessLabels.ROWS
+            SettingsChoices(
+                options = rows.map { stringResource(it.third) },
+                selectedIndex = rows.indexOfFirst { it.first == previewRange },
+                enabled = true,
+                onIndexSelected = { onPreviewRangeChanged(rows[it].first) },
+            )
         }
     }
 }

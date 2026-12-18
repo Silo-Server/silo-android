@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,7 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -82,7 +85,6 @@ import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.android.ui.theme.SiloDestructive
 import org.siloserver.silo.android.ui.theme.SiloForeground
 import org.siloserver.silo.android.ui.theme.SiloOnSurface
-import org.siloserver.silo.android.ui.theme.SiloSecondaryText
 import org.siloserver.silo.android.ui.theme.SiloSwitchOn
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.ui.settings.TheatreGlassColors
@@ -125,7 +127,7 @@ fun SettingsSection(
     title: String?,
     modifier: Modifier = Modifier,
     footer: String? = null,
-    footerColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    footerColor: Color = TheatreGlassColors.SecondaryText,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
@@ -172,7 +174,7 @@ fun SettingsSectionCard(
 fun SettingsSectionHeader(title: String) {
     Text(
         text = title,
-        style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 0.5.sp),
+        style = SettingsTextStyles.sectionHeader,
         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
         modifier = Modifier
             .semantics { heading() }
@@ -183,7 +185,7 @@ fun SettingsSectionHeader(title: String) {
 
 /** Section footer: the explanation that would otherwise ride on each row. */
 @Composable
-fun SettingsSectionFooter(text: String, color: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
+fun SettingsSectionFooter(text: String, color: Color = TheatreGlassColors.SecondaryText) {
     Text(
         text = text,
         style = SettingsTextStyles.rowDescription,
@@ -274,11 +276,15 @@ fun SettingsRow(
     showDivider: Boolean = true,
     iconTint: Color = SiloAccent.Blue,
     nested: Boolean = false,
+    textAction: Boolean = false,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
-    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    val secondary = TheatreGlassColors.SecondaryText
     val contentAlpha = if (enabled) 1f else SettingsDimens.disabledAlpha
-    val dividerStart = if (icon != null) {
+    val largeText = LocalDensity.current.fontScale > 1.3f
+    val stackAction = largeText && textAction
+    val showIcon = icon != null && !largeText
+    val dividerStart = if (showIcon) {
         SettingsDimens.rowHorizontalPadding + IconDiameter + SettingsDimens.iconTileGap
     } else {
         SettingsDimens.dividerStartInset
@@ -301,7 +307,7 @@ fun SettingsRow(
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (nested) {
+        if (nested && !largeText) {
             Icon(
                 Icons.Filled.SubdirectoryArrowRight, contentDescription = null,
                 tint = TheatreGlassColors.SecondaryText,
@@ -312,7 +318,7 @@ fun SettingsRow(
             )
             Spacer(Modifier.width(8.dp))
         }
-        if (icon != null) {
+        if (showIcon && icon != null) {
             SettingsIconTile(icon, iconTint, enabled)
             Spacer(modifier = Modifier.width(SettingsDimens.iconTileGap))
         }
@@ -321,13 +327,12 @@ fun SettingsRow(
             verticalArrangement = Arrangement.spacedBy(SettingsDimens.rowLabelGap),
         ) {
             val labelText: @Composable () -> Unit = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
                         text = label,
-                        style = if (nested) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
+                        style = SettingsTextStyles.rowLabel,
                         fontWeight = FontWeight.Medium,
                         color = labelColor.copy(alpha = labelColor.alpha * contentAlpha),
                     )
@@ -335,7 +340,7 @@ fun SettingsRow(
                 }
             }
             // Give larger type the full line for both the label and its value.
-            if (value != null && LocalDensity.current.fontScale <= 1.3f) {
+            if (value != null && !largeText) {
                 LabelValueLine(
                     label = labelText,
                     value = { SettingsRowValue(value = value, enabled = enabled) },
@@ -356,8 +361,9 @@ fun SettingsRow(
                     color = secondary.copy(alpha = secondary.alpha * contentAlpha),
                 )
             }
+            if (stackAction) Row(content = trailing)
         }
-        trailing()
+        if (!stackAction) trailing()
     }
 }
 
@@ -451,13 +457,11 @@ fun SettingsButtonRow(
 
 @Composable
 private fun SettingsRowValue(value: String, enabled: Boolean, stacked: Boolean = false) {
-    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    val secondary = TheatreGlassColors.SecondaryText
     Text(
         text = value,
-        style = MaterialTheme.typography.bodyMedium,
+        style = SettingsTextStyles.rowValue,
         color = if (enabled) secondary else secondary.copy(alpha = secondary.alpha * SettingsDimens.disabledAlpha),
-        maxLines = if (stacked) 2 else 1,
-        overflow = TextOverflow.Ellipsis,
         textAlign = if (stacked) TextAlign.Start else TextAlign.End,
     )
 }
@@ -481,7 +485,7 @@ fun SettingsSwitchRow(
     SettingsRow(
         label = label,
         nested = nested,
-        labelColor = if (nested) TheatreGlassColors.SecondaryText else MaterialTheme.colorScheme.onSurface,
+        labelColor = MaterialTheme.colorScheme.onSurface,
         description = description,
         icon = icon,
         enabled = enabled,
@@ -516,7 +520,7 @@ internal fun settingsSwitchColors() = SwitchDefaults.colors(
     checkedBorderColor = Color.Transparent,
     uncheckedThumbColor = Color.White,
     uncheckedTrackColor = TheatreGlassColors.SwitchOff,
-    uncheckedBorderColor = Color.Transparent,
+    uncheckedBorderColor = Color.White.copy(alpha = 0.54f),
     disabledCheckedThumbColor = Color.White.copy(alpha = SettingsDimens.disabledAlpha),
     disabledCheckedTrackColor = SiloSwitchOn.copy(alpha = SettingsDimens.disabledAlpha),
     disabledCheckedBorderColor = Color.Transparent,
@@ -668,7 +672,7 @@ private fun SettingsMenuItem(label: String, selected: Boolean, onClick: () -> Un
             .fillMaxWidth()
             .widthIn(min = MenuDimens.minWidth)
             .heightIn(min = MenuDimens.rowMinHeight)
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = MenuDimens.rowHorizontalPadding, vertical = MenuDimens.rowVerticalPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -676,7 +680,7 @@ private fun SettingsMenuItem(label: String, selected: Boolean, onClick: () -> Un
             if (selected) {
                 Icon(
                     imageVector = Icons.Filled.Check,
-                    contentDescription = stringResource(CommonR.string.settings_menu_selected),
+                    contentDescription = null,
                     tint = SiloForeground,
                     modifier = Modifier.size(SettingsDimens.menuIndicatorSize),
                 )
@@ -686,8 +690,6 @@ private fun SettingsMenuItem(label: String, selected: Boolean, onClick: () -> Un
             text = label,
             style = SettingsTextStyles.menuLabel,
             color = SiloForeground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -722,7 +724,7 @@ fun SettingsProse(
         Text(
             text = body,
             style = SettingsTextStyles.rowDescription,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = TheatreGlassColors.SecondaryText,
         )
     }
 }
@@ -750,7 +752,7 @@ fun SettingsSearchField(
         Icon(
             imageVector = Icons.Filled.Search,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = TheatreGlassColors.SecondaryText,
             modifier = Modifier.size(22.dp),
         )
         Spacer(modifier = Modifier.width(12.dp))
@@ -759,7 +761,7 @@ fun SettingsSearchField(
                 Text(
                     text = stringResource(CommonR.string.settings_search_placeholder),
                     style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = TheatreGlassColors.SecondaryText,
                 )
             }
             BasicTextField(
@@ -781,7 +783,7 @@ fun SettingsSearchField(
                 Icon(
                     imageVector = Icons.Filled.Cancel,
                     contentDescription = stringResource(CommonR.string.settings_search_clear),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = TheatreGlassColors.SecondaryText,
                     modifier = Modifier.size(22.dp),
                 )
             }
@@ -818,8 +820,7 @@ fun SettingsSegmentedRow(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(SettingsDimens.rowLabelGap)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
@@ -833,60 +834,74 @@ fun SettingsSegmentedRow(
                 Text(
                     text = description,
                     style = SettingsTextStyles.rowDescription,
-                    color = SiloSecondaryText.copy(alpha = SiloSecondaryText.alpha * contentAlpha),
+                    color = TheatreGlassColors.SecondaryText.copy(alpha = TheatreGlassColors.SecondaryText.alpha * contentAlpha),
                 )
             }
         }
-        val trackShape = RoundedCornerShape(10.dp)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(trackShape)
-                .background(TheatreGlassColors.PillTrack)
-                .border(BorderStroke(0.5.dp, TheatreGlassColors.GlassBorder), trackShape)
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            options.forEachIndexed { index, option ->
-                val selected = index == selectedIndex
-                val pillShape = RoundedCornerShape(7.5.dp)
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 34.dp)
-                        .clip(pillShape)
-                        .background(if (selected) TheatreGlassColors.PillSelected else Color.Transparent)
-                        .then(
-                            if (selected) {
-                                Modifier.border(BorderStroke(0.5.dp, Color.White.copy(alpha = 0.16f)), pillShape)
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .selectable(
-                            selected = selected,
-                            enabled = enabled,
-                            role = Role.RadioButton,
-                            onClick = { onIndexSelected(index) },
-                        )
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = option,
-                        fontSize = 13.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (selected) {
-                            TheatreGlassColors.PrimaryText.copy(alpha = contentAlpha)
-                        } else {
-                            TheatreGlassColors.SecondaryText.copy(alpha = TheatreGlassColors.SecondaryText.alpha * contentAlpha)
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                    )
+        SettingsChoices(options, selectedIndex, enabled, onIndexSelected)
+    }
+}
+
+/** Use full-width rows if the longest translated choice cannot fit its equal share. */
+@Composable
+internal fun SettingsChoices(
+    options: List<String>,
+    selectedIndex: Int,
+    enabled: Boolean,
+    onIndexSelected: (Int) -> Unit,
+) {
+    if (options.isEmpty()) return
+    val style = SettingsTextStyles.rowDescription.copy(fontWeight = FontWeight.SemiBold)
+    val measurer = rememberTextMeasurer()
+    val shape = RoundedCornerShape(10.dp)
+    BoxWithConstraints(
+        Modifier.fillMaxWidth()
+            .selectableGroup()
+            .background(TheatreGlassColors.PillTrack, shape)
+            .border(1.dp, TheatreGlassColors.GlassBorder, shape)
+            .padding(3.dp),
+    ) {
+        val gap = 3.dp
+        val horizontalPadding = 8.dp
+        val available = (maxWidth - gap * (options.size - 1)) / options.size - horizontalPadding * 2
+        val density = LocalDensity.current
+        val stacked = available < 32.dp || options.any { text ->
+            measurer.measure(text, style, softWrap = false).size.width > with(density) { available.roundToPx() }
+        }
+        @Composable
+        fun choice(index: Int, modifier: Modifier) {
+            val selected = index == selectedIndex
+            val pill = RoundedCornerShape(8.dp)
+            Row(
+                modifier.clip(pill)
+                    .background(if (selected) TheatreGlassColors.PillSelected else Color.Transparent)
+                    .selectable(selected = selected, enabled = enabled, role = Role.RadioButton) { onIndexSelected(index) }
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = horizontalPadding, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                val color = if (selected) TheatreGlassColors.PrimaryText else TheatreGlassColors.SecondaryText
+                Text(
+                    text = options[index],
+                    style = style,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (enabled) color else color.copy(alpha = color.alpha * SettingsDimens.disabledAlpha),
+                    textAlign = if (stacked) TextAlign.Start else TextAlign.Center,
+                    modifier = Modifier.weight(1f),
+                )
+                if (stacked && selected) {
+                    Icon(Icons.Filled.Check, contentDescription = null, tint = color, modifier = Modifier.size(22.dp))
                 }
+            }
+        }
+        if (stacked) {
+            Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                options.indices.forEach { choice(it, Modifier.fillMaxWidth()) }
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                options.indices.forEach { choice(it, Modifier.weight(1f)) }
             }
         }
     }
@@ -919,10 +934,9 @@ fun SettingsColorSwatchRow(
             ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
                 text = label,
@@ -932,14 +946,15 @@ fun SettingsColorSwatchRow(
             Text(
                 text = activeLabel,
                 style = SettingsTextStyles.rowValue,
-                color = SiloSecondaryText.copy(alpha = SiloSecondaryText.alpha * contentAlpha),
+                color = TheatreGlassColors.SecondaryText.copy(alpha = TheatreGlassColors.SecondaryText.alpha * contentAlpha),
             )
         }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .selectableGroup()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             palette.forEach { (hex, nameRes) ->
@@ -948,24 +963,26 @@ fun SettingsColorSwatchRow(
                 val swatchName = stringResource(nameRes)
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .border(
-                            width = if (selected) 2.dp else 1.dp,
-                            color = if (selected) Color.White else Color.White.copy(alpha = 0.22f),
-                            shape = CircleShape,
-                        )
-                        .padding(if (selected) 3.dp else 1.dp)
-                        .clip(CircleShape)
-                        .background(swatchColor.copy(alpha = contentAlpha))
+                        .size(48.dp)
                         .semantics { contentDescription = swatchName }
                         .selectable(
                             selected = selected,
                             enabled = enabled,
                             role = Role.RadioButton,
                             onClick = { onHexSelected(hex) },
-                        ),
-                )
+                        )
+                        .padding(6.dp)
+                        .clip(CircleShape)
+                        .border(if (selected) 2.dp else 1.dp, Color.White.copy(alpha = if (selected) 1f else 0.55f), CircleShape)
+                        .padding(if (selected) 4.dp else 1.dp)
+                        .background(swatchColor.copy(alpha = contentAlpha), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selected) {
+                        Icon(Icons.Filled.Check, contentDescription = null, tint = Color.Black,
+                            modifier = Modifier.size(18.dp).background(Color.White, CircleShape).padding(2.dp))
+                    }
+                }
             }
         }
     }
@@ -990,7 +1007,7 @@ fun SettingsBrightnessStepperRow(
     val contentAlpha = if (enabled) 1f else SettingsDimens.disabledAlpha
     val canDecrease = enabled && percent > minPercent
     val canIncrease = enabled && percent < maxPercent
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = SettingsDimens.rowMinHeight)
@@ -999,14 +1016,12 @@ fun SettingsBrightnessStepperRow(
                 horizontal = SettingsDimens.rowHorizontalPadding,
                 vertical = SettingsDimens.rowVerticalPadding,
             ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
             text = label,
             style = SettingsTextStyles.rowLabel,
             color = SiloOnSurface.copy(alpha = contentAlpha),
-            modifier = Modifier.weight(1f),
         )
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1050,7 +1065,7 @@ private fun StepperIconButton(
 ) {
     Box(
         modifier = Modifier
-            .size(32.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .background(TheatreGlassColors.PillTrack)
             .border(BorderStroke(0.5.dp, TheatreGlassColors.GlassBorder), CircleShape)
@@ -1061,7 +1076,7 @@ private fun StepperIconButton(
             imageVector = icon,
             contentDescription = description,
             tint = TheatreGlassColors.PrimaryText.copy(alpha = if (enabled) 0.9f else 0.3f),
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(22.dp),
         )
     }
 }

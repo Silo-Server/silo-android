@@ -81,6 +81,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -955,7 +957,7 @@ private fun SettingsDetailPane(
                 }
             }
 
-            // Fixed 1-line bottom contextual caption bar (replaces verbose in-list prose).
+            // Reserve two lines so common hints fit without moving focus between rows.
             TvSettingsBottomCaptionBar(
                 text = focusedCaption?.takeIf { it.isNotBlank() } ?: stringResource(selectedCategory.blurb),
             )
@@ -968,7 +970,7 @@ private fun TvSettingsBottomCaptionBar(text: String) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(32.dp)
+            .heightIn(min = 48.dp)
             .drawBehind {
                 drawLine(
                     color = TheatreGlassColors.Divider,
@@ -982,10 +984,9 @@ private fun TvSettingsBottomCaptionBar(text: String) {
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 16.sp, lineHeight = 20.sp),
             color = TheatreGlassColors.SecondaryText,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            minLines = 2,
         )
     }
 }
@@ -2874,7 +2875,7 @@ internal fun SettingsGroupHeaderStyle() =
 
 @Composable
 private fun SettingsRowTextStyle() =
-    MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 19.sp)
+    MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 20.sp)
 
 private val RowShape = RoundedCornerShape(9.dp)
 private val RowMaxWidth = 560.dp
@@ -3217,6 +3218,7 @@ private fun <T> TvSettingsSegmentedRow(
     val latestCaption by rememberUpdatedState(caption)
     val selectedIndex = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
 
+    val currentValue = options.firstOrNull { it.first == selected }?.second.orEmpty()
     Surface(
         onClick = {
             if (options.isNotEmpty()) {
@@ -3233,6 +3235,7 @@ private fun <T> TvSettingsSegmentedRow(
             .widthIn(max = RowMaxWidth)
             .fillMaxWidth()
             .heightIn(min = RowHeight)
+            .semantics(mergeDescendants = true) { stateDescription = currentValue }
             .onFocusChanged {
                 if (it.isFocused) {
                     reportDetailFocus(true)
@@ -3283,7 +3286,7 @@ private fun <T> TvSettingsSegmentedRow(
                 if (overridden) TvSettingsCustomBadge(isFocused = isFocused)
             }
             Row(
-                modifier = Modifier
+                modifier = Modifier.clearAndSetSemantics { }
                     .clip(RoundedCornerShape(7.dp))
                     .background(
                         if (isFocused) {
@@ -3352,6 +3355,7 @@ private fun TvSettingsColorSwatchRow(
     val latestCaption by rememberUpdatedState(caption)
     val selectedIndex = swatches.indexOfFirst { it.equals("#" + selectedHex.removePrefix("#"), ignoreCase = true) }.coerceAtLeast(0)
 
+    val currentValue = caption ?: selectedHex
     Surface(
         onClick = onOpenPicker,
         interactionSource = interactionSource,
@@ -3363,6 +3367,7 @@ private fun TvSettingsColorSwatchRow(
             .widthIn(max = RowMaxWidth)
             .fillMaxWidth()
             .height(RowHeight)
+            .semantics(mergeDescendants = true) { stateDescription = currentValue }
             .onFocusChanged {
                 if (it.isFocused) {
                     reportDetailFocus(true)
@@ -3406,6 +3411,7 @@ private fun TvSettingsColorSwatchRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Row(
+                modifier = Modifier.clearAndSetSemantics { },
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -3454,6 +3460,7 @@ private fun TvSettingsBrightnessStepperRow(
     val latestCaption by rememberUpdatedState(caption)
     val foreground = if (isFocused) TheatreGlassColors.TvRowFocusedContent else TheatreGlassColors.PrimaryText
 
+    val currentValue = stringResource(CommonR.string.settings_subtitles_percent, percent)
     Surface(
         onClick = onOpenPicker,
         interactionSource = interactionSource,
@@ -3465,6 +3472,7 @@ private fun TvSettingsBrightnessStepperRow(
             .widthIn(max = RowMaxWidth)
             .fillMaxWidth()
             .height(RowHeight)
+            .semantics(mergeDescendants = true) { stateDescription = currentValue }
             .onFocusChanged {
                 if (it.isFocused) {
                     reportDetailFocus(true)
@@ -3509,7 +3517,7 @@ private fun TvSettingsBrightnessStepperRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Row(
-                modifier = Modifier
+                modifier = Modifier.clearAndSetSemantics { }
                     .clip(RoundedCornerShape(7.dp))
                     .background(
                         if (isFocused) {

@@ -634,6 +634,8 @@ private fun SettingsSubtitlesHost(
         supported = state.subtitleBrightnessSupported,
     )
 
+    val pinPreview = androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.2f &&
+        androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp >= 600
     val stickyPreview: @Composable () -> Unit = {
         PinnedSubtitlePreview(
             appearance = state.effectiveSubtitleAppearance,
@@ -645,6 +647,7 @@ private fun SettingsSubtitlesHost(
     }
 
     val body: LazyListScope.() -> Unit = {
+        if (!pinPreview) item(key = "preview") { stickyPreview() }
         item(key = "tracks") {
             SubtitleTracksSection(
                 subtitleLanguage = state.subtitleLanguage,
@@ -676,7 +679,7 @@ private fun SettingsSubtitlesHost(
 
     if (inPane) {
         Column(modifier = Modifier.fillMaxSize()) {
-            Box(
+            if (pinPreview) Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = SettingsDimens.pageGutter, vertical = 8.dp),
@@ -692,7 +695,7 @@ private fun SettingsSubtitlesHost(
         SettingsPageScaffold(
             title = stringResource(CommonR.string.settings_category_subtitles),
             onBackClick = onBackClick,
-            stickyHeader = stickyPreview,
+            stickyHeader = if (pinPreview) stickyPreview else null,
             content = body,
         )
     }

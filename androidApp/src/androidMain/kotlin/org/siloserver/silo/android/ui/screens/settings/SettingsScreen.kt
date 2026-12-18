@@ -55,8 +55,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.android.ui.components.SignOutConfirmDialog
@@ -191,7 +191,7 @@ fun SettingsScreen(
             .fillMaxSize()
             .theatreGlassCanvas(),
     ) {
-        val isTabletTwoPane = maxWidth >= 600.dp
+        val isTabletTwoPane = maxWidth >= 600.dp && LocalDensity.current.fontScale < 1.5f
 
         if (isTabletTwoPane) {
             TabletTwoPaneSettings(
@@ -288,7 +288,9 @@ private fun PhoneSettingsOverview(
                 Column {
                     Text(
                         text = stringResource(CommonR.string.settings_title),
-                        style = SettingsTextStyles.largeTitle,
+                        style = if (LocalDensity.current.fontScale > 1.3f) {
+                            SettingsTextStyles.sectionHeader.copy(fontSize = 22.sp, lineHeight = 28.sp)
+                        } else SettingsTextStyles.largeTitle,
                         color = SiloOnSurface,
                     )
                     Spacer(modifier = Modifier.height(16.dp))
@@ -457,18 +459,14 @@ private fun TabletTwoPaneSettings(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = stringResource(category.titleRes),
-                                fontSize = 15.sp,
+                                style = SettingsTextStyles.rowLabel,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 color = TheatreGlassColors.PrimaryText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = stringResource(category.subtitleRes),
-                                fontSize = 12.sp,
+                                style = SettingsTextStyles.rowDescription,
                                 color = TheatreGlassColors.SecondaryText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
