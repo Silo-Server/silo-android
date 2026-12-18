@@ -25,6 +25,7 @@ import org.siloserver.silo.common.player.PlaybackNetworkSnapshot
 import org.siloserver.silo.common.player.probe.BandwidthEstimate
 import org.siloserver.silo.common.direct.DirectSpeedComparison
 import org.siloserver.silo.common.player.probe.BandwidthProbeScheduler
+import org.siloserver.silo.common.player.probe.DirectDrop
 import org.siloserver.silo.common.player.probe.DirectLegOutcome
 import org.siloserver.silo.common.player.probe.ProbeOutcome
 import org.siloserver.silo.common.player.probe.skipsBandwidthProbe
@@ -90,17 +91,21 @@ data class DirectSpeedRow(val reading: ConnectionSpeedReading? = null, val unava
  * connection ([leg]), else the bundle's direct reading, dated by its own age
  * as of [readAtEpochMs], the time [comparison] was read. It names the network
  * the leg ran on when it is the reading that leg took, else none ("this
- * connection").
+ * connection"). A reading [drop] drops, one from before a leg last found no
+ * direct connection, no longer stands and is not shown.
  */
 internal fun directSpeedRow(
     hasClient: Boolean,
     leg: DirectLegOutcome?,
     comparison: DirectSpeedComparison?,
     readAtEpochMs: Long,
+    drop: DirectDrop? = null,
 ): DirectSpeedRow? {
     if (!hasClient) return null
     if (leg == DirectLegOutcome.Unavailable) return DirectSpeedRow(unavailable = true)
-    val held = comparison?.direct ?: return DirectSpeedRow()
+    val held = comparison?.direct
+        ?.takeUnless { drop?.drops(it.startedUnixMs) == true }
+        ?: return DirectSpeedRow()
     val transport = (leg as? DirectLegOutcome.Measured)?.takeIf { it.startedUnixMs == held.startedUnixMs }?.transport
     return DirectSpeedRow(
         ConnectionSpeedReading(
@@ -174,8 +179,11 @@ class ConnectionSpeedSettingsModel(
     private val directClient: Flow<Boolean> = flowOf(false),
     private val bundleDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    /** The bundle's readings as last read, and when (epoch milliseconds): its ages count from then. */
-    private class DirectRead(val comparison: DirectSpeedComparison?, val atEpochMs: Long)
+    /**
+     * The bundle's readings as last read, when (epoch milliseconds: its ages
+     * count from then), and the client they are of.
+     */
+    private class DirectRead(val comparison: DirectSpeedComparison?, val atEpochMs: Long, val clientKey: String? = null)
 
     private data class Local(val testing: Boolean = false, val message: ConnectionSpeedMessage? = null)
 
@@ -197,8 +205,10 @@ class ConnectionSpeedSettingsModel(
     /** The server's state as last read: null before the first read, or when one failed. */
     val settings: StateFlow<PlaybackConnectionSettings?> = server.asStateFlow()
 
-    private val directRow = combine(directClient, probe.directLeg, directRead) { hasClient, leg, read ->
-        directSpeedRow(hasClient, leg, read.comparison, read.atEpochMs)
+    private val directRow = combine(
+        directClient, probe.directLeg, directRead, probe.directDropped,
+    ) { hasClient, leg, read, dropped ->
+        directSpeedRow(hasClient, leg, read.comparison, read.atEpochMs, read.clientKey?.let(dropped::get))
     }
 
     val state: StateFlow<ConnectionSpeedUiState> =
@@ -261,10 +271,10 @@ class ConnectionSpeedSettingsModel(
      */
     private suspend fun readDirect() {
         val request = ++directReadsStarted
-        val comparison = withContext(bundleDispatcher) { probe.directComparison() }
+        val (comparison, clientKey) = withContext(bundleDispatcher) { probe.directComparison() to probe.directClientKey() }
         if (request <= lastShownDirectRead) return
         lastShownDirectRead = request
-        directRead.value = DirectRead(comparison, System.currentTimeMillis())
+        directRead.value = DirectRead(comparison, System.currentTimeMillis(), clientKey)
     }
 
     /**
