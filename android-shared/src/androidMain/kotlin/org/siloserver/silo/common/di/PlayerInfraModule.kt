@@ -137,11 +137,6 @@ val playerInfraModule = module {
                 .map { entry -> entry?.id to entry?.profileId?.takeIf(String::isNotBlank)?.let { "${entry.accountId}|$it" } }
                 .distinctUntilChanged()
                 .profileSwitches(),
-            // The Direct client is the account's: its profiles share it.
-            accountSwitches = registry.activeEntry
-                .map { entry -> entry?.id to entry?.accountId?.takeIf(String::isNotBlank) }
-                .distinctUntilChanged()
-                .profileSwitches(),
             localRoute = org.siloserver.silo.network.localroute.LocalRoutes.state.active,
             direct = org.siloserver.silo.common.direct.SiloDirectSpeedTests(
                 coordinator = { org.siloserver.silo.common.direct.SiloDirect.coordinator },

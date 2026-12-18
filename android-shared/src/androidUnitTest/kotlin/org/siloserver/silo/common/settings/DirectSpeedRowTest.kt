@@ -45,15 +45,6 @@ class DirectSpeedRowTest {
         )
     }
 
-    @Test
-    fun `the reading the last leg took shows even when the clock says it began before the drop`() {
-        // A clock set back between a leg that found no path and one that measured.
-        val row = directSpeedRow(true, DirectLegOutcome.Measured(5_000, "wifi"), held, NOW, droppedBeforeUnixMs = 9_000)
-        assertEquals(90_000, row?.reading?.kbps)
-        // A held reading that is not that leg's stays dropped.
-        assertEquals(DirectSpeedRow(), directSpeedRow(true, DirectLegOutcome.Measured(7_000, "wifi"), held, NOW, droppedBeforeUnixMs = 9_000))
-    }
-
     private companion object {
         const val NOW = 1_760_000_000_000L
     }

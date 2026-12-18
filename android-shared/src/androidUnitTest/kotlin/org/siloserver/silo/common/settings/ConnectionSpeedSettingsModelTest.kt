@@ -109,6 +109,10 @@ class ConnectionSpeedSettingsModelTest {
             direct = DirectSpeedReading(reading.kbps, reading.lowerBound, reading.startedUnixMs, ageSeconds = 0)
         }
         override fun comparison() = DirectSpeedComparison(direct, null).also { comparisons++ }
+
+        /** The account whose client serves. */
+        var key: String? = "account-1"
+        override fun clientKey(): String? = key
     }
 
     /** A dispatcher that runs nothing until the test runs it, in the order the test picks. */
@@ -439,6 +443,35 @@ class ConnectionSpeedSettingsModelTest {
         harness.bundle.noPath = false
         harness.bundle.directAnswer = { BandwidthProbeResponseV2.Unavailable(503) }
         harness.testSpeed()
+        assertEquals(DirectSpeedRow(), harness.direct)
+    }
+
+    @Test
+    fun whatNoPathDroppedIsThatAccountsAlone() = runTest {
+        val harness = Harness(this)
+        harness.server.refused = false
+        harness.bundle.runsLeg = true
+        harness.testSpeed()
+        assertEquals(80_000, harness.direct?.reading?.kbps)
+        harness.bundle.noPath = true
+        harness.testSpeed()
+        harness.bundle.noPath = false
+        harness.bundle.directAnswer = { BandwidthProbeResponseV2.Unavailable(503) }
+        harness.testSpeed()
+        assertEquals(DirectSpeedRow(), harness.direct, "the first account's reading is dropped")
+
+        // Another account's client has readings of its own, older than that drop, which nothing dropped.
+        harness.bundle.key = "account-2"
+        harness.bundle.direct = DirectSpeedReading(30_000, lowerBound = false, startedUnixMs = 1, ageSeconds = 60)
+        harness.model.read()
+        runCurrent()
+        assertEquals(30_000, harness.direct?.reading?.kbps)
+
+        // Back on the first account, its reading is still dropped.
+        harness.bundle.key = "account-1"
+        harness.bundle.direct = DirectSpeedReading(80_000, lowerBound = false, startedUnixMs = 2, ageSeconds = 600)
+        harness.model.read()
+        runCurrent()
         assertEquals(DirectSpeedRow(), harness.direct)
     }
 

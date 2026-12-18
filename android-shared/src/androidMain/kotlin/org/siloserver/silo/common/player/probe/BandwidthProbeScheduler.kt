@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.siloserver.direct.Reading
@@ -447,8 +448,6 @@ class PlaybackV2BandwidthProbeServer(
  *   profile, else null.
  * @param profileSwitches emits when the profile changes on the same server
  *   ([profileSwitches]).
- * @param accountSwitches emits when the account changes on the same server.
- *   The Direct client and its readings are the account's, not the profile's.
  * @param localRoute the local route requests take now ([LocalRouteState.active]).
  */
 class BandwidthProbeScheduler(
@@ -458,7 +457,6 @@ class BandwidthProbeScheduler(
     private val activeServer: StateFlow<String?>,
     private val scope: CoroutineScope,
     private val profileSwitches: Flow<Unit> = emptyFlow(),
-    private val accountSwitches: Flow<Unit> = emptyFlow(),
     private val localRoute: StateFlow<LocalRoute?> = MutableStateFlow(null),
     private val probe: BandwidthProbe = BandwidthProbe(),
     private val direct: DirectSpeedTests = DirectSpeedTests.None,
@@ -542,17 +540,21 @@ class BandwidthProbeScheduler(
     /** The last Direct leg's outcome on the active server and network; null once either changes. */
     val directLeg: StateFlow<DirectLegOutcome?> = _directLeg.asStateFlow()
 
-    private val _directDroppedBefore = MutableStateFlow<Long?>(null)
+    private val _directDropped = MutableStateFlow<Map<String, Long>>(emptyMap())
 
     /**
-     * When a Direct leg on this account last found no direct path (epoch
-     * milliseconds): the bundle keeps the readings from before it, which no
-     * longer stand. Kept across network changes; null once the account changes.
+     * By Direct client ([directClientKey]): when a leg of it last found no
+     * direct path (epoch milliseconds). The bundle keeps that client's readings
+     * from before then, which no longer stand. The client is its account's, so
+     * this holds across networks and profiles, and another account has its own.
      */
-    val directDroppedBeforeUnixMs: StateFlow<Long?> = _directDroppedBefore.asStateFlow()
+    val directDropped: StateFlow<Map<String, Long>> = _directDropped.asStateFlow()
 
     /** The bundle's direct and regular readings, or null without a Direct client. Reads the bundle now. */
     fun directComparison(): DirectSpeedComparison? = direct.comparison()
+
+    /** What names the client [directComparison] reads, or null without one. */
+    fun directClientKey(): String? = direct.clientKey()
 
     /** The network as the probe sees it, for Settings. */
     val networkUpdates: Flow<PlaybackNetworkSnapshot> get() = network.updates
@@ -602,10 +604,6 @@ class BandwidthProbeScheduler(
         }
         scope.launch {
             profileSwitches.collect { onProfileSwitched() }
-        }
-        scope.launch {
-            // Another account has another Direct client, with readings of its own.
-            accountSwitches.collect { _directDroppedBefore.value = null }
         }
         scope.launch {
             var wasActive = mediaActive.value
@@ -706,7 +704,6 @@ class BandwidthProbeScheduler(
     }
 
     private fun onServerChanged(serverId: String?) {
-        _directDroppedBefore.value = null
         if (serverId == null || cached?.serverId != serverId) forget()
         cancelInFlight(ProbeOutcome.Interrupted)
         if (serverId != null) check() else checkJob?.cancel()
@@ -1035,6 +1032,8 @@ class BandwidthProbeScheduler(
      * failed, measured nothing, or was not stored keeps the reading from before.
      */
     private suspend fun measureDirect(target: BandwidthProbeTarget, networkKey: String, transport: String): Long? {
+        // Before the probe opens: the leg's result is this client's, whoever is signed in when it ends.
+        val clientKey = direct.clientKey()
         val opened = when (val opening = direct.openProbe(target.scope, DIRECT_LEG_BYTES)) {
             DirectProbeOpening.NoLeg -> return null
             // Not opened, and not for want of a path: the row stays as it was.
@@ -1043,7 +1042,7 @@ class BandwidthProbeScheduler(
                 return null
             }
             DirectProbeOpening.Unavailable -> {
-                directLegEnded(DirectLegOutcome.Unavailable, "unavailable")
+                directLegEnded(DirectLegOutcome.Unavailable, "unavailable", clientKey)
                 return null
             }
             is DirectProbeOpening.Opened -> opening
@@ -1089,7 +1088,7 @@ class BandwidthProbeScheduler(
                 ProbeReport.UNSENT
             }
         }
-        // What the server would not store is not kept here either, as on the regular leg.
+        // What the server would not store is not kept as the direct reading either.
         if (report == ProbeReport.REFUSED) {
             return directLegKeptNothing("${measured.kbps} kbps over ${measured.durationMs} ms, report refused, not kept")
         }
@@ -1100,13 +1099,27 @@ class BandwidthProbeScheduler(
             DirectLegOutcome.Measured(startedUnixMs, transport),
             "${measured.kbps} kbps" + (if (measured.lowerBound) " (lower bound)" else "") +
                 " over ${measured.durationMs} ms, report ${report?.name?.lowercase() ?: "not sent: no receipt"}",
+            clientKey,
         )
         return null
     }
 
-    /** Ends a leg with [outcome]. Unavailable, a leg that found no path, also drops the direct readings from before it. */
-    private fun directLegEnded(outcome: DirectLegOutcome, said: String) {
-        if (outcome == DirectLegOutcome.Unavailable) _directDroppedBefore.value = wallClock()
+    /**
+     * Ends a leg of the client [clientKey] names with [outcome]. Unavailable, a
+     * leg that found no path, drops that client's direct readings from before
+     * now. A measured leg's own reading stands whatever the clock says: a
+     * clock set back since must not leave it behind the drop.
+     */
+    private fun directLegEnded(outcome: DirectLegOutcome, said: String, clientKey: String?) {
+        if (clientKey != null) {
+            _directDropped.update { dropped ->
+                when (outcome) {
+                    DirectLegOutcome.Unavailable -> dropped + (clientKey to wallClock())
+                    is DirectLegOutcome.Measured ->
+                        dropped[clientKey]?.let { dropped + (clientKey to minOf(it, outcome.startedUnixMs)) } ?: dropped
+                }
+            }
+        }
         _directLeg.value = outcome
         log("bandwidth probe: direct leg $said")
     }

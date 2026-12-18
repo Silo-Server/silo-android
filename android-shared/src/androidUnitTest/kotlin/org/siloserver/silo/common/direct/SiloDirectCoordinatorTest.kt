@@ -5,11 +5,13 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
@@ -893,8 +895,11 @@ class SiloDirectCoordinatorTest {
 
         /** What each `openProbe` answers, in order: a thrown failure, or the URL. */
         val probeAnswers = ArrayDeque<Any>()
+        /** Runs inside each `openProbe`, before it answers. */
+        var duringProbe: suspend () -> Unit = {}
         override suspend fun openProbe(sizeBytes: Long, bearer: String): DirectProbeUrl {
             calls += "openProbe $sizeBytes $bearer"
+            duringProbe()
             return when (val next = probeAnswers.removeFirstOrNull() ?: "http://127.0.0.1:9/p/token") {
                 is Throwable -> throw next
                 else -> DirectProbeUrl(next as String)
@@ -1675,6 +1680,39 @@ class SiloDirectCoordinatorTest {
         client.probeAnswers += SiloDirectException(ErrorCode.INTERNAL)
         assertEquals(DirectProbeOpening.Failed, direct.openSpeedProbe(own, 500, "bearer"))
         assertEquals(1, client.calls.count { it.startsWith("openProbe") })
+    }
+
+    @Test
+    fun `a client replaced while it answers the second try says nothing of the path`() = runTest {
+        val direct = started()
+        val client = clients.single()
+        client.out.emit(directStatus())
+        runCurrent()
+        client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
+        client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
+        var tries = 0
+        client.duringProbe = {
+            if (++tries == 2) {
+                direct.update(account.copy(deviceId = "device-2"))
+                delay(1)
+            }
+        }
+        val opening = async { direct.openSpeedProbe(own, 500, "bearer") }
+        advanceTimeBy(10)
+        assertEquals(DirectProbeOpening.Failed, opening.await())
+        assertEquals(2, clients.size)
+    }
+
+    @Test
+    fun `the speed client's key names its account's client, and there is none without a client`() = runTest {
+        val direct = started()
+        val key = assertNotNull(direct.speedClientKey())
+        assertTrue(key.startsWith("silo-direct-v1:"))
+        // Another device id makes a new client for the same account: the same key.
+        direct.update(account.copy(deviceId = "device-2"))
+        runCurrent()
+        assertEquals(key, direct.speedClientKey())
+        assertNull(coordinator().speedClientKey())
     }
 
     @Test

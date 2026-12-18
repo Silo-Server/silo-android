@@ -91,8 +91,7 @@ data class DirectSpeedRow(val reading: ConnectionSpeedReading? = null, val unava
  * as of [readAtEpochMs], the time [comparison] was read. It names the network
  * the leg ran on when it is the reading that leg took, else none ("this
  * connection"). A reading that began before [droppedBeforeUnixMs], when a leg
- * last found no direct connection, no longer stands and is not shown, unless
- * it is the one the last leg took (a clock set back must not hide it).
+ * last found no direct connection, no longer stands and is not shown.
  */
 internal fun directSpeedRow(
     hasClient: Boolean,
@@ -103,13 +102,10 @@ internal fun directSpeedRow(
 ): DirectSpeedRow? {
     if (!hasClient) return null
     if (leg == DirectLegOutcome.Unavailable) return DirectSpeedRow(unavailable = true)
-    val measured = leg as? DirectLegOutcome.Measured
     val held = comparison?.direct
-        ?.takeUnless {
-            it.startedUnixMs != measured?.startedUnixMs && droppedBeforeUnixMs != null && it.startedUnixMs < droppedBeforeUnixMs
-        }
+        ?.takeUnless { droppedBeforeUnixMs != null && it.startedUnixMs < droppedBeforeUnixMs }
         ?: return DirectSpeedRow()
-    val transport = measured?.takeIf { it.startedUnixMs == held.startedUnixMs }?.transport
+    val transport = (leg as? DirectLegOutcome.Measured)?.takeIf { it.startedUnixMs == held.startedUnixMs }?.transport
     return DirectSpeedRow(
         ConnectionSpeedReading(
             kbps = held.kbps.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(),
@@ -182,8 +178,11 @@ class ConnectionSpeedSettingsModel(
     private val directClient: Flow<Boolean> = flowOf(false),
     private val bundleDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    /** The bundle's readings as last read, and when (epoch milliseconds): its ages count from then. */
-    private class DirectRead(val comparison: DirectSpeedComparison?, val atEpochMs: Long)
+    /**
+     * The bundle's readings as last read, when (epoch milliseconds: its ages
+     * count from then), and the client they are of.
+     */
+    private class DirectRead(val comparison: DirectSpeedComparison?, val atEpochMs: Long, val clientKey: String? = null)
 
     private data class Local(val testing: Boolean = false, val message: ConnectionSpeedMessage? = null)
 
@@ -206,9 +205,9 @@ class ConnectionSpeedSettingsModel(
     val settings: StateFlow<PlaybackConnectionSettings?> = server.asStateFlow()
 
     private val directRow = combine(
-        directClient, probe.directLeg, directRead, probe.directDroppedBeforeUnixMs,
-    ) { hasClient, leg, read, droppedBefore ->
-        directSpeedRow(hasClient, leg, read.comparison, read.atEpochMs, droppedBefore)
+        directClient, probe.directLeg, directRead, probe.directDropped,
+    ) { hasClient, leg, read, dropped ->
+        directSpeedRow(hasClient, leg, read.comparison, read.atEpochMs, read.clientKey?.let(dropped::get))
     }
 
     val state: StateFlow<ConnectionSpeedUiState> =
@@ -271,10 +270,10 @@ class ConnectionSpeedSettingsModel(
      */
     private suspend fun readDirect() {
         val request = ++directReadsStarted
-        val comparison = withContext(bundleDispatcher) { probe.directComparison() }
+        val (comparison, clientKey) = withContext(bundleDispatcher) { probe.directComparison() to probe.directClientKey() }
         if (request <= lastShownDirectRead) return
         lastShownDirectRead = request
-        directRead.value = DirectRead(comparison, System.currentTimeMillis())
+        directRead.value = DirectRead(comparison, System.currentTimeMillis(), clientKey)
     }
 
     /**

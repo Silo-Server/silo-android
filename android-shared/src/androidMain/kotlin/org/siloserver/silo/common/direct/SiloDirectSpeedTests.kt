@@ -38,4 +38,6 @@ class SiloDirectSpeedTests(
     }
 
     override fun comparison(): DirectSpeedComparison? = coordinator()?.speedComparison()
+
+    override fun clientKey(): String? = coordinator()?.speedClientKey()
 }

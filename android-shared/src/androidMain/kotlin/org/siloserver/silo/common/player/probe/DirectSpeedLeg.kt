@@ -75,6 +75,9 @@ interface DirectSpeedTests {
     /** The bundle's direct and regular readings, or null with no client. */
     fun comparison(): DirectSpeedComparison?
 
+    /** What names the client whose readings [comparison] gives, the same for every profile of its account; null with no client. */
+    fun clientKey(): String?
+
     companion object {
         val None: DirectSpeedTests = object : DirectSpeedTests {
             override suspend fun runsDirectLeg(scope: AuthScopeSnapshot) = false
@@ -82,6 +85,7 @@ interface DirectSpeedTests {
             override suspend fun record(scope: AuthScopeSnapshot, reading: Reading) = Unit
             override suspend fun recordDirect(binding: DirectBinding, reading: Reading) = Unit
             override fun comparison(): DirectSpeedComparison? = null
+            override fun clientKey(): String? = null
         }
     }
 }

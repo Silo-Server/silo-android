@@ -157,6 +157,7 @@ class SiloDirectCoordinator(
     private val stopped = MutableStateFlow(0L)
     /** The account that may get a client; its document decides. */
     private var target: DirectAccount? = null
+    @Volatile
     private var targetKey: DirectClientKey? = null
     @Volatile
     private var client: DirectClient? = null
@@ -692,7 +693,8 @@ class SiloDirectCoordinator(
             } catch (e: Throwable) {
                 log("speed probe not opened: ${nameOf(e)}")
                 if ((e as? SiloDirectException)?.code != ErrorCode.NOT_READY) return DirectProbeOpening.Failed
-                if (retried) return DirectProbeOpening.Unavailable
+                // A client replaced meanwhile answers for no one's path.
+                if (retried) return if (isServed(bound)) DirectProbeOpening.Unavailable else DirectProbeOpening.Failed
             }
             retried = true
             val pathUp = withTimeoutOrNull(PROBE_PATH_WAIT_MS) {
@@ -718,6 +720,13 @@ class SiloDirectCoordinator(
         }
         recorded
     }
+
+    /**
+     * The storage key of the served client, which is its account's on this
+     * server: the readings the client holds belong to it. Null with no client.
+     * Safe from any thread.
+     */
+    fun speedClientKey(): String? = targetKey?.storageKey?.takeIf { client != null }
 
     /** The served client's readings side by side, or null with no client or when the bundle refused. Safe from any thread. */
     fun speedComparison(): DirectSpeedComparison? {
