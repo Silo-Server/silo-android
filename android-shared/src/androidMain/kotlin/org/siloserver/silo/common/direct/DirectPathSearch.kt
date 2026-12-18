@@ -185,7 +185,8 @@ internal class DirectPathSearch(
      * Waits for a [Verdict] other than [Verdict.Searching], at most until
      * [boundMs] after the search began, and no longer than a search lasts: a
      * search that a network change begins again keeps the start waiting until
-     * that same time, one that ends with none under way ends the wait.
+     * that same time, one that ends with none under way ends the wait, and so
+     * does a fact the search meets, gone again or not by the time the start looks.
      * A start begins a search only when it has to wake the engine ([wake]); a
      * running engine with no search under way has nothing to wait for, and
      * the start is answered at once. Returns the verdict it ends on;
@@ -219,14 +220,15 @@ internal class DirectPathSearch(
         val waitStart = now()
         val waitingOn = endings
         val changed = withTimeoutOrNull(left) {
-            changes.first { !stillCurrent() || verdict() != Verdict.Searching || endings != waitingOn }
+            changes.first { !stillCurrent() || verdict() != Verdict.Searching || endings != waitingOn || metFact }
         }
         val verdict = verdict()
         val why = when {
             changed == null -> "time ran out"
             !stillCurrent() -> "client_changed"
             verdict != Verdict.Searching -> nameOf(verdict)
-            else -> "search ended"
+            endings != waitingOn -> "search ended"
+            else -> "the search met a fact"
         }
         log("direct wait: ended after ${now() - waitStart} ms: $why")
         return if (changed != null && stillCurrent()) verdict else Verdict.Searching

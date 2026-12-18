@@ -502,13 +502,30 @@ class SiloDirectDefaultTest {
     }
 
     @Test
+    fun `a start that is waiting ends when its search meets a fact, also one gone again before the start looks`() = runTest {
+        val search = DirectPathSearch(backgroundScope, search, { currentTime }, { logs += it }, enrolled = { false })
+        search.observe(enrolling)
+        val waiting = async { search.await(wake = {}, stillCurrent = { true }) }
+        runCurrent()
+        advanceTimeBy(1_000)
+        assertFalse(waiting.isCompleted, "$logs")
+        // Two statuses before the waiting start runs again: the fact, and the fact gone.
+        search.observe(enrolling.copy(facts = listOf("direct_unavailable")))
+        search.observe(enrolling)
+        runCurrent()
+        assertTrue(waiting.isCompleted, "$logs")
+        assertEquals(DirectPathSearch.Verdict.Searching, waiting.await())
+        assertTrue("direct wait: ended after 1000 ms: the search met a fact" in logs, "$logs")
+    }
+
+    @Test
     fun `a hold on a path that is there leaves no finding, whenever the engine stops`() = runTest {
         // Automatic: the bundle holds the path unfit (it lost to the regular path) while the path stays up.
         val slow = status("active", "direct", "udp_slow", facts = listOf("udp_slow"))
         started(this@SiloDirectDefaultTest.direct)
         client.emit(slow)
         advanceTimeBy(search + 1)
-        client.emit(slow.copy(engine = "off"))
+        client.emit(slow.copy(engine = "off", path = "regular")) // a stopped engine reports no path
         advanceTimeBy(search + 1)
         assertTrue(logs.none { it.startsWith("direct search: began") || it.contains("starts do not wait") }, "$logs")
 
@@ -519,11 +536,11 @@ class SiloDirectDefaultTest {
         val direct = onDirectOnly(this@SiloDirectDefaultTest.direct)
         client.emit(misdirected)
         advanceTimeBy(search + 1)
-        client.emit(misdirected.copy(engine = "off"))
+        client.emit(misdirected.copy(engine = "off", path = "regular"))
         advanceTimeBy(search + 1)
         assertTrue(logs.none { it.startsWith("direct search: began") || it.contains("starts do not wait") }, "$logs")
         // The switch to Automatic then: the fact ends the wait, and nothing was found missing.
-        toAutomatic(direct, status("off", "direct", "not_enrolled", facts = listOf("direct_unavailable")))
+        toAutomatic(direct, status("off", "regular", "not_enrolled", facts = listOf("direct_unavailable")))
         assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
         assertTrue("direct wait: none (direct_unavailable)" in logs, "$logs")
     }
