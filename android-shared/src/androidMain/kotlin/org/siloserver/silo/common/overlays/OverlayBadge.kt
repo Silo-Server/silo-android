@@ -84,6 +84,7 @@ internal class ResolvedBadge(
     val id: OverlayId,
     val label: UiText,
     val formatLines: List<String>,
+    val videoParts: List<String>,
     val paint: OverlayBadgePaint,
     /** The accent the badge is painted with: the item's, else the registry default. */
     val accent: OverlayColor?,
@@ -119,6 +120,9 @@ internal class ResolvedBadge(
                 id = def.id,
                 label = label,
                 formatLines = OverlayRegistry.formatLines(def.id, data),
+                videoParts = if (def.id == OverlayId.ResolutionHdrAudio && !data.audio.isNullOrEmpty()) {
+                    OverlayRegistry.formatLines(OverlayId.ResolutionHdr, data)
+                } else emptyList(),
                 paint = preset.paint(accent),
                 accent = accent,
                 iconId = if (showIcon) candidateIcon else null,
@@ -227,7 +231,7 @@ internal fun OverlayBadge(
     badge: ResolvedBadge,
     metrics: OverlayMetrics,
     rail: OverlayRail? = null,
-    besideStatus: Boolean = false,
+    fitTop: Boolean = false,
 ) {
     var iconImage = badge.imageUrl
     var onFailure: (String) -> Unit = {}
@@ -242,34 +246,15 @@ internal fun OverlayBadge(
         onFailure = { failed = failed + it }
     }
 
-    val label = badge.label.text()
-    if (!besideStatus || badge.formatLines.size < 2) {
-        TextBadge(badge, metrics, rail, iconImage, onFailure, label, besideStatus)
-        return
-    }
-
-    // Only combined formats have a second layout. The whole badge's minimum
-    // includes its icon, tight spacing and condensed text. Each line then
-    // gets its own chance to use normal spacing. Only the first gets the icon.
-    Layout(content = {
-        TextBadge(badge, metrics, rail, iconImage, onFailure, label, besideStatus)
-        badge.formatLines.forEachIndexed { index, line ->
-            TextBadge(badge, metrics, rail, iconImage.takeIf { index == 0 }, onFailure, line, besideStatus, index == 0)
-        }
-    }) { children, constraints ->
-        if (children.first().minIntrinsicWidth(Constraints.Infinity) <= constraints.maxWidth) {
-            val whole = children.first().measure(constraints)
-            layout(whole.width, whole.height) { whole.place(0, 0) }
-        } else {
-            val lines = children.drop(1).map { it.measure(constraints) }
-            val height = lines.sumOf { it.height } + (lines.size - 1) * metrics.stackGap
-            layout(lines.maxOf { it.width }, height) {
-                var y = 0
-                for (line in lines) {
-                    line.place(0, y)
-                    y += line.height + metrics.stackGap
-                }
-            }
+    TextBadge(badge, metrics, rail, iconImage, onFailure, badge.label.text(), fitTop)
+    if (fitTop && badge.formatLines.size == 2) {
+        // TopStack chooses the full badge, these two fields, or separate
+        // resolution and HDR marks above the intact audio name.
+        TextBadge(badge, metrics, rail, iconImage, onFailure, badge.formatLines.first(), fitTop)
+        TextBadge(badge, metrics, rail, null, onFailure, badge.formatLines.last(), fitTop, showIcon = false)
+        if (badge.videoParts.size == 2) {
+            TextBadge(badge, metrics, rail, iconImage, onFailure, badge.videoParts.first(), fitTop)
+            TextBadge(badge, metrics, rail, null, onFailure, badge.videoParts.last(), fitTop, showIcon = false)
         }
     }
 }
@@ -282,7 +267,7 @@ private fun TextBadge(
     iconImageUrl: String?,
     onIconImageFailed: (String) -> Unit,
     label: String,
-    besideStatus: Boolean,
+    fitTop: Boolean,
     showIcon: Boolean = true,
 ) {
     val preset = metrics.preset
@@ -291,7 +276,7 @@ private fun TextBadge(
     val sourceMark = badge.sourceMark?.text()
     // An uploaded image beside a rating stands for its source, so the label
     // drops the mark; the plate preset draws the mark as a chip instead.
-    val sourceChip = iconImageUrl == null && (preset.sourceChips || besideStatus) && sourceMark != null
+    val sourceChip = iconImageUrl == null && (preset.sourceChips || fitTop) && sourceMark != null
     val scoreOnly = (iconImageUrl != null || sourceChip) && score != null
     // An uploaded image or a chip takes the icon's place.
     val iconId = if (showIcon && iconImageUrl == null && !sourceChip) badge.iconId else null
@@ -351,7 +336,7 @@ private fun TextBadge(
         scoreOnly = scoreOnly,
         paddingVertical = (metrics.borderWidth + metrics.paddingBlock).roundToInt(),
         normal = spacing(metrics.paddingInline, metrics.iconGap),
-        compact = if (besideStatus) {
+        compact = if (fitTop) {
             spacing(min(metrics.paddingInline, metrics.px(3.0)), min(metrics.iconGap, metrics.px(2.0).roundToInt()))
         } else null,
     )
@@ -473,7 +458,8 @@ private data class BadgeMeasurePolicy(
             child.placeWithLayer(x, y) {
                 transformOrigin = TransformOrigin(0f, 0.5f)
                 scaleX = width.toFloat() / child.width
-                if (preserveAspect) scaleY = scaleX
+                // Keep even a large wordmark recognisable on a dense TV card.
+                scaleY = if (preserveAspect) scaleX else min(1f, scaleX / CONDENSED)
             }
         }
     }

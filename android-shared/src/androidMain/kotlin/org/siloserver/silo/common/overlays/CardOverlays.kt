@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
@@ -19,6 +18,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -295,48 +295,37 @@ private fun BoxScope.OverlayLayer(
     val railInset = if (flushRails) 0 else insets.side
 
     if (badges.topLeft.isNotEmpty() || statusMetrics != null) {
-        // A weighted left slot lets Row measure the actual check or count first.
-        // A null status keeps the old reserve for hosts drawing it separately.
-        val end = when {
-            watchStatus == null && variant == CardOverlayVariant.Poster ->
-                ((EDGE_INSET + WATCH_STATUS_RESERVE) * unit).roundToInt()
-            statusMetrics == null -> insets.side
-            band -> insets.edgeGap
-            else -> with(density) { statusMetrics.gap.roundToPx() }
-        }
-        val row = Modifier.fillMaxWidth().align(Alignment.TopEnd)
-        Row(if (band && badges.topLeft.isNotEmpty()) row.bandScrim(top = true) else row) {
-            if (badges.topLeft.isEmpty()) {
-                Spacer(Modifier.weight(1f))
-            } else if (band) {
+        // Hosts that still draw status separately keep the old poster inset.
+        val end = if (watchStatus == null && variant == CardOverlayVariant.Poster) {
+            ((EDGE_INSET + WATCH_STATUS_RESERVE) * unit).roundToInt()
+        } else insets.side
+        if (band && badges.topLeft.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().align(Alignment.TopEnd).bandScrim(top = true)) {
                 BandStrip(
                     marks = badges.topLeft,
                     metrics = metrics,
                     top = true,
                     paddingLeft = insets.side,
-                    paddingRight = end,
+                    paddingRight = if (statusMetrics == null) end else insets.edgeGap,
                     paddingTop = insets.top,
                     paddingBottom = insets.edge * 3,
                     modifier = Modifier.weight(1f),
                 )
-            } else {
-                EdgeStack(
-                    badges.topLeft, metrics, StackPlacement.TopLeft, insets.side, insets.top, end,
-                    rail = null, modifier = Modifier.weight(1f), besideStatus = statusMetrics != null,
-                )
+                if (statusMetrics != null && watchStatus != null) WatchStatusContent(watchStatus, statusMetrics)
             }
-            if (statusMetrics != null && watchStatus != null) WatchStatusContent(watchStatus, statusMetrics)
+        } else {
+            TopStack(badges.topLeft, metrics, insets, end, watchStatus, statusMetrics)
         }
     }
     if (badges.leftRail.isNotEmpty()) {
         EdgeStack(
-            badges.leftRail, metrics, StackPlacement.LeftRail, railInset, 0, 0,
+            badges.leftRail, metrics, railInset, right = false,
             rail = if (flushRails) OverlayRail.Left else null,
         )
     }
     if (badges.rightRail.isNotEmpty()) {
         EdgeStack(
-            badges.rightRail, metrics, StackPlacement.RightRail, railInset, 0, 0,
+            badges.rightRail, metrics, railInset, right = true,
             rail = if (flushRails) OverlayRail.Right else null,
         )
     }
@@ -360,38 +349,82 @@ private fun BoxScope.OverlayLayer(
     }
 }
 
-private enum class StackPlacement { TopLeft, LeftRail, RightRail }
-
 /**
- * One position's badges, stacked `stackGap` apart (web `BadgeStack`), placed
- * on the layer: the top-left corner between [start] and [end] from the left
- * and right edges, or a rail centred vertically, [start] from its edge and
- * at most 60% of the card wide.
+ * Measure the status once. Only lines beside it need the narrow width.
+ * A long continuation can clear the count without displacing the first row.
  */
+@Composable
+private fun TopStack(
+    badges: List<ResolvedBadge>,
+    metrics: OverlayMetrics,
+    insets: OverlayInsets,
+    end: Int,
+    status: CardWatchStatus?,
+    statusMetrics: WatchStatusMetrics?,
+) {
+    val slots = buildList<@Composable () -> Unit> {
+        add { if (statusMetrics != null && status != null) WatchStatusContent(status, statusMetrics) }
+        for (badge in badges) add { key(badge.id) { OverlayBadge(badge, metrics, fitTop = true) } }
+    }
+    Layout(contents = slots, modifier = Modifier.fillMaxSize()) { groups, constraints ->
+        val width = constraints.maxWidth
+        val mark = groups.first().singleOrNull()?.measure(Constraints(maxWidth = width))
+        val gap = statusMetrics?.gap?.roundToPx() ?: 0
+        val full = (width - insets.side - end).coerceAtLeast(0)
+        val beside = if (mark == null) full else (width - insets.side - mark.width - gap).coerceIn(0, full)
+        val below = if (mark == null) 0 else mark.height + metrics.stackGap
+        var y = insets.top
+        val rows = mutableListOf<Pair<Placeable, Int>>()
+        fun available() = if (y < below) beside else full
+        fun fits(row: Measurable) = row.minIntrinsicWidth(Constraints.Infinity) <= available()
+        fun addLine(row: Measurable) {
+            if (rows.isNotEmpty() && y < below && !fits(row)) y = below
+            val line = row.measure(Constraints(maxWidth = available()))
+            rows.add(line to y)
+            y += line.height + metrics.stackGap
+        }
+
+        for (index in 1 until groups.size) {
+            val choices = groups[index]
+            val whole = choices.first()
+            if (choices.size == 1 || fits(whole)) {
+                addLine(whole)
+            } else {
+                val first = choices[1]
+                if (choices.size > 3 && !fits(first)) {
+                    addLine(choices[3]) // Resolution
+                    addLine(choices[4]) // Dynamic range
+                } else {
+                    addLine(first)
+                }
+                addLine(choices[2]) // Audio, or dynamic range on a video-only badge
+            }
+        }
+        layout(width, constraints.maxHeight) {
+            for ((row, top) in rows) row.place(insets.side, top)
+            mark?.place(width - mark.width, 0)
+        }
+    }
+}
+
+/** A rail centred vertically and at most 60% of the artwork wide. */
 @Composable
 private fun EdgeStack(
     badges: List<ResolvedBadge>,
     metrics: OverlayMetrics,
-    placement: StackPlacement,
     start: Int,
-    top: Int,
-    end: Int,
+    right: Boolean,
     rail: OverlayRail?,
-    modifier: Modifier = Modifier,
-    besideStatus: Boolean = false,
 ) {
     Layout(
         content = {
-            for (badge in badges) key(badge.id) { OverlayBadge(badge, metrics, rail, besideStatus) }
+            for (badge in badges) key(badge.id) { OverlayBadge(badge, metrics, rail) }
         },
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
     ) { measurables, constraints ->
         val width = constraints.maxWidth
         val height = constraints.maxHeight
-        val available = when (placement) {
-            StackPlacement.TopLeft -> width - start - end
-            else -> min((width * RAIL_MAX_WIDTH).toInt(), width - start)
-        }.coerceAtLeast(0)
+        val available = min((width * RAIL_MAX_WIDTH).toInt(), width - start).coerceAtLeast(0)
         val childConstraints = Constraints(maxWidth = available)
         val placeables = arrayOfNulls<Placeable>(measurables.size)
         var stackHeight = 0
@@ -401,10 +434,10 @@ private fun EdgeStack(
             stackHeight += placeable.height + if (index > 0) metrics.stackGap else 0
         }
         layout(width, height) {
-            var y = if (placement == StackPlacement.TopLeft) top else (height - stackHeight) / 2
+            var y = (height - stackHeight) / 2
             for (placeable in placeables) {
                 placeable ?: continue
-                val x = if (placement == StackPlacement.RightRail) width - start - placeable.width else start
+                val x = if (right) width - start - placeable.width else start
                 placeable.place(x, y)
                 y += placeable.height + metrics.stackGap
             }

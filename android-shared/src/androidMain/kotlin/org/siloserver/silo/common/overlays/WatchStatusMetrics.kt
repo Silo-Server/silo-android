@@ -14,6 +14,7 @@ internal class WatchStatusMetrics(
 ) {
     val checkDiameter: Dp
     val gap = if (isTv) 1.5.dp else 3.dp
+    val countPaddingEm = if (isTv && width < 100.dp) 0.25f else 0.4f
     val countHeight: Dp
     val fontSize: Dp
     val inset: Dp

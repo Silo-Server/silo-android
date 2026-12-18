@@ -67,9 +67,6 @@ private const val CHECK_SHARE = 0.70f
 /** Lucide's `Check` stroke, on its 24-unit grid. */
 private const val CHECK_STROKE = 3.25f
 
-/** The count's horizontal padding, in `em`. */
-private const val COUNT_PADDING_EM = 0.4f
-
 /** A standalone status for artwork without metadata, such as the detail episode rail. */
 @Composable
 fun CardWatchStatusBadge(
@@ -159,7 +156,7 @@ private fun EpisodesLeftCount(count: Int, metrics: WatchStatusMetrics, modifier:
                     )
                 }
             }
-            .padding(horizontal = metrics.fontSize * COUNT_PADDING_EM),
+            .padding(horizontal = metrics.fontSize * metrics.countPaddingEm),
         contentAlignment = Alignment.Center,
     ) {
         BasicText(
