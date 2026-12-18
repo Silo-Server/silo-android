@@ -73,19 +73,21 @@ internal fun TvPlayerErrorScreen(
     onHasFocusChange: (Boolean) -> Unit,
 ) {
     LaunchedEffect(focusRequester, message, secondaryActionLabel) {
-        // At once, before a frame passes: with nothing focused, Select starts
-        // a focus search that picks a button by geometry, the wide second one.
-        // Asked for whatever holds focus now: another error may have taken
-        // away the button that held it, or left it on the second one.
-        val focused = runCatching { focusRequester.requestFocus() }.getOrDefault(false)
-        if (!focused) {
-            requestFocusUntilObserved(
-                maxAttempts = TvContentInitialFocusMaxAttempts,
-                awaitAttempt = { withFrameNanos { } },
-                requestFocus = focusRequester::requestFocus,
-                isFocused = hasFocus,
-            )
-        }
+        var asked = false
+        requestFocusUntilObserved(
+            maxAttempts = TvContentInitialFocusMaxAttempts,
+            // The first attempt at once, before a frame passes: with nothing
+            // focused, Select starts a focus search that picks a button by
+            // geometry, the wide second one.
+            awaitAttempt = { if (asked) withFrameNanos { } },
+            requestFocus = {
+                asked = true
+                focusRequester.requestFocus()
+            },
+            // Not before the first request: another error may have left focus
+            // on the second button, and it belongs on the first.
+            isFocused = { asked && hasFocus() },
+        )
     }
     TvErrorScreen(
         message = message,
