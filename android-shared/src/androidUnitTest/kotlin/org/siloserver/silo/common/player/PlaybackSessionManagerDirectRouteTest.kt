@@ -318,6 +318,8 @@ class PlaybackSessionManagerDirectRouteTest {
             deferPublication: Boolean = false,
             watchParty: Boolean = false,
             preparation: org.siloserver.silo.model.playback.WatchPartyPreparation? = null,
+            /** False: an attempt that never asks Silo Direct (as Cast or an audiobook). */
+            headerAuthenticatedMedia: Boolean = true,
         ): ApiResult<VideoSessionStartV3> = manager.startVideoSessionV3(
             fileId = 42,
             profileId = "profile-1",
@@ -329,7 +331,7 @@ class PlaybackSessionManagerDirectRouteTest {
             startPosition = 0.0,
             subtitleFidelityPreference = SubtitleFidelityPreference.PRESERVE,
             deferPublication = deferPublication,
-            headerAuthenticatedMedia = true,
+            headerAuthenticatedMedia = headerAuthenticatedMedia,
             watchPartyPreparation = preparation,
             watchParty = watchParty || preparation != null,
         )
@@ -338,7 +340,9 @@ class PlaybackSessionManagerDirectRouteTest {
             deferPublication: Boolean = false,
             watchParty: Boolean = false,
             preparation: org.siloserver.silo.model.playback.WatchPartyPreparation? = null,
-        ) = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(start(deferPublication, watchParty, preparation)).data)
+            headerAuthenticatedMedia: Boolean = true,
+        ) = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(
+            start(deferPublication, watchParty, preparation, headerAuthenticatedMedia)).data)
 
         suspend fun stage(classification: String = "video_decoder_failed"): StagedVideoReplan = assertIs<ApiResult.Success<StagedVideoReplan>>(
             manager.stageActiveVideoSessionReplan(
@@ -1528,10 +1532,12 @@ class PlaybackSessionManagerDirectRouteTest {
         val automatic = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)))
         automatic.opener.answers += { app(it) }
         automatic.ready()
-        // Direct-only, but the attempt never reached Silo Direct (a borrowed identity, Watch Party).
+        // Direct-only, but the attempt never reached Silo Direct (no header-authenticated media, as Cast).
         val unasked = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.NotEligible)
         unasked.opener.directOnly = true
-        unasked.ready()
+        val plan = unasked.ready(headerAuthenticatedMedia = false).plan
+        kotlin.test.assertNull(plan.localOnlyScope)
+        kotlin.test.assertNull(plan.unansweredScope)
         assertEquals(emptyList(), unasked.opener.opened)
     }
 
@@ -2505,12 +2511,17 @@ class PlaybackSessionManagerDirectRouteTest {
         onDefault { kotlinx.coroutines.delay(100) }
         assertEquals(emptyList(), screen.restarts + screen.stops)
         assertTrue("media_transport" !in automatic.startBodies.single())
-        // Direct only from the start: not eligible is answered as today, and its plan carries no mark.
+        // Direct only from the start, not eligible: Local-only (round 6, item 2), so refused off the
+        // Local route and played on it, never with the unanswered mark.
+        val offRoute = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.NotEligible)
+        offRoute.directOnly(true)
+        assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(offRoute.start()).error)
         val directOnly = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.NotEligible)
         directOnly.directOnly(true)
-        val unmarked = directOnly.ready()
-        kotlin.test.assertNull(unmarked.plan.unansweredScope)
-        kotlin.test.assertNull(unmarked.plan.localOnlyScope)
+        directOnly.localRoute = coveringRoute
+        val local = directOnly.ready()
+        kotlin.test.assertNull(local.plan.unansweredScope)
+        kotlin.test.assertNotNull(local.plan.localOnlyScope)
     }
 
     // Item 4: the setting's own changes
@@ -2576,7 +2587,8 @@ class PlaybackSessionManagerDirectRouteTest {
             if (!marked) harness.directOnly(true)
             onDefault { kotlinx.coroutines.delay(50) }
             val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
-            val ready = harness.ready()
+            // "regular": an attempt that never asked Silo Direct, which a Direct-only device does not judge.
+            val ready = harness.ready(headerAuthenticatedMedia = kind != "regular")
             assertEquals(marked, ready.plan.unansweredScope != null, kind)
             harness.manager.streamMounted(ready.plan.stream.url, coveringRoute.generation.takeIf { onRoute })
             if (marked) harness.directOnly(true)
@@ -2920,5 +2932,90 @@ class PlaybackSessionManagerDirectRouteTest {
         assertEquals("plan-s1", harness.manager.onScreenPlanIdForTest())
         assertTrue(harness.manager.confirmVideoSessionPublication("s2"))
         assertEquals("plan-r2", harness.manager.onScreenPlanIdForTest())
+    }
+
+    // Round 6: a deferred start cancelled while no attempt is active. The stop it waits on there runs
+    // to its end (NonCancellable), so the replan's own revert and check run before the hold's end:
+    // this does not single out the check endHoldWithoutPublication makes, which no deterministic
+    // cancellation point here reaches with a change still unjudged.
+
+    @Test
+    fun `a change while no attempt is active is judged when a deferred start is cancelled in that window`() = runTest {
+        val needsReplan = plan("s2", transport = MEDIA_TRANSPORT_REGULAR).copy(runtimeCorrections = listOf("future_runtime_fix"))
+        val harness = Harness(
+            ArrayDeque(listOf(decision(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), decision(needsReplan))),
+            replans = ArrayDeque(listOf(terminal("adaptation_unavailable", retryable = false))),
+            advice = MediaTransportAdvice.NotEligible,
+        )
+        val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+        val playing = harness.ready()
+        harness.manager.streamMounted(playing.plan.stream.url, null)
+        // The failed replan's stop of s2 waits on the server: no attempt is active meanwhile.
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        harness.stopGate = held
+        val next = async { harness.start(deferPublication = true) }
+        until { "s2" in harness.stopped.snapshot() }
+        assertEquals(null, harness.manager.onScreenPlanIdForTest(), "the window")
+        // Direct only inside the window: s1, off the Local route, is not judged yet.
+        harness.directOnly(true)
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(emptyList(), screen.restarts + screen.stops)
+        // As TV at a Direct stop or restart: the start is cancelled there, so only its hold's end runs.
+        next.cancel()
+        held.complete(Unit)
+        onDefault { next.join() }
+        assertEquals("s1", harness.manager.activeSessionIdForTest())
+        until { screen.restarts.isNotEmpty() }
+        assertEquals(listOf("s1"), screen.restarts)
+    }
+
+    // Round 6, item 2: a Direct-only device's start Silo Direct gave no answer to is judged by rule 5
+
+    @Test
+    fun `a Direct-only start Silo Direct gave no answer to is refused off the Local route`() = runTest {
+        for (watchParty in listOf(false, true)) for (route in listOf(null, otherRoute)) {
+            val case = "party: $watchParty, route: $route"
+            val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.NotEligible)
+            harness.opener.directOnly = true
+            harness.localRoute = route
+            val refused = assertIs<ApiResult.Error>(harness.start(watchParty = watchParty), case)
+            assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, refused.error, case)
+            assertEquals(listOf("s1"), harness.stopped, case)
+            assertEquals(1, harness.startBodies.size, "$case: no second start over regular")
+        }
+    }
+
+    @Test
+    fun `a Direct-only start Silo Direct gave no answer to plays on the Local route, and its restart follows the interval`() = runTest {
+        for (watchParty in listOf(false, true)) {
+            val case = "party: $watchParty"
+            val harness = Harness(
+                decisions(*(1..2).map { plan("s$it", transport = MEDIA_TRANSPORT_REGULAR) }.toTypedArray()),
+                advice = MediaTransportAdvice.NotEligible,
+            )
+            harness.opener.directOnly = true
+            val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+            suspend fun playThenDrop(after: Long) {
+                harness.localRoute = coveringRoute
+                onDefault { kotlinx.coroutines.delay(100) }
+                val ready = harness.ready(watchParty = watchParty)
+                kotlin.test.assertNotNull(ready.plan.localOnlyScope, case)
+                kotlin.test.assertNull(ready.plan.unansweredScope, case)
+                // Its stream may take the route, in a room too.
+                assertTrue(streamMayTakeLocalRoute(inWatchParty = watchParty, ready.session.playbackPlan), case)
+                harness.manager.streamMounted(ready.plan.stream.url, coveringRoute.generation)
+                // Kept while the route carries it.
+                onDefault { kotlinx.coroutines.delay(100) }
+                harness.nowMs += after
+                harness.localRoute = null
+            }
+            playThenDrop(0)
+            until { screen.restarts.size == 1 }
+            // Not a change of the setting: a route that fails again within the interval gets the stop.
+            playThenDrop(PlaybackSessionManager.OFF_LOCAL_ROUTE_RESTART_INTERVAL_MS - 1)
+            until { screen.stops.isNotEmpty() }
+            assertEquals(listOf("s1"), screen.restarts, case)
+            assertEquals(listOf("s2"), screen.stops, case)
+        }
     }
 }

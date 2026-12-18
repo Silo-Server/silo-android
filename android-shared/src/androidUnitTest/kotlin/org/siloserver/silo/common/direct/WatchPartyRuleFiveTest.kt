@@ -207,7 +207,7 @@ class WatchPartyRuleFiveTest {
         direct: SiloDirectCoordinator, scope: AuthScopeSnapshot = own, headerAuthenticatedMedia: Boolean = true,
         identity: Identity = Identity(scope),
         /** Runs as the advice under the journal lock is asked for. */
-        onAdvice: () -> Unit = {},
+        onAdvice: suspend () -> Unit = {},
     ): SequencedPlayback {
         val features = if (headerAuthenticatedMedia) """"sequenced_progress_v1","header_authenticated_media_v1"""" else """"sequenced_progress_v1""""
         val http = HttpClient(MockEngine { request ->
@@ -583,6 +583,74 @@ class WatchPartyRuleFiveTest {
             // The advice for the identity already waited for, which waits for nothing: not the one for an identity that changed.
             assertTrue("advise 0ms" in events, "party: $watchParty: $events")
             assertTrue(events.none { it.startsWith("adviseWithoutWait") }, "party: $watchParty: $events")
+        }
+    }
+
+    // Round 6: awaitRuleFive answers whether it made the wait
+
+    @Test
+    fun `awaitRuleFive answers true only when it made the wait`() = runTest {
+        val automatic = coordinator().also { it.connectionPath(ConnectionPath.AUTOMATIC, "local-1"); runCurrent() }
+        assertFalse(automatic.awaitRuleFive(own), "Automatic, held: no wait")
+        val directOnly = coordinator().also { it.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1"); runCurrent() }
+        assertTrue(directOnly.awaitRuleFive(own))
+        assertTrue(coordinator().awaitRuleFive(own), "not held: the usual wait")
+    }
+
+    // Round 6, item 1: the path read as Automatic between the read before the advice and the advice itself
+
+    @Test
+    fun `a party start whose path is read as Automatic just before its advice goes out as an Automatic party start`() = runTest {
+        for (headerAuthenticatedMedia in listOf(true, false)) {
+            val case = "header media: $headerAuthenticatedMedia"
+            events.clear()
+            starts.clear()
+            startsOnSavedAddress.clear()
+            client.asked = 0
+            client.advice = DirectAdvice(MediaTransport.DIRECT, false)
+            // The path is not held: the start follows rule 5 at its wait and at the read before the advice.
+            val direct = coordinator()
+            // Read as Automatic on the coordinator's thread just before the advice runs there.
+            val result = journal(direct, headerAuthenticatedMedia = headerAuthenticatedMedia, onAdvice = {
+                direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
+                // Taken in on the coordinator's thread before the advice runs there.
+                kotlinx.coroutines.yield()
+            }).start(request(watchParty = true).copy(playbackAttemptId = java.util.UUID.randomUUID().toString()))
+            val plan = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(result, case).data.playbackPlan!!
+            if (headerAuthenticatedMedia) assertEquals(1, client.asked, "$case: the client answered Send")
+            // Sent as an Automatic party start: no transport, on the saved address, the unanswered mark only.
+            assertNull(starts.single().transport(), case)
+            assertEquals(listOf(true), startsOnSavedAddress, case)
+            assertNull(plan.directSource, case)
+            assertNull(plan.localOnlyScope, case)
+            assertEquals(own, plan.unansweredScope, case)
+        }
+    }
+
+    // Round 6, item 2: a Direct-only start the coordinator has no account for yet is Local-only
+
+    @Test
+    fun `a Direct-only start of an account the coordinator does not serve yet is Local-only`() = runTest {
+        for (watchParty in listOf(false, true)) {
+            events.clear()
+            starts.clear()
+            startsOnSavedAddress.clear()
+            // This account's path is held as Direct only, but the latest account is another one's (an
+            // account switch under way): no client serves this start, and no route is its account's.
+            val direct = coordinator().also {
+                it.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+                runCurrent()
+                it.update(account.copy(localAccountId = "local-2"))
+                runCurrent()
+            }
+            assertTrue(direct.followsRuleFive(own))
+            val result = journal(direct).start(request(watchParty).copy(playbackAttemptId = java.util.UUID.randomUUID().toString()))
+            val plan = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(result, "party: $watchParty").data.playbackPlan!!
+            assertTrue(events.any { it.startsWith("advise") }, "party: $watchParty: $events")
+            assertNull(starts.single().transport(), "party: $watchParty")
+            assertEquals(own, plan.localOnlyScope, "party: $watchParty")
+            assertNull(plan.unansweredScope, "party: $watchParty")
+            assertEquals(listOf(false), startsOnSavedAddress, "party: $watchParty")
         }
     }
 }

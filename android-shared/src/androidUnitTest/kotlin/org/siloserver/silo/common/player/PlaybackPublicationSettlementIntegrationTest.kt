@@ -176,6 +176,34 @@ class PlaybackPublicationSettlementIntegrationTest {
         }
 
     @Test
+    fun `the Direct stop of the session on screen staged over itself, already settled by the manager, stops it once`() =
+        runTest {
+            // The server answers the second start with the session on screen: a replacement in place.
+            val harness = SettlementHarness(
+                scope = backgroundScope,
+                starts = listOf(
+                    response(plan("session-a", 42)),
+                    response(plan("session-a", 42)),
+                ),
+            )
+            // A reports progress, so its own stop carries the final sample.
+            harness.manageProgress = true
+            harness.startAndAdopt(fileId = 42, deferPublication = false)
+            harness.startAndAdopt(fileId = 42, deferPublication = true)
+            // The manager settles it on its own, while the lifecycle still holds it as staged over A.
+            assertTrue(harness.manager.confirmVideoSessionPublication("session-a"))
+            assertEquals("session-a", harness.lifecycle.activeSessionId())
+
+            assertTrue(harness.lifecycle.stopTerminalSessionIfCurrent("session-a", isCurrent = { true }, endStaged = true))
+            // A is stopped once, by the lifecycle's own stop with its final sample: the rollback
+            // does not stop it first through the manager, which sends none.
+            assertEquals(mapOf("session-a" to 1), harness.stopCounts())
+            assertTrue("position" in harness.stopBodies.single().second, "${harness.stopBodies}")
+            assertEquals(null, harness.manager.activeSessionIdForTest())
+            assertEquals(SessionState.Idle, harness.lifecycle.state.value)
+        }
+
+    @Test
     fun `joint rollback cancellation converges lifecycle before cancellation surfaces`() =
         runTest {
             val stopEntered = CompletableDeferred<Unit>()
@@ -539,6 +567,10 @@ class PlaybackPublicationSettlementIntegrationTest {
             Collections.synchronizedMap(mutableMapOf())
         var replanCalls: Int = 0
             private set
+        /** Each stop's body, by session, in order. */
+        val stopBodies: MutableList<Pair<String, JsonObject>> = Collections.synchronizedList(mutableListOf())
+        /** Whether the next adoptions report progress, and so journal a final sample into their stop. */
+        var manageProgress = false
         private val identity = SettlementIdentity()
         private val journal = SettlementPlaybackJournal()
         private val client = HttpClient(
@@ -552,6 +584,7 @@ class PlaybackPublicationSettlementIntegrationTest {
                         responseStatus = HttpStatusCode.Created
                         settlementWireDecision(starts[startIndex.getAndIncrement()])
                     }
+                    path.endsWith("/progress") -> """{"outcome":"accepted"}"""
                     path.endsWith("/replan") -> {
                         replanCalls += 1
                         settlementWireDecision(requireNotNull(replanResponse))
@@ -571,6 +604,7 @@ class PlaybackPublicationSettlementIntegrationTest {
                             next
                         }
                         stoppedSessions += sessionId
+                        stopBodies += sessionId to sent
                         stoppedEvents.send(sessionId)
                         stopThrowableBehavior(sessionId, attempt)?.let { throw it }
                         responseStatus = stopBehavior(sessionId, attempt)
@@ -646,7 +680,7 @@ class PlaybackPublicationSettlementIntegrationTest {
                 clientPlaybackContext = playbackContext,
             ),
             session = ready.session,
-            manageProgress = false,
+            manageProgress = manageProgress,
             deferPublication = deferPublication,
             isCurrent = { true },
         )

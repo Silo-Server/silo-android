@@ -109,7 +109,7 @@ sealed interface RouteOpening {
 /**
  * Whether a Direct-only device ([directOnly]) refuses [plan] (contract v1
  * step 7 item 5, Silo rule 5): a plan whose attempt asked Silo Direct, or that
- * a Direct-only device sent with no client on its Local route
+ * a Direct-only device sent with no answer from Silo Direct
  * ([PlaybackPlanV3.localOnlyScope]), or that an Automatic device sent as a
  * regular start Silo Direct gave no answer to ([PlaybackPlanV3.unansweredScope]),
  * that is not Direct, and whose stream the active Local route ([localRoute])
@@ -384,8 +384,10 @@ class DirectPlanNotOpenedException : java.io.IOException()
  * Whether a stream of [plan] may take the active Local route: any stream
  * outside a Watch Party ([inWatchParty]). In a room the stream stays on the
  * saved address, as its socket and sign-in do, unless its attempt asked Silo
- * Direct, which a Watch Party start does on a Direct-only device alone. There
- * a regular plan plays only on that route ([directOnlyRefuses]), so a
+ * Direct and kept the answer, or went out Local-only
+ * ([PlaybackPlanV3.localOnlyScope]), which a Watch Party start does on a
+ * device that follows rule 5 before the advice and after it alone. There a
+ * regular plan plays only on that route ([directOnlyRefuses]), so a
  * Direct-only member at home can play at all. An Automatic member's plan
  * ([PlaybackPlanV3.unansweredScope]) stays on the saved address even once the
  * device is Direct only: rule 5 has its session started again instead.

@@ -437,13 +437,15 @@ open class PlaybackSessionManager(
      * While a replacement is installed whose publication is deferred: its
      * playback attempt, and the attempt the screen still shows ([shown],
      * null when none of this manager's). Read with no lock ([onScreen]), so
-     * it is written before the replacement is installed, and cleared either
-     * once the attempt the screen shows is back as the active one (a
-     * rollback, a stop of that attempt, a deferred start that ends without
-     * its publication), or when the replacement itself is on screen from
-     * then on (its confirmation, a later install that is not deferred, the
-     * settle timeout's rollback): every state a reader can see between the
-     * two writes names the attempt on screen. Unlike
+     * it is written before the replacement is installed, and cleared once
+     * the attempt the screen shows is back as the active one (a rollback; a
+     * deferred start that ends without its publication, which puts it back
+     * only when no attempt or the held one is active), once nothing is on
+     * screen (a stop of that attempt, which sets the active attempt to null),
+     * or when the replacement itself is on screen from then on (its
+     * confirmation, a later install that is not deferred, the settle
+     * timeout's rollback): every state a reader can see between the two
+     * writes names the attempt on screen, or none. Unlike
      * [pendingVideoPublication], it is also set for a start whose first plan
      * is replanned before its publication is deferred.
      */
@@ -885,7 +887,10 @@ open class PlaybackSessionManager(
      * for a plan whose attempt an Automatic device sent
      * ([PlaybackPlanV3.unansweredScope], [org.siloserver.silo.model.playback.DirectPlanSource.sentAutomatic]),
      * which only a change of the setting brings under rule 5, whichever check
-     * (the setting's, a mount's, a route change's) gets to it first. With no
+     * (the setting's, a mount's, a route change's) gets to it first. A plan a
+     * Direct-only device sent with no answer from Silo Direct
+     * ([PlaybackPlanV3.localOnlyScope]) is not one of those: its restart
+     * follows the interval. With no
      * screen, or one that does not take the restart, the session stops.
      *
      * Takes no lock: a start or a replan holds them across its network calls,
@@ -1945,9 +1950,11 @@ open class PlaybackSessionManager(
 
     /**
      * Ends the hold a deferred start took for [attemptId] when no publication
-     * of that attempt is pending: the attempt the screen shows is put back as
-     * the active one first, then the hold ends ([endDeferredScreen]), and it is
-     * judged again. Nothing when the hold names another attempt.
+     * of that attempt is pending: when no attempt or the held one is active,
+     * the attempt the screen shows is put back as the active one first (any
+     * other active attempt is left as it is), then the hold ends
+     * ([endDeferredScreen]), and the plan on screen is judged again. Nothing
+     * when the hold names another attempt.
      */
     private suspend fun endHoldWithoutPublication(attemptId: String) {
         val ended = videoAttemptMutex.withLock {

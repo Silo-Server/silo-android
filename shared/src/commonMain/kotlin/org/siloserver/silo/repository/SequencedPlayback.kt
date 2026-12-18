@@ -181,18 +181,22 @@ class SequencedPlayback(
     private val transports = mutableMapOf<String, AttemptTransport>()
 
     /**
-     * Attempts a Direct-only device sent with no Silo Direct client, on its
-     * active Local route ([MediaTransportAdvice.LocalOnly]), by attempt ID,
-     * with the identity that sent each: every plan of one plays only on a URL
-     * that route covers. Written only under the mutex.
+     * Attempts a Direct-only device sent with no answer from Silo Direct, by
+     * attempt ID, with the identity that sent each: advised
+     * [MediaTransportAdvice.LocalOnly] (no client, on its active Local route),
+     * or answered not eligible while the device followed rule 5 at both reads
+     * of the setting. Every plan of one plays only on a URL that route covers.
+     * Written only under the mutex.
      */
     private val localOnly = mutableMapOf<String, AuthScopeSnapshot>()
 
     /**
-     * Attempts an Automatic device sent as a regular start with no answer
-     * from Silo Direct, by attempt ID, with the identity that sent each: rule
-     * 5 judges their plans once the device is Direct only
-     * ([PlaybackPlanV3.unansweredScope]). Written only under the mutex.
+     * Attempts sent as a regular start with no answer from Silo Direct while
+     * the device was Automatic at either read of the setting (among them a
+     * Watch Party start that did not ask, or whose advice was dropped because
+     * the device was Automatic once it answered), by attempt ID, with the
+     * identity that sent each: rule 5 judges their plans once the device is
+     * Direct only ([PlaybackPlanV3.unansweredScope]). Written only under the mutex.
      */
     private val unanswered = mutableMapOf<String, AuthScopeSnapshot>()
 
@@ -563,7 +567,7 @@ class SequencedPlayback(
             // The identity waited for before the lock, by the start's own rule (a token refreshed
             // meanwhile is the same identity): its decision is not waited for again.
             val decided = !regularTransport && current.isSameIdentityAs(awaited)
-            val gated = if (!asks || HEADER_AUTHENTICATED_MEDIA_V1_FEATURE !in negotiated.clientFeatures) {
+            val advised = if (!asks || HEADER_AUTHENTICATED_MEDIA_V1_FEATURE !in negotiated.clientFeatures) {
                 // Negotiated away, not left out: the server has no header-authenticated media, so
                 // it cannot serve Direct, and a Direct-only device still follows Silo rule 5.
                 if (asks) {
@@ -596,14 +600,22 @@ class SequencedPlayback(
             }
             // Automatic with its path held before the advice or once it has answered (it may have
             // waited; a change of the setting can land on either side of it): an Automatic device's
-            // regular start with no answer from Silo Direct is marked, and an attempt that asked
-            // records that it was sent under Automatic. Either read is enough, because a mark is
-            // never wrong: on an Automatic device it changes nothing, and on a device that is
-            // Direct only once the plan is adopted it is what lets rule 5 judge the plan (refused
+            // regular start with no answer from Silo Direct gets the unanswered mark, and an attempt
+            // that asked records that it was sent under Automatic. Either read is enough, because a
+            // mark is never wrong: on an Automatic device it changes nothing, and on a device that
+            // is Direct only once the plan is adopted it is what lets rule 5 judge the plan (refused
             // off the Local route, kept on it), which the setting then asks for anyway. A missing
             // mark is what is wrong: the plan would play on over the regular path, never judged.
             val ruleFiveAfter = mayAsk && mediaTransport.followsRuleFive(current)
             val automatic = mayAsk && !(ruleFiveBefore && ruleFiveAfter)
+            // A Watch Party start whose device is Automatic once the advice has answered goes out as
+            // an Automatic party start does: its advice (Send or LocalOnly) is dropped, binding and
+            // all. A binding holds nothing, so one not sent is simply let go.
+            val gated = if (request.inWatchParty && !ruleFiveAfter) {
+                binding = null
+                localOnlyStart = false
+                negotiated
+            } else advised
             guard()
             val entry = PlaybackJournalEntry(current.serverId, current.serverUrl, loginId, accountId,
                 request.profileId, capability.installationId, request.playbackAttemptId, gated.v2Body(capability.installationId))
@@ -616,10 +628,15 @@ class SequencedPlayback(
                 if (binding != null && transport != null) {
                     transports[entry.attemptId] = AttemptTransport(binding, transport, current, automatic)
                 }
-                if (localOnlyStart) localOnly[entry.attemptId] = current
-                // A regular start Silo Direct gave no answer to, on an Automatic device: judged by
-                // rule 5 once the device is Direct only. Nothing is marked on a Direct-only device.
-                else if (automatic && binding == null) unanswered[entry.attemptId] = current
+                // Every regular start that may ask and goes out with no answer from Silo Direct is
+                // judged by rule 5. Local-only when the advice said so or the device followed rule 5
+                // at both reads (answered not eligible: no account yet, or not this start's): every
+                // plan plays only on a URL the Local route covers. Unanswered when it was Automatic at
+                // either read: judged once the device is Direct only, as a change of the setting.
+                if (mayAsk && binding == null) {
+                    if (localOnlyStart || !automatic) localOnly[entry.attemptId] = current
+                    else unanswered[entry.attemptId] = current
+                }
             }
             log("start_request quality_preference=${gated.qualityPreference} learned_limit=${gated.learnedLimit} " +
                 "bandwidth_cap_kbps=${gated.bandwidthCapKbps} " +
@@ -632,7 +649,7 @@ class SequencedPlayback(
             // A saved attempt is uncertainty, even if its owner changes before send.
             guard()
             // A Watch Party start's request takes the Local route only when its attempt asked Silo
-            // Direct: then its stream may too (its plans carry the mark).
+            // Direct and kept the answer, or carries the Local-only mark: then its stream may too.
             val asked = entry.attemptId in transports || entry.attemptId in localOnly
             sendStart(entry, current, expectedMetadataOwner, allowsLocalRoute || asked)
         }
@@ -773,10 +790,14 @@ class SequencedPlayback(
      * transport: a header-authenticated start (so not Cast or an audiobook)
      * that does not run under a borrowed identity. A Watch Party start, with
      * or without a preparation, asks only while it follows Silo rule 5
-     * ([PlaybackMediaTransport.followsRuleFive]); on an Automatic device it
+     * ([PlaybackMediaTransport.followsRuleFive]) before the advice, and keeps
+     * the answer only while it still does after; on an Automatic device it
      * goes out as it did before Silo Direct. The advice itself checks that a
-     * client exists for [scope]'s account. An attempt that did not ask never
-     * sends `media_transport`, on its start or on any replan.
+     * client exists for [scope]'s account. An attempt that did not ask, or
+     * whose answer was dropped, never sends `media_transport`, on its start or
+     * on any replan. Every start this allows that goes out with no answer
+     * carries a mark rule 5 reads ([PlaybackPlanV3.localOnlyScope] or
+     * [PlaybackPlanV3.unansweredScope]).
      */
     private fun mayAskDirect(request: PlaybackStartRequestV3, scope: AuthScopeSnapshot): Boolean =
         HEADER_AUTHENTICATED_MEDIA_V1_FEATURE in request.clientFeatures && scope.credentialGenerationId == null
@@ -793,8 +814,9 @@ class SequencedPlayback(
      * last, the attempt's own identity and the `media_transport` that [sent],
      * the request body that produced it, carried. The plan the player is on,
      * not this one, decides what later replans send: see [replan]. A plan of
-     * a Local-only attempt carries its identity instead ([PlaybackPlanV3.localOnlyScope]), and
-     * one an Automatic device sent with no answer from Silo Direct its own ([PlaybackPlanV3.unansweredScope]).
+     * a Local-only attempt (a Direct-only device's with no answer from Silo Direct) carries its
+     * identity instead ([PlaybackPlanV3.localOnlyScope]), and one an Automatic device sent with no
+     * answer from Silo Direct its own ([PlaybackPlanV3.unansweredScope]).
      */
     private fun PlaybackDecisionResponseV3.withDirectSource(attemptId: String, body: JsonObject, sent: JsonObject): PlaybackDecisionResponseV3 {
         val plan = playbackPlan ?: return this

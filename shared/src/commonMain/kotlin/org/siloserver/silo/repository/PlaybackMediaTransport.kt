@@ -59,9 +59,12 @@ fun interface PlaybackMediaTransport {
      * Whether a start [scope] sends must follow Silo rule 5, as the setting
      * stands now: its account's connection path is Direct only, or not known
      * yet. Waits for nothing and asks the client nothing, so it may be read
-     * under the journal lock. A Watch Party start asks Silo Direct only while
-     * this holds; any start that does not is an Automatic device's, whose
-     * regular plans with no answer from Silo Direct are marked
+     * under the journal lock, before the advice and again after it. A Watch
+     * Party start asks Silo Direct only while this holds before the advice,
+     * and keeps the answer only while it still holds after. A start that may
+     * ask and goes out with no answer from Silo Direct is marked: Local-only
+     * ([org.siloserver.silo.model.playback.PlaybackPlanV3.localOnlyScope])
+     * when this held at both reads, else unanswered
      * ([org.siloserver.silo.model.playback.PlaybackPlanV3.unansweredScope]).
      */
     fun followsRuleFive(scope: AuthScopeSnapshot): Boolean = false
