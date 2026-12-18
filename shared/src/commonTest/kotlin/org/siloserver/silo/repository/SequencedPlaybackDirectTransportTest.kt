@@ -71,6 +71,14 @@ class SequencedPlaybackDirectTransportTest {
             askedWithoutDirect += scope
             return withoutDirect
         }
+        /** The device's connection path is Direct only. */
+        var directOnly = false
+        /** The Watch Party starts that read the setting. */
+        val readSetting = mutableListOf<AuthScopeSnapshot>()
+        override suspend fun followsRuleFive(scope: AuthScopeSnapshot): Boolean {
+            readSetting += scope
+            return directOnly
+        }
     }
 
     private val installation = "11111111-1111-4111-8111-111111111111"
@@ -739,4 +747,171 @@ class SequencedPlaybackDirectTransportTest {
             assertNotNull(assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(replanned).data.playbackPlan!!.directSource)
         } finally { c.close() }
     }
+
+    // Silo rule 5 in a Watch Party: a Direct-only device's party start asks as any of its starts does.
+
+    /** A Watch Party member's start, and the host's next episode, which carries a preparation. */
+    private val partyStarts = listOf<Pair<String, (PlaybackStartRequestV3) -> PlaybackStartRequestV3>>(
+        "member" to { it.copy(watchParty = true) },
+        "next episode" to { it.copy(watchParty = true, watchPartyPreparation = WatchPartyPreparation("room", "transition")) },
+        "preparation only" to { it.copy(watchPartyPreparation = WatchPartyPreparation("room", "transition")) },
+    )
+
+    @Test fun aDirectOnlyWatchPartyStartWithAPathWaitsAsksAndSendsDirect() = runTest {
+        for ((name, shape) in partyStarts) {
+            val binding = Binding("a")
+            val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, binding)).apply { directOnly = true }
+            val server = Server().apply { startDecision = decision("direct") }
+            val identity = Identity()
+            val (runtime, c) = runtime(server, advisor, identity)
+            try {
+                val plan = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(runtime.start(shape(request())), name).data.playbackPlan!!
+                // The bundle's own wait, then its advice, as for any Direct-only start.
+                assertEquals(listOf(identity.scope), advisor.awaited, name)
+                assertEquals(listOf(identity.scope), advisor.asked, name)
+                assertEquals(emptyList(), advisor.askedWithoutWait, name)
+                assertEquals("direct", server.starts.single().transport(), name)
+                assertSame(binding, plan.directSource!!.binding, name)
+                assertEquals(identity.scope, plan.directSource!!.scope, name)
+            } finally { c.close() }
+        }
+    }
+
+    @Test fun aDirectOnlyWatchPartyStartWithNoPathStopsBeforeAnythingIsSent() = runTest {
+        for ((name, shape) in partyStarts) {
+            val advisor = Advisor(MediaTransportAdvice.Stop).apply { directOnly = true }
+            val server = Server().apply { startDecision = decision("regular") }
+            val store = Store()
+            val (runtime, c) = runtime(server, advisor, store = store)
+            try {
+                assertEquals(DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(runtime.start(shape(request())), name).error, name)
+                assertEquals(emptyList(), server.starts, name)
+                assertEquals(emptyList(), store.entries, name)
+                assertEquals(1, advisor.awaited.size, name)
+            } finally { c.close() }
+        }
+    }
+
+    @Test fun aDirectOnlyWatchPartyStartOnTheLocalRouteSendsWhatOneOutsideAPartySendsAndMarksItsPlans() = runTest {
+        // A Direct-only start outside a party, on the Local route.
+        val outside = Server().apply { startDecision = decision("regular") }
+        val (before, c0) = runtime(outside, Advisor(MediaTransportAdvice.LocalOnly).apply { directOnly = true })
+        try { assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(before.start(request())) } finally { c0.close() }
+
+        val identity = Identity()
+        val advisor = Advisor(MediaTransportAdvice.LocalOnly).apply { directOnly = true }
+        val server = Server().apply { startDecision = decision("regular"); replanDecision = decision("regular") }
+        val (runtime, c) = runtime(server, advisor, identity)
+        try {
+            val plan = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(runtime.start(request().copy(watchParty = true))).data.playbackPlan!!
+            // The party flag never reaches the wire: byte for byte the start made outside a party.
+            assertEquals(outside.starts.single().toString(), server.starts.single().toString())
+            assertEquals(identity.scope, plan.localOnlyScope)
+            // A room seek that reloads, and a track the viewer picks: each plan is marked, and none sends a transport.
+            for (operation in listOf(SEEK_REANCHOR_V3_OPERATION, TRACK_CHANGE_V3_OPERATION)) {
+                val replanned = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(
+                    runtime.replan("session-1", replanRequest("replan-$operation", operation)), operation,
+                ).data.playbackPlan!!
+                assertEquals(identity.scope, replanned.localOnlyScope, operation)
+                assertNull(server.replans.last().transport(), operation)
+            }
+        } finally { c.close() }
+    }
+
+    @Test fun aDirectOnlyWatchPartyMembersReplansFollowTheRulesOutsideAParty() = runTest {
+        val first = Binding("first")
+        val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, first)).apply { directOnly = true }
+        val server = Server().apply { startDecision = decision("direct"); replanDecision = decision("direct") }
+        val (runtime, c) = runtime(server, advisor)
+        try {
+            assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(runtime.start(request().copy(watchParty = true)))
+            // The room's own: a resync that reloads, a recovery and a re-anchor keep the plan's transport and ask nothing.
+            for ((index, operation) in listOf(SEEK_REANCHOR_V3_OPERATION, FAILURE_RECOVERY_V3_OPERATION, SEEK_FAILURE_RECOVERY_V3_OPERATION).withIndex()) {
+                val replanned = runtime.replan("session-1", replanRequest("room-$index", operation),
+                    ReplanTransportContext(userIntent = false, renderedTransport = MEDIA_TRANSPORT_DIRECT))
+                assertSame(first, assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(replanned, operation).data.playbackPlan!!.directSource!!.binding)
+                assertEquals("direct", server.replans.last().transport(), operation)
+            }
+            assertEquals(1, advisor.asked.size)
+            // A Silo Direct `replan` action names its transport.
+            runtime.replan("session-1", replanRequest("action", FAILURE_RECOVERY_V3_OPERATION),
+                ReplanTransportContext(userIntent = false, renderedTransport = MEDIA_TRANSPORT_DIRECT, actionTransport = MEDIA_TRANSPORT_REGULAR))
+            assertEquals("regular", server.replans.last().transport())
+            assertEquals(1, advisor.asked.size)
+
+            // The viewer's quality change is asked afresh, without waiting: the path is gone now.
+            advisor.answer = MediaTransportAdvice.Stop
+            val refused = assertIs<ApiResult.Error>(runtime.replan("session-1", replanRequest("viewer-quality", QUALITY_CHANGE_V3_OPERATION),
+                ReplanTransportContext(userIntent = true, renderedTransport = MEDIA_TRANSPORT_DIRECT)))
+            assertEquals(DIRECT_UNAVAILABLE_ERROR, refused.error)
+            assertEquals(4, server.replans.size, "the refused one was not sent")
+            // Back again: the viewer's track change takes what the bundle says now.
+            val second = Binding("second")
+            advisor.answer = MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, second)
+            val track = runtime.replan("session-1", replanRequest("viewer-track", TRACK_CHANGE_V3_OPERATION),
+                ReplanTransportContext(userIntent = true, renderedTransport = MEDIA_TRANSPORT_DIRECT))
+            assertSame(second, assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(track).data.playbackPlan!!.directSource!!.binding)
+            assertEquals("direct", server.replans.last().transport())
+            assertEquals(2, advisor.askedWithoutWait.size)
+        } finally { c.close() }
+    }
+
+    @Test fun aDirectOnlyWatchPartyStartOnAServerWithoutHeaderAuthenticatedMediaFollowsRuleFive() = runTest {
+        val without = caps.replace("\"header_authenticated_media_v1\",\"authorized_media_origins_v1\"", "\"playback_plan_summary_v1\"")
+        val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding("a")), withoutDirect = MediaTransportAdvice.Stop)
+            .apply { directOnly = true }
+        val server = Server().apply { capabilities = without; startDecision = decision("regular") }
+        val (runtime, c) = runtime(server, advisor)
+        try {
+            assertEquals(DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(runtime.start(request().copy(watchParty = true))).error)
+            assertEquals(emptyList(), server.starts)
+            assertEquals(1, advisor.askedWithoutDirect.size)
+            assertEquals(emptyList(), advisor.asked)
+        } finally { c.close() }
+    }
+
+    @Test fun retryAndSwitchToAutomaticInARoomStartAgainUnderTheSettingAsItIsThen() = runTest {
+        val advisor = Advisor(MediaTransportAdvice.Stop).apply { directOnly = true }
+        val server = Server().apply { startDecision = decision("regular") }
+        val (runtime, c) = runtime(server, advisor)
+        try {
+            val party = request().copy(watchParty = true)
+            assertEquals(DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(runtime.start(party)).error)
+            // Retry (TV): a new attempt, asked again; the path is still down.
+            assertEquals(DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(runtime.start(party.copy(playbackAttemptId = "attempt-2"))).error)
+            assertEquals(emptyList(), server.starts)
+            assertEquals(2, advisor.asked.size)
+
+            // Switch to Automatic: the next party start goes out as an Automatic party start does today.
+            advisor.directOnly = false
+            val plan = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(runtime.start(party.copy(playbackAttemptId = "attempt-3"))).data.playbackPlan!!
+            assertEquals(2, advisor.asked.size, "not asked")
+            assertEquals(2, advisor.awaited.size, "no wait")
+            assertNull(server.starts.single().transport())
+            assertNull(plan.directSource)
+            assertNull(plan.localOnlyScope)
+        } finally { c.close() }
+    }
+
+    @Test fun anAutomaticWatchPartyStartOnlyReadsTheSetting() = runTest {
+        for ((name, shape) in partyStarts) {
+            val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding("a")), withoutDirect = MediaTransportAdvice.Stop)
+            val server = Server().apply { startDecision = decision("regular") }
+            val (runtime, c) = runtime(server, advisor)
+            try {
+                assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(runtime.start(shape(request())), name)
+                assertEquals(emptyList(), advisor.awaited + advisor.asked + advisor.askedWithoutDirect, name)
+                assertTrue(advisor.readSetting.isNotEmpty(), name)
+                assertNull(server.starts.single().transport(), name)
+            } finally { c.close() }
+        }
+        // A start outside a party never reads it: the advice decides there.
+        val advisor = Advisor(MediaTransportAdvice.NotEligible)
+        val (runtime, c) = runtime(Server().apply { startDecision = decision("regular") }, advisor)
+        try {
+            runtime.start(request())
+            assertEquals(emptyList(), advisor.readSetting)
+        } finally { c.close() }
+    }
 }
+

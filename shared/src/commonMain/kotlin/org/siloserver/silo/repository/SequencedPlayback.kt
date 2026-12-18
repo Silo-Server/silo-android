@@ -456,7 +456,7 @@ class SequencedPlayback(
         // Contract v1 step 6: the wait for Silo Direct to find a path runs before the journal's
         // lock, so another session's stop, progress or replan never waits behind it. The advice
         // itself is still taken under the lock, as the body is encoded, and answers at once then.
-        val awaited = if (regularTransport) null else tokens.snapshotCurrentScope()?.takeIf { canUseDirect(request, it) }
+        val awaited = if (regularTransport) null else tokens.snapshotCurrentScope()?.takeIf { asksDirect(request, it) }
         if (awaited != null) mediaTransport.awaitDirect(awaited)
         return mutex.withLock { startLocked(request, expectedMetadataOwner, allowsLocalRoute, regularTransport, awaited) }
     }
@@ -525,10 +525,11 @@ class SequencedPlayback(
             // Contract v1 step 6: Silo Direct chooses the transport here, as the body is encoded.
             var binding: MediaTransportBinding? = null
             var localOnlyStart = false
-            val gated = if (!canUseDirect(negotiated, current)) {
+            val asks = asksDirect(request, current)
+            val gated = if (!asks || HEADER_AUTHENTICATED_MEDIA_V1_FEATURE !in negotiated.clientFeatures) {
                 // Negotiated away, not left out: the server has no header-authenticated media, so
                 // it cannot serve Direct, and a Direct-only device still follows Silo rule 5.
-                if (canUseDirect(request, current)) {
+                if (asks) {
                     when (mediaTransport.adviseWithoutDirect(current)) {
                         MediaTransportAdvice.Stop -> return@withStableIdentity directUnavailable()
                         MediaTransportAdvice.LocalOnly -> localOnlyStart = true
@@ -714,19 +715,20 @@ class SequencedPlayback(
     }
 
     /**
-     * Whether [request], sent by [scope], may ask Silo Direct for a transport:
-     * a header-authenticated start (so not Cast, an audiobook or a server
-     * without the feature) that is no Watch Party start, with or without a
-     * preparation, and does not run under a borrowed identity. The advice
-     * itself checks that a client exists for [scope]'s account. An attempt
-     * that did not ask never sends `media_transport`, on its start or on any
-     * replan.
+     * Whether [request], sent by [scope], asks Silo Direct for a transport:
+     * a header-authenticated start (so not Cast or an audiobook) that does
+     * not run under a borrowed identity. A Watch Party start, with or without
+     * a preparation, asks only on a Direct-only device, which follows Silo
+     * rule 5 in a room as anywhere; on an Automatic device it goes out as it
+     * did before Silo Direct. The advice itself checks that a client exists
+     * for [scope]'s account. An attempt that did not ask never sends
+     * `media_transport`, on its start or on any replan.
      */
-    private fun canUseDirect(request: PlaybackStartRequestV3, scope: AuthScopeSnapshot): Boolean =
-        HEADER_AUTHENTICATED_MEDIA_V1_FEATURE in request.clientFeatures &&
-            !request.watchParty &&
-            request.watchPartyPreparation == null &&
-            scope.credentialGenerationId == null
+    private suspend fun asksDirect(request: PlaybackStartRequestV3, scope: AuthScopeSnapshot): Boolean {
+        if (HEADER_AUTHENTICATED_MEDIA_V1_FEATURE !in request.clientFeatures || scope.credentialGenerationId != null) return false
+        val watchParty = request.watchParty || request.watchPartyPreparation != null
+        return !watchParty || mediaTransport.followsRuleFive(scope)
+    }
 
     // The code names the cause for a later screen to render; the message is
     // one the apps already show, translated, for an unavailable playback.
@@ -777,7 +779,7 @@ class SequencedPlayback(
         val previous = entry.replans.find { it.body["replan_request_id"] == JsonPrimitive(request.replanRequestId) }
         val known = transports[entry.attemptId]
         // The `media_transport` this replan sends (contract v1 step 6): none for an attempt whose
-        // start did not ask Silo Direct (a Watch Party start among them), the first send's for a
+        // start did not ask Silo Direct (an Automatic device's Watch Party start among them), the first send's for a
         // request sent again, the action's for a replan that answers a `replan` action, a fresh answer for a user-intent replan (track, quality or output
         // change the user made) and for any replan whose client is gone, and otherwise, for a
         // replan the app starts itself, the transport of the plan the player is on.

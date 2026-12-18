@@ -266,6 +266,8 @@ class PlaybackSessionManagerDirectRouteTest {
                     directWait?.also { directWait = null }?.await()
                 }
                 override suspend fun advise(scope: AuthScopeSnapshot): MediaTransportAdvice { asked++; return advice }
+                // The coordinator's setting, which the session manager reads from the opener.
+                override suspend fun followsRuleFive(scope: AuthScopeSnapshot): Boolean = opener.directOnly
             },
         ) { java.util.UUID.randomUUID().toString() }
         val manager = PlaybackSessionManager(
@@ -287,7 +289,11 @@ class PlaybackSessionManagerDirectRouteTest {
             get() = localRoutes.value
             set(value) { localRoutes.value = value }
 
-        suspend fun start(deferPublication: Boolean = false, watchParty: Boolean = false): ApiResult<VideoSessionStartV3> = manager.startVideoSessionV3(
+        suspend fun start(
+            deferPublication: Boolean = false,
+            watchParty: Boolean = false,
+            preparation: org.siloserver.silo.model.playback.WatchPartyPreparation? = null,
+        ): ApiResult<VideoSessionStartV3> = manager.startVideoSessionV3(
             fileId = 42,
             profileId = "profile-1",
             capabilities = ClientCodecCapabilities(codecsVideo = listOf("hevc"), codecsAudio = listOf("eac3"), containers = listOf("mkv")),
@@ -299,11 +305,15 @@ class PlaybackSessionManagerDirectRouteTest {
             subtitleFidelityPreference = SubtitleFidelityPreference.PRESERVE,
             deferPublication = deferPublication,
             headerAuthenticatedMedia = true,
-            watchParty = watchParty,
+            watchPartyPreparation = preparation,
+            watchParty = watchParty || preparation != null,
         )
 
-        suspend fun ready(deferPublication: Boolean = false, watchParty: Boolean = false) =
-            assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(start(deferPublication, watchParty)).data)
+        suspend fun ready(
+            deferPublication: Boolean = false,
+            watchParty: Boolean = false,
+            preparation: org.siloserver.silo.model.playback.WatchPartyPreparation? = null,
+        ) = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(start(deferPublication, watchParty, preparation)).data)
 
         suspend fun stage(classification: String = "video_decoder_failed"): StagedVideoReplan = assertIs<ApiResult.Success<StagedVideoReplan>>(
             manager.stageActiveVideoSessionReplan(
@@ -2160,4 +2170,125 @@ class PlaybackSessionManagerDirectRouteTest {
         assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, refused.error)
         assertEquals(1, harness.startBodies.size, "no second start over regular")
     }
+
+    // Silo rule 5 in a Watch Party: a Direct-only member's start, plans and Local route.
+
+    @Test
+    fun `a Direct-only Watch Party start with a path waits, sends direct and opens its plan over Direct`() = runTest {
+        val next = org.siloserver.silo.model.playback.WatchPartyPreparation("room", "transition")
+        for (preparation in listOf(null, next)) {
+            val harness = Harness(decisions(plan("s1")))
+            harness.opener.directOnly = true
+            val ready = harness.ready(watchParty = true, preparation = preparation)
+            assertEquals(1, harness.awaited, "$preparation")
+            assertEquals(1, harness.asked, "$preparation")
+            assertEquals("direct", harness.startBodies.single()["media_transport"]!!.jsonPrimitive.content)
+            assertEquals(listOf("plan-s1"), harness.opener.opened)
+            assertEquals("http://127.0.0.1:41234/d/T1/api/v2/playback/transcode/s1/master.m3u8", ready.plan.stream.url)
+        }
+    }
+
+    @Test
+    fun `a Direct-only Watch Party start with no path gets the stop before anything is sent`() = runTest {
+        val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.Stop)
+        harness.opener.directOnly = true
+        val refused = assertIs<ApiResult.Error>(harness.start(watchParty = true))
+        assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, refused.error)
+        assertEquals(emptyList(), harness.startBodies)
+        assertEquals(emptyList(), harness.stopped, "nothing was allocated")
+        assertEquals(emptyList(), harness.opener.opened)
+    }
+
+    @Test
+    fun `a Direct-only Watch Party start on the Local route plays its regular plan there`() = runTest {
+        for (advice in listOf(MediaTransportAdvice.LocalOnly, MediaTransportAdvice.Send(MEDIA_TRANSPORT_REGULAR, Binding))) {
+            val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = advice)
+            harness.opener.directOnly = true
+            harness.localRoute = coveringRoute
+            harness.opener.answers += { app(it) }
+            val ready = harness.ready(watchParty = true)
+            assertEquals("/api/v2/playback/transcode/s1/master.m3u8", ready.plan.stream.url, "$advice")
+            // The screens mount it on the route, and mounted there it plays on.
+            assertTrue(streamMayTakeLocalRoute(inWatchParty = true, ready.session.playbackPlan), "$advice")
+            val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+            harness.manager.streamMounted(ready.plan.stream.url, coveringRoute.generation)
+            onDefault { kotlinx.coroutines.delay(100) }
+            assertEquals(emptyList(), screen.restarts + screen.stops, "$advice")
+        }
+    }
+
+    @Test
+    fun `a Direct-only Watch Party member's regular plan off the Local route is refused with the stop`() = runTest {
+        for (advice in listOf(MediaTransportAdvice.LocalOnly, MediaTransportAdvice.Send(MEDIA_TRANSPORT_REGULAR, Binding))) {
+            for (route in listOf(null, otherRoute)) {
+                val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = advice)
+                harness.opener.directOnly = true
+                harness.localRoute = route
+                val refused = assertIs<ApiResult.Error>(harness.start(watchParty = true), "$advice $route")
+                assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, refused.error, "$advice $route")
+                assertEquals(listOf("s1"), harness.stopped, "$advice $route")
+                assertEquals(1, harness.startBodies.size, "no second start over regular")
+            }
+        }
+    }
+
+    @Test
+    fun `a Direct-only Watch Party member whose Local route drops is restarted once, then stopped`() = runTest {
+        val harness = Harness(
+            decisions(*(1..2).map { plan("s$it", transport = MEDIA_TRANSPORT_REGULAR) }.toTypedArray()),
+            advice = MediaTransportAdvice.LocalOnly,
+        )
+        harness.opener.directOnly = true
+        val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+        suspend fun playThenDrop(after: Long) {
+            harness.localRoute = coveringRoute
+            onDefault { kotlinx.coroutines.delay(100) }
+            val ready = harness.ready(watchParty = true)
+            harness.manager.streamMounted(ready.plan.stream.url, coveringRoute.generation)
+            harness.nowMs += after
+            harness.localRoute = null
+        }
+        playThenDrop(0)
+        until { screen.restarts.size == 1 }
+        // The restart's party start plays on the route again, which fails again within 30 seconds.
+        playThenDrop(PlaybackSessionManager.OFF_LOCAL_ROUTE_RESTART_INTERVAL_MS - 1)
+        until { screen.stops.isNotEmpty() }
+        assertEquals(listOf("s1"), screen.restarts)
+        assertEquals(listOf("s2"), screen.stops)
+    }
+
+    @Test
+    fun `Retry and Switch to Automatic in a room start through the party path under the setting as it is then`() = runTest {
+        val harness = Harness(decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), advice = MediaTransportAdvice.Stop)
+        harness.opener.directOnly = true
+        assertIs<ApiResult.Error>(harness.start(watchParty = true))
+        // Retry (TV): asked again, and the stop again.
+        assertEquals(org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(harness.start(watchParty = true)).error)
+        assertEquals(2, harness.asked)
+        assertEquals(emptyList(), harness.startBodies)
+        // Switch to Automatic: an Automatic party start, as today.
+        harness.opener.directOnly = false
+        harness.localRoute = coveringRoute
+        val ready = harness.ready(watchParty = true)
+        assertEquals(2, harness.asked)
+        assertEquals(2, harness.awaited)
+        assertTrue("media_transport" !in harness.startBodies.single())
+        assertEquals(emptyList(), harness.opener.opened)
+        assertFalse(streamMayTakeLocalRoute(inWatchParty = true, ready.session.playbackPlan), "an Automatic member stays on the saved address")
+    }
+
+    @Test
+    fun `only a plan Silo rule 5 judges takes the Local route in a room`() {
+        val regular = plan("s1", transport = MEDIA_TRANSPORT_REGULAR)
+        val scope = Identity().scope
+        /** The plan as the screens get it. */
+        fun PlaybackPlanV3.onScreen() = toSessionResponse(sessionId = "s1", profileId = "profile-1", mediaFileId = 42).playbackPlan
+        assertTrue(streamMayTakeLocalRoute(inWatchParty = false, regular.onScreen()))
+        assertTrue(streamMayTakeLocalRoute(inWatchParty = false, null))
+        assertFalse(streamMayTakeLocalRoute(inWatchParty = true, regular.onScreen()), "an attempt that did not ask")
+        assertFalse(streamMayTakeLocalRoute(inWatchParty = true, null))
+        assertTrue(streamMayTakeLocalRoute(inWatchParty = true, regular.copy(localOnlyScope = scope).onScreen()))
+        assertTrue(streamMayTakeLocalRoute(inWatchParty = true, regular.copy(directSource = org.siloserver.silo.model.playback.DirectPlanSource("{}", Binding, scope)).onScreen()))
+    }
 }
+

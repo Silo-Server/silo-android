@@ -426,8 +426,9 @@ internal class MobileVideoPlaybackStarter(
 
             if (!ownerCurrent() || profileId != expectedMetadataOwner.profileId || serverUrl != expectedMetadataOwner.serverUrl)
                 return failure(request.contentId, MobilePlayerStartErrors.IDENTITY_CHANGED + MobilePlayerStartErrors.VIEWER_CHANGED_BEFORE_ADMISSION, diagnosticsCode = PlaybackDiagnosticsCode.START_REQUEST)
-            // Watch Party playback stays on the saved address, admission included.
-            val allowsLocalRoute = request.roomId.isNullOrBlank() && room == null
+            // Watch Party playback stays on the saved address, admission included, but on a
+            // Direct-only device: its stream plays a regular plan only on the Local route.
+            val allowsLocalRoute = (request.roomId.isNullOrBlank() && room == null) || playbackSessionManager.isDirectOnly
             // A rung picked in the player on this file keeps the cap that pick played at.
             val maxBitrateKbps = startBandwidthCapKbps(
                 quality = playbackQualityIntent,

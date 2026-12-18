@@ -477,6 +477,18 @@ class SiloDirectCoordinator(
             if (pathHeldFor(scope)) withoutClient(scope) else unknownPath()
         }
 
+    /**
+     * Whether a start [scope] sends follows Silo rule 5: its account's stored
+     * path is Direct only, or is still not held ([pathHeldFor]) after the wait
+     * every start makes for it ([awaitDecision]); such a start is not sent
+     * ([unknownPath]). The client is not asked, and an Automatic device whose
+     * path is held waits for nothing.
+     */
+    suspend fun followsRuleFive(scope: AuthScopeSnapshot): Boolean = withContext(confined) {
+        if (!pathHeldFor(scope)) awaitDecision(scope)
+        !pathHeldFor(scope) || isDirectOnly
+    }
+
     /** The answer while the start's account has no stored path held ([pathHeldFor]): not sent, and said in the log. */
     private fun unknownPath(): MediaTransportAdvice {
         log("start held: no stored connection path for its account")

@@ -347,8 +347,9 @@ class TvVideoPlaybackStarter(
                     deferPublication = true,
                     expectedMetadataOwner = expectedMetadataOwner,
                     allowAlternateVersions = allowAlternateVersions,
-                    // Watch Party playback stays on the saved address, admission included.
-                    allowsLocalRoute = request.roomId.isNullOrBlank() && room == null,
+                    // Watch Party playback stays on the saved address, admission included, but on a
+                    // Direct-only device: its stream plays a regular plan only on the Local route.
+                    allowsLocalRoute = (request.roomId.isNullOrBlank() && room == null) || playbackSessionManager.isDirectOnly,
                     pausedTimeout = true,
                     headerAuthenticatedMedia = true,
                     watchPartyPreparation = room?.preparation,

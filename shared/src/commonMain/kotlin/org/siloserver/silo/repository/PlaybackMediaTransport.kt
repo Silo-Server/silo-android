@@ -41,6 +41,16 @@ fun interface PlaybackMediaTransport {
      */
     suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot): MediaTransportAdvice = MediaTransportAdvice.NotEligible
 
+    /**
+     * Whether a start [scope] sends must follow Silo rule 5: its account's
+     * connection path is Direct only, or is still unknown once the start has
+     * waited for it as any start does. Asks the client nothing, and on an
+     * Automatic device whose path is known it waits for nothing. Only a
+     * Watch Party start asks this: it asks Silo Direct on a Direct-only
+     * device alone.
+     */
+    suspend fun followsRuleFive(scope: AuthScopeSnapshot): Boolean = false
+
     companion object {
         /** No Silo Direct: every request goes out without `media_transport`. */
         val None = PlaybackMediaTransport { MediaTransportAdvice.NotEligible }

@@ -311,6 +311,12 @@ data class PlaybackExecutionPlan(
     @SerialName("active_quality") val activeQuality: String? = null,
     /** [PlaybackPlanV3.activeQualityReported]; never read from the wire. */
     @Transient val activeQualityReported: Boolean = false,
+    /**
+     * The plan's attempt asked Silo Direct ([PlaybackPlanV3.directSource] or
+     * [PlaybackPlanV3.localOnlyScope]), so a Direct-only device judges it by
+     * Silo rule 5; never read from the wire.
+     */
+    @Transient val askedSiloDirect: Boolean = false,
 )
 
 /**

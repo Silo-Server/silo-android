@@ -112,8 +112,8 @@ sealed interface RouteOpening {
  * a Direct-only device sent with no client on its Local route
  * ([PlaybackPlanV3.localOnlyScope]), that is not Direct, and whose stream the
  * active Local route ([localRoute]) does not carry. A plan whose attempt never
- * reached Silo Direct (Cast, Watch Party, a borrowed identity, an Automatic
- * device with no client) is not refused.
+ * reached Silo Direct (Cast, an Automatic device's Watch Party, a borrowed
+ * identity, an Automatic device with no client) is not refused.
  */
 fun directOnlyRefuses(directOnly: Boolean, plan: PlaybackPlanV3, localRoute: LocalRoute?): Boolean {
     val identity = directOnlyIdentity(directOnly, plan) ?: return false
@@ -140,8 +140,8 @@ private fun directOnlyIdentity(directOnly: Boolean, plan: PlaybackPlanV3): AuthS
 /**
  * Whether the player sends a stream at [streamUrl] over [route], as
  * [SiloPlayerFactory] decides when it mounts one: video on the saved
- * address under `/api/`. The player also keeps Watch Party streams off the
- * route; those never ask Silo Direct.
+ * address under `/api/`, of a stream that may take the route
+ * ([streamMayTakeLocalRoute]).
  */
 fun localRouteCarries(route: LocalRoute?, streamUrl: String): Boolean {
     route ?: return false
@@ -377,3 +377,14 @@ sealed interface VideoRouteReturn {
  * new for it.
  */
 class DirectPlanNotOpenedException : java.io.IOException()
+
+/**
+ * Whether a stream of [plan] may take the active Local route: any stream
+ * outside a Watch Party ([inWatchParty]). In a room the stream stays on the
+ * saved address, as its socket and sign-in do, unless Silo rule 5 judges its
+ * plan: its attempt asked Silo Direct, which a Watch Party start does on a
+ * Direct-only device alone. There a regular plan plays only on that route
+ * ([directOnlyRefuses]), so a Direct-only member at home can play at all.
+ */
+fun streamMayTakeLocalRoute(inWatchParty: Boolean, plan: org.siloserver.silo.model.playback.PlaybackExecutionPlan?): Boolean =
+    !inWatchParty || plan?.askedSiloDirect == true

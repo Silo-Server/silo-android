@@ -1482,8 +1482,9 @@ open class PlaybackSessionManager(
         watchPartyPreparation: WatchPartyPreparation? = null,
         /**
          * A Watch Party start, room member or host, with or without
-         * [watchPartyPreparation]: it never asks Silo Direct, so it and its
-         * replans go out exactly as before Silo Direct.
+         * [watchPartyPreparation]. On an Automatic device it never asks Silo
+         * Direct, so it and its replans go out exactly as before Silo Direct;
+         * on a Direct-only device it asks as any start does (Silo rule 5).
          */
         watchParty: Boolean = watchPartyPreparation != null,
     ): ApiResult<VideoSessionStartV3> = contentStartMutex.withLock {

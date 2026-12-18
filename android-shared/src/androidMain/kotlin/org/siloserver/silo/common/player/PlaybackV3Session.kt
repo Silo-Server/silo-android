@@ -229,6 +229,7 @@ internal fun PlaybackPlanV3.toSessionResponse(
         bandwidthLimit = bandwidthLimit,
         activeQuality = activeQuality,
         activeQualityReported = activeQualityReported,
+        askedSiloDirect = directSource != null || localOnlyScope != null,
     )
     return PlaybackSessionResponse(
         sessionId = sessionId,
