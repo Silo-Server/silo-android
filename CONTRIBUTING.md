@@ -125,7 +125,7 @@ same checks as CI:
 ```sh
 ./scripts/test-check-build-supply-chain.sh
 ./scripts/check-build-supply-chain.sh
-./gradlew testDebugUnitTest
+./gradlew testDebugUnitTest testReleaseUnitTest
 ./gradlew \
   :android-shared:lintDebug :androidApp:lintDebug :androidTvApp:lintDebug \
   :androidApp:lintVitalRelease :androidTvApp:lintVitalRelease
