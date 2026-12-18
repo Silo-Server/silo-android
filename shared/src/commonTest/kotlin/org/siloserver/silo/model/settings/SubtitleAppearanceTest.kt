@@ -30,7 +30,7 @@ class SubtitleAppearanceTest {
     fun defaultSubtitleAppearanceMatchesTheTvReferenceStyle() {
         assertEquals("#ffffff", SubtitleAppearance.DEFAULT.fontColor)
         assertEquals(SubtitleAppearance.SANS_SERIF, SubtitleAppearance.DEFAULT.fontFamily)
-        assertEquals(SubtitleBackgroundStylePreset.Shadow, SubtitleAppearance.DEFAULT.backgroundStyle)
+        assertEquals(SubtitleBackgroundStylePreset.Box, SubtitleAppearance.DEFAULT.backgroundStyle)
         assertEquals(false, SubtitleAppearance.DEFAULT.textOutline)
         assertEquals("#000000", SubtitleAppearance.DEFAULT.textOutlineColor)
         assertEquals(SubtitlePositionPreset.Bottom, SubtitleAppearance.DEFAULT.position)
@@ -53,7 +53,7 @@ class SubtitleAppearanceTest {
             """.trimIndent(),
         )
 
-        assertEquals(SubtitleBackgroundStylePreset.Shadow, decoded.backgroundStyle)
+        assertEquals(SubtitleBackgroundStylePreset.Box, decoded.backgroundStyle)
     }
 
     @Test

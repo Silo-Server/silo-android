@@ -140,6 +140,8 @@ fun TvLibraryDetailScreen(
     ),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val revisions by viewModel.libraryLayoutRevisions.collectAsState()
+    LaunchedEffect(viewModel, revisions[libraryId]) { viewModel.refreshEditedLibrary() }
     val shuffleLauncher = org.siloserver.silo.common.ui.rememberShuffleLauncher(
         org.koin.compose.koinInject(),
         onShuffleStarted,

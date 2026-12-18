@@ -18,6 +18,8 @@ import org.siloserver.silo.common.player.SleepTimerController
 import org.siloserver.silo.common.settings.AndroidPlayerSettingsStore
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.DefaultCardPresentationStore
+import org.siloserver.silo.common.settings.AdvisoryAgeStore
+import org.siloserver.silo.common.settings.DefaultAdvisoryAgeStore
 import org.siloserver.silo.common.settings.DefaultEpisodeSpoilerStore
 import org.siloserver.silo.common.settings.DefaultLibraryPlaybackPrefsStore
 import org.siloserver.silo.common.settings.DefaultOverlayPrefsStore
@@ -349,6 +351,7 @@ val playerInfraModule = module {
             context = androidContext(),
             repository = get<SettingsRepository>(),
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+            captureAuthority = { get<TokenManager>().snapshotCurrentScope() },
             getActiveProfileId = { get<ProfileRepository>().getActiveProfileId() },
             getServerUrl = { get<TokenManager>().getServerUrl() },
             getDeviceMetadata = { get<DeviceMetadataProvider>().current() },
@@ -394,6 +397,20 @@ val playerInfraModule = module {
             getServerUrl = { get<TokenManager>().getServerUrl() },
             captureAuthority = { get<TokenManager>().snapshotCurrentScope() },
             getActiveAccountId = { get<TokenManager>().getCurrentAccountId() },
+            identityChanges = identityChanges,
+        )
+    }
+
+    single<AdvisoryAgeStore> {
+        val identityChanges = get<ServerRegistry>().activeEntry
+            .map { Triple(it?.url, it?.accountId, it?.profileId) }
+            .distinctUntilChanged()
+            .map { Unit }
+        DefaultAdvisoryAgeStore(
+            context = androidContext(),
+            repository = get<SettingsRepository>(),
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+            captureAuthority = { get<TokenManager>().snapshotCurrentScope() },
             identityChanges = identityChanges,
         )
     }
@@ -470,6 +487,7 @@ val playerInfraModule = module {
             seekIntervalStore = get(),
             episodeSpoilerStore = get(),
             titleArtStore = get(),
+            advisoryAgeStore = get(),
             hiddenLibrariesStore = get(),
             appLanguageStore = get(),
             hasAuthenticatedProfile = {

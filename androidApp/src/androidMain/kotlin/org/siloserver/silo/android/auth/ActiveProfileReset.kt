@@ -2,6 +2,7 @@ package org.siloserver.silo.android.auth
 
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
+import org.siloserver.silo.common.settings.AdvisoryAgeStore
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.EpisodeSpoilerStore
 import org.siloserver.silo.common.settings.OverlayPrefsStore
@@ -27,6 +28,7 @@ class ActiveProfileReset(
     private val seekIntervalStore: SeekIntervalStore,
     private val titleArtStore: TitleArtStore,
     private val episodeSpoilerStore: EpisodeSpoilerStore,
+    private val advisoryAgeStore: AdvisoryAgeStore? = null,
 ) {
     suspend fun clearActiveProfile() {
         // The flusher drops a write once its profile is no longer active, and
@@ -42,6 +44,7 @@ class ActiveProfileReset(
         seekIntervalStore.clear()
         titleArtStore.clear()
         episodeSpoilerStore.clear()
+        advisoryAgeStore?.clear()
     }
 
     /**

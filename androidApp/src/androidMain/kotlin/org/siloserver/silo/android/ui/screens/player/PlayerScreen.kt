@@ -703,6 +703,11 @@ fun PlayerScreen(
             exitPlayer()
         }
     }
+    LaunchedEffect(Unit) {
+        viewModel.closeOnPlaybackEnd.collect {
+            if (!exitRequested) exitPlayer()
+        }
+    }
 
     // Surface transient Watch Party server rejections as a brief Toast. These
     // flow on the repository's errors stream and never eject the user. Only

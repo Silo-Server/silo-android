@@ -40,7 +40,7 @@ class SubtitleBrightnessControllerTest {
         ) { _, method, _ -> throw UnsupportedOperationException(method.name) } as PlayerSettingsStore
         return object : PlayerSettingsStore by unused {
             override val subtitleBrightnessFlow = flowOf(brightness)
-            override val subtitleBrightnessDeviceOverrideFlow = flowOf(false)
+            override val subtitleUsesDeviceOverrideFlow = flowOf(false)
             override val subtitleBrightnessSupportedFlow = supported
             override val subtitleMatchesDeviceFlow = flowOf(false)
         }

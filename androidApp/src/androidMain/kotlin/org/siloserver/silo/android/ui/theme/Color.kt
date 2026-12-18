@@ -55,7 +55,7 @@ val SiloOpaqueControlBorder = Color.White.copy(alpha = 0.46f)
  * Settings page ground. Pure black, like the Apple apps' Settings backdrop
  * (`siloBackground`), so the grouped cells read as an inset list.
  */
-val SiloSettingsBackground = Color(0xFF000000)
+val SiloSettingsBackground = Color(0xFF060608)
 
 // --- Settings grouped list (Apple Settings parity) ---
 //
@@ -77,8 +77,8 @@ val SiloSwitchOn = Color(0xFF30D158)
 /** Switch track while off, Apple's dark grouped-cell switch fill. */
 val SiloSwitchOff = Color(0xFF39393D)
 
-/** Hairline between grouped rows, Apple's dark-mode separator. */
-val SiloGroupedSeparator = Color(0xFF38383A)
+/** Hairline between grouped rows on Theatre Glass surfaces. */
+val SiloGroupedSeparator = Color.White.copy(alpha = 0.06f)
 
 /** Grouped card surface. Web `--card`. */
 val SiloSurfaceContainer = Color(0xFF1C1C20)

@@ -74,6 +74,7 @@ internal fun TvDetailHero(
     backdropThumbhash: String?,
     sourceTokens: List<String>,
     ratingChip: String?,
+    advisoryAgeChip: String? = null,
     overview: String?,
     tagline: String?,
     factsLine: List<TvHeroFactToken>,
@@ -184,6 +185,7 @@ internal fun TvDetailHero(
                 logoUrl = logoUrl,
                 sourceTokens = sourceTokens,
                 ratingChip = ratingChip,
+                advisoryAgeChip = advisoryAgeChip,
                 overview = overview,
                 tagline = tagline,
                 factsLine = factsLine,
@@ -233,6 +235,7 @@ private fun EditorialColumn(
     logoUrl: String?,
     sourceTokens: List<String>,
     ratingChip: String?,
+    advisoryAgeChip: String? = null,
     overview: String?,
     tagline: String?,
     factsLine: List<TvHeroFactToken>,
@@ -271,7 +274,7 @@ private fun EditorialColumn(
             val hasEpisodeHierarchy = !compactSeries && !seriesTitle.isNullOrBlank()
             if (hasEpisodeHierarchy && sourceTokens.isNotEmpty()) SourceRow(tokens = sourceTokens)
             val metadataSourceTokens = sourceTokens.takeUnless { hasEpisodeHierarchy }.orEmpty()
-            val hasMetadata = factsLine.isNotEmpty() || !ratingChip.isNullOrBlank() || metadataSourceTokens.isNotEmpty()
+            val hasMetadata = factsLine.isNotEmpty() || !ratingChip.isNullOrBlank() || !advisoryAgeChip.isNullOrBlank() || metadataSourceTokens.isNotEmpty()
             if (compactSeries || hasMetadata) {
                 Box(
                     modifier = Modifier.height(SERIES_METADATA_SLOT_HEIGHT).clipToBounds(),
@@ -282,6 +285,7 @@ private fun EditorialColumn(
                             tokens = factsLine,
                             sourceTokens = metadataSourceTokens,
                             ratingChip = ratingChip,
+                            advisoryAgeChip = advisoryAgeChip,
                             compactRating = true,
                         )
                     }
@@ -519,11 +523,14 @@ private fun MetadataRow(
     tokens: List<TvHeroFactToken>,
     sourceTokens: List<String>,
     ratingChip: String?,
+    advisoryAgeChip: String? = null,
     compactRating: Boolean = false,
 ) {
     // Like tvOS: the source tokens (type, genres) give way first, then
     // ratings from the end of the list, so the other facts and any playback
     // formats stay visible.
+    val validRating = ratingChip?.takeIf { it.isNotBlank() }
+    val validAdvisory = advisoryAgeChip?.takeIf { it.isNotBlank() }
     TvFactsRow(
         tokens = tokens + sourceTokens.map { TvHeroFactToken.TextToken(it, givesWayFirst = true) },
         style = LocalTextStyle.current.merge(
@@ -536,8 +543,18 @@ private fun MetadataRow(
         ),
         dividerColor = Color.White.copy(alpha = 0.45f),
         ratingsDropFirst = true,
-        leading = ratingChip?.takeIf { it.isNotBlank() }?.let { rating ->
-            { RatingChip(text = rating, compact = compactRating) }
+        leading = if (validRating != null || validAdvisory != null) {
+            {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (validRating != null) RatingChip(text = validRating, compact = compactRating)
+                    if (validAdvisory != null) RatingChip(text = validAdvisory, compact = compactRating)
+                }
+            }
+        } else {
+            null
         },
     )
 }

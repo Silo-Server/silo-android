@@ -24,7 +24,7 @@ data class SettingPresentation(
 )
 
 object SettingKeys {
-    const val REVISION = 32
+    const val REVISION = 37
 
     /** Blur unwatched episode images */
     const val CATALOG_HIDE_UNWATCHED_EPISODE_IMAGES = "catalog.hide_unwatched_episode_images"
@@ -74,6 +74,8 @@ object SettingKeys {
     const val PLAYBACK_INTRO_SKIP_MODE = "playback.intro_skip_mode"
     /** Maximum bitrate */
     const val PLAYBACK_MAX_BITRATE_KBPS = "playback.max_bitrate_kbps"
+    /** Show Next Up */
+    const val PLAYBACK_NEXT_UP_ENABLED = "playback.next_up_enabled"
     /** Next up prompt */
     const val PLAYBACK_NEXT_UP_PROMPT_SECONDS = "playback.next_up_prompt_seconds"
     /** Preferred quality */
@@ -146,6 +148,8 @@ object SettingKeys {
     const val UI_CARD_QUICK_ACTIONS = "ui.card_quick_actions"
     /** Card quick actions enabled */
     const val UI_CARD_QUICK_ACTIONS_ENABLED = "ui.card_quick_actions_enabled"
+    /** Episode counts on unstarted shows */
+    const val UI_CARD_UNSTARTED_EPISODE_COUNTS = "ui.card_unstarted_episode_counts"
     /** Custom CSS */
     const val UI_CUSTOM_CSS = "ui.custom_css"
     /** Custom theme variables */
@@ -206,6 +210,7 @@ object SettingKeys {
         PLAYBACK_CELLULAR_PREFERRED_QUALITY,
         PLAYBACK_INTRO_SKIP_MODE,
         PLAYBACK_MAX_BITRATE_KBPS,
+        PLAYBACK_NEXT_UP_ENABLED,
         PLAYBACK_NEXT_UP_PROMPT_SECONDS,
         PLAYBACK_PREFERRED_QUALITY,
         PLAYBACK_SHOW_FORCED_SUBTITLES,
@@ -238,6 +243,7 @@ object SettingKeys {
         UI_CARD_PRESENTATION,
         UI_CARD_QUICK_ACTIONS,
         UI_CARD_QUICK_ACTIONS_ENABLED,
+        UI_CARD_UNSTARTED_EPISODE_COUNTS,
         UI_CUSTOM_CSS,
         UI_CUSTOM_THEME_VARS,
         UI_DATE_FORMAT,
@@ -282,6 +288,16 @@ object SettingKeys {
         UI_THEME,
     )
 
+    /** Keys whose value names something on one server (a library, section,
+     * collection or uploaded image). Never carry one to another server. */
+    val SERVER_LOCAL: Set<String> = setOf(
+        NAV_SHORTCUTS,
+        UI_CARD_OVERLAYS,
+        UI_DISABLED_LIBRARY_IDS,
+        UI_LIBRARY_ORDER,
+        UI_SIDEBAR_PINS,
+    )
+
     val BOOLEAN_KEYS: Set<String> = setOf(
         CATALOG_HIDE_UNWATCHED_EPISODE_IMAGES,
         CATALOG_HIDE_UNWATCHED_EPISODE_OVERVIEWS,
@@ -292,6 +308,7 @@ object SettingKeys {
         PLAYBACK_AUTO_SKIP_CREDITS,
         PLAYBACK_AUTO_SKIP_INTRO,
         PLAYBACK_AUTO_SKIP_RECAP,
+        PLAYBACK_NEXT_UP_ENABLED,
         PLAYBACK_SHOW_FORCED_SUBTITLES,
         PLAYBACK_SHOW_MARKER_CONFIDENCE,
         PLAYBACK_SHOW_MARKER_SOURCE,
@@ -303,6 +320,7 @@ object SettingKeys {
         REQUESTS_WATCHLIST_AUTO_REQUEST,
         UI_CARD_OVERLAYS_ENABLED,
         UI_CARD_QUICK_ACTIONS_ENABLED,
+        UI_CARD_UNSTARTED_EPISODE_COUNTS,
         UI_HIGH_CONTRAST,
         UI_NEXT_UP_NEW_RELEASES_FIRST,
         UI_REMEMBER_LIBRARY_PAGE_STATE,
@@ -502,7 +520,7 @@ object SettingPresentationMetadata {
         ),
         SettingKeys.PLAYBACK_AUDIO_LANGUAGE to SettingPresentation(
             suggestedOptions = "playback_audio_languages",
-            unsetLabel = "No preference",
+            unsetLabel = "Original language",
         ),
         SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE to SettingPresentation(
             suggestedOptions = "playback_subtitle_languages",

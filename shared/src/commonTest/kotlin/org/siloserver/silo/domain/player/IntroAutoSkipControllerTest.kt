@@ -899,4 +899,83 @@ class IntroAutoSkipControllerTest {
         runCurrent()
         assertEquals(IntroAutoSkipState.Hidden, controller.state.value)
     }
+
+    @Test
+    fun `autoSkipRecap true seeks past recap automatically and resolves it without showing an intro undo pill`() =
+        runTest {
+            setup(IntroSkipMode.ASK)
+            val markers = MutableStateFlow(
+                MarkerTimeline.resolve(
+                    segments = null,
+                    intro = null,
+                    credits = creditsRange,
+                    recap = recapRange,
+                    preview = null,
+                ),
+            )
+            val autoSkipRecap = MutableStateFlow(true)
+            val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+            val controller = IntroAutoSkipController(scope = scope, countdownSeconds = 5).also {
+                it.observeSegmentPill(
+                    position = position,
+                    markers = markers,
+                    playbackKey = MutableStateFlow<String?>("session-1:file-1"),
+                    playbackActive = playing,
+                    controlsVisible = controls,
+                    autoSkipRecap = autoSkipRecap,
+                    onSeek = { to -> seeks += to; position.value = to },
+                )
+            }
+
+            position.value = 15.0
+            runCurrent()
+
+            assertEquals(listOf(recapRange.end), seeks)
+            assertEquals(recapRange.end, position.value)
+            assertEquals(IntroAutoSkipState.Hidden, controller.state.value)
+
+            // Scrubbing back into the already-resolved recap must not re-skip it.
+            position.value = 15.0
+            runCurrent()
+            assertEquals(listOf(recapRange.end), seeks)
+
+            // Credits are unaffected by autoSkipRecap and still offer the manual pill.
+            position.value = 1310.0
+            runCurrent()
+            assertEquals(listOf(recapRange.end), seeks)
+            assertEquals(IntroAutoSkipState.Asking(5), controller.state.value)
+        }
+
+    @Test
+    fun `autoSkipRecap false keeps manual recap offer pill without seeking`() = runTest {
+        setup(IntroSkipMode.ASK)
+        val markers = MutableStateFlow(
+            MarkerTimeline.resolve(
+                segments = null,
+                intro = null,
+                credits = creditsRange,
+                recap = recapRange,
+                preview = null,
+            ),
+        )
+        val autoSkipRecap = MutableStateFlow(false)
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val controller = IntroAutoSkipController(scope = scope, countdownSeconds = 5).also {
+            it.observeSegmentPill(
+                position = position,
+                markers = markers,
+                playbackKey = MutableStateFlow<String?>("session-1:file-1"),
+                playbackActive = playing,
+                controlsVisible = controls,
+                autoSkipRecap = autoSkipRecap,
+                onSeek = { to -> seeks += to; position.value = to },
+            )
+        }
+
+        position.value = 15.0
+        runCurrent()
+
+        assertTrue(seeks.isEmpty())
+        assertEquals(IntroAutoSkipState.Asking(5), controller.state.value)
+    }
 }
