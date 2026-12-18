@@ -709,15 +709,13 @@ class SiloDirectCoordinator(
     }
 
     /** No direct path for [bound]'s client, with the start of the direct reading it holds now, which no longer stands. */
-    private fun noPath(bound: DirectBinding, key: String): DirectProbeOpening.Unavailable {
-        val held = try {
-            bound.client.speedComparison().direct?.startedUnixMs
+    private fun noPath(bound: DirectBinding, key: String): DirectProbeOpening.Unavailable =
+        try {
+            DirectProbeOpening.Unavailable(key, bound.client.speedComparison().direct?.startedUnixMs)
         } catch (e: Throwable) {
             log("speed comparison not read: ${nameOf(e)}")
-            null
+            DirectProbeOpening.Unavailable(key, heldUnread = true)
         }
-        return DirectProbeOpening.Unavailable(key, held)
-    }
 
     /**
      * Records a finished speed test made as [scope] on the client that serves

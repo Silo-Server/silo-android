@@ -8,6 +8,7 @@ import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
@@ -136,11 +137,17 @@ sealed interface DirectLegOutcome {
 /**
  * What a leg that found no direct path dropped for one Direct client: its
  * readings that began before [beforeUnixMs] (epoch milliseconds) no longer
- * stand. The reading that began at [keptStartedUnixMs], a leg measured since,
- * does: a clock set back can date it before the drop.
+ * stand; [EVERY] when what the client held could not be read. The reading
+ * that began at [keptStartedUnixMs], measured and taken by its client since,
+ * does stand: a clock set back can date it before the drop.
  */
 data class DirectDrop(val beforeUnixMs: Long, val keptStartedUnixMs: Long? = null) {
     fun drops(startedUnixMs: Long): Boolean = startedUnixMs < beforeUnixMs && startedUnixMs != keptStartedUnixMs
+
+    companion object {
+        /** A [beforeUnixMs] that drops every reading, whenever it began. */
+        const val EVERY = Long.MAX_VALUE
+    }
 }
 
 /** What a probe request came to. */
@@ -1042,6 +1049,8 @@ class BandwidthProbeScheduler(
      * failed, measured nothing, or was not stored keeps the reading from before.
      */
     private suspend fun measureDirect(target: BandwidthProbeTarget, networkKey: String, transport: String): Long? {
+        // A leg answers for the connection it began on: after a change of network, route or server it keeps nothing.
+        val stillOnIt = { networkKey(network.snapshot(), localRoute.value) == networkKey && activeServer.value == target.serverId }
         val opened = when (val opening = direct.openProbe(target.scope, DIRECT_LEG_BYTES)) {
             DirectProbeOpening.NoLeg -> return null
             // Not opened, and not for want of a path: the row stays as it was.
@@ -1050,7 +1059,8 @@ class BandwidthProbeScheduler(
                 return null
             }
             is DirectProbeOpening.Unavailable -> {
-                dropDirectReadings(opening.clientKey, opening.heldStartedUnixMs)
+                if (!stillOnIt()) return null
+                dropDirectReadings(opening)
                 directLegEnded(DirectLegOutcome.Unavailable, "unavailable")
                 return null
             }
@@ -1061,7 +1071,7 @@ class BandwidthProbeScheduler(
         val result = probe.measure(SpeedTestMode.ACCURATE, null, limits, DIRECT_PROBE_READ_WITHIN_MS) { read ->
             directDownload.download(opened.probe, read)
         }
-        if (networkKey(network.snapshot(), localRoute.value) != networkKey || activeServer.value != target.serverId) return null
+        if (!stillOnIt()) return null
         val readings = when (result) {
             is BandwidthProbeResult.Measured -> result
             // A refused test says nothing of the direct path: the row keeps what it showed.
@@ -1101,10 +1111,13 @@ class BandwidthProbeScheduler(
         if (report == ProbeReport.REFUSED) {
             return directLegKeptNothing("${measured.kbps} kbps over ${measured.durationMs} ms, report refused, not kept")
         }
-        // Only the client that opened the probe: a replaced or closed one gets nothing.
-        val recorded = reading(Reading.Transport.DIRECT, Reading.Source.MANUAL, readings, startedUnixMs)
-            ?.let { direct.recordDirect(opened.binding, it) } == true
-        if (recorded) keepDirectReading(opened.clientKey, startedUnixMs)
+        // Only the client that opened the probe: a replaced or closed one gets nothing. Taken and kept in one
+        // step: a leg cut short between the two would leave a reading its client took outside the kept one.
+        withContext(NonCancellable) {
+            val taken = reading(Reading.Transport.DIRECT, Reading.Source.MANUAL, readings, startedUnixMs)
+                ?.let { direct.recordDirect(opened.binding, it) } == true
+            if (taken) keepDirectReading(opened.clientKey, startedUnixMs)
+        }
         directLegEnded(
             DirectLegOutcome.Measured(startedUnixMs, transport),
             "${measured.kbps} kbps" + (if (measured.lowerBound) " (lower bound)" else "") +
@@ -1114,20 +1127,25 @@ class BandwidthProbeScheduler(
     }
 
     /**
-     * A leg found no path for the client [clientKey] names, the one that opened
-     * its probe: that client's direct readings no longer stand. The bundle
-     * cannot drop them, so they are dropped by their start: every one from
-     * before now. The drop never moves earlier, and it passes the reading kept
-     * from the earlier drop and the one the client holds
-     * ([heldStartedUnixMs]), so a clock set back since brings none of them back.
+     * A leg found no path for the client that opened its probe, which
+     * [noPath] names: that client's direct readings no longer stand. The
+     * bundle cannot drop them, so they are dropped by their start: every one
+     * from before now. The drop never moves earlier, and it passes the reading
+     * kept from the earlier drop and the one the client holds, so a clock set
+     * back since brings none of them back. When what the client holds could
+     * not be read, every reading is dropped, until a later leg's is kept.
      */
-    private fun dropDirectReadings(clientKey: String, heldStartedUnixMs: Long?) {
+    private fun dropDirectReadings(noPath: DirectProbeOpening.Unavailable) {
         _directDropped.update { dropped ->
-            val earlier = dropped[clientKey]
-            val before = listOfNotNull(
-                wallClock(), earlier?.beforeUnixMs, earlier?.keptStartedUnixMs?.plus(1), heldStartedUnixMs?.plus(1),
-            ).max()
-            dropped + (clientKey to DirectDrop(before))
+            val earlier = dropped[noPath.clientKey]
+            val before = if (noPath.heldUnread) {
+                DirectDrop.EVERY
+            } else {
+                listOfNotNull(
+                    wallClock(), earlier?.beforeUnixMs, earlier?.keptStartedUnixMs?.plus(1), noPath.heldStartedUnixMs?.plus(1),
+                ).max()
+            }
+            dropped + (noPath.clientKey to DirectDrop(before))
         }
     }
 

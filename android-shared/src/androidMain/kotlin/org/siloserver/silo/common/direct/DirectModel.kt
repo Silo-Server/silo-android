@@ -192,10 +192,14 @@ sealed interface DirectProbeOpening {
      * The bundle found no direct path: `not_ready` again after the wait, or no
      * path within it. [clientKey] names the client that answered
      * ([SiloDirectCoordinator.speedClientKey]), and [heldStartedUnixMs] is when
-     * the direct reading it holds began; null with none, or when it could not
-     * be read.
+     * the direct reading it holds began, null with none. [heldUnread]: what it
+     * holds could not be read, so it may hold one that began at any time.
      */
-    class Unavailable(val clientKey: String, val heldStartedUnixMs: Long? = null) : DirectProbeOpening {
+    class Unavailable(
+        val clientKey: String,
+        val heldStartedUnixMs: Long? = null,
+        val heldUnread: Boolean = false,
+    ) : DirectProbeOpening {
         override fun toString(): String = "Unavailable(<redacted>)"
     }
 

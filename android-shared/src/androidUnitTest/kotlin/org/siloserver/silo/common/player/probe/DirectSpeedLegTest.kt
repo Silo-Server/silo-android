@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.siloserver.direct.Reading
 import org.siloserver.silo.common.direct.DirectBinding
 import org.siloserver.silo.common.direct.DirectClient
@@ -120,10 +121,13 @@ class DirectSpeedLegTest {
         }
         /** Whether the client takes a Direct reading handed to it. */
         var takesDirect = true
+        /** Runs once the client has taken a Direct reading, before the leg hears of it. */
+        var afterTakingDirect: suspend () -> Unit = {}
         override suspend fun recordDirect(binding: DirectBinding, reading: Reading): Boolean {
             if (!takesDirect) return false
             record(TARGET.scope, reading)
             recordedThrough += binding
+            afterTakingDirect()
             return true
         }
         override fun comparison(): DirectSpeedComparison? = null
@@ -693,6 +697,56 @@ class DirectSpeedLegTest {
         harness.direct.openings += DirectProbeOpening.Unavailable(ACCOUNT, heldStartedUnixMs = held)
         harness.scheduler.runNow()
         assertTrue(assertNotNull(harness.drop).drops(held))
+    }
+
+    @Test
+    fun `no path with the client's reading unread drops every reading until a later leg's is kept`() = runTest {
+        var wall = WALL
+        val harness = Harness(this, wallClock = { wall })
+        // The client may hold a reading the clock dates later, and what it holds could not be read.
+        harness.direct.openings += DirectProbeOpening.Unavailable(ACCOUNT, heldUnread = true)
+        harness.scheduler.runNow()
+        val drop = assertNotNull(harness.drop)
+        assertTrue(drop.drops(WALL + 3_600_000) && drop.drops(WALL - 1))
+
+        wall = WALL + 60_000
+        harness.scheduler.runNow()
+        val measured = assertIs<DirectLegOutcome.Measured>(harness.scheduler.directLeg.value)
+        val after = assertNotNull(harness.drop)
+        assertFalse(after.drops(measured.startedUnixMs), "the leg's own reading is kept")
+        assertTrue(after.drops(WALL + 3_600_000), "the unread one stays dropped")
+    }
+
+    @Test
+    fun `no path answered after the network changed is not that network's answer and drops nothing`() = runTest {
+        val harness = Harness(this)
+        harness.scheduler.runNow()
+        assertIs<DirectLegOutcome.Measured>(harness.scheduler.directLeg.value)
+        harness.direct.openings += DirectProbeOpening.Unavailable(ACCOUNT)
+        // The network changes while the probe is being opened.
+        harness.direct.onOpen = { harness.network.state.value = WIFI.copy(networkId = 2) }
+        harness.scheduler.runNow()
+        runCurrent()
+        assertNull(harness.drop)
+        assertNull(harness.scheduler.directLeg.value, "the change forgot the leg, and the old test left none")
+    }
+
+    @Test
+    fun `a leg cut short as its client takes the reading still keeps that reading from the drop`() = runTest {
+        var wall = WALL
+        val harness = Harness(this, wallClock = { wall })
+        harness.direct.openings += DirectProbeOpening.Unavailable(ACCOUNT)
+        harness.scheduler.runNow()
+        wall = WALL - 3_600_000
+        // Playback starts while the client is taking the reading: the test is cut short there.
+        harness.direct.afterTakingDirect = {
+            harness.mediaActive.value = true
+            yield()
+        }
+        harness.scheduler.runNow()
+        runCurrent()
+        val taken = harness.direct.readings.last { it.transport == Reading.Transport.DIRECT }
+        assertEquals(taken.startedUnixMs, harness.drop?.keptStartedUnixMs)
     }
 
     @Test

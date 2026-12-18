@@ -906,7 +906,9 @@ class SiloDirectCoordinatorTest {
             }
         }
         var comparison = DirectSpeedComparison(null, null)
-        override fun speedComparison(): DirectSpeedComparison = comparison
+        /** Thrown by each read of the comparison, when set. */
+        var comparisonFailure: Throwable? = null
+        override fun speedComparison(): DirectSpeedComparison = comparisonFailure?.let { throw it } ?: comparison
         override fun status(): DirectStatus = current
         override suspend fun close() {
             closeFailure?.let { throw it }
@@ -1739,7 +1741,16 @@ class SiloDirectCoordinatorTest {
         client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
         val again = async { direct.openSpeedProbe(own, 500, "bearer") }
         advanceTimeBy(SiloDirectCoordinator.PROBE_PATH_WAIT_MS + 1)
-        assertEquals(4_200, assertIs<DirectProbeOpening.Unavailable>(again.await()).heldStartedUnixMs)
+        val held = assertIs<DirectProbeOpening.Unavailable>(again.await())
+        assertEquals(4_200, held.heldStartedUnixMs)
+        assertFalse(held.heldUnread)
+
+        // What it holds cannot be read: said so, and not taken for "holds none".
+        client.comparisonFailure = SiloDirectException(ErrorCode.INTERNAL)
+        client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
+        val unread = async { direct.openSpeedProbe(own, 500, "bearer") }
+        advanceTimeBy(SiloDirectCoordinator.PROBE_PATH_WAIT_MS + 1)
+        assertTrue(assertIs<DirectProbeOpening.Unavailable>(unread.await()).heldUnread)
     }
 
     @Test
@@ -1775,6 +1786,7 @@ class SiloDirectCoordinatorTest {
         val directReading = probeReading.copy(transport = org.siloserver.direct.Reading.Transport.DIRECT)
         val first = assertIs<DirectProbeOpening.Opened>(speedTests.openProbe(own, 500))
         assertTrue(speedTests.recordDirect(first.binding, directReading), "the client took it")
+        assertFalse(SiloDirectSpeedTests(coordinator = { null }, bearer = { "bearer" }).recordDirect(first.binding, directReading))
         assertEquals(listOf("reading  80000"), clients.single().calls.filter { it.startsWith("reading") })
 
         // The client is replaced during the leg: the new one serves the same account, and gets nothing.
