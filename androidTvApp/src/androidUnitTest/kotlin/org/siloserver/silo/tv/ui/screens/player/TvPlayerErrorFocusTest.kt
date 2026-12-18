@@ -40,8 +40,8 @@ import org.siloserver.silo.common.R as CommonR
  * second one.
  *
  * Not covered here: the rest of TvPlayerScreen (its view model, the key
- * bridge, which returns early while an error shows, and the BackHandler's
- * other steps).
+ * bridge, which returns early while an error shows, and how the screen
+ * calls these pieces). TvPlayerBackTest holds the Back ladder.
  * Runs on the debug variant only, as every Robolectric suite in this module.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -56,10 +56,14 @@ class TvPlayerErrorFocusTest {
     private val actions = mutableListOf<String>()
     private lateinit var view: View
     private var showingError by mutableStateOf(false)
+    private var message by mutableStateOf("The play stopped.")
+    private var secondaryLabel by mutableStateOf<String?>(null)
 
     /** The player as it is when a play stops: root focused, then the error. */
-    private fun showStop(secondaryLabel: String?) {
+    private fun showStop(secondaryLabel: String?, settle: Boolean = true) {
+        this.secondaryLabel = secondaryLabel
         composeRule.setContent {
+            val secondaryLabel = this.secondaryLabel
             view = LocalView.current
             val rootFocus = remember { FocusRequester() }
             val errorFocus = remember { FocusRequester() }
@@ -68,7 +72,7 @@ class TvPlayerErrorFocusTest {
                 Box(Modifier.fillMaxSize().tvPlayerRootFocusTarget(rootFocus, showingError) {}) {
                     if (showingError) {
                         TvPlayerErrorScreen(
-                            message = "The play stopped.",
+                            message = message,
                             onRetry = { actions += "retry" },
                             secondaryActionLabel = secondaryLabel,
                             onSecondaryAction = secondaryLabel?.let { { actions += "secondary" } },
@@ -82,6 +86,7 @@ class TvPlayerErrorFocusTest {
             LaunchedEffect(Unit) { rootFocus.requestFocus() }
         }
         composeRule.waitForIdle()
+        if (!settle) return
         composeRule.runOnIdle { showingError = true }
         composeRule.waitForIdle()
     }
@@ -137,6 +142,63 @@ class TvPlayerErrorFocusTest {
     }
 
     @Test
+    fun selectInTheFrameTheErrorAppearsRunsRetry() {
+        val switchLabel = context.getString(CommonR.string.player_error_switchToAutomatic)
+        showStop(switchLabel, settle = false)
+        // Frame by frame to the first one that shows the buttons: nothing after it has had time to run.
+        composeRule.mainClock.autoAdvance = false
+        composeRule.runOnUiThread { showingError = true }
+        var frames = 0
+        while (composeRule.onAllNodes(hasText(retryLabel) and hasClickAction()).fetchSemanticsNodes().isEmpty()) {
+            check(++frames <= 10) { "the error screen did not appear" }
+            composeRule.mainClock.advanceTimeByFrame()
+        }
+
+        composeRule.runOnUiThread {
+            view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
+            view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
+        }
+
+        assertEquals(listOf("retry"), actions)
+    }
+
+    @Test
+    fun anotherErrorPutsFocusBackOnRetry() {
+        val switchLabel = context.getString(CommonR.string.player_error_switchToAutomatic)
+        showStop(switchLabel)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        button(switchLabel).assertIsFocused()
+
+        // A one-button error takes the stop's place: the focused button is gone.
+        composeRule.runOnIdle {
+            message = "Playback failed."
+            secondaryLabel = null
+        }
+        composeRule.waitForIdle()
+
+        button(retryLabel).assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(listOf("retry"), actions)
+    }
+
+    @Test
+    fun anotherTwoButtonErrorMovesFocusFromItsSecondButtonToRetry() {
+        val switchLabel = context.getString(CommonR.string.player_error_switchToAutomatic)
+        val tryAnyway = context.getString(CommonR.string.player_tryAnyway)
+        showStop(switchLabel)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+
+        composeRule.runOnIdle {
+            message = "The server cannot be reached."
+            secondaryLabel = tryAnyway
+        }
+        composeRule.waitForIdle()
+
+        button(retryLabel).assertIsFocused()
+        button(tryAnyway).assertIsNotFocused()
+    }
+
+    @Test
     fun backFromAButtonIsLeftForTheBackHandler() {
         val switchLabel = context.getString(CommonR.string.player_error_switchToAutomatic)
         showStop(switchLabel)
@@ -146,16 +208,6 @@ class TvPlayerErrorFocusTest {
         button(retryLabel).assertIsFocused()
         button(switchLabel).assertIsNotFocused()
         assertTrue(actions.isEmpty())
-    }
-
-    @Test
-    fun backLeavesAnErrorScreenInsteadOfHidingControlsThatAreNotDrawn() {
-        // A play starts with its controls marked visible; a start that fails shows the error over them.
-        assertFalse(tvPlayerBackHidesControls(showControls = true, isPaused = false, showingError = true))
-        // A running play is as before: Back hides the controls first, and leaves when paused.
-        assertTrue(tvPlayerBackHidesControls(showControls = true, isPaused = false, showingError = false))
-        assertFalse(tvPlayerBackHidesControls(showControls = true, isPaused = true, showingError = false))
-        assertFalse(tvPlayerBackHidesControls(showControls = false, isPaused = false, showingError = false))
     }
 
     @Test

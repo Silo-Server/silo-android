@@ -904,16 +904,17 @@ fun TvPlayerScreen(
     // player root, which must own focus while the overlay is hidden.
     suspend fun refocusAfterPillHides() {
         // Under an error screen, its first button stands in for the root.
-        val current = viewModel.uiState.value
-        val errorShown = current.error != null
-        if (current.showControls && !errorShown) {
+        // Asked on each attempt: an error can arrive while this waits, and a
+        // request to the root would then land on a button picked by geometry.
+        fun errorShown() = viewModel.uiState.value.error != null
+        if (viewModel.uiState.value.showControls && !errorShown()) {
             requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Scrubber)
         } else {
             requestFocusUntilObserved(
                 maxAttempts = TvContentInitialFocusMaxAttempts,
                 awaitAttempt = { withFrameNanos { } },
-                requestFocus = { (if (errorShown) errorFocus else rootFocus).requestFocus(FocusDirection.Enter) },
-                isFocused = { if (errorShown) errorHasFocus else playerRootHasFocus },
+                requestFocus = { (if (errorShown()) errorFocus else rootFocus).requestFocus(FocusDirection.Enter) },
+                isFocused = { if (errorShown()) errorHasFocus else playerRootHasFocus },
             )
         }
     }
@@ -1271,51 +1272,37 @@ fun TvPlayerScreen(
                 "scrubbing=${state.isScrubbing} menu=$hudMenu detail=$playbackDetail " +
                 "cleanSeek=$cleanSeekRate paused=${state.isPaused}"
         }
-        when {
-            consumePillAnsweredBackPress() -> Unit
-            cleanSeekRate != 0 -> stopCleanPlaybackSeek()
-            state.isScrubbing -> viewModel.cancelScrub()
-            // Below the seek/scrub entries deliberately: a Back during a scrub
-            // belongs to the scrub. Above the overlays because the countdown is
-            // the most transient thing on screen. Handled HERE and not only in
-            // the legacy key bridge — on API 36 Back never reaches
-            // dispatchKeyEvent, so a countdown Back would otherwise fall
-            // through to hiding the controls or exiting the player. Only the
-            // timed pills take Back, and only while on screen: the HUD and Up
-            // Next do not compose them, and Back there belongs to them.
-            // Consumed whatever dismiss returns: where the key bridge also sees
-            // Back, it has already dismissed the pill by the time this runs,
-            // and the press must not fall through to an exit.
-            latestIntroSkipState.isTimed && !state.hudOpen && !state.showNextUp -> {
-                viewModel.onDismissIntroPrompt()
-            }
-            latestSegmentSkipState.isTimed && !state.hudOpen && !state.showNextUp -> {
-                viewModel.onDismissSegmentPrompt()
-            }
-            // Same rank as the intro pill, while it is on screen (the HUD and
-            // Up Next do not compose it). Falls through when the pill went
-            // away first and did not consume the press.
-            bufferingPill.isVisible && !state.hudOpen && !state.showNextUp &&
-                viewModel.onBufferingBack() -> Unit
-            lowerQuality != null && !state.showControls -> qualityOffer.dismissed = true
-            // On the Up-Next overlay, Back exits the player (matches tvOS, where
-            // the Up-Next "Back" button dismisses the whole player).
-            state.showNextUp -> leavePlayerOnTv()
-            state.hudOpen -> viewModel.closeHUD()
-            showPartyPanel -> showPartyPanel = false
-            // While PLAYING, Back steps controls -> hidden before exiting.
-            // While PAUSED, hiding controls would just strand a frozen frame,
-            // so Back falls through to the exit (or room-leave) flow instead —
-            // Apple parity (silo-apple f12a928). The same under an error
-            // screen, where the controls are not drawn.
-            tvPlayerBackHidesControls(state.showControls, state.isPaused, showingError) ->
-                viewModel.setControlsVisible(false)
-            // In a party: Back opens the party panel over the retained
-            // player (Leave, and for the host Stop and End). Never an exit.
-            watchParty != null -> showPartyPanel = true
-            else -> {
-                leavePlayerOnTv()
-            }
+        val step = tvPlayerBackStep(
+            TvPlayerBackState(
+                cleanSeeking = cleanSeekRate != 0,
+                scrubbing = state.isScrubbing,
+                introPromptTimed = latestIntroSkipState.isTimed,
+                segmentPromptTimed = latestSegmentSkipState.isTimed,
+                bufferingPillVisible = bufferingPill.isVisible,
+                qualityOffered = lowerQuality != null,
+                showNextUp = state.showNextUp,
+                hudOpen = state.hudOpen,
+                partyPanelOpen = showPartyPanel,
+                showControls = state.showControls,
+                paused = state.isPaused,
+                inWatchParty = watchParty != null,
+                showingError = showingError,
+            ),
+            pillAnsweredThisPress = ::consumePillAnsweredBackPress,
+            bufferingPillTakesBack = viewModel::onBufferingBack,
+        )
+        when (step) {
+            TvPlayerBackStep.Answered -> Unit
+            TvPlayerBackStep.StopCleanSeek -> stopCleanPlaybackSeek()
+            TvPlayerBackStep.CancelScrub -> viewModel.cancelScrub()
+            TvPlayerBackStep.DismissIntroPrompt -> viewModel.onDismissIntroPrompt()
+            TvPlayerBackStep.DismissSegmentPrompt -> viewModel.onDismissSegmentPrompt()
+            TvPlayerBackStep.DismissQualityOffer -> qualityOffer.dismissed = true
+            TvPlayerBackStep.CloseHud -> viewModel.closeHUD()
+            TvPlayerBackStep.ClosePartyPanel -> showPartyPanel = false
+            TvPlayerBackStep.HideControls -> viewModel.setControlsVisible(false)
+            TvPlayerBackStep.OpenPartyPanel -> showPartyPanel = true
+            TvPlayerBackStep.Leave -> leavePlayerOnTv()
         }
     }
 
