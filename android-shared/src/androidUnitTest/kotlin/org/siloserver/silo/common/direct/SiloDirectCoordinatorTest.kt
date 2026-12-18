@@ -1662,7 +1662,7 @@ class SiloDirectCoordinatorTest {
         client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
         val waited = async { direct.openSpeedProbe(own, 500, "bearer") }
         advanceTimeBy(SiloDirectCoordinator.PROBE_PATH_WAIT_MS + 1)
-        assertEquals(DirectProbeOpening.Unavailable, waited.await())
+        assertEquals(direct.speedClientKey(), assertIs<DirectProbeOpening.Unavailable>(waited.await()).clientKey)
         assertEquals(1, client.calls.count { it.startsWith("openProbe") })
 
         client.calls.clear()
@@ -1671,7 +1671,7 @@ class SiloDirectCoordinatorTest {
         client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
         client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
         client.probeAnswers += "http://127.0.0.1:9/p/never"
-        assertEquals(DirectProbeOpening.Unavailable, direct.openSpeedProbe(own, 500, "bearer"))
+        assertIs<DirectProbeOpening.Unavailable>(direct.openSpeedProbe(own, 500, "bearer"))
         assertEquals(2, client.calls.count { it.startsWith("openProbe") })
 
         // Any other failure is not retried, and is not "no path".
@@ -1713,6 +1713,22 @@ class SiloDirectCoordinatorTest {
         runCurrent()
         assertEquals(key, direct.speedClientKey())
         assertNull(coordinator().speedClientKey())
+    }
+
+    @Test
+    fun `an opening names the client that answered it, and does not print the name`() = runTest {
+        val direct = started()
+        val client = clients.single()
+        val key = assertNotNull(direct.speedClientKey())
+        val opened = assertIs<DirectProbeOpening.Opened>(direct.openSpeedProbe(own, 500, "bearer"))
+        assertEquals(key, opened.clientKey)
+
+        client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
+        val waited = async { direct.openSpeedProbe(own, 500, "bearer") }
+        advanceTimeBy(SiloDirectCoordinator.PROBE_PATH_WAIT_MS + 1)
+        val noPath = assertIs<DirectProbeOpening.Unavailable>(waited.await())
+        assertEquals(key, noPath.clientKey)
+        assertTrue(key !in "$opened $noPath")
     }
 
     @Test

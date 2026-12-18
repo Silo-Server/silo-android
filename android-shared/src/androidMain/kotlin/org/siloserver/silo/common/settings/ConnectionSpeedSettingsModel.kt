@@ -25,6 +25,7 @@ import org.siloserver.silo.common.player.PlaybackNetworkSnapshot
 import org.siloserver.silo.common.player.probe.BandwidthEstimate
 import org.siloserver.silo.common.direct.DirectSpeedComparison
 import org.siloserver.silo.common.player.probe.BandwidthProbeScheduler
+import org.siloserver.silo.common.player.probe.DirectDrop
 import org.siloserver.silo.common.player.probe.DirectLegOutcome
 import org.siloserver.silo.common.player.probe.ProbeOutcome
 import org.siloserver.silo.common.player.probe.skipsBandwidthProbe
@@ -90,20 +91,20 @@ data class DirectSpeedRow(val reading: ConnectionSpeedReading? = null, val unava
  * connection ([leg]), else the bundle's direct reading, dated by its own age
  * as of [readAtEpochMs], the time [comparison] was read. It names the network
  * the leg ran on when it is the reading that leg took, else none ("this
- * connection"). A reading that began before [droppedBeforeUnixMs], when a leg
- * last found no direct connection, no longer stands and is not shown.
+ * connection"). A reading [drop] drops, one from before a leg last found no
+ * direct connection, no longer stands and is not shown.
  */
 internal fun directSpeedRow(
     hasClient: Boolean,
     leg: DirectLegOutcome?,
     comparison: DirectSpeedComparison?,
     readAtEpochMs: Long,
-    droppedBeforeUnixMs: Long? = null,
+    drop: DirectDrop? = null,
 ): DirectSpeedRow? {
     if (!hasClient) return null
     if (leg == DirectLegOutcome.Unavailable) return DirectSpeedRow(unavailable = true)
     val held = comparison?.direct
-        ?.takeUnless { droppedBeforeUnixMs != null && it.startedUnixMs < droppedBeforeUnixMs }
+        ?.takeUnless { drop?.drops(it.startedUnixMs) == true }
         ?: return DirectSpeedRow()
     val transport = (leg as? DirectLegOutcome.Measured)?.takeIf { it.startedUnixMs == held.startedUnixMs }?.transport
     return DirectSpeedRow(

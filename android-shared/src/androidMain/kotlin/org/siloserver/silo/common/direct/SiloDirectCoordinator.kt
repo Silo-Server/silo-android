@@ -681,27 +681,30 @@ class SiloDirectCoordinator(
      * meanwhile, is [DirectProbeOpening.Failed]: it says nothing of the path.
      */
     suspend fun openSpeedProbe(scope: AuthScopeSnapshot, sizeBytes: Long, bearer: String): DirectProbeOpening {
-        val bound = withContext(confined) { speedClient(scope)?.let { DirectBinding(it, generation, ::isServed) } }
-            ?: return DirectProbeOpening.NoLeg
+        // The client and its key in one read: what the leg finds is filed under the client that opened it.
+        val (bound, key) = withContext(confined) {
+            val key = targetKey?.storageKey ?: return@withContext null
+            speedClient(scope)?.let { DirectBinding(it, generation, ::isServed) to key }
+        } ?: return DirectProbeOpening.NoLeg
         var retried = false
         while (true) {
             try {
                 val probe = bound.client.openProbe(sizeBytes, bearer)
-                return if (isServed(bound)) DirectProbeOpening.Opened(probe, bound) else DirectProbeOpening.Failed
+                return if (isServed(bound)) DirectProbeOpening.Opened(probe, bound, key) else DirectProbeOpening.Failed
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 log("speed probe not opened: ${nameOf(e)}")
                 if ((e as? SiloDirectException)?.code != ErrorCode.NOT_READY) return DirectProbeOpening.Failed
                 // A client replaced meanwhile answers for no one's path.
-                if (retried) return if (isServed(bound)) DirectProbeOpening.Unavailable else DirectProbeOpening.Failed
+                if (retried) return if (isServed(bound)) DirectProbeOpening.Unavailable(key) else DirectProbeOpening.Failed
             }
             retried = true
             val pathUp = withTimeoutOrNull(PROBE_PATH_WAIT_MS) {
                 _state.first { !isServed(bound) || it.status?.path == DIRECT_PATH }
             }
             if (!isServed(bound)) return DirectProbeOpening.Failed
-            if (pathUp == null) return DirectProbeOpening.Unavailable
+            if (pathUp == null) return DirectProbeOpening.Unavailable(key)
         }
     }
 

@@ -188,8 +188,14 @@ sealed interface DirectProbeOpening {
     /** No client serves the identity, or the Local route is active: no Direct leg, and nothing was asked of the bundle. */
     data object NoLeg : DirectProbeOpening
 
-    /** The bundle found no direct path: `not_ready` again after the wait, or no path within it. */
-    data object Unavailable : DirectProbeOpening
+    /**
+     * The bundle found no direct path: `not_ready` again after the wait, or no
+     * path within it. [clientKey] names the client that answered
+     * ([SiloDirectCoordinator.speedClientKey]).
+     */
+    class Unavailable(val clientKey: String) : DirectProbeOpening {
+        override fun toString(): String = "Unavailable(<redacted>)"
+    }
 
     /**
      * Not opened for a reason that says nothing of the path: no media
@@ -198,8 +204,8 @@ sealed interface DirectProbeOpening {
      */
     data object Failed : DirectProbeOpening
 
-    /** Opened by the client [binding] names: the leg's reading goes to that client alone. */
-    class Opened(val probe: DirectProbeUrl, val binding: DirectBinding) : DirectProbeOpening {
+    /** Opened by the client [binding] and [clientKey] name: the leg's reading goes to that client alone. */
+    class Opened(val probe: DirectProbeUrl, val binding: DirectBinding, val clientKey: String) : DirectProbeOpening {
         override fun toString(): String = "Opened(<redacted>)"
     }
 }

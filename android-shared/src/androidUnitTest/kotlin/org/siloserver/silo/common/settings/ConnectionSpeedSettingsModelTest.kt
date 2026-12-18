@@ -100,8 +100,8 @@ class ConnectionSpeedSettingsModelTest {
         override suspend fun runsDirectLeg(scope: AuthScopeSnapshot) = runsLeg
         override suspend fun openProbe(scope: AuthScopeSnapshot, sizeBytes: Long) = when {
             !runsLeg -> DirectProbeOpening.NoLeg
-            noPath -> DirectProbeOpening.Unavailable
-            else -> DirectProbeOpening.Opened(DirectProbeUrl("http://127.0.0.1:1/probe"), binding())
+            noPath -> DirectProbeOpening.Unavailable(checkNotNull(key))
+            else -> DirectProbeOpening.Opened(DirectProbeUrl("http://127.0.0.1:1/probe"), binding(), checkNotNull(key))
         }
         override suspend fun record(scope: AuthScopeSnapshot, reading: Reading) = Unit
         override suspend fun recordDirect(binding: DirectBinding, reading: Reading) {
