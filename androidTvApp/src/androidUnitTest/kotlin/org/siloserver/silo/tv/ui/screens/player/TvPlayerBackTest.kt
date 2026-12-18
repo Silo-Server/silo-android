@@ -63,6 +63,8 @@ class TvPlayerBackTest {
         // Neither composes the prompts, so Back there is theirs.
         assertEquals(TvPlayerBackStep.CloseHud, step(prompts.copy(hudOpen = true), bufferingPillTakesBack = true))
         assertEquals(TvPlayerBackStep.Leave, step(prompts.copy(showNextUp = true), bufferingPillTakesBack = true))
+        // A lower-quality offer still takes the press before Up Next does, with the controls down.
+        assertEquals(TvPlayerBackStep.DismissQualityOffer, step(nothingUp.copy(qualityOffered = true, showNextUp = true)))
         // Up Next leaves the player even with the menu marked open and in a party.
         assertEquals(TvPlayerBackStep.Leave, step(nothingUp.copy(showNextUp = true, hudOpen = true, inWatchParty = true)))
         assertEquals(TvPlayerBackStep.CloseHud, step(nothingUp.copy(hudOpen = true, partyPanelOpen = true, showControls = true)))

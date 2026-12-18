@@ -59,8 +59,10 @@ internal fun tvPlayerRootKeyRevealsControls(
 
 /**
  * The player's error screen. [focusRequester] lands on its first button,
- * Retry where there is one, and focus goes there as the screen appears and
- * again when another error takes its place.
+ * Retry where there is one. Focus goes there as the screen appears, and again
+ * when its buttons change: another error has taken the place of the one that
+ * showed. Not when only the text changes, which the Direct stop's does while it
+ * stays up; focus then stays where the viewer put it.
  */
 @Composable
 internal fun TvPlayerErrorScreen(
@@ -72,7 +74,7 @@ internal fun TvPlayerErrorScreen(
     hasFocus: () -> Boolean,
     onHasFocusChange: (Boolean) -> Unit,
 ) {
-    LaunchedEffect(focusRequester, message, secondaryActionLabel) {
+    LaunchedEffect(focusRequester, secondaryActionLabel) {
         var asked = false
         requestFocusUntilObserved(
             maxAttempts = TvContentInitialFocusMaxAttempts,
@@ -84,8 +86,8 @@ internal fun TvPlayerErrorScreen(
                 asked = true
                 focusRequester.requestFocus()
             },
-            // Not before the first request: another error may have left focus
-            // on the second button, and it belongs on the first.
+            // Not before the first request: with other buttons under it,
+            // focus on what was the second one belongs on the first.
             isFocused = { asked && hasFocus() },
         )
     }

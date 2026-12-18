@@ -1286,7 +1286,9 @@ fun TvPlayerScreen(
                 showControls = state.showControls,
                 paused = state.isPaused,
                 inWatchParty = watchParty != null,
-                showingError = showingError,
+                // As it is at the press, like the rest: the composition can
+                // be a frame behind an error that just came or went.
+                showingError = state.error != null,
             ),
             pillAnsweredThisPress = ::consumePillAnsweredBackPress,
             bufferingPillTakesBack = viewModel::onBufferingBack,

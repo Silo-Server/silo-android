@@ -199,6 +199,21 @@ class TvPlayerErrorFocusTest {
     }
 
     @Test
+    fun aChangedTextOfTheSameErrorLeavesFocusWhereItIs() {
+        val switchLabel = context.getString(CommonR.string.player_error_switchToAutomatic)
+        showStop(switchLabel)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+
+        // The Direct stop's text follows Silo Direct while it shows; its buttons stay.
+        composeRule.runOnIdle { message = "This account has reached its limit of devices." }
+        composeRule.waitForIdle()
+
+        button(switchLabel).assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(listOf("secondary"), actions)
+    }
+
+    @Test
     fun backFromAButtonIsLeftForTheBackHandler() {
         val switchLabel = context.getString(CommonR.string.player_error_switchToAutomatic)
         showStop(switchLabel)
