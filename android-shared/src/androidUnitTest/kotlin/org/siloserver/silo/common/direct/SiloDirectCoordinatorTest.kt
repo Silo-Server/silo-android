@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
@@ -17,12 +18,14 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.Assume.assumeTrue
 import org.siloserver.direct.ConnectionPath
 import org.siloserver.direct.ErrorCode
 import org.siloserver.direct.FailureReason
 import org.siloserver.direct.Intent
 import org.siloserver.direct.MediaTransport
 import org.siloserver.direct.SiloDirectException
+import org.siloserver.silo.common.BuildConfig
 
 class SiloDirectCoordinatorTest {
 
@@ -1725,7 +1728,129 @@ class SiloDirectCoordinatorTest {
         assertEquals(held, direct.speedComparison())
     }
 
+    // Debug switch: a direct path that never comes up
+
+    @Test
+    fun `the unreachable switch off hands over the document as fetched`() = runTest {
+        server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST)
+        val direct = started()
+        assertFalse(direct.unreachable)
+        assertEquals(listOf("capability $WITH_API_HOST"), clients.single().calls.filter { it.startsWith("capability") })
+        assertTrue(logs.none { it.startsWith("debug:") })
+    }
+
+    @Test
+    fun `the unreachable switch takes effect in a debug build and does nothing in a release build`() = runTest {
+        repeat(2) { server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST) }
+        val direct = started()
+        direct.debugUnreachable(true)
+        runCurrent()
+        // A release variant runs these tests too: there the call returns before it changes anything.
+        assertEquals(BuildConfig.DEBUG, direct.unreachable)
+        assertEquals(BuildConfig.DEBUG, direct.unreachableHandedOver)
+        val handed = if (BuildConfig.DEBUG) unreachableCapability(WITH_API_HOST) else WITH_API_HOST
+        assertEquals("capability $handed", clients.single().calls.last { it.startsWith("capability") })
+        assertEquals(if (BuildConfig.DEBUG) 2 else 1, server.capabilityCalls)
+    }
+
+    @Test
+    fun `turning the unreachable switch on and off fetches and hands over again`() = runTest {
+        assumeTrue(BuildConfig.DEBUG) // the switch is not in a release build
+        repeat(3) { server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST) }
+        val direct = started()
+        val client = clients.single()
+
+        direct.debugUnreachable(true)
+        runCurrent()
+        assertTrue(direct.unreachable)
+        assertEquals(2, server.capabilityCalls)
+        assertEquals("capability ${unreachableCapability(WITH_API_HOST)}", client.calls.last())
+        assertNotEquals(WITH_API_HOST, unreachableCapability(WITH_API_HOST))
+        assertEquals(1, logs.count { it.startsWith("debug:") })
+        // The log line names no key.
+        assertTrue(logs.none { "nodekey:" in it })
+
+        // The same value again changes nothing.
+        direct.debugUnreachable(true)
+        runCurrent()
+        assertEquals(2, server.capabilityCalls)
+
+        direct.debugUnreachable(false)
+        runCurrent()
+        assertFalse(direct.unreachable)
+        assertEquals(3, server.capabilityCalls)
+        assertEquals("capability $WITH_API_HOST", client.calls.last())
+        assertEquals(1, clients.size)
+    }
+
+    @Test
+    fun `the status tells the switch from what the client was handed`() = runTest {
+        assumeTrue(BuildConfig.DEBUG) // the switch is not in a release build
+        // The first fetch brings the document; the fetch the switch asks for fails.
+        server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST)
+        server.capabilityAnswers += CapabilityAnswer.Failed("503")
+        server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST)
+        val direct = started()
+        assertFalse(direct.unreachableHandedOver)
+
+        direct.debugUnreachable(true)
+        runCurrent()
+        assertTrue(direct.unreachable)
+        assertFalse(direct.unreachableHandedOver, "the client still holds the document as fetched: $logs")
+        assertTrue(logs.none { it.startsWith("debug:") }, "$logs")
+
+        // The next fetch that brings one hands over the rewritten document.
+        direct.invalidateCapability()
+        runCurrent()
+        assertTrue(direct.unreachableHandedOver, "$logs")
+        assertEquals(1, logs.count { it.startsWith("debug:") }, "$logs")
+    }
+
+    @Test
+    fun `with the switch on, a document with nothing to replace is handed over as fetched and logs no rewrite`() = runTest {
+        assumeTrue(BuildConfig.DEBUG) // the switch is not in a release build
+        val noApiHost = WITH_API_HOST.replace("\"host_id\":\"api\"", "\"host_id\":\"other\"")
+        server.capabilityAnswers += CapabilityAnswer.Document(noApiHost)
+        server.capabilityAnswers += CapabilityAnswer.Document(noApiHost)
+        val direct = started()
+        direct.debugUnreachable(true)
+        runCurrent()
+        assertTrue(direct.unreachable)
+        assertFalse(direct.unreachableHandedOver)
+        assertEquals("capability $noApiHost", clients.single().calls.last { it.startsWith("capability") })
+        assertTrue(logs.none { it.startsWith("debug:") }, "$logs")
+    }
+
+    @Test
+    fun `what the client was handed is forgotten with the client`() = runTest {
+        assumeTrue(BuildConfig.DEBUG) // the switch is not in a release build
+        repeat(2) { server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST) }
+        val direct = started()
+        direct.debugUnreachable(true)
+        runCurrent()
+        assertTrue(direct.unreachableHandedOver)
+
+        // No account, no client: nothing holds the changed document. The switch itself stays as it was set.
+        direct.update(null)
+        runCurrent()
+        assertFalse(direct.unreachableHandedOver, "$logs")
+        assertTrue(direct.unreachable)
+    }
+
+    @Test
+    fun `with the switch on, a client made later is handed the rewritten document`() = runTest {
+        assumeTrue(BuildConfig.DEBUG) // the switch is not in a release build
+        server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST)
+        val direct = coordinator()
+        direct.debugUnreachable(true)
+        runCurrent()
+        direct.update(account)
+        runCurrent()
+        assertEquals("capability ${unreachableCapability(WITH_API_HOST)}", clients.single().calls.last())
+    }
+
     private companion object {
         const val AVAILABLE = """{"state":"available","allowed":true,"hosts":[]}"""
+        val WITH_API_HOST = DirectUnreachableTest.DOCUMENT
     }
 }

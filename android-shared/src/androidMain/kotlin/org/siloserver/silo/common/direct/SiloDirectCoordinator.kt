@@ -25,6 +25,7 @@ import org.siloserver.direct.Intent
 import org.siloserver.direct.PlanRoute
 import org.siloserver.direct.Reading
 import org.siloserver.direct.SiloDirectException
+import org.siloserver.silo.common.BuildConfig
 import org.siloserver.silo.model.playback.MediaTransportBinding
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.repository.MediaTransportAdvice
@@ -938,6 +939,7 @@ class SiloDirectCoordinator(
         capabilityFailed = false
         localRouteActive = false
         enrolled = false
+        if (BuildConfig.DEBUG) unreachableHandedOver = false
         publish(reason)
         return stopped
     }
@@ -1100,8 +1102,46 @@ class SiloDirectCoordinator(
     }
 
     private suspend fun handOver(to: DirectClient, document: String) = guarded("capability") {
-        to.setCapability(document)
+        var handed = document
+        if (BuildConfig.DEBUG && unreachable) handed = unreachableCapability(document)
+        to.setCapability(handed)
+        if (BuildConfig.DEBUG) {
+            unreachableHandedOver = handed !== document
+            if (unreachableHandedOver) log("debug: capability handed over with an API host key no host has")
+        }
         log("capability handed over")
+    }
+
+    /**
+     * Debug builds only: whether each capability handover replaces the API
+     * host's node key with one no host has ([unreachableCapability]), so the
+     * direct path never comes up while enrollment and the engine stay real.
+     * Held in memory alone: a new process starts with it off.
+     */
+    @Volatile
+    var unreachable = false
+        private set
+
+    /**
+     * Debug builds only: whether the document the client holds is one with the
+     * key replaced. It differs from [unreachable] until a fetch has brought a
+     * document after the switch changed (a fetch that fails, an account with
+     * none), and for a document that offered nothing to replace.
+     */
+    @Volatile
+    var unreachableHandedOver = false
+        private set
+
+    /** Debug builds only: sets [unreachable] and fetches the document again, so the client is handed the changed one. */
+    fun debugUnreachable(on: Boolean) {
+        if (!BuildConfig.DEBUG) return
+        scope.launch {
+            if (unreachable == on) return@launch
+            unreachable = on
+            // What the search found belongs to the other state of the switch.
+            search.rearm("debug switch")
+            lifecycle.withLock { fetchCapability() }
+        }
     }
 
     // Status and actions
