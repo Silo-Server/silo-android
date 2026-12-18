@@ -49,9 +49,11 @@ fun interface PlaybackMediaTransport {
      * Direct-only device alone: the one wait such a start makes, before its
      * journal lock, and only while [followsRuleFive] answers true. It waits
      * as [awaitDirect] does for the stored connection path and the client,
-     * never for Direct on an Automatic device. Asks no advice.
+     * never for Direct on an Automatic device. Asks no advice. Answers
+     * whether it made that wait for [scope] (false: the start did not follow
+     * rule 5 then, and nothing was waited for).
      */
-    suspend fun awaitRuleFive(scope: AuthScopeSnapshot) = Unit
+    suspend fun awaitRuleFive(scope: AuthScopeSnapshot): Boolean = false
 
     /**
      * Whether a start [scope] sends must follow Silo rule 5, as the setting

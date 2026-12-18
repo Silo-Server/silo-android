@@ -1694,6 +1694,10 @@ class TvPlayerViewModel(
         contentLoadGeneration++
         startInFlight.cancel()
         contentLoadJob?.cancel()
+        // A Retry or a version switch already under way (restartLoad suspends on its stale
+        // session's stop before it loads) would load over the stop. A restart's own load is
+        // launched as this job afterwards, from [then].
+        versionSwitchJob?.cancel()
         nextUpTransitionGate.cancel()
         recoveryJob?.cancel()
         outageRecoveryJob?.cancel()

@@ -437,9 +437,13 @@ open class PlaybackSessionManager(
      * While a replacement is installed whose publication is deferred: its
      * playback attempt, and the attempt the screen still shows ([shown],
      * null when none of this manager's). Read with no lock ([onScreen]), so
-     * it is written before the replacement is installed and cleared only once
-     * the attempt the screen shows again is back: every state a reader can
-     * see between the two writes names the attempt on screen. Unlike
+     * it is written before the replacement is installed, and cleared either
+     * once the attempt the screen shows is back as the active one (a
+     * rollback, a stop of that attempt, a deferred start that ends without
+     * its publication), or when the replacement itself is on screen from
+     * then on (its confirmation, a later install that is not deferred, the
+     * settle timeout's rollback): every state a reader can see between the
+     * two writes names the attempt on screen. Unlike
      * [pendingVideoPublication], it is also set for a start whose first plan
      * is replanned before its publication is deferred.
      */
@@ -1626,6 +1630,8 @@ open class PlaybackSessionManager(
          * [videoAttemptMutex].
          */
         var leasedSessionId: String? = null
+        // The attempt this start holds the screen for ([deferredScreen]) before its publication is deferred.
+        var heldForAttemptId: String? = null
         try {
             if (progressPersistence == ProgressPersistenceV3.CLIENT && startPosition == null) {
                 return@withLock ApiResult.Error(
@@ -1827,6 +1833,7 @@ open class PlaybackSessionManager(
                             // Deferred: the screen keeps the predecessor through the replan below,
                             // whose network calls come before the publication is.
                             if (deferPublication) {
+                                heldForAttemptId = active.playbackAttemptId
                                 deferScreen(active.playbackAttemptId, predecessorForPublication) { activeVideoAttempt.set(active) }
                             } else {
                                 activeVideoAttempt.set(active)
@@ -1855,6 +1862,7 @@ open class PlaybackSessionManager(
                         )
                         if (deferPublication) {
                             var abandonedSessionId: String? = null
+                            var reverted = false
                             videoAttemptMutex.withLock {
                                 val replacement = activeVideoAttempt.get()
                                 val ready = replanResult is ApiResult.Success &&
@@ -1871,11 +1879,16 @@ open class PlaybackSessionManager(
                                         abandonedSessionId = active.sessionId
                                     }
                                     endDeferredScreen { revertRenderedPlanKeepingCursor(predecessorForPublication) }
+                                    reverted = true
                                     predecessorForPublication?.let {
                                         passthroughSuppression.beginAttempt(it.planAttemptKey)
                                     }
                                 }
                             }
+                            // The predecessor is on screen again with no adoption of its own: a replan that
+                            // failed at once left no attempt active meanwhile, so a change of the Local route
+                            // or the setting then judged nothing. It is judged now, as after a rollback.
+                            if (reverted) checkLocalRoute()
                             // The lock above decided this id's fate. Either it
                             // was abandoned — in which case the lease names it
                             // until the stop is acknowledged — or it is the
@@ -1916,6 +1929,9 @@ open class PlaybackSessionManager(
             }
         } finally {
             finishContentReset()
+            // However the start ended (a failure, a cancellation at any suspension point), the
+            // hold it took does not outlive it unless its publication is pending.
+            heldForAttemptId?.let { withContext(NonCancellable) { endHoldWithoutPublication(it) } }
             // NonCancellable because this runs precisely when the surrounding
             // work was cancelled. Failures stay queued in orphanedSessionIds so
             // the next content reset drains them.
@@ -1925,6 +1941,26 @@ open class PlaybackSessionManager(
                 }
             }
         }
+    }
+
+    /**
+     * Ends the hold a deferred start took for [attemptId] when no publication
+     * of that attempt is pending: the attempt the screen shows is put back as
+     * the active one first, then the hold ends ([endDeferredScreen]), and it is
+     * judged again. Nothing when the hold names another attempt.
+     */
+    private suspend fun endHoldWithoutPublication(attemptId: String) {
+        val ended = videoAttemptMutex.withLock {
+            val held = deferredScreen?.takeIf { it.replacementAttemptId == attemptId } ?: return@withLock false
+            if (pendingVideoPublication?.replacement?.playbackAttemptId == attemptId) return@withLock false
+            endDeferredScreen {
+                val active = activeVideoAttempt.get()
+                if (active == null || active.playbackAttemptId == attemptId) revertRenderedPlanKeepingCursor(held.shown)
+            }
+            held.shown?.let { passthroughSuppression.beginAttempt(it.planAttemptKey) }
+            true
+        }
+        if (ended) checkLocalRoute()
     }
 
     private fun newActiveAttempt(
@@ -1989,7 +2025,8 @@ open class PlaybackSessionManager(
             return
         }
         val shown = predecessor?.takeIf { it.sessionId != replacement.sessionId }
-        // The publication first, then the attempt: a check between them sees the screen's.
+        // The publication and the hold first, then the attempt: a check between them reads the
+        // hold with the attempt still on screen ([onScreen] reads the hold, not the publication).
         pendingVideoPublication = PendingVideoPublication(replacement = replacement, predecessor = shown)
         deferScreen(replacement.playbackAttemptId, shown) { activeVideoAttempt.set(replacement) }
     }

@@ -149,6 +149,33 @@ class PlaybackPublicationSettlementIntegrationTest {
         }
 
     @Test
+    fun `the Direct stop of the session on screen stops it when the manager has already let the staged one go`() =
+        runTest {
+            val harness = SettlementHarness(
+                scope = backgroundScope,
+                starts = listOf(
+                    response(plan("session-a", 42)),
+                    response(plan("session-b", 84)),
+                ),
+            )
+            harness.startAndAdopt(fileId = 42, deferPublication = false)
+            harness.startAndAdopt(fileId = 84, deferPublication = true)
+            // The manager stops the staged B on its own (the screen refused a stop for B's route):
+            // it is back on A, while the lifecycle still holds B as its active session.
+            harness.manager.stopSession("session-b")
+            assertEquals("session-a", harness.manager.activeSessionIdForTest())
+            assertEquals("session-b", harness.lifecycle.activeSessionId())
+
+            assertTrue(harness.lifecycle.stopTerminalSessionIfCurrent("session-a", isCurrent = { true }, endStaged = true))
+            // A, on screen, is stopped on the server, not skipped as one whose ownership moved.
+            assertEquals(1, harness.stopCounts()["session-a"])
+            assertTrue((harness.stopCounts()["session-b"] ?: 0) >= 1)
+            assertEquals(null, harness.manager.activeSessionIdForTest())
+            // Nothing of B is left to report for: the lifecycle owns no session.
+            assertEquals(SessionState.Idle, harness.lifecycle.state.value)
+        }
+
+    @Test
     fun `joint rollback cancellation converges lifecycle before cancellation surfaces`() =
         runTest {
             val stopEntered = CompletableDeferred<Unit>()

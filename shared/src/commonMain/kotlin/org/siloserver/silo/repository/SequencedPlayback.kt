@@ -479,16 +479,19 @@ class SequencedPlayback(
         // the one waited for here (AuthScopeSnapshot.isSameIdentityAs: a refreshed token is the
         // same identity), and a forced regular retry, were waited for by nobody: they wait for
         // their own decision there (at most SiloDirectCoordinator.DECISION_WAIT_MS).
-        val awaited = if (regularTransport) null else tokens.snapshotCurrentScope()?.takeIf { mayAskDirect(request, it) }
-        if (awaited != null) {
-            if (request.inWatchParty) mediaTransport.awaitRuleFive(awaited) else mediaTransport.awaitDirect(awaited)
+        //
+        // A party start on an Automatic device whose path is held waits for nothing here; when the
+        // device is Direct only by the lock, its decision is waited for there, as nobody waited for it.
+        val asking = if (regularTransport) null else tokens.snapshotCurrentScope()?.takeIf { mayAskDirect(request, it) }
+        val awaited = asking?.takeIf {
+            if (request.inWatchParty) mediaTransport.awaitRuleFive(it) else { mediaTransport.awaitDirect(it); true }
         }
         return mutex.withLock { startLocked(request, expectedMetadataOwner, allowsLocalRoute, regularTransport, awaited) }
     }
 
     /**
-     * [awaited]: the identity [PlaybackMediaTransport.awaitDirect] (or, for a Watch Party start,
-     * [PlaybackMediaTransport.awaitRuleFive]) already ran for, or null with none.
+     * [awaited]: the identity whose decision [PlaybackMediaTransport.awaitDirect] (or, for a Watch
+     * Party start, [PlaybackMediaTransport.awaitRuleFive]) already waited for, or null with none.
      */
     private suspend fun startLocked(request: PlaybackStartRequestV3, expectedMetadataOwner: AuthScopeSnapshot?,
         allowsLocalRoute: Boolean, regularTransport: Boolean, awaited: AuthScopeSnapshot?): ApiResult<PlaybackDecisionResponseV3> =
@@ -554,8 +557,9 @@ class SequencedPlayback(
             var binding: MediaTransportBinding? = null
             var localOnlyStart = false
             val mayAsk = mayAskDirect(request, current)
-            // As it stands before the advice: whether a party start asks.
-            val asks = mayAsk && (!request.inWatchParty || mediaTransport.followsRuleFive(current))
+            // As it stands before the advice: whether a party start asks, and (with the read after it) the mark.
+            val ruleFiveBefore = mayAsk && mediaTransport.followsRuleFive(current)
+            val asks = mayAsk && (!request.inWatchParty || ruleFiveBefore)
             // The identity waited for before the lock, by the start's own rule (a token refreshed
             // meanwhile is the same identity): its decision is not waited for again.
             val decided = !regularTransport && current.isSameIdentityAs(awaited)
@@ -590,10 +594,16 @@ class SequencedPlayback(
                     }
                 }
             }
-            // As it stands once the advice has answered (it may have waited): an Automatic device's
+            // Automatic with its path held before the advice or once it has answered (it may have
+            // waited; a change of the setting can land on either side of it): an Automatic device's
             // regular start with no answer from Silo Direct is marked, and an attempt that asked
-            // records which setting it was sent under.
-            val automatic = mayAsk && !mediaTransport.followsRuleFive(current)
+            // records that it was sent under Automatic. Either read is enough, because a mark is
+            // never wrong: on an Automatic device it changes nothing, and on a device that is
+            // Direct only once the plan is adopted it is what lets rule 5 judge the plan (refused
+            // off the Local route, kept on it), which the setting then asks for anyway. A missing
+            // mark is what is wrong: the plan would play on over the regular path, never judged.
+            val ruleFiveAfter = mayAsk && mediaTransport.followsRuleFive(current)
+            val automatic = mayAsk && !(ruleFiveBefore && ruleFiveAfter)
             guard()
             val entry = PlaybackJournalEntry(current.serverId, current.serverUrl, loginId, accountId,
                 request.profileId, capability.installationId, request.playbackAttemptId, gated.v2Body(capability.installationId))

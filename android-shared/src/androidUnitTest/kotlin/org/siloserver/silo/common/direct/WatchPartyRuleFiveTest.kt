@@ -378,8 +378,8 @@ class WatchPartyRuleFiveTest {
     private fun kotlinx.coroutines.CoroutineScope.launchAfter(ms: Long, block: () -> Unit) =
         launch { delay(ms); block() }
 
-    /** The read of the setting a party start makes before its advice (whether it asks Silo Direct). */
-    private fun partyRead(watchParty: Boolean) = if (watchParty) listOf("followsRuleFive 0ms") else emptyList()
+    /** The read of the setting every start makes before its advice: whether a party start asks, and the mark. */
+    private val readBefore = listOf("followsRuleFive 0ms")
 
     // Item 3: after the wait made before the lock, the advice under it does not wait for the decision again
 
@@ -412,7 +412,7 @@ class WatchPartyRuleFiveTest {
                 assertEquals(DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(result).error)
             }
             assertEquals(
-                listOf("$wait ${SiloDirectCoordinator.DECISION_WAIT_MS}ms", "playback/capabilities", "account/me") + partyRead(watchParty) +
+                listOf("$wait ${SiloDirectCoordinator.DECISION_WAIT_MS}ms", "playback/capabilities", "account/me") + readBefore +
                     listOf("adviseWithoutDirect 0ms"),
                 events, "party: $watchParty",
             )
@@ -425,9 +425,9 @@ class WatchPartyRuleFiveTest {
         for (watchParty in listOf(true, false)) {
             val wait = if (watchParty) "awaitRuleFive" else "awaitDirect"
             val (calls, result) = startWithoutDirect(watchParty, set = ConnectionPath.DIRECT_ONLY, readAt = 1_000, localRoute = true)
-            // A party start reads the setting before the advice (whether it asks); every start reads it after (the mark).
+            // Every start reads the setting before the advice and after it (whether a party start asks, and the mark).
             assertEquals(
-                listOf("$wait 1000ms", "playback/capabilities", "account/me") + partyRead(watchParty) +
+                listOf("$wait 1000ms", "playback/capabilities", "account/me") + readBefore +
                     listOf("adviseWithoutDirect 0ms", "followsRuleFive 0ms", "playback/start"),
                 calls, "party: $watchParty",
             )
@@ -442,7 +442,7 @@ class WatchPartyRuleFiveTest {
             // Direct only, no client usable on this server, the route not up: the route wait, at most its bound.
             val (calls, result) = startWithoutDirect(watchParty, set = ConnectionPath.DIRECT_ONLY)
             assertEquals(
-                listOf("$wait 0ms", "playback/capabilities", "account/me") + partyRead(watchParty) +
+                listOf("$wait 0ms", "playback/capabilities", "account/me") + readBefore +
                     listOf("adviseWithoutDirect ${SiloDirectCoordinator.LOCAL_ROUTE_WAIT_MS}ms"),
                 calls, "party: $watchParty",
             )
@@ -452,7 +452,7 @@ class WatchPartyRuleFiveTest {
         val (party, _) = startWithoutDirect(watchParty = true, set = ConnectionPath.AUTOMATIC)
         assertEquals(listOf("awaitRuleFive 0ms", "playback/capabilities", "account/me", "followsRuleFive 0ms", "followsRuleFive 0ms", "playback/start"), party)
         val (ordinary, _) = startWithoutDirect(watchParty = false, set = ConnectionPath.AUTOMATIC)
-        assertEquals(listOf("playback/capabilities", "account/me", "adviseWithoutDirect 0ms", "followsRuleFive 0ms", "playback/start"), ordinary.drop(1))
+        assertEquals(listOf("playback/capabilities", "account/me", "followsRuleFive 0ms", "adviseWithoutDirect 0ms", "followsRuleFive 0ms", "playback/start"), ordinary.drop(1))
     }
 
     // Item 2: an ordinary start an Automatic device sent with no answer from Silo Direct carries the mark

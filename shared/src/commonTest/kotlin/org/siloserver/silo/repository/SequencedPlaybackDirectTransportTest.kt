@@ -78,14 +78,18 @@ class SequencedPlaybackDirectTransportTest {
         var directOnly = false
         /** The starts that read the setting. */
         val readSetting = mutableListOf<AuthScopeSnapshot>()
+        /** Answered in turn, one per read, before [directOnly]: the setting changing between two reads. */
+        val ruleFiveReads = ArrayDeque<Boolean>()
         override fun followsRuleFive(scope: AuthScopeSnapshot): Boolean {
             readSetting += scope
-            return directOnly
+            return ruleFiveReads.removeFirstOrNull() ?: directOnly
         }
         /** As the coordinator's: a party start waits only while it follows rule 5, and the wait counts in [awaited]. */
-        override suspend fun awaitRuleFive(scope: AuthScopeSnapshot) {
+        override suspend fun awaitRuleFive(scope: AuthScopeSnapshot): Boolean {
             ruleFiveWaits += scope
-            if (followsRuleFive(scope)) awaitDirect(scope)
+            if (!followsRuleFive(scope)) return false
+            awaitDirect(scope)
+            return true
         }
         /** Every party start's call to [awaitRuleFive], whether it waited or not. */
         val ruleFiveWaits = mutableListOf<AuthScopeSnapshot>()
@@ -924,6 +928,65 @@ class SequencedPlaybackDirectTransportTest {
             assertTrue(advisor.readSetting.isNotEmpty())
             assertNotNull(plan.unansweredScope, "an Automatic device's unanswered start is marked")
         } finally { c.close() }
+    }
+
+    // Round 5, item 1: the mark is decided from both reads of the setting, before the advice and after it
+
+    @Test fun aStartIsMarkedWhenTheDeviceWasAutomaticAtEitherReadOfTheSetting() = runTest {
+        val without = caps.replace("\"header_authenticated_media_v1\",\"authorized_media_origins_v1\"", "\"playback_plan_summary_v1\"")
+        // (Direct only before the advice, Direct only once it has answered) -> marked
+        val cases = listOf(false to false, false to true, true to false, true to true)
+        for (headerAuthenticatedMedia in listOf(true, false)) for (watchParty in listOf(false, true)) for ((before, after) in cases) {
+            val case = "header media: $headerAuthenticatedMedia, party: $watchParty, Direct only before: $before, after: $after"
+            // A regular start with no answer from Silo Direct, whatever it asked.
+            val advisor = Advisor(MediaTransportAdvice.NotEligible)
+            // A party start's wait reads the setting once more, first: as it stood before the lock.
+            if (watchParty) advisor.ruleFiveReads += before
+            advisor.ruleFiveReads += listOf(before, after)
+            val server = Server().apply {
+                if (!headerAuthenticatedMedia) capabilities = without
+                startDecision = decision("regular")
+            }
+            val (runtime, c) = runtime(server, advisor)
+            try {
+                val plan = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(
+                    runtime.start(request().copy(watchParty = watchParty)), case,
+                ).data.playbackPlan!!
+                assertEquals(emptyList(), advisor.ruleFiveReads.toList(), "$case: both reads made")
+                assertNull(server.starts.single().transport(), case)
+                if (before && after) assertNull(plan.unansweredScope, case) else assertNotNull(plan.unansweredScope, case)
+                assertNull(plan.localOnlyScope, case)
+            } finally { c.close() }
+        }
+    }
+
+    // Round 5, item 2: the advice under the lock skips the decision wait only when the wait before it was made
+
+    @Test fun aPartyStartThatWaitedForNothingBeforeTheLockWaitsForItsDecisionUnderIt() = runTest {
+        val without = caps.replace("\"header_authenticated_media_v1\",\"authorized_media_origins_v1\"", "\"playback_plan_summary_v1\"")
+        for (headerAuthenticatedMedia in listOf(true, false)) for (automaticAtTheWait in listOf(true, false)) {
+            val case = "header media: $headerAuthenticatedMedia, Automatic at the wait: $automaticAtTheWait"
+            val advisor = Advisor(MediaTransportAdvice.NotEligible).apply { directOnly = true }
+            // The read the wait makes; Direct only from the lock on.
+            advisor.ruleFiveReads += !automaticAtTheWait
+            val server = Server().apply {
+                if (!headerAuthenticatedMedia) capabilities = without
+                startDecision = decision("regular")
+            }
+            val (runtime, c) = runtime(server, advisor)
+            try {
+                assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(runtime.start(request().copy(watchParty = true)), case)
+                // The wait before the lock is made only while the start follows rule 5.
+                assertEquals(if (automaticAtTheWait) 0 else 1, advisor.awaited.size, case)
+                if (headerAuthenticatedMedia) {
+                    assertEquals(1, advisor.asked.size, case)
+                    // adviseWithoutWait waits for the decision; advise relies on the wait made before the lock.
+                    assertEquals(if (automaticAtTheWait) 1 else 0, advisor.askedWithoutWait.size, case)
+                } else {
+                    assertEquals(listOf(!automaticAtTheWait), advisor.withoutDirectDecided, case)
+                }
+            } finally { c.close() }
+        }
     }
 }
 

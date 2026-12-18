@@ -510,14 +510,15 @@ class SiloDirectCoordinator(
      * waits for its account's stored path and client ([awaitDecision]), as
      * any start's; never the Automatic wait for Direct ([awaitDirectPath]).
      * An Automatic device whose path is held waits for nothing, and does not
-     * queue on this coordinator's thread.
+     * queue on this coordinator's thread. Answers whether the wait was made.
      */
-    suspend fun awaitRuleFive(scope: AuthScopeSnapshot) {
-        if (!followsRuleFive(scope)) return
+    suspend fun awaitRuleFive(scope: AuthScopeSnapshot): Boolean {
+        if (!followsRuleFive(scope)) return false
         withContext(confined) {
             log("direct wait: stored path and client (Watch Party start)")
             awaitDecision(scope)
         }
+        return true
     }
 
     /** The answer while the start's account has no stored path held ([pathHeldFor]): not sent, and said in the log. */

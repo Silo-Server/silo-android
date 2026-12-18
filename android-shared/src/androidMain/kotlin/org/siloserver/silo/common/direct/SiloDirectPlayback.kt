@@ -83,9 +83,8 @@ class SiloDirectPlayback(
     override suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot, decided: Boolean): MediaTransportAdvice =
         coordinator()?.mediaTransportWithoutDirect(scope, decided) ?: MediaTransportAdvice.NotEligible
 
-    override suspend fun awaitRuleFive(scope: AuthScopeSnapshot) {
-        coordinator()?.awaitRuleFive(scope)
-    }
+    override suspend fun awaitRuleFive(scope: AuthScopeSnapshot): Boolean =
+        coordinator()?.awaitRuleFive(scope) ?: false
 
     override fun followsRuleFive(scope: AuthScopeSnapshot): Boolean =
         coordinator()?.followsRuleFive(scope) ?: false

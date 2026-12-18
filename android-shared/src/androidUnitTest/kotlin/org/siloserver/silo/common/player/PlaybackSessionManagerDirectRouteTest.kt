@@ -205,6 +205,9 @@ class PlaybackSessionManagerDirectRouteTest {
         /** Holds the server's reply to the next replan until completed, as a slow server; a replan cancelled meanwhile got none. */
         @Volatile
         var replanGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        /** Holds the server's reply to the next stop, once it is in [stopped], until completed. */
+        @Volatile
+        var stopGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         private val identity = Identity()
         private val journal = object : PlaybackJournalStore {
             var entries = emptyList<PlaybackJournalEntry>()
@@ -257,6 +260,7 @@ class PlaybackSessionManagerDirectRouteTest {
                     request.method == HttpMethod.Delete -> {
                         val stop = body()
                         stopped += path.substringAfterLast('/')
+                        stopGate?.also { stopGate = null }?.await()
                         reply("""{"stop_id":${stop["stop_id"]},"outcome":"stopped"}""")
                     }
                     else -> error("Unexpected request ${request.method.value} $path")
@@ -278,8 +282,9 @@ class PlaybackSessionManagerDirectRouteTest {
                 // The coordinator's setting, which the session manager reads from the opener.
                 override fun followsRuleFive(scope: AuthScopeSnapshot): Boolean = opener.directOnly
                 // A party start waits as any start does, only while it follows rule 5.
-                override suspend fun awaitRuleFive(scope: AuthScopeSnapshot) {
+                override suspend fun awaitRuleFive(scope: AuthScopeSnapshot): Boolean {
                     if (opener.directOnly) awaitDirect(scope)
+                    return opener.directOnly
                 }
             },
         ) { java.util.UUID.randomUUID().toString() }
@@ -2835,5 +2840,85 @@ class PlaybackSessionManagerDirectRouteTest {
         assertEquals(emptyList(), screen.restarts + screen.stops)
         assertEquals(emptyList(), harness.stopped.snapshot())
         assertEquals("s1", harness.manager.activeSessionIdForTest())
+    }
+
+    // Round 5, item 4: a change while a deferred start's replan has failed at once
+
+    @Test
+    fun `a change while a deferred start's first replan fails at once is judged once the episode on screen is back`() = runTest {
+        val needsReplan = plan("s2", transport = MEDIA_TRANSPORT_REGULAR).copy(runtimeCorrections = listOf("future_runtime_fix"))
+        val harness = Harness(
+            ArrayDeque(listOf(decision(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), decision(needsReplan))),
+            replans = ArrayDeque(listOf(terminal("adaptation_unavailable", retryable = false))),
+            advice = MediaTransportAdvice.NotEligible,
+        )
+        val screen = Screen(harness.manager).apply { shows = "s1" }.also(harness.manager::attachDirectRecoveryTarget)
+        val playing = harness.ready()
+        assertTrue(playing.plan.unansweredScope != null)
+        harness.manager.streamMounted(playing.plan.stream.url, null)
+        // The failed replan's stop of s2 waits on the server: no attempt is active meanwhile.
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        harness.stopGate = held
+        val next = async { harness.start(deferPublication = true) }
+        until { "s2" in harness.stopped.snapshot() }
+        assertEquals(null, harness.manager.onScreenPlanIdForTest(), "the window")
+        // Direct only inside the window: s1, off the Local route, is not judged yet.
+        harness.directOnly(true)
+        onDefault { kotlinx.coroutines.delay(100) }
+        assertEquals(emptyList(), screen.restarts + screen.stops)
+        held.complete(Unit)
+        next.within()
+        // s1 is the one on screen again, and judged.
+        assertEquals("s1", harness.manager.activeSessionIdForTest())
+        until { screen.restarts.isNotEmpty() }
+        assertEquals(listOf("s1"), screen.restarts)
+    }
+
+    // Round 5, item 5: a deferred start cancelled inside its replan leaves no hold
+
+    @Test
+    fun `a deferred start cancelled inside its replan puts the episode on screen back and ends its hold`() = runTest {
+        val needsReplan = plan("s2", transport = MEDIA_TRANSPORT_REGULAR).copy(runtimeCorrections = listOf("future_runtime_fix"))
+        val harness = Harness(
+            ArrayDeque(listOf(decision(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), decision(needsReplan))),
+            replans = decisions(plan("s2", planId = "plan-r2", transport = MEDIA_TRANSPORT_REGULAR)),
+            advice = MediaTransportAdvice.NotEligible,
+        )
+        val playing = harness.ready()
+        harness.manager.streamMounted(playing.plan.stream.url, null)
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        harness.replanGate = held
+        val next = async { harness.start(deferPublication = true) }
+        until { harness.replanBodies.size == 1 }
+        assertEquals("s2", harness.manager.activeSessionIdForTest())
+        // As TV at a Direct stop or restart: the start in flight is cancelled.
+        next.cancel()
+        onDefault { next.join() }
+        held.complete(Unit)
+        // The pair a reader sees: s1 is the active attempt again, on screen and not staged.
+        assertEquals("s1", harness.manager.activeSessionIdForTest())
+        assertEquals("plan-s1", harness.manager.onScreenPlanIdForTest())
+        // So a screen that refuses s1 has it stopped here, as for any plan not staged over.
+        val screen = Screen(harness.manager).apply { shows = "other" }.also(harness.manager::attachDirectRecoveryTarget)
+        harness.directOnly(true)
+        until { "s1" in harness.stopped.snapshot() }
+        assertEquals(listOf("s1"), screen.stops)
+    }
+
+    @Test
+    fun `a deferred start whose first plan is replanned keeps its replacement staged once it returns`() = runTest {
+        val needsReplan = plan("s2", transport = MEDIA_TRANSPORT_REGULAR).copy(runtimeCorrections = listOf("future_runtime_fix"))
+        val harness = Harness(
+            ArrayDeque(listOf(decision(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)), decision(needsReplan))),
+            replans = decisions(plan("s2", planId = "plan-r2", transport = MEDIA_TRANSPORT_REGULAR)),
+            advice = MediaTransportAdvice.NotEligible,
+        )
+        harness.ready()
+        assertIs<ApiResult.Success<VideoSessionStartV3>>(harness.start(deferPublication = true))
+        // The start's end leaves its hold: the replacement is the active attempt, s1 is on screen.
+        assertEquals("s2", harness.manager.activeSessionIdForTest())
+        assertEquals("plan-s1", harness.manager.onScreenPlanIdForTest())
+        assertTrue(harness.manager.confirmVideoSessionPublication("s2"))
+        assertEquals("plan-r2", harness.manager.onScreenPlanIdForTest())
     }
 }
