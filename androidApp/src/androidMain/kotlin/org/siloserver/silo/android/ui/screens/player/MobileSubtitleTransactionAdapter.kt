@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -15,6 +16,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.player.PlaybackQualityPair
+import org.siloserver.silo.common.player.PlaybackServerEnd
+import org.siloserver.silo.common.player.playbackServerEnd
 import org.siloserver.silo.common.player.PlaybackSessionManager
 import org.siloserver.silo.common.player.PlaybackTrackSelectionWriteCoordinator
 import org.siloserver.silo.common.player.StagedVideoReplan
@@ -33,6 +36,8 @@ import org.siloserver.silo.model.playback.SubtitleTransitionEvent
 import org.siloserver.silo.model.playback.SubtitleTransitionState
 import org.siloserver.silo.model.playback.UpdateAudioPreference
 import org.siloserver.silo.model.playback.UpdateQualityPreference
+import org.siloserver.silo.model.playback.deliveredAs
+import org.siloserver.silo.model.playback.playsAs
 import org.siloserver.silo.model.playback.isLocalDownloadedSubtitle
 import org.siloserver.silo.model.playback.isServerPick
 import org.siloserver.silo.model.playback.rebaseDownloadedSubtitleUrl
@@ -66,6 +71,7 @@ internal data class MobileSubtitleStageRequest(
     val subtitleTrackIndex: Int,
     /** Picks a quality other than the committed one. */
     val qualityChanged: Boolean = false,
+    val qualityFromMenu: Boolean = false,
     /** Picks an audio track other than the committed one. */
     val audioChanged: Boolean = false,
 )
@@ -411,6 +417,21 @@ internal class MobileSubtitleTransactionAdapter(
     }
 
     fun select(identity: SubtitleIdentity) {
+        // The sidecar row whose burn-in already plays: a replan would only
+        // restart the transcode for the same answer. It is still the viewer's
+        // pick, so it settles a stale failure, outranks a pending refresh and
+        // is saved like any explicit commit.
+        if (identity != transition.committed.identity &&
+            identity.playsAs(transition.committed.identity) &&
+            !hasActiveTransaction
+        ) {
+            refreshGeneration += 1
+            subtitleIntentGeneration += 1
+            failureMessage = null
+            context?.let { persist(transition.committed, it) }
+            publish()
+            return
+        }
         mutate(SelectSubtitle(identity), explicit = true)
     }
 
@@ -427,13 +448,17 @@ internal class MobileSubtitleTransactionAdapter(
      * choice — the replan names it as an audio change too, or the server
      * plans the new quality with the track the viewer moved away from.
      */
-    fun selectQuality(qualityPreference: String?, chosenAudioTrackIndex: Int? = null) {
+    fun selectQuality(
+        qualityPreference: String?,
+        chosenAudioTrackIndex: Int? = null,
+        fromMenu: Boolean = true,
+    ) {
         val pending = transition.pending
         val sentAudio = if (pending != null) pending.audioTrackIndex else transition.committed.audioTrackIndex
         if (chosenAudioTrackIndex != null && chosenAudioTrackIndex != sentAudio) {
             mutate(UpdateAudioPreference(chosenAudioTrackIndex), explicit = true)
         }
-        mutate(UpdateQualityPreference(qualityPreference), explicit = true)
+        mutate(UpdateQualityPreference(qualityPreference, fromMenu), explicit = true)
     }
 
     /**
@@ -755,6 +780,7 @@ internal class MobileSubtitleTransactionAdapter(
             positionSeconds = requestContext.positionSeconds,
             audioTrackIndex = requested.audioTrackIndex,
             qualityPreference = requested.qualityPreference,
+            qualityFromMenu = requested.qualityFromMenu,
             subtitleTrackIndex = requested.identity.serverTrackIndex(),
             qualityChanged = changesQuality(requested),
             audioChanged = requested.audioTrackIndex != transition.committed.audioTrackIndex,
@@ -1207,17 +1233,41 @@ internal class MobileSubtitleTransactionAdapter(
             // the onTracksChanged callback may not arrive inside the window at
             // all, so ask rather than wait to be told. The window starts at the
             // first check that finds tracks (or now, if they are already
-            // there), so tracks published just before a check still get a
-            // whole window for their selection to confirm.
+            // there), so tracks published just before a check — including just
+            // before the overall wait cap — still get a whole window for their
+            // selection to confirm.
             var tracksSeen = hasMountableTracks()
             while (true) {
                 delay(LOCAL_MOUNT_TIMEOUT_MS)
                 waited += LOCAL_MOUNT_TIMEOUT_MS
-                if (tracksSeen || waited >= MAX_LOCAL_MOUNT_WAIT_MS) break
+                if (tracksSeen) break
                 tracksSeen = hasMountableTracks()
+                if (!tracksSeen && waited >= MAX_LOCAL_MOUNT_WAIT_MS) break
             }
+            val selection = pendingLocalSelection?.takeIf { it.generation == generation }
+            val restore = pendingLocalRestore?.takeIf { it.generation == generation }
+            val kind = when {
+                selection != null -> "selection"
+                restore != null -> "restore"
+                else -> "none"
+            }
+            val target = (selection?.identity ?: restore?.identity)?.let(::formatSubtitleIdentityForDiagnostic) ?: "none"
+            val summary = "Subtitle mount deadline expired: gen=$generation kind=$kind target=$target " +
+                "tracksSeen=$tracksSeen hasTracksNow=${hasMountableTracks()} waitedMs=$waited " +
+                "inPlace=${selection?.inPlaceSwitch == true}"
+            runCatching { Log.w("MobileSubtitleTx", summary) }
             failLocalMount(generation)
         }
+    }
+
+    private fun formatSubtitleIdentityForDiagnostic(identity: SubtitleIdentity): String = when (identity) {
+        SubtitleIdentity.Off -> "Off"
+        is SubtitleIdentity.ServerSidecar -> "ServerSidecar(idx=${identity.serverIndex})"
+        is SubtitleIdentity.ServerBurnIn -> "ServerBurnIn(idx=${identity.serverIndex})"
+        is SubtitleIdentity.Embedded ->
+            "Embedded(idx=${identity.serverIndex},cid=${identity.containerTrackId},hls=${identity.hlsRendition != null})"
+        is SubtitleIdentity.Downloaded -> "Downloaded(id=${identity.downloadId})"
+        is SubtitleIdentity.LocalMedia3 -> "LocalMedia3(tid=${identity.media.trackId})"
     }
 
     private fun invalidateLocalMount() {
@@ -1324,11 +1374,18 @@ internal class MobileSubtitleTransactionAdapter(
 internal class PlaybackSessionManagerMobileSubtitleStagedReplanPort(
     private val manager: PlaybackSessionManager,
     /**
-     * The pair an Auto picked in the player sends; null for other picks.
+     * The pair a quality picked in the player sends; null keeps the session's cap.
      * Asked only when the request changes the quality: a track change keeps
      * the session's quality and cap.
      */
     private val inPlayerQuality: suspend (String?) -> PlaybackQualityPair? = { null },
+    /**
+     * Called with the session a stage or commit was about when the server
+     * answers it 410 `playback_session_paused_timeout`: that session is over,
+     * so the player leaves if it still plays it. The failed transaction still
+     * settles as a failure.
+     */
+    private val onPausedTimeout: (sessionId: String) -> Unit = {},
 ) : MobileSubtitleStagedReplanPort {
     override suspend fun stage(
         request: MobileSubtitleStageRequest,
@@ -1339,7 +1396,11 @@ internal class PlaybackSessionManagerMobileSubtitleStagedReplanPort(
             audioTrackIndex = request.audioTrackIndex,
             subtitleTrackIndex = request.subtitleTrackIndex,
             qualityPreference = request.qualityPreference,
-            qualityPair = if (request.qualityChanged) inPlayerQuality(request.qualityPreference) else null,
+            qualityPair = if (request.qualityChanged && request.qualityFromMenu) {
+                inPlayerQuality(request.qualityPreference)
+            } else {
+                null
+            },
         )
     ) {
         is ApiResult.Success -> {
@@ -1362,8 +1423,12 @@ internal class PlaybackSessionManagerMobileSubtitleStagedReplanPort(
                 ),
             )
         }
-        is ApiResult.Error -> result
+        is ApiResult.Error -> result.alsoLeaveOnPausedTimeout(request.sessionId)
         is ApiResult.NetworkError -> result
+    }
+
+    private fun ApiResult.Error.alsoLeaveOnPausedTimeout(sessionId: String): ApiResult.Error = also {
+        if (playbackServerEnd() == PlaybackServerEnd.PAUSED_TIMEOUT) onPausedTimeout(sessionId)
     }
 
     override suspend fun commit(
@@ -1384,7 +1449,7 @@ internal class PlaybackSessionManagerMobileSubtitleStagedReplanPort(
                         ?: result.data.plan.effectiveMediaFileId,
                 ),
             )
-            is ApiResult.Error -> result
+            is ApiResult.Error -> result.alsoLeaveOnPausedTimeout(candidate.sessionId)
             is ApiResult.NetworkError -> result
         }
     }
@@ -1466,7 +1531,7 @@ private fun MobileStagedSubtitleCandidate.authoritativeValidatedState(
     val committedIdentity = if (requested.identity.isClientOwnedSubtitle()) {
         validated.committed.identity
     } else {
-        returnedIdentity ?: validated.committed.identity
+        (returnedIdentity ?: validated.committed.identity).deliveredAs(subtitleMode)
     }
     return validated.copy(
         committed = validated.committed.copy(
@@ -1505,6 +1570,12 @@ private fun MobileStagedSubtitleCandidate.validationFailure(
     is SubtitleIdentity.ServerSidecar -> when {
         selectedSubtitleIndex != identity.serverIndex ->
             "The candidate did not select the requested subtitle."
+        // The server burns in a track it will not hand the client as a
+        // sidecar (an ASS track on an HLS transcode, which declares no
+        // attached-font support). The replan has already switched the
+        // session's transcode, so this is the requested track and the only
+        // answer it will give.
+        subtitleMode == PlaybackSubtitleModeV3.BURN_IN -> null
         subtitleMode != PlaybackSubtitleModeV3.RENDER &&
             subtitleMode != PlaybackSubtitleModeV3.CONVERT ->
             "The candidate did not render the requested sidecar."
@@ -1514,9 +1585,12 @@ private fun MobileStagedSubtitleCandidate.validationFailure(
     is SubtitleIdentity.ServerBurnIn -> when {
         selectedSubtitleIndex != identity.serverIndex ->
             "The candidate did not select the requested subtitle."
-        subtitleMode != PlaybackSubtitleModeV3.BURN_IN ->
-            "The candidate did not burn in the requested subtitle."
-        else -> null
+        subtitleMode == PlaybackSubtitleModeV3.BURN_IN -> null
+        // A sidecar pick committed as burn-in comes back as a sidecar once a
+        // later replan (quality, audio) leaves the transcode.
+        hasSidecar &&
+            (subtitleMode == PlaybackSubtitleModeV3.RENDER || subtitleMode == PlaybackSubtitleModeV3.CONVERT) -> null
+        else -> "The candidate did not burn in the requested subtitle."
     }
     is SubtitleIdentity.Embedded -> if (
         selectedSubtitleIndex == identity.serverIndex &&

@@ -86,6 +86,43 @@ class ProfileSettingsControllerTest {
         }
     }
 
+    @Test
+    fun `subtitle save pins both writes and readback to the initiating profile`() = runTest {
+        val owner = AuthScopeSnapshot("server", "a", "https://example.test", null)
+        var active = owner
+        val api = FakeSettingsApi(putResult = {
+            active = owner.copy(profileId = "b")
+            ApiResult.Success(StoredSettingValue(key = it, scope = "profile"))
+        })
+        val controller = ProfileSettingsController(SettingsRepository(api), captureAuthority = { active })
+        assertTrue(controller.setSubtitleMode("always").succeeded)
+        assertEquals<List<AuthScopeSnapshot?>>(listOf(owner, owner), api.writeAuthorities)
+        assertEquals<List<AuthScopeSnapshot?>>(listOf(owner), api.readAuthorities)
+    }
+
+    @Test
+    fun `subtitle save fails when the old device override cannot be removed`() = runTest {
+        val api = FakeSettingsApi(deleteResult = ApiResult.Error(503, "unavailable", "Retry"))
+        assertFalse(controllerFor(api).setShowForcedSubtitles(false).succeeded)
+    }
+
+    @Test
+    fun `failed cleanup with no device row retains the confirmed profile choice`() = runTest {
+        val api = FakeSettingsApi(
+            deleteResult = ApiResult.Error(503, "unavailable", "Retry"),
+            effective = ApiResult.Success(EffectiveSettingValuesResponse(settings = listOf(
+                EffectiveSettingValue(
+                    key = SettingKeys.PLAYBACK_SUBTITLE_MODE,
+                    value = JsonPrimitive("always"),
+                    scope = SettingScope.PROFILE.wire,
+                ),
+            ))),
+        )
+        val result = controllerFor(api).setSubtitleMode("always")
+        assertTrue(result.succeeded)
+        assertEquals("always", result.snapshot?.subtitleMode)
+    }
+
     private fun controllerFor(api: SettingsApi) =
         ProfileSettingsController(SettingsRepository(api))
 
@@ -100,6 +137,10 @@ class ProfileSettingsControllerTest {
                     SettingKeys.PLAYBACK_SUBTITLE_MODE,
                     SettingScope.PROFILE,
                     JsonPrimitive("always"),
+                ),
+                Call.Delete(
+                    SettingKeys.PLAYBACK_SUBTITLE_MODE,
+                    SettingScope.PROFILE_DEVICE,
                 ),
             ),
             api.calls,
@@ -118,6 +159,7 @@ class ProfileSettingsControllerTest {
         assertEquals<List<Call>>(
             listOf(
                 Call.Delete(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, SettingScope.PROFILE),
+                Call.Delete(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, SettingScope.PROFILE_DEVICE),
                 Call.Delete(SettingKeys.CATALOG_METADATA_LANGUAGE, SettingScope.PROFILE),
             ),
             api.calls,
@@ -135,6 +177,10 @@ class ProfileSettingsControllerTest {
                     SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE,
                     SettingScope.PROFILE,
                     JsonPrimitive("nl"),
+                ),
+                Call.Delete(
+                    SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE,
+                    SettingScope.PROFILE_DEVICE,
                 ),
             ),
             api.calls,

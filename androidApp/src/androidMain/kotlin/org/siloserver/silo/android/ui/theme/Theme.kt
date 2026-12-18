@@ -3,10 +3,13 @@ package org.siloserver.silo.android.ui.theme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import org.siloserver.silo.common.episodegaps.LocalGapAccent
+import org.siloserver.silo.android.ui.components.MenuPressHost
 
 // iOS pins .preferredColorScheme(.dark) in ContentView.swift, so Android matches by
 // always emitting the Plezy OLED scheme regardless of system or preference toggles.
@@ -70,6 +73,9 @@ fun SiloTheme(
         colorScheme = SiloDarkColorScheme,
         typography = SiloTypography,
         shapes = SiloShapes,
-        content = content,
-    )
+    ) {
+        CompositionLocalProvider(LocalGapAccent provides MaterialTheme.colorScheme.primary) {
+            MenuPressHost(content)
+        }
+    }
 }

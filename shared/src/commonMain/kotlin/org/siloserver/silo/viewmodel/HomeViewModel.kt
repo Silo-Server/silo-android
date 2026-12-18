@@ -12,7 +12,10 @@ import org.siloserver.silo.model.section.showsWholeList
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
 import org.siloserver.silo.network.IdentityTransitionBarrier
+import org.siloserver.silo.model.catalog.NotInterested
 import org.siloserver.silo.repository.SectionRepository
+import org.siloserver.silo.repository.port.MembershipPort
+import org.siloserver.silo.repository.withMembership
 import org.siloserver.silo.repository.port.HomeCachePort
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.repository.port.NoOpHomeCachePort
@@ -54,6 +57,7 @@ data class HomeUiState(
      * finished list; only a partial publish sets it false.
      */
     val sectionsFullyResolved: Boolean = true,
+    val hasHiddenRows: Boolean = false,
     val error: UiText? = null,
 )
 
@@ -84,8 +88,14 @@ class HomeViewModel(
      * [onHidden] so Home only reconciles while the viewer can see it.
      */
     startShown: Boolean = true,
+    /** Home layout saves from the Home Sections editor; each one re-reads Home in the new order. */
+    private val homeLayoutChanges: org.siloserver.silo.repository.HomeLayoutChanges? = null,
+    private val homeLayouts: org.siloserver.silo.repository.ProfileHomeLayoutRepository? = null,
+    // A profile can have populated rows that only another client displays.
+    private val hasVisibleCards: (List<ResolvedSection>) -> Boolean = { rows -> rows.any { it.hasCards } },
 ) : ViewModel() {
 
+    private val cacheLock = homeLayoutChanges?.cacheLock ?: Mutex()
     private var displayedOwner: AuthScopeSnapshot? = null
 
     /**
@@ -103,7 +113,7 @@ class HomeViewModel(
         if (generation != fetchGeneration || !currentCoroutineContext().isActive) return false
         if (!valid) {
             displayedOwner = null
-            _uiState.update { it.copy(sections = emptyList(), membershipReadWitnesses = emptySet(), isLoading = false, isRefreshing = false) }
+            _uiState.update { it.copy(sections = emptyList(), hasHiddenRows = false, membershipReadWitnesses = emptySet(), isLoading = false, isRefreshing = false) }
         }
         return valid
     }
@@ -112,9 +122,17 @@ class HomeViewModel(
     val uiState: StateFlow<HomeUiState> = kotlinx.coroutines.flow.combine(_uiState, mediaActions.memberships.actions) { state, actions ->
         var sections = state.sections
         actions.values.filter { it.baseline != null && it.baseline !in state.membershipReadWitnesses && mediaActions.memberships.current(it.intent) }.forEach { action ->
+            val kind = action.intent.key.kind
+            val present = action.baseline!!.present
             sections = sections.mapItem(action.intent.key.itemId) {
-                if (action.intent.key.kind == org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE)
-                    it.withFavorite(action.baseline!!.present) else it.withWatchlist(action.baseline!!.present)
+                it.copy(userState = (it.userState ?: MediaItemUserState()).withMembership(kind, present))
+            }
+            // A title the server marked leaves the rows that suggest it at once.
+            // The server's not_interested user-state event refreshes Home, as
+            // it does for favorites and the watchlist, and that read already
+            // leaves it out (or brings a cleared title back).
+            if (kind == MembershipPort.Kind.NOT_INTERESTED && present) {
+                sections = sections.removingNotInterested(action.intent.key.itemId)
             }
         }
         state.copy(sections = sections)
@@ -145,6 +163,29 @@ class HomeViewModel(
         homeRealtime?.let { coordinator ->
             viewModelScope.launch {
                 coordinator.refreshSignals.collect { refreshFromRealtime() }
+            }
+        }
+        homeLayoutChanges?.let { changes ->
+            viewModelScope.launch {
+                changes.revision.drop(1).collect {
+                    val layout = changes.latest
+                    if (layout != null) {
+                        if (displayedOwner != null && displayedOwner != layout.owner) return@collect
+                        // Invalidate reads that began before this save. A failed
+                        // or partial refresh must keep the confirmed choices.
+                        fetchGeneration++
+                        _uiState.update {
+                            it.copy(
+                                sections = layout.arrange(it.sections),
+                                hasHiddenRows = layout.hasHiddenRows,
+                                isLoading = false,
+                                isRefreshing = false,
+                                error = null,
+                            )
+                        }
+                    }
+                    refreshFromRealtime()
+                }
             }
         }
     }
@@ -287,7 +328,8 @@ class HomeViewModel(
             return
         }
         if (!mayPublish(owner, bootstrapGeneration)) return
-        val cached = homeCache.getCachedHomeV2(owner)
+        val pendingLayout = homeLayouts?.pendingLayout(owner)
+        val cached = cacheLock.withLock { homeCache.getCachedHomeV2(owner) }
         if (!mayPublish(owner, bootstrapGeneration)) {
             diagnostics.completed(
                 HomeLoadObservation(
@@ -318,14 +360,15 @@ class HomeViewModel(
             ),
         )
         if (cached != null && cached.sections.isNotEmpty()) {
-            val overlaid = overlayLocalState(cached.sections)
+            val overlaid = overlayLocalState(pendingLayout?.arrange(cached.sections) ?: cached.sections)
             if (!mayPublish(owner, bootstrapGeneration)) return
             displayedOwner = owner
-            _uiState.update { it.copy(isLoading = false, sections = overlaid, error = null) }
+            _uiState.update { it.copy(isLoading = false, sections = overlaid, hasHiddenRows = overlaid.isEmpty(), error = null) }
         } else {
             _uiState.update { it.copy(isLoading = true, error = null) }
         }
-        fetchSections(HomeLoadTrigger.INITIAL)
+        if (pendingLayout != null) homeLayouts?.migrate(owner)
+        if (mayPublish(owner, bootstrapGeneration)) fetchSections(HomeLoadTrigger.INITIAL)
     }
 
     fun refresh() {
@@ -364,16 +407,17 @@ class HomeViewModel(
      */
     private suspend fun fetchSections(trigger: HomeLoadTrigger, onTransientFailure: () -> Unit = {}): Int {
         val generation = ++fetchGeneration
+        val layoutRevision = homeLayoutChanges?.revision?.value
         val owner = sectionRepository.captureHomeAuthority()
         if (generation != fetchGeneration || !currentCoroutineContext().isActive) return generation
         if (owner == null) {
             displayedOwner = null
-            _uiState.update { it.copy(sections = emptyList(), membershipReadWitnesses = emptySet(), isLoading = false, isRefreshing = false, error = UiText.Key(SharedString.HomeSignedOut)) }
+            _uiState.update { it.copy(sections = emptyList(), hasHiddenRows = false, membershipReadWitnesses = emptySet(), isLoading = false, isRefreshing = false, error = UiText.Key(SharedString.HomeSignedOut)) }
             return generation
         }
         if (!mayPublish(owner, generation)) return generation
         if (displayedOwner != owner) {
-            _uiState.update { it.copy(sections = emptyList(), membershipReadWitnesses = emptySet()) }
+            _uiState.update { it.copy(sections = emptyList(), hasHiddenRows = false, membershipReadWitnesses = emptySet()) }
             displayedOwner = owner
         }
         val membershipWitnesses = mediaActions.memberships.readWitnesses()
@@ -403,7 +447,7 @@ class HomeViewModel(
         // The first load may join the startup warmup's read; refreshes always read anew.
         // Only with no acknowledged membership change: a joined read may predate one, and
         // must not vouch for it through the witnesses captured above.
-        val read = if (trigger == HomeLoadTrigger.INITIAL && membershipWitnesses.isEmpty()) {
+        val read = if (trigger == HomeLoadTrigger.INITIAL && membershipWitnesses.isEmpty() && (layoutRevision ?: 0L) == 0L) {
             sectionRepository.getHomeSectionsJoiningRead(owner)
         } else {
             sectionRepository.getHomeSections(owner)
@@ -433,6 +477,9 @@ class HomeViewModel(
                 val fullyResolved = hydration.fullyResolved
 
                 val overlaid = overlayLocalState(resolved)
+                val hasHiddenRows = if (!hasVisibleCards(resolved)) {
+                    homeLayouts?.hasHiddenRows(owner) ?: _uiState.value.hasHiddenRows
+                } else false
                 // Checked AGAIN, after the overlay. It suspends, and a newer
                 // fetch can complete and publish meanwhile — so a check taken
                 // before it proves only that this reply was current when it
@@ -456,6 +503,7 @@ class HomeViewModel(
                             membershipReadWitnesses = membershipWitnesses,
                             error = null,
                             sectionsFullyResolved = fullyResolved,
+                            hasHiddenRows = hasHiddenRows,
                         )
                     } else {
                         // The partial result is discarded and the previous, good
@@ -475,8 +523,12 @@ class HomeViewModel(
                     generation == fetchGeneration &&
                     requestIdentityGeneration == identityTransitions.generation.value
                 ) {
-                    homeCache.cacheHomeV2(resolved, owner, artworkFingerprint) {
-                        generation == fetchGeneration && displayedOwner == owner
+                    cacheLock.withLock {
+                        if (layoutRevision == homeLayoutChanges?.revision?.value) {
+                            homeCache.cacheHomeV2(resolved, owner, artworkFingerprint) {
+                                generation == fetchGeneration && displayedOwner == owner
+                            }
+                        }
                     }
                 }
             }
@@ -491,7 +543,7 @@ class HomeViewModel(
                         isLoading = false,
                         // Keep cached/prior sections on a failed refresh; only block
                         // with an error when there's nothing to show.
-                        error = if (hadSections) null else result.errorText(SharedString.HomeLoadFailed),
+                        error = if (hadSections || it.hasHiddenRows) null else result.errorText(SharedString.HomeLoadFailed),
                     )
                 }
                 report(HomeLoadOutcome.API_ERROR)
@@ -505,7 +557,7 @@ class HomeViewModel(
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        error = if (hadSections) null else UiText.Key(SharedString.NetworkError),
+                        error = if (hadSections || it.hasHiddenRows) null else UiText.Key(SharedString.NetworkError),
                     )
                 }
                 report(HomeLoadOutcome.NETWORK_ERROR)
@@ -526,6 +578,7 @@ class HomeViewModel(
      */
     fun setWatched(itemId: String, watched: Boolean) {
         val writeIntent = mediaActions.beginWatched(itemId, watched)
+        val generation = fetchGeneration
         val previous = _uiState.value.sections
         _uiState.update { state -> state.copy(sections = state.sections.mapItem(itemId) { it.withPlayed(watched) }) }
         viewModelScope.launch {
@@ -534,7 +587,7 @@ class HomeViewModel(
             when (result) {
                 // A hidden Home re-reads when it is shown, not beside the player.
                 is ApiResult.Success -> if (shown) refresh() else realtimeRefreshPending = true
-                else -> _uiState.update { it.copy(sections = previous) }
+                else -> if (generation == fetchGeneration) _uiState.update { it.copy(sections = previous) }
             }
         }
     }
@@ -550,9 +603,6 @@ class HomeViewModel(
     }
 
     private val pendingDismissals = mutableSetOf<String>()
-
-    /** Serializes the cached-Home rewrites, so one dismissal cannot write back a card another removed. */
-    private val dismissalCacheWrites = Mutex()
 
     /** A dismissal succeeded and Home has not re-read since. */
     private var reloadAfterDismissals = false
@@ -603,7 +653,7 @@ class HomeViewModel(
                     _uiState.update { state -> state.copy(sections = state.sections.removingFromProgressRows { it.removed() }) }
                     // The next cold start shows the cached Home before it re-reads;
                     // without this the dismissed cards come back until then.
-                    dismissalCacheWrites.withLock {
+                    cacheLock.withLock {
                         val artworkFingerprint = homeCache.artworkFingerprint()
                         val cached = homeCache.getCachedHomeV2(owner) ?: return@withLock
                         homeCache.cacheHomeV2(cached.sections.removingFromProgressRows { it.removed() }, owner, artworkFingerprint) {
@@ -643,6 +693,27 @@ internal fun List<ResolvedSection>.removingFromProgressRows(isRemoved: (SectionI
         section.copy(items = kept, totalCount = if (section.showsWholeList) kept.size else section.totalCount)
     }.filter { it.hasCards }
 
+/**
+ * Drops [contentId] from the rows a Not interested title leaves
+ * ([NotInterested.hidingSectionTypes]); a row left empty goes too. A row that
+ * held its whole list still does, so its count follows its cards; a row cut
+ * at its limit keeps a count one lower.
+ */
+internal fun List<ResolvedSection>.removingNotInterested(contentId: String): List<ResolvedSection> =
+    mapNotNull { section ->
+        if (section.sectionType.lowercase() !in NotInterested.hidingSectionTypes) return@mapNotNull section
+        section.withRemainingCards(section.items.filterNot { it.contentId == contentId })
+    }
+
+internal fun ResolvedSection.withRemainingCards(kept: List<SectionItem>): ResolvedSection? {
+    val removed = items.size - kept.size
+    if (removed == 0) return if (items == kept) this else copy(items = kept)
+    return copy(
+        items = kept,
+        totalCount = if (showsWholeList) kept.size else (totalCount - removed).coerceAtLeast(kept.size),
+    ).takeIf { it.hasCards }
+}
+
 private fun List<ResolvedSection>.duplicateSectionKeyCount(): Int =
     size - distinctBy(ResolvedSection::id).size
 
@@ -660,9 +731,3 @@ private fun List<ResolvedSection>.mapItem(
 /** Watched and unwatched both reset resume progress, as the server does. */
 private fun SectionItem.withPlayed(played: Boolean): SectionItem =
     copy(userState = (userState ?: MediaItemUserState()).withPlayed(played), positionSeconds = 0.0)
-
-private fun SectionItem.withFavorite(favorite: Boolean): SectionItem =
-    copy(userState = (userState ?: MediaItemUserState()).copy(isFavorite = favorite))
-
-private fun SectionItem.withWatchlist(inWatchlist: Boolean): SectionItem =
-    copy(userState = (userState ?: MediaItemUserState()).copy(inWatchlist = inWatchlist))

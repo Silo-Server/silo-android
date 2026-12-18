@@ -94,6 +94,10 @@ sealed interface VideoPlayerUiState {
         val seriesId: String? = null,
         val seasonNumber: Int? = null,
         val episodeNumber: Int? = null,
+        /** The series' `episode_labels` from /watch; "air_date" (sports) labels the episode by [airDate]. */
+        val episodeLabels: String? = null,
+        /** The episode's air date from /watch, YYYY-MM-DD. */
+        val airDate: String? = null,
         /** Target-catalog decision for the one-shot episode-selection handoff. */
         val resolvedEpisodeSelection: ResolvedEpisodeSelection? = null,
         val seriesTitle: String? = null,
@@ -101,6 +105,8 @@ sealed interface VideoPlayerUiState {
         val year: Int? = null,
         /** Catalog item type ("movie", "episode", …); the same line names a film. */
         val contentType: String? = null,
+        /** Full WatchDetail already fetched during start so callers need not re-fetch /watch/{id}. */
+        val watchDetail: org.siloserver.silo.model.catalog.WatchDetail? = null,
     ) : VideoPlayerUiState {
         override val hasPlayableMedia: Boolean = true
 

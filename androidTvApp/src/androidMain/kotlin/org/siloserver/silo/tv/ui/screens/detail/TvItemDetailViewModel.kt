@@ -29,6 +29,7 @@ import org.siloserver.silo.model.catalog.CastMember
 import org.siloserver.silo.model.catalog.withTranslatedDescription
 import org.siloserver.silo.model.catalog.withEpisodeDescription
 import org.siloserver.silo.model.catalog.EpisodeListItem
+import org.siloserver.silo.model.catalog.EpisodeRange
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.withLastPlayedFile
 import org.siloserver.silo.model.catalog.ItemDetail
@@ -62,7 +63,9 @@ import org.siloserver.silo.repository.port.NoOpUserItemStatePort
 import org.siloserver.silo.repository.port.UserItemStatePort
 import org.siloserver.silo.tv.ui.util.isTvHiddenMediaType
 import org.siloserver.silo.tv.ui.util.visibleOnTv
+import org.siloserver.silo.tv.ui.util.withTvShownCollections
 import org.siloserver.silo.viewmodel.applyLocalPlaybackProgress
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
@@ -141,6 +144,12 @@ data class TvItemDetailUiState(
     val boxSet: org.siloserver.silo.model.catalog.CatalogBoxSet? = null,
     /** [boxSet]'s movies in release order, as row cards. */
     val boxSetItems: List<SectionItem> = emptyList(),
+    /** The collections row of a movie or series page; null for none. */
+    val collectionsRow: org.siloserver.silo.viewmodel.ItemCollectionsRow? = null,
+    /** A [org.siloserver.silo.viewmodel.ItemCollectionsRow.Preview]'s titles, as row cards. */
+    val collectionPreviewItems: List<SectionItem> = emptyList(),
+    /** The type of each library a server collection in [collectionsRow] opens in. */
+    val collectionLibraryTypes: Map<Int, String> = emptyMap(),
     // --- Next-up episode (series / season detail only) ---
     // The episode the hero Play button targets: an in-progress episode if one
     // exists, else the first unwatched, else the first. Mirrors silo-apple's
@@ -173,6 +182,7 @@ data class TvItemDetailUiState(
     val selectedEditionId: String? = null,
     val preferredQuality: String = "auto",
     val preferredAudioLanguage: String? = null,
+    val seriesOriginalLanguage: String? = null,
     val audioSelectionCapabilities: ClientCodecCapabilities? = null,
     // Cascaded subtitle preferences that annotate the selector row's Auto
     // preview ("Auto - <track>" / "Auto - None") so it previews the SAME track
@@ -339,9 +349,17 @@ internal fun TvItemDetailUiState.automaticAudioOrdinal(playbackDetail: ItemDetai
     val key = playbackDetail?.let { org.siloserver.silo.model.playback.seriesTrackChoiceKey(it.seriesId, it.contentId) }
     val served = version.withPendingSeriesAudioChoice(key?.let(audioOverlayFor(playbackDetail)::get))
     served.effectiveAudioTrackIndex?.takeIf { it in served.audioTracks.orEmpty().indices }?.let { return it }
+    // No language set, or Original language: the item's original language
+    // (the page's series for an episode), then the file's default track.
     return resolveTvAutomaticAudioTrackOrdinal(
         version = version,
-        preferredAudioLanguage = preferredAudioLanguage,
+        preferredAudioLanguage = TrackSelectionPresets.effectivePreferredAudioLanguage(
+            settingsLanguage = preferredAudioLanguage,
+            profileLanguage = null,
+            originalLanguage = playbackDetail?.originalLanguage?.takeIf { it.isNotBlank() }
+                ?: detail?.originalLanguage?.takeIf { it.isNotBlank() }
+                ?: seriesOriginalLanguage,
+        ),
         capabilities = audioSelectionCapabilities,
     )
 }
@@ -573,6 +591,8 @@ class TvItemDetailViewModel(
     private var similarGeneration = 0L
     private var boxSetGeneration = 0L
     private var boxSetJob: Job? = null
+    private var collectionsGeneration = 0L
+    private var collectionsJob: Job? = null
 
     /**
      * The series page draws episode stills narrower than a season's or an
@@ -597,6 +617,7 @@ class TvItemDetailViewModel(
         var projected = state
         actions.values.filter { personalDataRepository.memberships.current(it.intent) }.forEach { action ->
             val itemId = action.intent.key.itemId
+            if (action.intent.key.kind == org.siloserver.silo.repository.port.MembershipPort.Kind.NOT_INTERESTED) return@forEach
             val favorite = action.intent.key.kind == org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE
             if (itemId == contentId) {
                 projected = if (favorite) projected.copy(isTogglingFavorite = action.busy,
@@ -777,6 +798,20 @@ class TvItemDetailViewModel(
         }
     }
 
+    /** A standalone episode or season may lack the original language that the player reads from its series. */
+    suspend fun loadSeriesAudioLanguage(seriesId: String) {
+        val language = try {
+            catalogRepository.getCachedItemDetail(seriesId)?.originalLanguage
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        _uiState.update { state ->
+            if (state.detail?.seriesId == seriesId) state.copy(seriesOriginalLanguage = language) else state
+        }
+    }
+
     /** [afterAccessChange] is passed to [loadDetail]. */
     fun loadAll(afterAccessChange: Boolean = false) {
         viewModelScope.launch {
@@ -881,11 +916,16 @@ class TvItemDetailViewModel(
         // gave under an older access policy never lands after it.
         detailLoadJob?.cancel()
         quietDetailJob?.cancel()
-        // A new load shows no box set row until its own read answers.
+        // A new load shows no box set or collections row until its own read answers.
         boxSetGeneration++
         boxSetJob?.cancel()
+        collectionsGeneration++
+        collectionsJob?.cancel()
         _uiState.update {
-            it.copy(moreLikeThis = emptyList(), moreLikeThisLoading = false, boxSet = null, boxSetItems = emptyList())
+            it.copy(
+                moreLikeThis = emptyList(), moreLikeThisLoading = false, boxSet = null, boxSetItems = emptyList(),
+                collectionsRow = null, collectionPreviewItems = emptyList(), collectionLibraryTypes = emptyMap(),
+            )
         }
         // A page that already knows it is a series, from its card or the
         // durable cache, loads seasons and first episodes alongside the
@@ -945,6 +985,7 @@ class TvItemDetailViewModel(
                     }
                     loadMoreLikeThis(detail, similarOwner, similarRun)
                     loadBoxSet(detail)
+                    loadCollections(detail)
                 }
                 is ApiResult.Error -> _uiState.update {
                     it.copy(
@@ -1245,6 +1286,8 @@ class TvItemDetailViewModel(
         // Watched badges in the box set row follow the player and
         // a watched change too.
         loadBoxSet(current)
+        // A collection edited elsewhere shows on return.
+        loadCollections(current)
         refreshEpisodeRails(current, fresh = afterWatchedChange)
         // Back from the player: the reads above can answer before its stop
         // sends the final progress, so read the rails again, fresh, once the
@@ -1819,7 +1862,16 @@ class TvItemDetailViewModel(
     }
 
     fun onSeasonSelected(seasonNumber: Int) {
-        if (_uiState.value.selectedSeason == seasonNumber) return
+        val current = _uiState.value
+        if (current.selectedSeason == seasonNumber) {
+            // A focused gap selects its season but keeps the Play target in
+            // the season it came from; picking the season moves it there.
+            if (current.nextUpEpisode?.seasonNumber.let { it != null && it != seasonNumber }) {
+                activeSeriesEpisodeContentId = null
+                refreshNextUp(current.episodes)
+            }
+            return
+        }
         seasonSelectionGeneration += 1
         pendingCarouselEdge = null
         pendingReturnEpisodeId = null
@@ -1863,26 +1915,51 @@ class TvItemDetailViewModel(
             pendingCarouselSeasonJump = null
             _uiState.update { it.copy(carouselJump = null) }
         }
-        if (active != null && active.seasonNumber != state.selectedSeason) {
-            seasonSelectionGeneration += 1
-            episodeLoadRequestGeneration += 1
-            episodeLoadJob?.cancel()
-            loadedSeason = active.seasonNumber
-            episodeListGeneration += 1
-            _uiState.update {
-                it.copy(
-                    selectedSeason = active.seasonNumber,
-                    episodes = episodeWindow.get(active.seasonNumber).orEmpty(),
-                    episodesLoading = false,
-                )
-            }
-        }
+        if (active != null && active.seasonNumber != state.selectedSeason) selectFocusedSeason(active.seasonNumber)
         activeSeriesEpisodeContentId = active?.contentId
         if (active != null) updateNextUp(active) else refreshNextUp(_uiState.value.episodes)
         if (active != null) {
             if (active.seasonNumber != state.selectedSeason) publishCarousel()
             prefetchCarouselNeighbors()
             viewModelScope.launch { refreshEpisodeFavoriteStates(listOf(active)) }
+        }
+    }
+
+    /**
+     * A gap, stack or fold card of [seasonNumber] took focus on the continuous
+     * rail: the season picker follows it as it follows episode focus. The Play
+     * target stays put, since a gap has no file. Seasons outside the loaded
+     * window are left alone. A jump that landed on the card is done, as when
+     * an episode takes focus.
+     */
+    fun onSeriesGapFocused(seasonNumber: Int) {
+        val state = _uiState.value
+        if (state.detail?.type?.lowercase() != "series") return
+        // Focus on the rail outranks a season edge still loading, as for an episode.
+        pendingCarouselEdge = null
+        pendingReturnEpisodeId = null
+        pendingCarouselSeasonJump = null
+        if (state.carouselJump != null) _uiState.update { it.copy(carouselJump = null) }
+        if (seasonNumber == state.selectedSeason) return
+        if (episodeWindow.get(seasonNumber) == null) return
+        selectFocusedSeason(seasonNumber)
+        publishCarousel()
+        prefetchCarouselNeighbors()
+    }
+
+    /** Makes the loaded [seasonNumber] the selected season without reloading it. */
+    private fun selectFocusedSeason(seasonNumber: Int) {
+        seasonSelectionGeneration += 1
+        episodeLoadRequestGeneration += 1
+        episodeLoadJob?.cancel()
+        loadedSeason = seasonNumber
+        episodeListGeneration += 1
+        _uiState.update {
+            it.copy(
+                selectedSeason = seasonNumber,
+                episodes = episodeWindow.get(seasonNumber).orEmpty(),
+                episodesLoading = false,
+            )
         }
     }
 
@@ -1904,6 +1981,27 @@ class TvItemDetailViewModel(
             _uiState.update {
                 it.copy(carouselJump = TvEpisodeCarouselJump(active.contentId, ++carouselJumpRevision))
             }
+            return
+        }
+        // An episode folded into another row's video (opened from search or an
+        // old link) has no card. The hero shows it, from its row's video, with
+        // a link to that row; the rail opens on the row.
+        val anchor = EpisodeRange.anchorOf(state.episodes, contentId) ?: return
+        val folded = EpisodeRange.foldedRow(anchor, contentId) ?: return
+        pendingCarouselSeasonJump = null
+        pendingCarouselEdge = null
+        activeSeriesEpisodeContentId = folded.contentId
+        updateNextUp(folded)
+        _uiState.update {
+            it.copy(carouselJump = TvEpisodeCarouselJump(anchor.contentId, ++carouselJumpRevision))
+        }
+    }
+
+    /** The "Part of …" link on a folded episode: show and focus the row whose video holds it. */
+    fun onFoldedEpisodeAnchorRequested(anchorContentId: String) {
+        onSeriesEpisodeActivated(anchorContentId)
+        _uiState.update {
+            it.copy(carouselJump = TvEpisodeCarouselJump(anchorContentId, ++carouselJumpRevision, requestFocus = true))
         }
     }
 
@@ -1954,7 +2052,7 @@ class TvItemDetailViewModel(
         if (target != null) {
             pendingCarouselEdge = null
             _uiState.update {
-                it.copy(carouselJump = TvEpisodeCarouselJump(target.contentId, ++carouselJumpRevision, true))
+                it.copy(carouselJump = TvEpisodeCarouselJump(target.contentId, ++carouselJumpRevision, true, pending.second))
             }
         }
     }
@@ -2388,8 +2486,11 @@ class TvItemDetailViewModel(
         // previous season as a placeholder. That load refreshes next-up when
         // it lands; resolving one now would let Play launch the old season.
         if (loadedSeason != _uiState.value.selectedSeason) return
-        val active = activeSeriesEpisodeContentId
-            ?.let { contentId -> episodes.firstOrNull { it.contentId == contentId } }
+        // A folded episode (opened directly) is rebuilt from its refreshed row,
+        // so its watch state is current, including one only this refresh
+        // folded. A list without that row (a stale cached season) skips it
+        // without forgetting it, so the fresh list can still restore it.
+        val active = EpisodeRange.rowFor(episodes, activeSeriesEpisodeContentId)
         updateNextUp(active ?: resolveNextUpEpisode(episodes))
     }
 
@@ -3030,6 +3131,56 @@ class TvItemDetailViewModel(
                     boxSetItems = boxSet?.items.orEmpty().map { movie ->
                         movie.toSectionItem().copy(positionSeconds = movie.positionSeconds, durationSeconds = movie.durationSeconds)
                     },
+                )
+            }
+        }
+    }
+
+    /**
+     * Reads the collections row for a movie or series. A failed read keeps
+     * the row on screen, as [loadBoxSet] does.
+     */
+    private fun loadCollections(detail: ItemDetail) {
+        val run = ++collectionsGeneration
+        collectionsJob?.cancel()
+        // Whether this read still belongs to the page on screen.
+        fun isCurrent() = run == collectionsGeneration && _uiState.value.detail?.contentId == detail.contentId
+        collectionsJob = viewModelScope.launch {
+            val result = org.siloserver.silo.viewmodel.loadItemCollectionsRow(catalogRepository, detail, libraryId)
+            if (!isCurrent()) return@launch
+            if (result !is ApiResult.Success) return@launch
+            val loaded = result.data
+            // Server collections show only from libraries TV shows, as on
+            // Home, so an ebook library's collection stays off TV. The same
+            // list gives each card's library type for its page. The known
+            // list is enough here, as for the box set row.
+            val hasServerCollection = when (loaded) {
+                is org.siloserver.silo.viewmodel.ItemCollectionsRow.Preview -> !loaded.collection.isUserCollection
+                is org.siloserver.silo.viewmodel.ItemCollectionsRow.AlsoIn -> loaded.cards.any { !it.isUserCollection }
+                null -> false
+            }
+            val shownLibraries = if (hasServerCollection) {
+                when (val libraries = personalDataRepository.knownUserLibraries()) {
+                    is ApiResult.Success -> libraries.data.visibleOnTv()
+                    // Unverified cards could be an ebook library's: keep the
+                    // row already shown, as any failed read does.
+                    is ApiResult.Error, is ApiResult.NetworkError -> return@launch
+                }
+            } else {
+                emptyList()
+            }
+            if (!isCurrent()) return@launch
+            // Book titles stay off TV, as in every other row.
+            val row = loaded
+                ?.withTvShownCollections(shownLibraries.mapTo(mutableSetOf()) { it.id })
+                ?.visibleOnTv()
+            val previewItems = (row as? org.siloserver.silo.viewmodel.ItemCollectionsRow.Preview)?.items.orEmpty()
+                .map { it.toSectionItem() }
+            _uiState.update {
+                it.copy(
+                    collectionsRow = row,
+                    collectionPreviewItems = previewItems,
+                    collectionLibraryTypes = shownLibraries.associate { library -> library.id to library.type },
                 )
             }
         }

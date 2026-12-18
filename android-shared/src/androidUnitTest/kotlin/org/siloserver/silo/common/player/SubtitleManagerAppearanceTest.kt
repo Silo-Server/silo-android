@@ -28,13 +28,13 @@ import kotlin.test.assertTrue
 class SubtitleManagerAppearanceTest {
 
     @Test
-    fun defaultSubtitleStyleIsWhiteTextWithASoftShadow() {
+    fun defaultSubtitleStyleIsWhiteTextInASemiTransparentBox() {
         val style = captionStyleFor(SubtitleAppearance.DEFAULT)
 
         assertEquals(0xFFFFFFFF.toInt(), style.foregroundColor)
         assertEquals(0x00000000, style.backgroundColor)
-        assertEquals(0x00000000, style.windowColor)
-        assertEquals(CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW, style.edgeType)
+        assertEquals(0xBF000000.toInt(), style.windowColor)
+        assertEquals(CaptionStyleCompat.EDGE_TYPE_NONE, style.edgeType)
         assertEquals(0xFF000000.toInt(), style.edgeColor)
     }
 
@@ -47,6 +47,36 @@ class SubtitleManagerAppearanceTest {
 
         val faintest = captionStyleFor(SubtitleAppearance.DEFAULT.copy(textOpacity = 1))
         assertEquals(0x02FFFFFF, faintest.foregroundColor)
+    }
+
+    @Test
+    fun brightnessScalesTextBoxAndEdgeColoursButNotTheirOpacity() {
+        val appearance = SubtitleAppearance.DEFAULT.copy(
+            fontColor = "#ffffff",
+            textOpacity = 50,
+            backgroundStyle = SubtitleBackgroundStylePreset.Box,
+            backgroundColor = "#808080",
+            backgroundOpacity = 100,
+            textOutlineColor = "#ff0000",
+        )
+        val full = captionStyleFor(appearance, brightness = 100)
+        val dim = captionStyleFor(appearance, brightness = 50)
+
+        assertEquals(full.foregroundColor ushr 24, dim.foregroundColor ushr 24, "text opacity is kept")
+        assertEquals(0x7F_80_80_80, dim.foregroundColor)
+        assertEquals(0xFF_40_40_40.toInt(), dim.windowColor)
+        assertEquals(0xFF_80_00_00.toInt(), dim.edgeColor)
+        assertEquals(full.edgeType, dim.edgeType)
+    }
+
+    @Test
+    fun fullBrightnessIsTheUndimmedStyle() {
+        val appearance = SubtitleAppearance.DEFAULT.copy(fontColor = "#facc15")
+        val full = captionStyleFor(appearance, brightness = 100)
+        val plain = captionStyleFor(appearance)
+        assertEquals(plain.foregroundColor, full.foregroundColor)
+        assertEquals(plain.windowColor, full.windowColor)
+        assertEquals(plain.edgeColor, full.edgeColor)
     }
 
     @Test
@@ -850,6 +880,16 @@ class SubtitleManagerAppearanceTest {
         assertEquals(1016 - 51, params.height)
         // Still inside the frame, so the frame keeps clipping its children.
         assertTrue(contentFrame.clipChildren)
+    }
+
+    private fun captionStyleFor(appearance: SubtitleAppearance, brightness: Int): CaptionStyleCompat {
+        val method = SubtitleManager::class.java.getDeclaredMethod(
+            "buildCaptionStyle",
+            SubtitleAppearance::class.java,
+            Int::class.javaPrimitiveType,
+        )
+        method.isAccessible = true
+        return method.invoke(SubtitleManager(), appearance, brightness) as CaptionStyleCompat
     }
 
     private fun captionStyleFor(appearance: SubtitleAppearance): CaptionStyleCompat {

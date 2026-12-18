@@ -25,13 +25,19 @@ and authorized server admission; unavailable capabilities must remain visible.
 
 The shared repository owns the protocol so staged candidates, cast sessions and
 orphan cleanup use the same stop path. Start bodies are persisted before sending.
-Progress samples receive increasing sequences; an uncertain sample retries with
-its original position and paused state before a newer sample is allocated.
-Backward seeks can therefore supersede older positions without changing the
-bytes of an unresolved sample.
+Regular progress samples receive increasing sequences; an uncertain periodic
+sample retries with its original position and paused state before a newer
+periodic sample is allocated. Backward seeks can therefore supersede older
+positions without changing the bytes of an unresolved periodic sample.
 
-Stops persist one UUID and body before dispatch. Only a matching HTTP 200 stopped
-or replayed receipt confirms completion. Network errors and HTTP 503 responses
+Stops persist one UUID and body before dispatch — including before candidate
+cleanup on teardown. When a sequenced session exits with a final position and
+paused state, that final sample is journaled directly into the stop body at
+`sequence + 1` (reusing an identical pending sample when unchanged) instead of
+issuing a separate final `POST /progress`, because the server accepts any stop
+whose sequence exceeds its last accepted sequence. This preserves the exit
+position even if an earlier periodic sample failed during a transient outage.
+Only a matching HTTP 200 stopped or replayed receipt confirms completion. Network errors and HTTP 503 responses
 keep the stop in the journal after the bounded retry sequence, and playback
 moves on regardless. The next start for the same login, server and profile
 first resends any retained stop, then starts whether or not that succeeded.

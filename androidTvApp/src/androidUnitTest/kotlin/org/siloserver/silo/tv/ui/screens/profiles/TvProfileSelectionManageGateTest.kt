@@ -28,6 +28,8 @@ import org.siloserver.silo.repository.ProfileRepository
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -101,6 +103,35 @@ class TvProfileSelectionManageGateTest {
         assertFalse(viewModel.uiState.value.deleteCandidate != null)
     }
 
+    @Test
+    fun `refresh updates the pending delete and drops a promoted or missing profile`() = runTest {
+        val primary = Profile(id = "p1", name = "Alice", isPrimary = true)
+        val child = Profile(id = "p2", name = "Kid")
+        val profiles = mutableListOf(primary, child)
+        val picker = TvProfileSelectionViewModel(createProfileRepository(profiles), consumeSkipsSingleProfile = { false })
+        picker.uiState.first { !it.isLoading }
+        picker.toggleManageMode()
+        picker.requestDelete(child)
+        assertEquals(child.name, picker.uiState.value.deleteCandidate?.name)
+
+        profiles[1] = child.copy(name = "Sam")
+        picker.loadProfiles()
+        assertEquals("Sam", picker.uiState.first { !it.isLoading }.deleteCandidate?.name)
+
+        profiles[0] = primary.copy(isPrimary = false)
+        profiles[1] = child.copy(isPrimary = true)
+        picker.loadProfiles()
+        assertNull(picker.uiState.first { !it.isLoading }.deleteCandidate)
+        picker.requestDelete(child)
+        assertNull(picker.uiState.value.deleteCandidate)
+
+        picker.requestDelete(profiles.first())
+        assertEquals(primary.id, picker.uiState.value.deleteCandidate?.id)
+        profiles.removeAt(0)
+        picker.loadProfiles()
+        assertNull(picker.uiState.first { !it.isLoading }.deleteCandidate)
+    }
+
     private fun createAuthRepository(
         userJson: String?,
         status: HttpStatusCode = HttpStatusCode.OK,
@@ -131,14 +162,14 @@ class TvProfileSelectionManageGateTest {
     }
 
     private fun createProfileRepository(profiles: List<Profile>): ProfileRepository {
-        val jsonString = buildString {
+        fun responseBody() = buildString {
             append("""{"items":[""")
             append(profiles.joinToString(",") { """{"id":"${it.id}","name":"${it.name}","is_primary":${it.isPrimary},"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}""" })
             append("""]}""")
         }
         val engine = MockEngine {
             respond(
-                content = jsonString,
+                content = responseBody(),
                 status = HttpStatusCode.OK,
                 headers = headersOf(HttpHeaders.ContentType, "application/json"),
             )

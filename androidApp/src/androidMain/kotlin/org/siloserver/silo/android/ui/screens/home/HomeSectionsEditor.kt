@@ -1,21 +1,44 @@
 package org.siloserver.silo.android.ui.screens.home
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.ViewCarousel
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -24,119 +47,219 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import org.koin.compose.koinInject
+import androidx.compose.ui.zIndex
 import org.koin.compose.viewmodel.koinViewModel
+import org.koin.compose.koinInject
 import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.SiloTopBar
+import org.siloserver.silo.android.ui.screens.libraries.libraryIcon
+import org.siloserver.silo.android.ui.screens.settings.SettingsSectionCard
+import org.siloserver.silo.android.ui.screens.settings.SettingsSegmentedRow
 import org.siloserver.silo.common.R as CommonR
-import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.i18n.pluralStringResourceWithNames
 import org.siloserver.silo.common.i18n.sectionTitle
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.common.ui.components.DefaultArtworkKind
+import org.siloserver.silo.common.ui.components.ThumbhashImage
+import org.siloserver.silo.common.ui.rememberViewerAccessKey
+import org.siloserver.silo.common.ui.settings.rememberSectionLibraries
+import org.siloserver.silo.common.ui.settings.TheatreGlassColors
+import org.siloserver.silo.common.ui.settings.theatreGlassCanvas
+import org.siloserver.silo.model.profile.Profile
+import org.siloserver.silo.common.settings.PlayerSettingsStore
+import org.siloserver.silo.model.personal.UserLibrary
+import org.siloserver.silo.network.IdentityTransitionBarrier
+import org.siloserver.silo.model.section.ProfileSectionSetting
 import org.siloserver.silo.model.section.ResolvedSection
-import org.siloserver.silo.network.ServerRegistry
-import org.siloserver.silo.repository.ProfileRepository
-import org.siloserver.silo.viewmodel.HomeViewModel
+import org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel
 
-/** Profile-scoped editor for the populated rows returned by Home. */
+/** One editor per profile page. The server saves changes as they are made. */
+@Composable
+fun HomeSectionsEditor(
+    onDismiss: () -> Unit,
+    activeProfile: Profile?,
+    viewModel: HomeSectionsEditorViewModel = koinViewModel(),
+) {
+    val identities: IdentityTransitionBarrier = koinInject()
+    val generation by identities.generation.collectAsState()
+    val access = rememberViewerAccessKey(koinInject())
+    key(viewModel, activeProfile?.id, generation, access) {
+        SectionPagesDialog(onDismiss, activeProfile, viewModel, generation)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeSectionsEditor(onDismiss: () -> Unit) {
-    val viewModel: HomeViewModel = koinViewModel(key = "home-sections-editor")
-    val state by viewModel.uiState.collectAsState()
-    val preferences: HomeSectionPreferencesStore = koinInject()
-    val preferenceRevision by preferences.revision.collectAsState()
-    val registry: ServerRegistry = koinInject()
-    val serverId by registry.activeServerId.collectAsState()
-    val entry by registry.activeEntry.collectAsState()
-    val profileRepository: ProfileRepository = koinInject()
-    val profileId by produceState<String?>(
-        initialValue = entry?.profileId,
-        key1 = entry?.id,
-        key2 = entry?.profileId,
-        key3 = entry?.accountId,
-    ) {
-        value = entry?.profileId ?: profileRepository.getActiveProfileId()
+private fun SectionPagesDialog(
+    onDismiss: () -> Unit,
+    activeProfile: Profile?,
+    viewModel: HomeSectionsEditorViewModel,
+    generation: Long,
+) {
+    val pages = remember { viewModel.pages(activeProfile?.id, generation) }
+    DisposableEffect(pages) { onDispose { pages.cancelReads() } }
+    val settings: PlayerSettingsStore = koinInject()
+    val showAudiobooks by settings.showAudiobooksFlow.collectAsState(initial = false)
+    var refresh by remember { mutableIntStateOf(0) }
+    val (libraries, libraryError) = rememberSectionLibraries(showAudiobooks, refresh, koinInject())
+    var selectedId by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(libraries) {
+        if (libraries.none { it.id == selectedId }) selectedId = null
     }
-    val arranged = remember(state.sections, preferenceRevision, serverId, entry?.accountId, profileId) {
-        preferences.arrangedSections(
-            state.sections,
-            includingHidden = true,
-            profileId = profileId,
-        )
-    }
-    val rows = remember { mutableStateListOf<ResolvedSection>() }
-    var draggingId by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(arranged, draggingId) {
+
+    val editor = remember(selectedId) { pages.page(selectedId) }
+    LaunchedEffect(editor) { editor.loadIfNeeded() }
+    val state by key(editor) { editor.state.collectAsState() }
+    val rows = remember(editor) { mutableStateListOf<ProfileSectionSetting>().apply { addAll(state.rows) } }
+    var draggingId by remember(editor) { mutableStateOf<String?>(null) }
+    LaunchedEffect(editor, state.rows, draggingId) {
         if (draggingId == null) {
             rows.clear()
-            rows.addAll(arranged)
+            rows.addAll(state.rows)
+        }
+    }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val saveError = state.saveError?.text()
+    LaunchedEffect(editor, saveError) {
+        val message = saveError ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        editor.dismissSaveError()
+    }
+
+    val librarySaveFailed = stringResource(CommonR.string.settings_spoilers_saveFailedDetail)
+    var closeAfterSave by remember { mutableStateOf(false) }
+    LaunchedEffect(closeAfterSave) {
+        if (!closeAfterSave) return@LaunchedEffect
+        val failed = pages.finish()
+        if (failed == null) {
+            onDismiss()
+        } else {
+            closeAfterSave = false
+            if (failed.libraryId == null || libraries.any { it.id == failed.libraryId }) {
+                selectedId = failed.libraryId
+            } else {
+                failed.dismissSaveError()
+                snackbarHostState.showSnackbar(librarySaveFailed)
+            }
         }
     }
 
+    fun close() {
+        if (draggingId == null) closeAfterSave = true
+    }
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::close,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            containerColor = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxSize().theatreGlassCanvas(),
+            containerColor = Color.Transparent,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 SiloTopBar(
                     title = stringResource(CommonR.string.home_editor_title),
-                    onBackClick = onDismiss,
-                    containerColor = MaterialTheme.colorScheme.background,
+                    onBackClick = ::close,
+                    containerColor = Color.Transparent,
+                    centerTitle = true,
+                    actions = {
+                        if (state.pendingSaves > 0 || closeAfterSave) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        }
+                        TextButton(onClick = ::close, enabled = !closeAfterSave && draggingId == null) { Text(stringResource(CommonR.string.common_done)) }
+                    },
                 )
             },
         ) { padding ->
-            PullToRefreshBox(
-                isRefreshing = state.isRefreshing,
-                onRefresh = viewModel::refresh,
-                modifier = Modifier.fillMaxSize().padding(padding),
-            ) {
-                when {
-                    state.isLoading && rows.isEmpty() -> Box(
+            Column(Modifier.fillMaxSize().padding(padding), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (libraries.isNotEmpty()) {
+                    SectionPageSwitcher(libraries, selectedId, !closeAfterSave && draggingId == null) { selectedId = it }
+                }
+                if (libraryError) {
+                    Row(Modifier.widthIn(max = 680.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(CommonR.string.library_error_loadLibraries), Modifier.weight(1f))
+                        TextButton(onClick = { refresh++ }) { Text(stringResource(CommonR.string.common_retry)) }
+                    }
+                }
+                key(editor) {
+                    PullToRefreshBox(
+                        isRefreshing = state.isLoading && rows.isNotEmpty(),
+                        onRefresh = {
+                            if (!closeAfterSave && state.pendingSaves == 0 && draggingId == null) {
+                                refresh++
+                                editor.load(keepRows = true)
+                            }
+                        },
                         modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
-                    ) { CircularProgressIndicator() }
-                    state.error != null && rows.isEmpty() -> ErrorView(
-                        message = state.error?.text() ?: stringResource(CommonR.string.home_editor_loadFailed),
-                        onRetry = viewModel::loadSections,
-                    )
-                    rows.isEmpty() -> EmptyStateView(
-                        title = stringResource(CommonR.string.home_editor_empty),
-                        subtitle = stringResource(CommonR.string.home_editor_emptyBody),
-                    )
-                    else -> HomeSectionReorderList(
-                        rows = rows,
-                        preferences = preferences,
-                        profileId = profileId,
-                        preferenceRevision = preferenceRevision,
-                        draggingId = draggingId,
-                        onDraggingIdChange = { draggingId = it },
-                    )
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
+                        when {
+                            state.isLoading && rows.isEmpty() -> Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center,
+                            ) { CircularProgressIndicator() }
+                            state.loadError != null && rows.isEmpty() -> ErrorView(
+                                message = state.loadError?.text() ?: stringResource(CommonR.string.home_editor_loadFailed),
+                                onRetry = { editor.load() },
+                            )
+                            rows.isEmpty() && selectedId != null -> EmptyStateView(
+                                title = stringResource(CommonR.string.library_noRecommendations),
+                            )
+                            rows.isEmpty() -> EmptyStateView(
+                                title = stringResource(CommonR.string.home_editor_empty),
+                                subtitle = stringResource(CommonR.string.home_editor_emptyBody),
+                            )
+                            else -> HomeSectionReorderList(
+                                rows = rows,
+                                libraryName = libraries.find { it.id == selectedId }?.name,
+                                separateNextUp = state.separateNextUp,
+                                onToggleNextUp = editor::toggleNextUp,
+                                previews = state.previews,
+                                enabled = !state.isLoading && !closeAfterSave,
+                                saving = state.pendingSaves > 0,
+                                draggingId = draggingId,
+                                onDraggingIdChange = { draggingId = it },
+                                onReorder = editor::setOrder,
+                                onToggleHidden = { row -> editor.setHidden(row.id, !row.hidden) },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -144,126 +267,311 @@ fun HomeSectionsEditor(onDismiss: () -> Unit) {
 }
 
 @Composable
+private fun SectionPageSwitcher(
+    libraries: List<UserLibrary>,
+    selectedId: Int?,
+    enabled: Boolean,
+    onSelect: (Int?) -> Unit,
+) {
+    val list = rememberLazyListState()
+    LaunchedEffect(selectedId, libraries) {
+        val index = libraries.indexOfFirst { it.id == selectedId } + 1
+        val layout = list.layoutInfo
+        val item = layout.visibleItemsInfo.firstOrNull { it.index == index }
+        if (item == null || item.offset < 0 || item.offset + item.size > layout.viewportEndOffset) {
+            list.animateScrollToItem(index)
+        }
+    }
+    LazyRow(
+        state = list,
+        modifier = Modifier.widthIn(max = 680.dp).fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        items(libraries.size + 1, key = { if (it == 0) 0 else libraries[it - 1].id }) { index ->
+            val library = libraries.getOrNull(index - 1)
+            val selected = selectedId == library?.id
+            val color = if (selected) TheatreGlassColors.Canvas else TheatreGlassColors.PrimaryText
+            Row(
+                Modifier.heightIn(min = 48.dp).clip(CircleShape)
+                    .background(if (selected) TheatreGlassColors.PrimaryText else TheatreGlassColors.RailSelected)
+                    .selectable(selected, enabled, Role.Tab) { onSelect(library?.id) }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Icon(library?.let { libraryIcon(it.type) } ?: Icons.Default.Home, null, Modifier.size(18.dp), tint = color)
+                Text(library?.name ?: stringResource(CommonR.string.tab_home),
+                    Modifier.widthIn(max = 220.dp), color = color, style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
 private fun HomeSectionReorderList(
-    rows: MutableList<ResolvedSection>,
-    preferences: HomeSectionPreferencesStore,
-    profileId: String?,
-    preferenceRevision: Long,
+    rows: MutableList<ProfileSectionSetting>,
+    libraryName: String?,
+    separateNextUp: Boolean?,
+    onToggleNextUp: () -> Unit,
     draggingId: String?,
     onDraggingIdChange: (String?) -> Unit,
+    onReorder: (List<String>, List<String>) -> Unit,
+    previews: Map<String, ResolvedSection>,
+    enabled: Boolean,
+    saving: Boolean,
+    onToggleHidden: (ProfileSectionSetting) -> Unit,
 ) {
     val listState = rememberLazyListState()
-    var dragOffset by remember { mutableFloatStateOf(0f) }
+    val isHome = libraryName == null
+    // Track the finger in list coordinates. Re-centering on every crossed
+    // row would turn each half-row of travel into a full move.
+    var draggedCenter by remember { mutableFloatStateOf(0f) }
+    val (hidden, shown) = rows.partition { it.hidden }
+    var expanded by rememberSaveable { mutableStateOf(false) }
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.widthIn(max = 680.dp).fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         userScrollEnabled = draggingId == null,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        item(key = "instructions") {
+        item {
             Text(
-                text = stringResource(CommonR.string.home_editor_instructions),
+                text = if (libraryName == null) stringResource(CommonR.string.home_editor_profileInstructions)
+                    else "$libraryName · ${stringResource(CommonR.string.library_recommended)}",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(16.dp),
+                color = TheatreGlassColors.SecondaryText,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
             )
         }
-        items(rows, key = { it.id }) { section ->
-            // SharedPreferences itself is not observable. Reading the store's
-            // revision here makes each row recompose immediately after an eye
-            // toggle instead of showing stale state until the dialog reopens.
-            val isVisible = remember(section.id, profileId, preferenceRevision) {
-                preferences.isVisible(section.id, profileId)
-            }
-            val isDragging = draggingId == section.id
-            val title = sectionTitle(section)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer { translationY = if (isDragging) dragOffset else 0f }
-                    .background(if (isDragging) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                    .graphicsLayer { alpha = if (isVisible) 1f else 0.42f },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(
-                    onClick = {
-                        preferences.setVisible(section.id, !isVisible, profileId)
-                    },
-                ) {
-                    Icon(
-                        imageVector = if (isVisible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
-                        contentDescription = if (isVisible) {
-                            stringResourceWithNames(CommonR.string.home_editor_hide, title)
-                        } else {
-                            stringResourceWithNames(CommonR.string.home_editor_show, title)
-                        },
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(text = title, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-                    Text(
-                        text = if (section.isCollectionRow) {
-                            val count = section.collections.size
-                            pluralStringResource(CommonR.plurals.home_editor_collectionCount, count, count, LocaleFormat.integer(count))
-                        } else {
-                            pluralStringResource(CommonR.plurals.rowPage_item, section.items.size, section.items.size)
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .pointerInput(section.id, rows.size) {
-                            detectDragGestures(
-                                onDragStart = {
-                                    onDraggingIdChange(section.id)
-                                    dragOffset = 0f
-                                },
-                                onDragCancel = {
-                                    dragOffset = 0f
-                                    onDraggingIdChange(null)
-                                },
-                                onDragEnd = {
-                                    preferences.setOrder(rows.map { it.id }, profileId)
-                                    dragOffset = 0f
-                                    onDraggingIdChange(null)
-                                },
-                                onDrag = { change, amount ->
-                                    change.consume()
-                                    dragOffset += amount.y
-                                    val fromIndex = rows.indexOfFirst { it.id == section.id }
-                                    val fromInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == section.id }
-                                    if (fromIndex < 0 || fromInfo == null) return@detectDragGestures
-                                    val draggedCenter = fromInfo.offset + dragOffset + fromInfo.size / 2f
-                                    val targetInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
-                                        info.key != "instructions" && draggedCenter.toInt() in info.offset..(info.offset + info.size)
-                                    } ?: return@detectDragGestures
-                                    val targetId = targetInfo.key as? String ?: return@detectDragGestures
-                                    val toIndex = rows.indexOfFirst { it.id == targetId }
-                                    if (toIndex >= 0 && toIndex != fromIndex) {
-                                        val moved = rows.removeAt(fromIndex)
-                                        rows.add(toIndex, moved)
-                                        // Persist each accepted move. If the
-                                        // system cancels the pointer gesture,
-                                        // the rows never snap back on exit.
-                                        preferences.setOrder(rows.map { it.id }, profileId)
-                                        dragOffset = 0f
-                                    }
-                                },
-                            )
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Filled.DragHandle,
-                        contentDescription = stringResourceWithNames(CommonR.string.home_editor_reorder, title),
+        if (separateNextUp != null) {
+            item {
+                SettingsSectionCard {
+                    SettingsSegmentedRow(
+                        label = stringResource(CommonR.string.settingsManifest_ui_next_up_mode_label),
+                        options = listOf(
+                            stringResource(CommonR.string.settingsManifest_ui_next_up_mode_option_combined),
+                            stringResource(CommonR.string.settingsManifest_ui_next_up_mode_option_separate),
+                        ),
+                        selectedIndex = if (separateNextUp) 1 else 0,
+                        onIndexSelected = { if ((it == 1) != separateNextUp) onToggleNextUp() },
+                        enabled = enabled && !saving && draggingId == null,
+                        showDivider = false,
                     )
                 }
             }
         }
-        item(key = "bottom") { Spacer(Modifier.size(24.dp)) }
+        itemsIndexed(shown, key = { _, row -> row.id }) { index, section ->
+            val isDragging = draggingId == section.id
+            val title = sectionTitle(section)
+            val moveUp = stringResourceWithNames(CommonR.string.settings_homeSections_moveEarlier, title)
+            val moveDown = stringResourceWithNames(CommonR.string.settings_homeSections_moveLater, title)
+            SettingsSectionCard(
+                modifier = Modifier
+                    .zIndex(if (isDragging) 1f else 0f)
+                    .graphicsLayer {
+                        val row = if (isDragging) listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == section.id } else null
+                        translationY = if (row == null) 0f else draggedCenter - row.offset - row.size / 2f
+                    }
+                    .semantics {
+                        if (enabled && draggingId == null) {
+                            customActions = buildList {
+                                fun move(to: Int): Boolean {
+                                    val next = rows.moveVisibleRow(index, to)
+                                    onReorder(rows.map { it.id }, next.map { it.id })
+                                    return true
+                                }
+                                if (index > 0) add(CustomAccessibilityAction(moveUp) { move(index - 1) })
+                                if (index < shown.lastIndex) add(CustomAccessibilityAction(moveDown) { move(index + 1) })
+                            }
+                        }
+                    },
+            ) {
+                Row(
+                    modifier = Modifier.background(if (isDragging) TheatreGlassColors.RailSelected else Color.Transparent),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HomeRowSummary(section, previews[section.id], enabled && draggingId == null, onToggleHidden)
+                    if (shown.size > 1 && enabled) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .pointerInput(section.id, rows.size) {
+                                    var startOrder = emptyList<String>()
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            startOrder = rows.map { it.id }
+                                            val row = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == section.id } ?: return@detectDragGestures
+                                            draggedCenter = row.offset + row.size / 2f
+                                            onDraggingIdChange(section.id)
+                                        },
+                                        // A cancelled drag still keeps the moves it
+                                        // made, so it saves like a finished one.
+                                        onDragCancel = {
+                                            onReorder(startOrder, rows.map { it.id })
+                                            onDraggingIdChange(null)
+                                        },
+                                        onDragEnd = {
+                                            onReorder(startOrder, rows.map { it.id })
+                                            onDraggingIdChange(null)
+                                        },
+                                        onDrag = { change, amount ->
+                                            change.consume()
+                                            draggedCenter += amount.y
+                                            val targetInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                                info.key is String && draggedCenter.toInt() in info.offset..(info.offset + info.size)
+                                            } ?: return@detectDragGestures
+                                            val targetId = targetInfo.key as? String ?: return@detectDragGestures
+                                            if (targetId == section.id) return@detectDragGestures
+                                            val visible = rows.filterNot { it.hidden }
+                                            val from = visible.indexOfFirst { it.id == section.id }
+                                            val to = visible.indexOfFirst { it.id == targetId }
+                                            if (from >= 0 && to >= 0) {
+                                                val moved = rows.moveVisibleRow(from, to)
+                                                moved.forEachIndexed { i, row -> rows[i] = row }
+                                            }
+                                        },
+                                    )
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Filled.DragHandle,
+                                contentDescription = stringResourceWithNames(CommonR.string.home_editor_reorder, title),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (hidden.isNotEmpty()) {
+            val showHidden = expanded || shown.isEmpty()
+            item {
+                Row(
+                    Modifier.fillMaxWidth().clickable(enabled = shown.isNotEmpty()) { expanded = !expanded }
+                        .heightIn(min = 48.dp).padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!isHome) {
+                        Icon(Icons.Filled.VisibilityOff, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    val label = when {
+                        isHome -> CommonR.string.home_editor_rowHidden
+                        shown.isEmpty() -> CommonR.string.library_page_a11ySections
+                        showHidden -> CommonR.string.player_hud_technicalDetailsHide
+                        else -> CommonR.string.player_hud_technicalDetailsShow
+                    }
+                    Text(stringResource(label), Modifier.weight(1f))
+                    Text(hidden.size.toString(), color = TheatreGlassColors.SecondaryText)
+                    if (shown.isNotEmpty()) {
+                        Icon(
+                            if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            stringResource(if (expanded) CommonR.string.downloads_entry_collapse else CommonR.string.downloads_entry_expand),
+                        )
+                    }
+                }
+            }
+            if (showHidden) {
+                items(hidden, key = { it.id }) { section ->
+                    SettingsSectionCard {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            HomeRowSummary(section, previews[section.id], enabled && draggingId == null, onToggleHidden)
+                        }
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.size(24.dp)) }
+    }
+}
+
+// Server positions include hidden rows. A drag changes only the visible slots.
+internal fun List<ProfileSectionSetting>.moveVisibleRow(from: Int, to: Int): List<ProfileSectionSetting> {
+    val visible = filterNot { it.hidden }.toMutableList()
+    if (from !in visible.indices || to !in visible.indices || from == to) return this
+    visible.add(to, visible.removeAt(from))
+    val reordered = visible.iterator()
+    return map { if (it.hidden) it else reordered.next() }
+}
+
+@Composable
+private fun RowScope.HomeRowSummary(
+    section: ProfileSectionSetting,
+    preview: ResolvedSection?,
+    enabled: Boolean,
+    toggle: (ProfileSectionSetting) -> Unit,
+) {
+    val title = sectionTitle(section)
+    Spacer(Modifier.width(12.dp))
+    HomeRowArtwork(section.sectionType, preview)
+    Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 12.dp)) {
+        Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                stringResource(if (section.isCustom) CommonR.string.settings_playback_customBadge else CommonR.string.account_server),
+                Modifier.background(TheatreGlassColors.CustomBadgeBackground, CircleShape).padding(horizontal = 7.dp, vertical = 2.dp),
+                color = TheatreGlassColors.SecondaryText, style = MaterialTheme.typography.labelSmall,
+            )
+            preview?.totalCount?.takeIf { it > 0 }?.let { count ->
+                Text(pluralStringResourceWithNames(CommonR.plurals.collections_itemCount, count),
+                    color = TheatreGlassColors.SecondaryText, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+    IconButton(onClick = { toggle(section) }, enabled = enabled) {
+        Icon(
+            if (section.hidden) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+            contentDescription = stringResourceWithNames(
+                if (section.hidden) CommonR.string.home_editor_show else CommonR.string.home_editor_hide, title,
+            ),
+            modifier = Modifier.background(TheatreGlassColors.CustomBadgeBackground, CircleShape).padding(8.dp).size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun HomeRowArtwork(type: String, preview: ResolvedSection?) {
+    val posters = remember(preview) {
+        // Use series posters for episodes so the editor never reveals a hidden still.
+        val items = preview?.items.orEmpty().asSequence().mapNotNull { item ->
+            if (item.type == "episode" || item.posterIsEpisodeStill == true) {
+                item.seriesPosterUrl?.let { it to item.seriesPosterThumbhash }
+            } else item.posterUrl?.let { it to item.posterThumbhash }
+        }
+        (items + preview?.collections.orEmpty().asSequence().mapNotNull { card -> card.posterUrl?.let { it to card.posterThumbhash } })
+            .filter { it.first.isNotBlank() }.distinctBy { it.first }.take(3).toList()
+    }
+    Box(Modifier.size(66.dp, 44.dp).clip(RoundedCornerShape(8.dp)).background(TheatreGlassColors.GlassPressed),
+        contentAlignment = Alignment.Center) {
+        if (posters.isEmpty()) {
+            val icon = when {
+                "watching" in type -> Icons.Default.PlayCircle
+                "listening" in type -> Icons.AutoMirrored.Filled.QueueMusic
+                "trending" in type -> Icons.AutoMirrored.Filled.TrendingUp
+                "recommend" in type -> Icons.Default.AutoAwesome
+                "rated" in type -> Icons.Default.Star
+                "movie" in type -> Icons.Default.Movie
+                "tv" in type -> Icons.Default.Tv
+                else -> Icons.Default.ViewCarousel
+            }
+            Icon(icon, null, tint = TheatreGlassColors.SecondaryText)
+        } else {
+            Row(Modifier.fillMaxSize()) {
+                posters.forEach { (url, hash) ->
+                    ThumbhashImage(
+                        url = url,
+                        thumbhash = hash,
+                        contentDescription = null,
+                        modifier = Modifier.weight(1f).fillMaxSize(),
+                        decodeSizePx = 144,
+                        defaultArtwork = DefaultArtworkKind.forItemType(preview?.items?.firstOrNull()?.type),
+                    )
+                }
+            }
+        }
     }
 }

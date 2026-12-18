@@ -2,6 +2,7 @@ package org.siloserver.silo.repository
 
 import org.siloserver.silo.domain.settings.CatalogLanguageRevision
 import org.siloserver.silo.repository.port.CatalogCacheScope
+import org.siloserver.silo.model.request.SeasonRequestOffer
 import org.siloserver.silo.model.catalog.CatalogBoxSet
 import org.siloserver.silo.model.catalog.CatalogBoxSetDetail
 import org.siloserver.silo.model.catalog.CatalogFiltersResponse
@@ -15,6 +16,7 @@ import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.SeasonsResponse
 import org.siloserver.silo.model.catalog.WatchDetail
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.network.apiv2.CatalogLettersV2
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
@@ -264,6 +266,14 @@ class CatalogRepository(
         catalogApi.getItemBoxSet(contentId, libraryId, artwork.request(ArtworkSurface.SIMILAR))
 
     /**
+     * The collections holding [contentId], for the collections row on a movie
+     * or series page. Live only, like [getItemBoxSet]; the cards are sized as
+     * a poster rail.
+     */
+    suspend fun getItemCollections(contentId: String, libraryId: Int? = null): ApiResult<org.siloserver.silo.model.catalog.ItemCollections> =
+        catalogApi.getItemCollections(contentId, libraryId, artwork.request(ArtworkSurface.SIMILAR))
+
+    /**
      * Box sets matching a search, best match first. Box sets only come from
      * libraries with box sets in search, and a failed read answers none, so it
      * never fails the search it sits beside.
@@ -369,6 +379,16 @@ class CatalogRepository(
         getCachedItemDetail(contentId)?.let { return ApiResult.Success(it) }
         return getItemDetail(contentId)
     }
+
+    suspend fun canRefreshTrailers(type: String, owner: AuthScopeSnapshot) =
+        catalogApi.canRefreshTrailers(type, owner)
+
+    suspend fun refreshTrailers(contentId: String, owner: AuthScopeSnapshot) =
+        catalogApi.refreshTrailers(contentId, owner)
+
+    /** Poll the live item under the requesting profile without joining warm-ups or serving cached data. */
+    suspend fun getTrailerDetail(contentId: String, libraryId: Int?, owner: AuthScopeSnapshot) =
+        catalogApi.getTrailerDetail(contentId, libraryId, artwork.request(ArtworkSurface.DETAIL), owner)
 
     /** Fetches playback-oriented detail (versions, user progress, intro/credits markers). */
     suspend fun captureWatchAuthority() = catalogApi.captureWatchAuthority()
@@ -490,6 +510,17 @@ class CatalogRepository(
     /** Lists all episodes directly attached to an item (e.g. a season content ID). */
     suspend fun getItemEpisodes(contentId: String, libraryId: Int? = null): ApiResult<EpisodesResponse> =
         catalogApi.getItemEpisodes(contentId, libraryId)
+
+    /** Whether the server lists seasons' fileless episodes ([getUnavailableEpisodes]). */
+    suspend fun unavailableEpisodesAvailable(): ApiResult<Boolean> = catalogApi.unavailableEpisodesAvailable()
+
+    /** A season's listed episodes the library has no file for, aired or not; uncached. */
+    suspend fun getUnavailableEpisodes(seasonContentId: String, libraryId: Int? = null): ApiResult<EpisodesResponse> =
+        catalogApi.getItemUnavailableEpisodes(seasonContentId, libraryId, artwork.request(ArtworkSurface.EPISODES))
+
+    /** What a season offers for requesting it; uncached, as a request changes it. */
+    suspend fun getSeasonRequestState(seasonContentId: String, libraryId: Int? = null): ApiResult<SeasonRequestOffer> =
+        catalogApi.getItemRequestState(seasonContentId, libraryId)
 
     /** Lists all available file versions for an item. */
     suspend fun getItemVersions(contentId: String, libraryId: Int? = null): ApiResult<List<FileVersion>> =

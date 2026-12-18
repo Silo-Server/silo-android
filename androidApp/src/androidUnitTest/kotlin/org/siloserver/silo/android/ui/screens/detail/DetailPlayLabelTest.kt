@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.siloserver.silo.common.ui.detailResumePosition
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.LeafItemUserData
 import kotlin.test.Test
@@ -15,10 +16,11 @@ import kotlin.test.assertEquals
 class DetailPlayLabelTest {
     private val resources = ApplicationProvider.getApplicationContext<Context>().resources
 
+    private fun label(detail: ItemDetail) =
+        computePlayLabel(resources, detail, resumes = detailResumePosition(detail.userData) != null)
+
     @Test
-    fun episodeWithProgressShowsNeutralSeasonEpisodeLabel() {
-        // iOS parity: the label stays neutral even with progress; the resume-vs-
-        // restart choice is offered in the "Continue Watching?" dialog on tap.
+    fun episodeWithProgressAndUnknownDurationOffersResume() {
         val detail = ItemDetail(
             contentId = "episode-1",
             type = "episode",
@@ -32,11 +34,11 @@ class DetailPlayLabelTest {
             ),
         )
 
-        assertEquals("Play S6·E4", computePlayLabel(resources, detail))
+        assertEquals("Resume S6·E4", label(detail))
     }
 
     @Test
-    fun playedEpisodeWithRewatchProgressShowsNeutralLabel() {
+    fun playedEpisodeWithRewatchProgressOffersResume() {
         val detail = ItemDetail(
             contentId = "episode-1",
             type = "episode",
@@ -51,7 +53,7 @@ class DetailPlayLabelTest {
             ),
         )
 
-        assertEquals("Play S6·E4", computePlayLabel(resources, detail))
+        assertEquals("Resume S6·E4", label(detail))
     }
 
     @Test
@@ -70,7 +72,7 @@ class DetailPlayLabelTest {
             ),
         )
 
-        assertEquals("Play S6·E4", computePlayLabel(resources, detail))
+        assertEquals("Play S6·E4", label(detail))
     }
 
     @Test
@@ -84,6 +86,6 @@ class DetailPlayLabelTest {
             episodeNumber = 4,
         )
 
-        assertEquals("Play S6·E4", computePlayLabel(resources, detail))
+        assertEquals("Play S6·E4", label(detail))
     }
 }

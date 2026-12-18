@@ -174,6 +174,7 @@ class DownloadWorker(
         val lifetimeLease = DownloadWorkerLifetime.acquire(downloadId)
             ?: return@withContext Result.failure()
 
+        val budget = deviceBudget.Transfer()
         try {
         Log.i(TAG, "doWork start id=$downloadId fileId=$fileId title=$displayTitle")
         DiagnosticsDownloadLogger.event("download started")
@@ -181,6 +182,18 @@ class DownloadWorker(
             setForeground(buildForegroundInfo(downloadId, displayTitle, progress = 0, indeterminate = true))
         }
 
+        val limit = DownloadStorageLimit(appContext)
+        fun checkSpace(total: Long, written: Long, next: Int) {
+            val fits = budget.allows(limit.bytes, total, written, next) {
+                try {
+                    storage.totalBytesUsed()
+                } catch (e: RuntimeException) {
+                    // An unavailable media provider must not trigger permanent failure cleanup.
+                    throw IOException("Unable to measure download storage", e)
+                }
+            }
+            if (!fits) throw StorageLimitReached()
+        }
         var activeUri: String? = null
         // Capture can outlive media publication. A stop then preserves the
         // completed file and its queued completion report.
@@ -298,6 +311,9 @@ class DownloadWorker(
                     rangeInfo != null && rangeInfo.start == resumeFrom
 
                 if (response.status == HttpStatusCode.PartialContent && !resuming) throw IOException("unusable partial download response")
+                val size = if (resuming) rangeInfo!!.total else response.headers["Content-Length"]?.toLongOrNull()
+                checkSpace(size ?: -1L, if (resuming) resumeFrom else 0L, if (size == null) 1 else 0)
+                DownloadStorageLimit.markWaiting(downloadId, false)
                 val total: Long
                 var written: Long
                 val out: java.io.OutputStream
@@ -340,7 +356,9 @@ class DownloadWorker(
                         while (true) {
                             val n = input.read(buf)
                             if (n < 0) break
+                            checkSpace(total, written, n)
                             ownedWrite { out.write(buf, 0, n); true }
+                            budget.didWrite(written + n)
                             written += n
 
                             val decision = throttle.onBytes(System.currentTimeMillis(), written, total)
@@ -425,6 +443,10 @@ class DownloadWorker(
             reportStatus(downloadId, DownloadStatus.Completed, completedAtMs, revision, serverId, profileId)
             captureOfflineTracks(downloadId, serverId, profileId, fileId, mediaType)
             Result.success(workDataOf(KEY_BYTES_WRITTEN to finalBytes, KEY_TOTAL_BYTES to finalBytes))
+        } catch (_: StorageLimitReached) {
+            // Keep the validator and the partial, just like a recoverable connection loss.
+            DownloadStorageLimit.markWaiting(downloadId, true)
+            Result.retry()
         } catch (e: DownloadOwnerChanged) {
             // Preserve the original owner's partial; a new login cannot resume it.
             Result.failure()
@@ -497,6 +519,7 @@ class DownloadWorker(
             }
         }
         } finally {
+            budget.close()
             lifetimeLease.close()
         }
     }
@@ -757,6 +780,8 @@ class DownloadWorker(
         private const val MAX_PREPARE_ATTEMPTS = 30
         private const val PREPARE_BACKOFF_SECONDS = 30L
 
+        private val deviceBudget = DownloadBudget()
+
         fun tagFor(downloadId: String): String = "download_$downloadId"
         private fun notificationIdFor(downloadId: String): Int =
             // Stable per download, avoids collisions across concurrent workers.
@@ -820,6 +845,7 @@ class DownloadWorker(
         }
 
         fun cancel(context: Context, downloadId: String) {
+            DownloadStorageLimit.markWaiting(downloadId, false)
             DownloadWorkerLifetime.beginCancellation(downloadId)
             WorkManager.getInstance(context).cancelAllWorkByTag(tagFor(downloadId))
             DownloadStatusWorker.cancel(context, downloadId)
@@ -841,6 +867,7 @@ class DownloadWorker(
          * cleanup, which must not cancel the worker running it.
          */
         suspend fun cancelTransferAndAwait(context: Context, downloadId: String) {
+            DownloadStorageLimit.markWaiting(downloadId, false)
             DownloadWorkerLifetime.beginCancellation(downloadId)
             withContext(Dispatchers.IO) {
                 WorkManager.getInstance(context)
@@ -1011,3 +1038,5 @@ internal fun downloadWorkMatchesOwner(loginId: String?, origin: String?, deviceI
         origin == authority.scope.serverUrl && serverId == authority.scope.serverId && profileId == authority.scope.profileId &&
         // Work queued before accounts existed names none; its login id still pins the owner.
         (accountId == null || accountId == authority.scope.accountId.orEmpty())
+
+private class StorageLimitReached : Exception()

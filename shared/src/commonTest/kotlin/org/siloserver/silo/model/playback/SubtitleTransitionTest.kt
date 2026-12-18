@@ -2,11 +2,51 @@ package org.siloserver.silo.model.playback
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SubtitleTransitionTest {
+    @Test
+    fun `only a successful menu transaction carries the picked bitrate`() {
+        fun settle(state: SubtitleTransitionState) = reduceSubtitleTransition(
+            state,
+            StagedSubtitleValidated(state.pending!!.generation, candidate("plan")),
+        ).state
+
+        val initial = SubtitleTransitionState.committed(SubtitleIdentity.Off, qualityPreference = "auto")
+        val manual = reduceSubtitleTransition(initial, UpdateQualityPreference("720p-high", fromMenu = true)).state
+        val merged = reduceSubtitleTransition(manual, UpdateAudioPreference(2)).state
+        val playing = settle(merged)
+        val second = reduceSubtitleTransition(playing, UpdateQualityPreference("1080p-high", fromMenu = true)).state
+        val refused = reduceSubtitleTransition(second, StagedSubtitleFailed(second.pending!!.generation, "failed")).state
+        assertEquals("720p-high", refused.committed.qualityPreference)
+        assertTrue(refused.committed.qualityFromMenu)
+
+        val auto = settle(reduceSubtitleTransition(refused, UpdateQualityPreference("auto", fromMenu = true)).state)
+        val offer = settle(reduceSubtitleTransition(auto, UpdateQualityPreference("720p-high", fromMenu = false)).state)
+        assertEquals("720p-high", offer.committed.qualityPreference)
+        assertFalse(offer.committed.qualityFromMenu)
+    }
+
+    @Test
+    fun serverTrackCommitsAsWhatThePlanDelivers() {
+        val media = SubtitleMediaIdentity(trackId = "file:11:subtitle:4", label = "Full Subs", codecFamily = "ass")
+        val sidecar = SubtitleIdentity.ServerSidecar(4, media)
+        val burnedIn = SubtitleIdentity.ServerBurnIn(4, media)
+
+        assertEquals(burnedIn, sidecar.deliveredAs(PlaybackSubtitleModeV3.BURN_IN))
+        assertEquals(sidecar, burnedIn.deliveredAs(PlaybackSubtitleModeV3.RENDER))
+        assertEquals(sidecar, burnedIn.deliveredAs(PlaybackSubtitleModeV3.CONVERT))
+        assertEquals(sidecar, sidecar.deliveredAs(PlaybackSubtitleModeV3.RENDER))
+        assertEquals(burnedIn, burnedIn.deliveredAs(PlaybackSubtitleModeV3.OFF))
+
+        assertTrue(sidecar.playsAs(burnedIn))
+        assertTrue(!burnedIn.playsAs(sidecar))
+        assertTrue(!SubtitleIdentity.ServerSidecar(5, media).playsAs(burnedIn))
+    }
+
     @Test
     fun `A remains committed while B applies then B commits`() {
         val initial = SubtitleTransitionState.committed(serverSidecar(3))

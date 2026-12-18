@@ -54,6 +54,33 @@ sealed interface SubtitleIdentity {
 fun SubtitleIdentity.isServerPick(committed: SubtitleIdentity): Boolean =
     this is SubtitleIdentity.Embedded && isServerSelected && this != committed
 
+/**
+ * The identity a staged plan in [mode] commits for this server track. The
+ * server may answer a sidecar pick by burning that track in (an ASS track on
+ * an HLS transcode, which declares no attached-font support); nothing is
+ * mounted for it, so it commits as burn-in of the same track. A later replan
+ * that leaves the transcode may hand it back as a sidecar, which commits as
+ * that sidecar again.
+ */
+fun SubtitleIdentity.deliveredAs(mode: PlaybackSubtitleModeV3): SubtitleIdentity = when {
+    this is SubtitleIdentity.ServerSidecar && mode == PlaybackSubtitleModeV3.BURN_IN ->
+        SubtitleIdentity.ServerBurnIn(serverIndex, media)
+    this is SubtitleIdentity.ServerBurnIn &&
+        (mode == PlaybackSubtitleModeV3.RENDER || mode == PlaybackSubtitleModeV3.CONVERT) ->
+        SubtitleIdentity.ServerSidecar(serverIndex, media)
+    else -> this
+}
+
+/**
+ * Whether this row or pick (the receiver) is what [committed] plays: the same
+ * identity, or the sidecar row whose pick the server burned in
+ * ([deliveredAs]). Compare a row or pick with the committed identity through
+ * this, not `==`.
+ */
+fun SubtitleIdentity.playsAs(committed: SubtitleIdentity): Boolean =
+    this == committed ||
+        this is SubtitleIdentity.ServerSidecar && deliveredAs(PlaybackSubtitleModeV3.BURN_IN) == committed
+
 data class SubtitleMediaIdentity(
     val trackId: String? = null,
     val label: String? = null,
@@ -76,6 +103,8 @@ data class CommittedSubtitle(
      * persist an audio preference need the difference.
      */
     val audioPreferenceSpecified: Boolean = false,
+    /** This quality came from the viewer's menu, so its bitrate follows a reload. */
+    val qualityFromMenu: Boolean = false,
 )
 
 data class PendingSubtitle(
@@ -85,6 +114,7 @@ data class PendingSubtitle(
     val qualityPreference: String?,
     val audioPreferenceSpecified: Boolean = false,
     val qualityPreferenceSpecified: Boolean = false,
+    val qualityFromMenu: Boolean = false,
 )
 
 data class SubtitleTransitionState(
@@ -117,7 +147,10 @@ data class SelectSubtitle(val identity: SubtitleIdentity) : SubtitleTransitionEv
 
 data class UpdateAudioPreference(val audioTrackIndex: Int?) : SubtitleTransitionEvent
 
-data class UpdateQualityPreference(val qualityPreference: String?) : SubtitleTransitionEvent
+data class UpdateQualityPreference(
+    val qualityPreference: String?,
+    val fromMenu: Boolean = false,
+) : SubtitleTransitionEvent
 
 data class StagedSubtitleValidated(
     val generation: Long,
@@ -184,6 +217,7 @@ fun reduceSubtitleTransition(
         qualityPreference = event.qualityPreference,
         audioPreferenceSpecified = state.pending?.audioPreferenceSpecified ?: false,
         qualityPreferenceSpecified = true,
+        qualityFromMenu = event.fromMenu,
     )
     is StagedSubtitleValidated -> state.validate(event)
     is StagedSubtitleFailed -> state.fail(event)
@@ -213,6 +247,7 @@ private fun SubtitleTransitionState.select(identity: SubtitleIdentity): Subtitle
             audioTrackIndex = audioTrackIndex,
             qualityPreference = qualityPreference,
             audioPreferenceSpecified = pending?.audioPreferenceSpecified == true,
+            qualityFromMenu = committed.qualityFromMenu,
         )
         return SubtitleTransitionResult(
             state = copy(
@@ -247,6 +282,7 @@ private fun SubtitleTransitionState.stageLatest(
     qualityPreference: String?,
     audioPreferenceSpecified: Boolean,
     qualityPreferenceSpecified: Boolean,
+    qualityFromMenu: Boolean = pending?.qualityFromMenu ?: committed.qualityFromMenu,
 ): SubtitleTransitionResult {
     val latest = PendingSubtitle(
         identity = identity,
@@ -255,6 +291,7 @@ private fun SubtitleTransitionState.stageLatest(
         qualityPreference = qualityPreference,
         audioPreferenceSpecified = audioPreferenceSpecified,
         qualityPreferenceSpecified = qualityPreferenceSpecified,
+        qualityFromMenu = qualityFromMenu,
     )
     return SubtitleTransitionResult(
         state = copy(
@@ -287,6 +324,7 @@ private fun SubtitleTransitionState.validate(
         audioTrackIndex = latest.audioTrackIndex,
         qualityPreference = latest.qualityPreference,
         audioPreferenceSpecified = latest.audioPreferenceSpecified,
+        qualityFromMenu = latest.qualityFromMenu,
     )
     return SubtitleTransitionResult(
         state = copy(committed = updated, pending = null),

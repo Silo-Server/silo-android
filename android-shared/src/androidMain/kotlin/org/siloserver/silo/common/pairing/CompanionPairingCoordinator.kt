@@ -575,7 +575,20 @@ class CompanionPairingCoordinator(
                 try {
                     awaitCompatibleHello(inbox)
                     _status.value = CompanionPairingStatus.PickServers(target.name)
-                    val selected = signInDestination?.let(::listOf) ?: choice.resolve(chooseAccounts(choice))
+                    val selected = signInDestination?.let(::listOf) ?: coroutineScope {
+                        // The collector owns the socket. A TV can time out while the
+                        // phone is waiting for the user to choose accounts.
+                        peer.ended.value?.let { throw it.failure(target, target.name) }
+                        val answer = async { chooseAccounts(choice) }
+                        val ended = async { peer.ended.filterNotNull().first() }
+                        select<Unit> {
+                            ended.onAwait { throw it.failure(target, target.name) }
+                            answer.onAwait {}
+                        }
+                        ended.cancel()
+                        choice.resolve(answer.await())
+                    }
+                    peer.ended.value?.let { throw it.failure(target, target.name) }
                     if (selected.isEmpty()) {
                         throw SessionEndedException(CompanionPairingText.Message(R.string.pairing_error_chooseAccount))
                     }

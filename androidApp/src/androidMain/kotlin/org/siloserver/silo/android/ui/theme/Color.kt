@@ -55,7 +55,7 @@ val SiloOpaqueControlBorder = Color.White.copy(alpha = 0.46f)
  * Settings page ground. Pure black, like the Apple apps' Settings backdrop
  * (`siloBackground`), so the grouped cells read as an inset list.
  */
-val SiloSettingsBackground = Color(0xFF000000)
+val SiloSettingsBackground = Color(0xFF060608)
 
 // --- Settings grouped list (Apple Settings parity) ---
 //
@@ -77,8 +77,8 @@ val SiloSwitchOn = Color(0xFF30D158)
 /** Switch track while off, Apple's dark grouped-cell switch fill. */
 val SiloSwitchOff = Color(0xFF39393D)
 
-/** Hairline between grouped rows, Apple's dark-mode separator. */
-val SiloGroupedSeparator = Color(0xFF38383A)
+/** Hairline between grouped rows on Theatre Glass surfaces. */
+val SiloGroupedSeparator = Color.White.copy(alpha = 0.06f)
 
 /** Grouped card surface. Web `--card`. */
 val SiloSurfaceContainer = Color(0xFF1C1C20)
@@ -147,20 +147,17 @@ val DarkInversePrimary = SiloBackground
 
 val Scrim = SiloOverlay
 
-// Bottom navigation capsule. Deliberately opaque rather than a translucent
-// wash: Compose has no live backdrop blur, so iOS's glass tab bar cannot be
-// reproduced by tinting alone. The previous 30%-white fill just lightened
-// whatever poster art scrolled underneath and swallowed the labels over bright
-// covers. The selected tab inverts to a light chip instead of a brighter wash.
+/** Shared accents for controls on the phone's dark surfaces. */
+internal object SiloAccent {
+    val Blue = Color(0xFFA6CBFF)
+    val Violet = Color(0xFFC2A9FF)
+    val Mint = Color(0xFF79D9C5)
+    val Amber = Color(0xFFFFBE78)
+    val Rose = Color(0xFFFF9DBA)
+    val Red = Color(0xFFFFB4AB)
+}
+
+// Toolbar controls over artwork.
 val SiloNavPillSurface = Color(0xFF15191F)
 val SiloNavPillBorder = Color.White.copy(alpha = 0.10f)
-val SiloNavPillSelected = Color(0xFFEDEDED)
-val SiloNavPillSelectedContent = Color(0xFF0B0B0C)
-val SiloNavPillContent = Color.White.copy(alpha = 0.58f)
-
-/**
- * Detail-page overlay buttons (close, remote). The bottom-nav pill made
- * translucent: hero artwork still reads through, but a dark disc holds a white
- * glyph over a pale poster, which the old white-on-white wash did not.
- */
 val SiloOverlayPillSurface = SiloNavPillSurface.copy(alpha = 0.62f)

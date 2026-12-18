@@ -13,7 +13,9 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.TestScope
+import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.CommittedSubtitle
+import org.siloserver.silo.model.playback.PlaybackOutputContext
 import org.siloserver.silo.model.playback.PlaybackSubtitleModeV3
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.playback.SubtitleHlsRendition
@@ -953,6 +955,108 @@ class TvSubtitleTransactionAdapterTest {
     }
 
     @Test
+    fun `sidecar pick the server can only burn in commits as burn-in`() = runTest {
+        // On an HLS transcode the server burns an ASS track in, because that
+        // delivery declares no attached-font support. The replan has already
+        // switched the session's transcode, so refusing it left the old player
+        // on a session that no longer served its segments.
+        val harness = harness(backgroundScope)
+        val assMedia = media(trackId = "file:11:subtitle:4", label = "Full Subs (ASS)", language = "en", codec = "ssa")
+        val requested = SubtitleIdentity.ServerSidecar(4, assMedia)
+
+        harness.adapter.select(requested)
+        runCurrent()
+        harness.port.completeStage(
+            candidate(
+                id = "hls-burn-in",
+                selectedIndex = 4,
+                mode = PlaybackSubtitleModeV3.BURN_IN,
+                hasSidecar = false,
+                selectedSubtitleIdentity = requested,
+            ),
+        )
+        runCurrent()
+
+        val burnedIn = SubtitleIdentity.ServerBurnIn(4, assMedia)
+        assertEquals(emptyList(), harness.port.discarded)
+        assertEquals(listOf("hls-burn-in"), harness.port.committed)
+        assertNull(harness.adapter.snapshot.failureMessage)
+        assertEquals(1, harness.committedPlaybacks.size)
+        assertEquals(burnedIn, harness.adapter.snapshot.committedIdentity)
+
+        // A later replan that leaves the transcode hands the same track back
+        // as a sidecar; refusing it would strand the player the same way.
+        harness.adapter.updateOutputRouteGeneration(1L)
+        runCurrent()
+        harness.port.completeStage(
+            candidate(
+                id = "back-to-sidecar",
+                selectedIndex = 4,
+                outputRouteGeneration = 1L,
+                selectedSubtitleIdentity = requested,
+            ),
+        )
+        runCurrent()
+
+        assertEquals(emptyList(), harness.port.discarded)
+        assertEquals(listOf("hls-burn-in", "back-to-sidecar"), harness.port.committed)
+        assertNull(harness.adapter.snapshot.failureMessage)
+    }
+
+    @Test
+    fun `picking the row whose burn-in already plays sends no replan`() = runTest {
+        // The menu checks the sidecar row while its burn-in plays. Picking it
+        // again restarted the transcode for the same answer.
+        val harness = harness(backgroundScope)
+        val assMedia = media(trackId = "file:11:subtitle:4", label = "Full Subs (ASS)", language = "en", codec = "ssa")
+        val requested = SubtitleIdentity.ServerSidecar(4, assMedia)
+        harness.adapter.select(requested)
+        runCurrent()
+        harness.port.completeStage(
+            candidate(
+                id = "hls-burn-in",
+                selectedIndex = 4,
+                mode = PlaybackSubtitleModeV3.BURN_IN,
+                hasSidecar = false,
+                selectedSubtitleIdentity = requested,
+            ),
+        )
+        runCurrent()
+        assertEquals(SubtitleIdentity.ServerBurnIn(4, assMedia), harness.adapter.snapshot.committedIdentity)
+        val persistedBefore = harness.persistence.persisted.size
+
+        harness.adapter.select(requested)
+        runCurrent()
+
+        assertEquals(1, harness.port.requests.size)
+        assertNull(harness.adapter.snapshot.pendingIdentity)
+        // Still the viewer's explicit pick: saved like a commit.
+        assertEquals(persistedBefore + 1, harness.persistence.persisted.size)
+        assertEquals(SubtitleIdentity.ServerBurnIn(4, assMedia), harness.persistence.persisted.last().identity)
+    }
+
+    @Test
+    fun `a saved burn-in the new plan burns in again is already committed`() = runTest {
+        // Reopening: the saved burn-in restores to its sidecar row while the
+        // load already committed the plan's burn-in. Nothing is mounted for
+        // it, and a replan would restart the transcode for the same answer.
+        val harness = harness(backgroundScope)
+        val assMedia = media(trackId = "file:11:subtitle:4", label = "Full Subs (ASS)", language = "en", codec = "ssa")
+        val burnedIn = SubtitleIdentity.ServerBurnIn(4, assMedia)
+        harness.adapter.resetContent(context(), committedIdentity = burnedIn)
+
+        harness.adapter.restoreFreshPreference(SubtitleIdentity.ServerSidecar(4, assMedia))
+        runCurrent()
+        advanceTimeBy(10_000)
+        runCurrent()
+
+        assertEquals(emptyList(), harness.port.requests)
+        assertNull(harness.adapter.snapshot.localMountIdentity)
+        assertNull(harness.adapter.snapshot.failureMessage)
+        assertEquals(burnedIn, harness.adapter.snapshot.committedIdentity)
+    }
+
+    @Test
     fun `downloaded and embedded choices persist only after mounted resolver confirms`() = runTest {
         val harness = harness(backgroundScope)
         val downloaded = SubtitleIdentity.Downloaded(
@@ -1846,6 +1950,7 @@ class TvSubtitleTransactionAdapterTest {
         runCurrent()
         val lowered = harness.port.requests.single()
         assertEquals(replan, lowered.bufferingQuality)
+        assertFalse(lowered.qualityFromMenu)
         assertEquals("quality_changed", lowered.classification)
         assertFalse(lowered.qualityChanged)
 
@@ -1860,6 +1965,7 @@ class TvSubtitleTransactionAdapterTest {
         harness.adapter.selectQuality("720p")
         runCurrent()
         assertNull(harness.port.requests.last().bufferingQuality)
+        assertTrue(harness.port.requests.last().qualityFromMenu)
     }
 
     @Test
@@ -1897,7 +2003,7 @@ class TvSubtitleTransactionAdapterTest {
         runCurrent()
 
         assertEquals(
-            CommittedSubtitle(sidecar(4), audioTrackIndex = 2, qualityPreference = "720p"),
+            CommittedSubtitle(sidecar(4), audioTrackIndex = 2, qualityPreference = "720p", qualityFromMenu = true),
             harness.persistence.persisted.last(),
         )
     }
@@ -1936,6 +2042,180 @@ class TvSubtitleTransactionAdapterTest {
         assertEquals(listOf(7L, 7L), harness.port.requests.map { it.outputRouteGeneration })
         assertEquals(listOf(3, 4), harness.port.requests.map { it.subtitleTrackIndex })
         assertEquals(listOf("route-only"), harness.port.discarded)
+    }
+
+    @Test
+    fun `syncing an unchanged output route generation avoids stale context errors on later picks`() = runTest {
+        val harness = harness(backgroundScope)
+
+        val updatedContext = context(outputRouteGeneration = 7L).copy(
+            clientPlaybackContext = ClientPlaybackContext(
+                formFactor = "tv",
+                appVersion = "test",
+                output = PlaybackOutputContext(outputContextId = "7"),
+            ),
+        )
+        harness.adapter.updatePlaybackContext(updatedContext)
+        harness.adapter.syncUnchangedOutputRouteGeneration(7L)
+        assertFalse(harness.adapter.hasPendingOutputRouteChange)
+        assertEquals(7L, harness.adapter.snapshot.committedOutputRouteGeneration)
+        assertTrue(harness.port.requests.isEmpty())
+
+        harness.adapter.select(sidecar(4))
+        runCurrent()
+
+        val request = harness.port.requests.single()
+        assertEquals("subtitle_track_changed", request.classification)
+        assertEquals(7L, request.outputRouteGeneration)
+        assertTrue(request.toManagerStageInput() is ApiResult.Success)
+    }
+
+    @Test
+    fun `syncUnchangedOutputRouteGeneration is ignored while a route change is pending`() = runTest {
+        val harness = harness(backgroundScope)
+
+        harness.adapter.updateOutputRouteGeneration(7L)
+        assertTrue(harness.adapter.hasPendingOutputRouteChange)
+        harness.adapter.syncUnchangedOutputRouteGeneration(9L)
+
+        assertTrue(harness.adapter.hasPendingOutputRouteChange)
+        assertEquals(0L, harness.adapter.snapshot.committedOutputRouteGeneration)
+    }
+
+    @Test
+    fun `syncing an unchanged output route generation during an active transaction keeps subsequent picks aligned`() = runTest {
+        val harness = harness(backgroundScope)
+
+        harness.adapter.select(sidecar(4))
+        runCurrent()
+        assertTrue(harness.adapter.hasActiveTransaction)
+        assertEquals(0L, harness.port.requests.single().outputRouteGeneration)
+
+        val updatedContext = context(outputRouteGeneration = 7L).copy(
+            clientPlaybackContext = ClientPlaybackContext(
+                formFactor = "tv",
+                appVersion = "test",
+                output = PlaybackOutputContext(outputContextId = "7"),
+            ),
+        )
+        harness.adapter.updatePlaybackContext(updatedContext)
+        harness.adapter.syncUnchangedOutputRouteGeneration(7L)
+
+        harness.port.completeStage(candidate("sub-4", 4, outputRouteGeneration = 0L))
+        runCurrent()
+        confirmPendingPlayerBoundary(harness, "sub-4-mounted")
+        runCurrent()
+
+        assertFalse(harness.adapter.hasPendingOutputRouteChange)
+        assertEquals(7L, harness.adapter.snapshot.committedOutputRouteGeneration)
+        assertEquals(7L, harness.adapter.snapshot.desiredOutputRouteGeneration)
+
+        harness.adapter.select(sidecar(5))
+        runCurrent()
+
+        val nextRequest = harness.port.requests.last()
+        assertEquals(5, nextRequest.subtitleTrackIndex)
+        assertEquals("subtitle_track_changed", nextRequest.classification)
+        assertEquals(7L, nextRequest.outputRouteGeneration)
+        assertTrue(nextRequest.toManagerStageInput() is ApiResult.Success)
+    }
+
+    @Test
+    fun `queued subtitle pick after unchanged route sync during boundary confirmation stays aligned`() = runTest {
+        val harness = harness(backgroundScope)
+
+        harness.adapter.select(sidecar(4))
+        runCurrent()
+        harness.port.completeStage(candidate("sub-4", 4, outputRouteGeneration = 0L))
+        runCurrent()
+        assertTrue(harness.adapter.hasActiveTransaction)
+
+        val updatedContext = context(sessionId = "s-sub-4", outputRouteGeneration = 7L).copy(
+            clientPlaybackContext = ClientPlaybackContext(
+                formFactor = "tv",
+                appVersion = "test",
+                output = PlaybackOutputContext(outputContextId = "7"),
+            ),
+        )
+        harness.adapter.updatePlaybackContext(updatedContext)
+        harness.adapter.syncUnchangedOutputRouteGeneration(7L)
+        harness.adapter.select(sidecar(5))
+        runCurrent()
+
+        val queuedRequest = harness.port.requests.last()
+        assertEquals(2, harness.port.requests.size)
+        assertEquals(5, queuedRequest.subtitleTrackIndex)
+        assertEquals("subtitle_track_changed", queuedRequest.classification)
+        assertEquals(7L, queuedRequest.outputRouteGeneration)
+        assertTrue(queuedRequest.toManagerStageInput() is ApiResult.Success)
+    }
+
+    @Test
+    fun `queued subtitle pick after unchanged route sync during suspended commit stays aligned`() = runTest {
+        val harness = harness(backgroundScope)
+        harness.port.suspendCommits = true
+
+        harness.adapter.select(sidecar(4))
+        runCurrent()
+        harness.port.completeStage(candidate("sub-4", 4, sessionId = "s2", outputRouteGeneration = 0L))
+        runCurrent()
+
+        val updatedContext = context(sessionId = "s1", outputRouteGeneration = 7L).copy(
+            clientPlaybackContext = ClientPlaybackContext(
+                formFactor = "tv",
+                appVersion = "test",
+                output = PlaybackOutputContext(outputContextId = "7"),
+            ),
+        )
+        harness.adapter.updatePlaybackContext(updatedContext)
+        harness.adapter.syncUnchangedOutputRouteGeneration(7L)
+        harness.adapter.select(sidecar(5))
+        harness.port.completeCommit("sub-4")
+        runCurrent()
+
+        val queuedRequest = harness.port.requests.last()
+        assertEquals(2, harness.port.requests.size)
+        assertEquals(5, queuedRequest.subtitleTrackIndex)
+        assertEquals("subtitle_track_changed", queuedRequest.classification)
+        assertEquals(7L, queuedRequest.outputRouteGeneration)
+        assertTrue(queuedRequest.toManagerStageInput() is ApiResult.Success)
+    }
+
+    @Test
+    fun `material route change after an unchanged sync during an active transaction still replans`() = runTest {
+        val harness = harness(backgroundScope)
+
+        harness.adapter.select(sidecar(4))
+        runCurrent()
+
+        val unchangedContext = context(outputRouteGeneration = 7L).copy(
+            clientPlaybackContext = ClientPlaybackContext(
+                formFactor = "tv",
+                appVersion = "test",
+                output = PlaybackOutputContext(outputContextId = "7"),
+            ),
+        )
+        harness.adapter.updatePlaybackContext(unchangedContext)
+        harness.adapter.syncUnchangedOutputRouteGeneration(7L)
+
+        val materialContext = context(outputRouteGeneration = 9L).copy(
+            clientPlaybackContext = ClientPlaybackContext(
+                formFactor = "tv",
+                appVersion = "test",
+                output = PlaybackOutputContext(outputContextId = "9"),
+            ),
+        )
+        harness.adapter.updatePlaybackContext(materialContext)
+        harness.adapter.updateOutputRouteGeneration(9L)
+
+        harness.port.completeStage(candidate("sub-4-stale", 4, outputRouteGeneration = 0L))
+        runCurrent()
+
+        val replanRequest = harness.port.requests.last()
+        assertEquals(4, replanRequest.subtitleTrackIndex)
+        assertEquals("output_route_changed", replanRequest.classification)
+        assertEquals(9L, replanRequest.outputRouteGeneration)
+        assertTrue(replanRequest.toManagerStageInput() is ApiResult.Success)
     }
 
     @Test

@@ -5,6 +5,7 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.http.encodeURLPathPart
 import io.ktor.client.request.*
 import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
@@ -14,12 +15,15 @@ import org.siloserver.silo.model.catalog.AudiobookGroup
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CatalogBoxSet
 import org.siloserver.silo.model.catalog.CatalogBoxSetDetail
+import org.siloserver.silo.model.catalog.ItemCollections
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.Season
 import org.siloserver.silo.model.catalog.SeasonsResponse
 import org.siloserver.silo.model.catalog.EpisodesResponse
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.Person
+import org.siloserver.silo.model.request.CreateMediaRequest
+import org.siloserver.silo.model.request.SeasonRequestOffer
 import org.siloserver.silo.network.*
 
 /** Bounded native browse reads. A refused cursor never falls back to page one. */
@@ -27,6 +31,7 @@ class CatalogV2Api(
     private val client: HttpClient,
     private val gate: ApiV2Gate,
     private val tokenManager: TokenManager? = null,
+    private val nonReplayingClient: HttpClient = client,
 ) {
     suspend fun browse(
         query: CatalogQueryV2,
@@ -181,14 +186,51 @@ class CatalogV2Api(
         client.get("/api/v2/library/$libraryId/collections") { scope?.let { authScope(it) } }
     }) { it }
 
-    suspend fun itemDetail(id: String, libraryId: Int? = null, widths: ArtworkWidths? = null): ApiResult<ItemDetail> =
-        read<ItemDetailReadV2, ItemDetail>({ scope ->
+    suspend fun itemDetail(
+        id: String, libraryId: Int? = null, widths: ArtworkWidths? = null, owner: AuthScopeSnapshot? = null,
+    ): ApiResult<ItemDetail> = ownedV2Call<ItemDetailReadV2, ItemDetail>(
+        gate, tokenManager, owner ?: tokenManager?.snapshotCurrentScope(),
+        if (owner == null) OwnerPolicy.IDENTITY else OwnerPolicy.FULL,
+        expected = if (owner == null) null else HttpStatusCode.OK,
+        block = { scope ->
             client.get("/api/v2/catalog/items/${id.encodeURLPathPart()}") {
                 scope?.let { authScope(it) }
+                if (owner != null) requireSiloAuth()
                 libraryId?.let { parameter("library_id", it) }
                 artworkWidths(widths, scope)
             }
-        }) { it.toDomain() }
+        },
+    ) {
+        if (owner != null) require(it.contentId == id)
+        it.toDomain()
+    }
+
+    suspend fun canRefreshTrailers(type: String, owner: AuthScopeSnapshot): ApiResult<Boolean> =
+        ownedV2Call<TrailersCapabilityV2, Boolean>(gate, tokenManager, owner, OwnerPolicy.FULL, HttpStatusCode.OK, {
+            client.get("/api/v2/capabilities/trailers") {
+                authScope(owner)
+                requireSiloAuth()
+            }
+        }) { it.state == "available" && it.allowed && type in it.supportedTypes }
+
+    suspend fun refreshTrailers(id: String, owner: AuthScopeSnapshot): ApiResult<TrailerRefresh> {
+        if (owner.profileId.isNullOrBlank()) return identityChanged()
+        var status: HttpStatusCode? = null
+        return ownedV2Call<JsonObject, TrailerRefresh>(gate, tokenManager, owner, OwnerPolicy.FULL, block = {
+            nonReplayingClient.post("/api/v2/catalog/items/${id.encodeURLPathPart()}/trailers/refresh") {
+                authScope(owner)
+                requireSiloAuth()
+                singleAttempt()
+            }.also { status = it.status }
+        }) { body ->
+            when (status to body["status"]) {
+                HttpStatusCode.Accepted to JsonPrimitive("queued") -> TrailerRefresh.Queued
+                HttpStatusCode.OK to JsonPrimitive("cooldown") -> TrailerRefresh.Cooldown
+                HttpStatusCode.OK to JsonPrimitive("disabled") -> TrailerRefresh.Disabled
+                else -> error("Invalid trailer refresh receipt")
+            }
+        }
+    }
 
     suspend fun seriesSeasons(id: String, libraryId: Int? = null): ApiResult<SeasonsResponse> =
         read<DetailCollectionReadV2<Season>, SeasonsResponse>({ scope ->
@@ -223,6 +265,42 @@ class CatalogV2Api(
             }
         }) { it.requireComplete(); EpisodesResponse(it.items.map { row -> row.toDomain() }) }
 
+    /**
+     * Whether the server lists a season's fileless episodes
+     * (`GET /api/v2/capabilities/unavailable-episodes` answers `available`).
+     */
+    suspend fun unavailableEpisodesAvailable(): ApiResult<Boolean> =
+        read<UnavailableEpisodesCapabilityV2, Boolean>({ scope ->
+            client.get("/api/v2/capabilities/unavailable-episodes") { scope?.let { authScope(it) } }
+        }) { it.state == "available" && it.allowed != false }
+
+    /**
+     * Every listed, dated episode of season [id] the library has no file for,
+     * aired or not (`listCatalogItemUnavailableEpisodes`), in the episode
+     * list's shape. Only a server whose capability is available has it.
+     */
+    suspend fun itemUnavailableEpisodes(id: String, libraryId: Int? = null, widths: ArtworkWidths? = null): ApiResult<EpisodesResponse> =
+        read<DetailCollectionReadV2<EpisodeListItemReadV2>, EpisodesResponse>({ scope ->
+            client.get("/api/v2/catalog/items/${id.encodeURLPathPart()}/unavailable-episodes") {
+                scope?.let { authScope(it) }
+                libraryId?.let { parameter("library_id", it) }
+                artworkWidths(widths, scope)
+            }
+        }) { it.requireComplete(); EpisodesResponse(it.items.map { row -> row.toDomain() }) }
+
+    /**
+     * Whether the viewer can request season [id] now, has it requested, or
+     * neither (`getCatalogItemRequestState`), read from the server's own data
+     * only. Covered by the unavailable-episodes capability.
+     */
+    suspend fun itemRequestState(id: String, libraryId: Int? = null): ApiResult<SeasonRequestOffer> =
+        read<CatalogItemRequestStateV2, SeasonRequestOffer>({ scope ->
+            client.get("/api/v2/catalog/items/${id.encodeURLPathPart()}/request-state") {
+                scope?.let { authScope(it) }
+                libraryId?.let { parameter("library_id", it) }
+            }
+        }) { it.toDomain() }
+
     /** A box set's movies in [libraryId] that the viewer can see, in collection order. */
     suspend fun boxSet(id: String, libraryId: String, widths: ArtworkWidths? = null): ApiResult<CatalogBoxSetDetail> =
         read<CatalogBoxSetDetailWireV2, CatalogBoxSetDetail>({ scope ->
@@ -245,6 +323,20 @@ class CatalogV2Api(
                 artworkWidths(widths, scope)
             }
         }) { it.boxSet?.toDomain() }
+
+    /**
+     * The collections holding a movie or series, and, when only one does, some
+     * of its other titles (`listCatalogItemCollections`). Only a server whose
+     * search capabilities advertise `item_collections` has this read.
+     */
+    suspend fun itemCollections(id: String, libraryId: Int? = null, widths: ArtworkWidths? = null): ApiResult<ItemCollections> =
+        read<JsonObject, ItemCollections>({ scope ->
+            client.get("/api/v2/catalog/items/${id.encodeURLPathPart()}/collections") {
+                scope?.let { authScope(it) }
+                libraryId?.let { parameter("library_id", it) }
+                artworkWidths(widths, scope)
+            }
+        }) { decodeItemCollectionsV2(it) }
 
     /** Box sets whose name, or two or more of whose movies' titles, match [query]; best match first. */
     suspend fun searchBoxSets(query: String, limit: Int = 5): ApiResult<List<CatalogBoxSet>> {
@@ -302,4 +394,46 @@ class CatalogV2Api(
     private fun invalid(message: String) = ApiResult.Error(0, "invalid_cursor", message)
     private fun ApiResult.Error.restartMessage() = if (error == "invalid_cursor")
         copy(message = "This result expired or changed. Reload from the first page.") else this
+}
+
+enum class TrailerRefresh { Queued, Cooldown, Disabled }
+
+@kotlinx.serialization.Serializable
+private data class TrailersCapabilityV2(
+    val state: String,
+    val allowed: Boolean,
+    @kotlinx.serialization.SerialName("supported_types") val supportedTypes: List<String>,
+)
+
+@kotlinx.serialization.Serializable
+internal data class UnavailableEpisodesCapabilityV2(val state: String = "", val allowed: Boolean? = null)
+
+@kotlinx.serialization.Serializable
+internal data class CatalogItemRequestStateV2(
+    val state: String = "",
+    @kotlinx.serialization.SerialName("season_number") val seasonNumber: Int = 0,
+    val request: CreateMediaRequest? = null,
+    /** Older servers omit this, so the viewer cannot confirm ownership or follow. */
+    @kotlinx.serialization.SerialName("requested_by_viewer") val requestedByViewer: Boolean? = null,
+    val following: Boolean = false,
+    @kotlinx.serialization.SerialName("tmdb_id") val tmdbId: Int? = null,
+) {
+    /**
+     * An unknown state, or a requestable one whose body is not a series
+     * request for exactly this season, offers nothing: sent as given, a
+     * broader body would ask for more than the viewer chose. Someone else's
+     * request can be followed only with the title's TMDB id (a positive one)
+     * to follow it by.
+     */
+    fun toDomain(): SeasonRequestOffer = when {
+        state == "requestable" && request?.mediaType == "series" && request.seasons == listOf(seasonNumber) ->
+            SeasonRequestOffer(seasonNumber, SeasonRequestOffer.State.Requestable, request)
+        state == "requested" -> SeasonRequestOffer(
+            seasonNumber,
+            SeasonRequestOffer.State.Requested,
+            requestedByViewer = requestedByViewer,
+            follow = tmdbId?.takeIf { it > 0 && requestedByViewer == false }?.let { SeasonRequestOffer.Follow(it, following) },
+        )
+        else -> SeasonRequestOffer(seasonNumber, SeasonRequestOffer.State.None)
+    }
 }

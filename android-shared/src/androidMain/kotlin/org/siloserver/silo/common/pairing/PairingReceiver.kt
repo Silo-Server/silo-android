@@ -263,7 +263,7 @@ class PairingReceiver(
     private var alternateDecision: CompletableDeferred<AlternateChoice>? = null
 
     /** Active transport, so the UI can cancel the in-place receiver flow. */
-    private var activeTransport: PairingTransport? = null
+    @Volatile private var activeTransport: PairingTransport? = null
 
     private val signedInNames = mutableListOf<String>()
 
@@ -382,20 +382,19 @@ class PairingReceiver(
      * the in-flight device-login and the transport is closed.
      */
     suspend fun run(transport: PairingTransport) {
-        pushJob = null
-        pendingPush = null
-        consented = false
-        sessionDenied = false
-        activeTransport = transport
-        signedInNames.clear()
-        committedAccounts.clear()
-        boundSignInCommitted = false
-        sessionBinding = newSessionBinding()
         synchronized(sessionLock) {
+            pushJob = null
+            pendingPush = null
+            consented = false
+            sessionDenied = false
+            activeTransport = transport
+            signedInNames.clear()
+            committedAccounts.clear()
+            boundSignInCommitted = false
+            sessionBinding = newSessionBinding()
             sessionClosing = false
             idleJob = null
         }
-        var preserveTerminalStatus = false
         try {
             val identity = identityProvider()
             Log.i(TAG, "sending pairing hello")
@@ -407,8 +406,6 @@ class PairingReceiver(
                     supportedVersions = listOf(PairingProtocol.VERSION),
                 ),
             )
-            _status.value = PairingReceiverStatus.Connected
-            Log.i(TAG, "pairing receiver connected")
 
             // Collect inbound messages on the session scope. PushServer launches
             // the device-login work as a CHILD coroutine (rather than blocking the
@@ -416,88 +413,60 @@ class PairingReceiver(
             // observed promptly and tears the session down.
             coroutineScope {
                 val scope = this
-                sessionScope = scope
+                synchronized(sessionLock) {
+                    if (activeTransport !== transport || sessionClosing) return@coroutineScope
+                    sessionScope = scope
+                    _status.value = PairingReceiverStatus.Connected
+                }
+                Log.i(TAG, "pairing receiver connected")
                 armIdleTimer(transport, scope)
                 transport.incoming.collectMessage { message ->
+                    if (activeTransport !== transport) return@collectMessage false
                     // An attempt in flight holds the timer; it restarts when
                     // the attempt ends (or below, when a push replaces it).
                     if (pushJob?.isActive != true) armIdleTimer(transport, scope)
                     when (message) {
                         is PairingMessage.PushServer ->
                             handlePushServer(message, transport, scope)
-                        is PairingMessage.Done -> {
-                            Log.i(TAG, "received pairing done")
-                            // An in-flight server has no committed result; abandon it.
-                            pushJob?.cancelAndJoin()
-                            when {
-                                signedInNames.isNotEmpty() -> {
-                                    _status.value = completedStatus()
-                                    preserveTerminalStatus = true
-                                }
-                                // A lone failure keeps its explanation on screen.
-                                _status.value is PairingReceiverStatus.Failed -> preserveTerminalStatus = true
-                                else -> _status.value = PairingReceiverStatus.Idle
-                            }
-                            return@collectMessage false
-                        }
-                        is PairingMessage.Cancel -> {
-                            Log.i(TAG, "received pairing cancel")
-                            pushJob?.cancelAndJoin()
-                            if (signedInNames.isNotEmpty()) {
-                                // A peer timeout can race the persistence boundary.
-                                // Never discard a sign-in that already committed.
-                                _status.value = completedStatus()
-                                preserveTerminalStatus = true
-                            } else {
-                                _status.value = PairingReceiverStatus.Idle
-                            }
-                            return@collectMessage false
-                        }
+                        is PairingMessage.Done, is PairingMessage.Cancel -> return@collectMessage false
                         else -> {
                             // Receiver only consumes phone→TV message kinds; ignore others.
                         }
                     }
                     true
                 }
-                // Stream ended (Done/Cancel/EOF) — cancel any in-flight device-login.
-                beginClosing(transport)
-                pushJob?.cancel()
-                if (!preserveTerminalStatus) {
-                    if (signedInNames.isNotEmpty()) {
-                        _status.value = completedStatus()
-                        preserveTerminalStatus = true
-                    } else if (_status.value is PairingReceiverStatus.Failed) {
-                        preserveTerminalStatus = true
-                    }
+                // Cancel only the attempt owned by the closing connection.
+                val closing = synchronized(sessionLock) {
+                    if (activeTransport === transport) {
+                        beginClosing(transport)
+                        pushJob
+                    } else null
                 }
+                closing?.cancelAndJoin()
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
-            // Transport / decode error: connection dropped mid-session (the
-            // idle timer's close ends a real socket this way too). Like a
-            // clean end: a lone failure keeps its explanation on screen.
-            if (signedInNames.isNotEmpty()) {
-                _status.value = completedStatus()
-                preserveTerminalStatus = true
-            } else if (_status.value is PairingReceiverStatus.Failed) {
-                preserveTerminalStatus = true
-            }
+            // A transport or decode error ends the session just like EOF.
         } finally {
-            // A newer connection may own the receiver already (the advertiser
-            // restarted while this one unwound): its session, push and status
-            // are not this run's to clear.
-            if (activeTransport === transport) {
-                beginClosing(transport)
-                pushJob?.cancel()
-                pushJob = null
-                pendingPush = null
-                sessionScope = null
-                alternateDecision?.cancel()
-                alternateDecision = null
-                activeTransport = null
-                if (!preserveTerminalStatus) {
-                    _status.value = PairingReceiverStatus.Idle
+            synchronized(sessionLock) {
+                if (activeTransport === transport) {
+                    beginClosing(transport)
+                    pushJob?.cancel()
+                    pushJob = null
+                    pendingPush = null
+                    sessionScope = null
+                    alternateDecision?.cancel()
+                    alternateDecision = null
+                    activeTransport = null
+                    // Publish once after child commits finish. A later failed
+                    // attempt keeps its explanation even after earlier success.
+                    val status = _status.value
+                    _status.value = when {
+                        status is PairingReceiverStatus.Failed -> status
+                        signedInNames.isNotEmpty() -> completedStatus()
+                        else -> PairingReceiverStatus.Idle
+                    }
                 }
             }
             transport.close()
@@ -657,11 +626,13 @@ class PairingReceiver(
     ) {
         // An attempt that outlived its connection (the session save can't be
         // cancelled) must not report into the connection that replaced it.
-        if (activeTransport !== transport) return
-        signedInNames += displayName
-        if (account != null && account !in committedAccounts) committedAccounts += account
-        if (bound) boundSignInCommitted = true
-        _status.value = PairingReceiverStatus.SignedIn(signedInNames.size)
+        synchronized(sessionLock) {
+            if (activeTransport !== transport) return
+            signedInNames += displayName
+            if (account != null && account !in committedAccounts) committedAccounts += account
+            if (bound) boundSignInCommitted = true
+            _status.value = PairingReceiverStatus.SignedIn(signedInNames.size)
+        }
         // Best-effort: the tokens are committed, so a lost confirmation
         // frame must not repaint a real sign-in as a failure.
         runCatching {
@@ -682,9 +653,11 @@ class PairingReceiver(
         code: PairingFailureCode,
         transport: PairingTransport,
     ) {
-        if (activeTransport !== transport) return
+        synchronized(sessionLock) {
+            if (activeTransport !== transport) return
+            _status.value = PairingReceiverStatus.Failed(displayName, code)
+        }
         Log.i(TAG, "server pairing failed: ${code.wire}")
-        _status.value = PairingReceiverStatus.Failed(displayName, code)
         runCatching {
             transport.send(
                 PairingMessage.ServerResult(

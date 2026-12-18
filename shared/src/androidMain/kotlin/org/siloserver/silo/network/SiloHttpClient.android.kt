@@ -14,17 +14,21 @@ import org.siloserver.silo.network.localroute.localRoute
  * traffic from queueing behind each other.
  *
  * Every client can take the active server's local route
- * ([org.siloserver.silo.network.localroute.LocalRouteInterceptor]).
+ * ([org.siloserver.silo.network.localroute.LocalRouteInterceptor]), and
+ * sends the app's [SiloUserAgent] in place of Ktor's `ktor-client`.
  */
-actual fun createPlatformHttpClient(retryOnConnectionFailure: Boolean): HttpClient {
+actual fun createPlatformHttpClient(retryOnConnectionFailure: Boolean, http1Only: Boolean): HttpClient {
     return HttpClient(OkHttp) {
         engine {
             config {
                 dispatcher(SiloOkHttp.newDispatcher())
-                connectionPool(SiloOkHttp.connectionPool)
+                // Four HTTP/2 streams could otherwise measure a single TCP connection.
+                if (http1Only) protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+                else connectionPool(SiloOkHttp.connectionPool)
                 retryOnConnectionFailure(retryOnConnectionFailure)
                 localRoute()
             }
         }
+        install(SiloUserAgentPlugin)
     }
 }

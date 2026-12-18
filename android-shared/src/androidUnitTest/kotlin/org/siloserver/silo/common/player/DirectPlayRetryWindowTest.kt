@@ -3,16 +3,26 @@ package org.siloserver.silo.common.player
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.PlaceholderDataSource
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import java.io.EOFException
+import java.io.IOException
 import java.net.SocketTimeoutException
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLProtocolException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import okhttp3.internal.http2.ConnectionShutdownException
+import okhttp3.internal.http2.ErrorCode
+import okhttp3.internal.http2.StreamResetException
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
@@ -125,4 +135,139 @@ class DirectPlayRetryWindowTest {
         assertEquals(1_000L, fail(200_000, 0, 2_000_000, 1, segment))
         assertEquals(C.TIME_UNSET, fail(300_000, 2_000_000, 8_000_000, 2, segment, firstReadMs = 220_000))
     }
+
+    @Test
+    fun hlsAndDirectPlayRetryProxyReloadTransportDropsWithinWindow() {
+        val segment = Uri.parse("https://silo.test/hls/seg_001.m4s")
+        val segmentSpec = DataSpec(segment)
+        val reloadErrors: List<Pair<String, IOException>> = listOf(
+            "hls stream reset" to httpError(StreamResetException(ErrorCode.CANCEL), segmentSpec, HttpDataSource.HttpDataSourceException.TYPE_READ),
+            "hls connection shutdown" to httpError(ConnectionShutdownException(), segmentSpec, HttpDataSource.HttpDataSourceException.TYPE_OPEN),
+            "hls http eof at zero bytes" to httpError(EOFException("unexpected EOF"), segmentSpec, HttpDataSource.HttpDataSourceException.TYPE_OPEN),
+            "hls http eof mid-body" to httpError(EOFException("unexpected EOF"), segmentSpec, HttpDataSource.HttpDataSourceException.TYPE_READ),
+            "hls mid-body ssl drop" to httpError(SSLException("Read error: Connection reset by peer"), segmentSpec, HttpDataSource.HttpDataSourceException.TYPE_READ),
+            "hls mid-body ssl protocol drop" to httpError(SSLProtocolException("Read error: UNEXPECTED_EOF"), segmentSpec, HttpDataSource.HttpDataSourceException.TYPE_READ),
+        )
+        reloadErrors.forEachIndexed { idx, (label, error) ->
+            val taskId = 100L + idx
+            val event = LoadEventInfo.Builder(taskId, segmentSpec, now).setBytesLoaded(0L).build()
+            assertEquals(
+                1_000L,
+                policy.getRetryDelayMsFor(
+                    LoadErrorHandlingPolicy.LoadErrorInfo(event, MediaLoadData(C.DATA_TYPE_MEDIA), error, 1),
+                ),
+                label,
+            )
+            policy.onLoadTaskConcluded(taskId)
+        }
+
+        // Open-time bare SSLException, SSLProtocolException, and handshake errors stay fatal on both HLS and direct play.
+        listOf(
+            httpError(SSLException("Unsupported or unrecognized SSL message"), segmentSpec, HttpDataSource.HttpDataSourceException.TYPE_OPEN),
+            httpError(SSLProtocolException("WRONG_VERSION_NUMBER"), segmentSpec, HttpDataSource.HttpDataSourceException.TYPE_OPEN),
+            httpError(SSLHandshakeException("cert untrusted"), DataSpec(original), HttpDataSource.HttpDataSourceException.TYPE_OPEN),
+        ).forEachIndexed { idx, error ->
+            val taskId = 200L + idx
+            val event = LoadEventInfo.Builder(taskId, error.dataSpec, now).setBytesLoaded(0L).build()
+            assertEquals(
+                C.TIME_UNSET,
+                policy.getRetryDelayMsFor(
+                    LoadErrorHandlingPolicy.LoadErrorInfo(event, MediaLoadData(C.DATA_TYPE_MEDIA), error, 1),
+                ),
+            )
+        }
+
+        // A bare extractor EOFException after a complete HLS response (no HttpDataSourceException) stays fatal.
+        val truncatedSegmentEvent = LoadEventInfo.Builder(250L, segmentSpec, now).setBytesLoaded(65_536L).build()
+        assertEquals(
+            C.TIME_UNSET,
+            policy.getRetryDelayMsFor(
+                LoadErrorHandlingPolicy.LoadErrorInfo(truncatedSegmentEvent, MediaLoadData(C.DATA_TYPE_MEDIA), EOFException("truncated container"), 1),
+            ),
+        )
+
+        // Mid-body SSLException on progressive direct play retries and respects recovery windows.
+        val directSpec = DataSpec.Builder().setUri(original).setPosition(1_000_000L).build()
+        val directSslRead = httpError(
+            SSLException("Read error: Connection reset by peer"),
+            directSpec,
+            HttpDataSource.HttpDataSourceException.TYPE_READ,
+        )
+        val directEvent = LoadEventInfo.Builder(300L, directSpec, now).setBytesLoaded(2_000_000L).build()
+        assertEquals(
+            1_000L,
+            policy.getRetryDelayMsFor(
+                LoadErrorHandlingPolicy.LoadErrorInfo(directEvent, MediaLoadData(C.DATA_TYPE_MEDIA), directSslRead, 1),
+            ),
+        )
+    }
+
+    @Test
+    fun openTimeSslAfterExtractorSeekDoesNotInheritPriorReadBytes() {
+        // Read bytes from an initial open (e.g. container header), seek internally,
+        // then fail the next open with an open-time SSLException.
+        source.open(DataSpec(original))
+        readBytes(256 * 1024L)
+        source.close()
+
+        val seekSpec = DataSpec.Builder().setUri(original).setPosition(10_000_000L).build()
+        source.open(seekSpec)
+        source.close()
+
+        val event = LoadEventInfo.Builder(350L, seekSpec, now).setBytesLoaded(256 * 1024L).build()
+        assertEquals(
+            C.TIME_UNSET,
+            policy.getRetryDelayMsFor(
+                LoadErrorHandlingPolicy.LoadErrorInfo(
+                    event,
+                    MediaLoadData(C.DATA_TYPE_MEDIA),
+                    httpError(SSLException("Unsupported or unrecognized SSL message"), seekSpec, HttpDataSource.HttpDataSourceException.TYPE_OPEN),
+                    1,
+                ),
+            ),
+        )
+        // Even a bare SSLException without HttpDataSourceException TYPE_OPEN uses this open's 0-byte count.
+        source.open(seekSpec)
+        source.close()
+        val bareEvent = LoadEventInfo.Builder(351L, seekSpec, now).setBytesLoaded(256 * 1024L).build()
+        assertEquals(
+            C.TIME_UNSET,
+            policy.getRetryDelayMsFor(
+                LoadErrorHandlingPolicy.LoadErrorInfo(
+                    bareEvent,
+                    MediaLoadData(C.DATA_TYPE_MEDIA),
+                    SSLException("Unsupported or unrecognized SSL message"),
+                    1,
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun localMediaUrisNeverRetry() {
+        listOf(
+            Uri.parse("file:///storage/emulated/0/silo/movie.mkv"),
+            Uri.parse("content://org.siloserver.silo.downloads/42"),
+        ).forEachIndexed { idx, uri ->
+            val event = LoadEventInfo.Builder(400L + idx, DataSpec(uri), now).setBytesLoaded(4_096L).build()
+            assertEquals(
+                C.TIME_UNSET,
+                policy.getRetryDelayMsFor(
+                    LoadErrorHandlingPolicy.LoadErrorInfo(event, MediaLoadData(C.DATA_TYPE_MEDIA), EOFException("truncated"), 1),
+                ),
+                uri.toString(),
+            )
+        }
+    }
+
+    private fun httpError(
+        cause: IOException,
+        dataSpec: DataSpec,
+        type: Int,
+    ): HttpDataSource.HttpDataSourceException = HttpDataSource.HttpDataSourceException(
+        cause,
+        dataSpec,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        type,
+    )
 }

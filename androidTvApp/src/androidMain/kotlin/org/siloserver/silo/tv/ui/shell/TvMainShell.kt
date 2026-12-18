@@ -208,6 +208,7 @@ fun TvMainShell(
         contentId: String,
         seasonNumber: Int?,
         episodeContentId: String?,
+        libraryId: Int?,
     ) -> Unit,
     onOpenLibraryCollectionDetail: (
         libraryId: Int,
@@ -229,7 +230,7 @@ fun TvMainShell(
     /** Opens Change Account: the saved servers and their accounts. */
     onChangeAccount: () -> Unit,
     onPairDevice: () -> Unit,
-    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?) -> Unit,
+    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?, libraryId: Int?) -> Unit,
     /** Open the Watch Party hub. */
     onOpenWatchParty: () -> Unit,
     // Plays the first pick of a shuffle started from a library screen.
@@ -325,8 +326,8 @@ fun TvMainShell(
     }
 
     // Skyline tab set (§3.1): Home + present library-type tabs + Calendar.
-    // tvOS parity: the Audiobooks tab is opt-in via Settings > General
-    // (hidden by default); the store is device+profile local.
+    // Manifest rev 37: Audiobooks is on by default in General > Features
+    // (navigation still hides Audiobooks when the server has no audiobook libraries).
     var showAudiobooksTab by remember { mutableStateOf(false) }
     // Gates the snap-to-Home redirect below (alongside librariesLoaded) so a
     // restored/deep-linked main/audiobooks route isn't ejected before this
@@ -338,7 +339,7 @@ fun TvMainShell(
     // shell route change — a cheap DataStore lookup — so toggling Settings >
     // "Show Audiobooks tab" takes effect on return, without recreating the shell.
     LaunchedEffect(libraries, currentEntry?.destination?.route) {
-        showAudiobooksTab = runCatching { tvLibraryScopeStore.getShowAudiobooksTab() }.getOrDefault(false)
+        showAudiobooksTab = runCatching { tvLibraryScopeStore.getShowAudiobooksTab() }.getOrDefault(showAudiobooksTab)
         showAudiobooksTabResolved = true
     }
     val visibleRoots = remember(libraries, showAudiobooksTab) {
@@ -525,18 +526,19 @@ fun TvMainShell(
         // future real resumes (playback/background) should refresh normally.
         suppressFeedRefreshAfterDetail = false
     }
-    val openHomeItemDetail: (String) -> Unit = { contentId ->
+    val openHomeItemDetail: (String, Int?) -> Unit = { contentId, libraryId ->
         restoreContentAfterDetail = true
         detailReturnRoot = TvMainRoute.Home.route
         suppressFeedRefreshAfterDetail = true
-        onOpenItemDetail(contentId)
+        onOpenLibraryItemDetail(contentId, libraryId)
     }
-    val openHomeItemDetailSelection: (String, Int?, String?) -> Unit = { contentId, seasonNumber, episodeContentId ->
-        restoreContentAfterDetail = true
-        detailReturnRoot = TvMainRoute.Home.route
-        suppressFeedRefreshAfterDetail = true
-        onOpenItemDetailSelection(contentId, seasonNumber, episodeContentId)
-    }
+    val openHomeItemDetailSelection: (String, Int?, String?, Int?) -> Unit =
+        { contentId, seasonNumber, episodeContentId, libraryId ->
+            restoreContentAfterDetail = true
+            detailReturnRoot = TvMainRoute.Home.route
+            suppressFeedRefreshAfterDetail = true
+            onOpenItemDetailSelection(contentId, seasonNumber, episodeContentId, libraryId)
+        }
     val openForYouItemDetail: (String) -> Unit = { contentId ->
         restoreContentAfterDetail = true
         detailReturnRoot = TvMainRoute.ForYou.route
@@ -1436,6 +1438,7 @@ fun TvMainShell(
                 }
                 shellComposable(TvMainRoute.Audio.route) {
                     TvLibrariesScreen(
+                        onPlayItem = onPlayItem,
                         onItemClick = openLibraryItemDetail,
                         onExploreSection = { section, libraryId -> openLibrarySection(section, libraryId, null) },
                         onLibraryCollectionClick = openLibraryCollectionDetail,
@@ -1446,6 +1449,7 @@ fun TvMainShell(
                 }
                 shellComposable(TvMainRoute.Libraries.route) {
                     TvLibrariesScreen(
+                        onPlayItem = onPlayItem,
                         onItemClick = openLibraryItemDetail,
                         onExploreSection = { section, libraryId -> openLibrarySection(section, libraryId, null) },
                         onLibraryCollectionClick = openLibraryCollectionDetail,
@@ -1461,6 +1465,7 @@ fun TvMainShell(
                 // selector arrives in Stage 4.
                 shellComposable(TvMainRoute.Movies.route) {
                     TvLibraryTypeContent(
+                        onPlayItem = onPlayItem,
                         type = TvLibraryTabType.Movies,
                         onScopedCollectionClick = openScopedCollection,
                         library = activeLibrary(TvLibraryTabType.Movies),
@@ -1480,6 +1485,7 @@ fun TvMainShell(
                 }
                 shellComposable(TvMainRoute.Series.route) {
                     TvLibraryTypeContent(
+                        onPlayItem = onPlayItem,
                         type = TvLibraryTabType.Series,
                         onScopedCollectionClick = openScopedCollection,
                         library = activeLibrary(TvLibraryTabType.Series),
@@ -1499,6 +1505,7 @@ fun TvMainShell(
                 }
                 shellComposable(TvMainRoute.Music.route) {
                     TvLibraryTypeContent(
+                        onPlayItem = onPlayItem,
                         type = TvLibraryTabType.Music,
                         onScopedCollectionClick = openScopedCollection,
                         library = activeLibrary(TvLibraryTabType.Music),
@@ -1518,6 +1525,7 @@ fun TvMainShell(
                 }
                 shellComposable(TvMainRoute.Audiobooks.route) {
                     TvLibraryTypeContent(
+                        onPlayItem = onPlayItem,
                         type = TvLibraryTabType.Audiobooks,
                         onScopedCollectionClick = openScopedCollection,
                         library = activeLibrary(TvLibraryTabType.Audiobooks),
@@ -1613,7 +1621,6 @@ fun TvMainShell(
                 }
                 shellComposable(TvMainRoute.Settings.route) {
                     TvSettingsScreen(
-                        homeSectionsViewModel = homeViewModel,
                         onManageServers = onManageServers,
                         onOpenDiagnosticsReport = onOpenDiagnosticsReport,
                         initialManageServersFocus = returnToManageServers,
@@ -1628,7 +1635,9 @@ fun TvMainShell(
                 }
                 shellComposable(TvMainRoute.Calendar.route) {
                     TvCalendarScreen(
-                        onOpenItemDetailSelection = onOpenItemDetailSelection,
+                        onOpenItemDetailSelection = { contentId, seasonNumber, episodeContentId ->
+                            onOpenItemDetailSelection(contentId, seasonNumber, episodeContentId, null)
+                        },
                         onInitialContentFocus = {
                             focusState.closeProfileMenuForContent()
                             calendarFocusHandoffPending = false
@@ -1924,6 +1933,7 @@ fun TvMainShell(
  */
 @Composable
 private fun TvLibraryTypeContent(
+    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?, libraryId: Int?) -> Unit,
     type: TvLibraryTabType,
     onScopedCollectionClick: (Int, String, String, String, Boolean) -> Unit,
     library: UserLibrary?,
@@ -1970,6 +1980,7 @@ private fun TvLibraryTypeContent(
     // state from the previous library.
     key(library.id) {
         TvLibraryDetailScreen(
+            onPlayItem = onPlayItem,
             libraryId = library.id,
             libraryTitle = library.name,
             libraryType = library.type,

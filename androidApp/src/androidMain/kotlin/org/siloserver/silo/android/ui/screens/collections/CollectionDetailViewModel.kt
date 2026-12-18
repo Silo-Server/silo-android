@@ -31,7 +31,7 @@ data class CollectionDetailUiState(
     val isLoadingMore: Boolean = false,
     val isRefreshing: Boolean = false,
     val error: UiText? = null,
-    val hasMore: Boolean = true,
+    val hasMore: Boolean = false,
     val total: Int = 0,
     val showDeleteConfirm: Boolean = false,
     val isDeleting: Boolean = false,
@@ -139,6 +139,7 @@ class CollectionDetailViewModel(
             _uiState.update {
                 it.copy(
                     isLoading = true,
+                    isLoadingMore = false,
                     error = null,
                     canManage = false,
                 )
@@ -253,6 +254,11 @@ class CollectionDetailViewModel(
                 }
             }
         }
+    }
+
+    fun onMembershipChanged(id: String) {
+        if (id != collectionId || (libraryId != null && !isLibraryUserCollection)) return
+        refresh()
     }
 
     fun refresh() {

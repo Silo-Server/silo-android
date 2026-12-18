@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The SIL Open Font License text that must ship with the bundled Noto
+     Arabic subtitle fonts (res/font/noto_*_arabic_subtitle.ttf). Nothing
+     reads it at run time, so keep it from the release resource shrinker. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@raw/noto_arabic_license" />

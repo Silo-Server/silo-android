@@ -780,6 +780,15 @@ class MobileSubtitleTransactionAdapterTest {
         runCurrent()
         assertTrue(harness.port.requests.last().qualityChanged)
         assertEquals("quality_changed", harness.port.requests.last().replanClassification())
+        assertTrue(harness.port.requests.last().qualityFromMenu)
+        harness.port.failStage(ApiResult.NetworkError(IllegalStateException("offline")))
+        runCurrent()
+
+        // A room offer for the refused rung must keep the session cap.
+        harness.adapter.selectQuality("720p-medium", fromMenu = false)
+        runCurrent()
+        assertTrue(harness.port.requests.last().qualityChanged)
+        assertFalse(harness.port.requests.last().qualityFromMenu)
     }
 
     @Test
@@ -872,6 +881,81 @@ class MobileSubtitleTransactionAdapterTest {
 
         assertEquals(burnIn, harness.adapter.snapshot.committedIdentity)
         assertEquals(listOf(burnIn), harness.persistence.persisted.map { it.identity })
+    }
+
+    @Test
+    fun `sidecar pick the server can only burn in commits as burn-in`() = runTest {
+        // On an HLS transcode the server burns an ASS track in, because that
+        // delivery declares no attached-font support. The replan has already
+        // switched the session's transcode, so refusing it left the old player
+        // on a session that no longer served its segments.
+        val harness = harness(backgroundScope)
+        val assMedia = media(trackId = "file:11:subtitle:4", label = "Full Subs (ASS)", language = "en", codec = "ssa")
+        val requested = SubtitleIdentity.ServerSidecar(4, assMedia)
+
+        harness.adapter.select(requested)
+        runCurrent()
+        harness.port.completeStage(
+            candidate(
+                id = "hls-burn-in",
+                selectedIndex = 4,
+                mode = PlaybackSubtitleModeV3.BURN_IN,
+                hasSidecar = false,
+                selectedSubtitleIdentity = requested,
+            ),
+        )
+        runCurrent()
+
+        assertEquals(emptyList(), harness.port.discarded)
+        assertEquals(listOf("hls-burn-in"), harness.port.committed)
+        assertNull(harness.adapter.snapshot.failureMessage)
+        assertEquals(1, harness.committedPlaybacks.size)
+        assertEquals(SubtitleIdentity.ServerBurnIn(4, assMedia), harness.adapter.snapshot.committedIdentity)
+
+        // A later replan carries the burn-in identity; when it leaves the
+        // transcode the server hands the same track back as a sidecar.
+        harness.adapter.select(SubtitleIdentity.ServerBurnIn(4, assMedia))
+        runCurrent()
+        harness.port.completeStage(
+            candidate(id = "back-to-sidecar", selectedIndex = 4, selectedSubtitleIdentity = requested),
+        )
+        runCurrent()
+
+        assertEquals(emptyList(), harness.port.discarded)
+        assertEquals(listOf("hls-burn-in", "back-to-sidecar"), harness.port.committed)
+        assertNull(harness.adapter.snapshot.failureMessage)
+    }
+
+    @Test
+    fun `picking the row whose burn-in already plays sends no replan`() = runTest {
+        // The menu checks the sidecar row while its burn-in plays. Picking it
+        // again restarted the transcode for the same answer.
+        val harness = harness(backgroundScope)
+        val assMedia = media(trackId = "file:11:subtitle:4", label = "Full Subs (ASS)", language = "en", codec = "ssa")
+        val requested = SubtitleIdentity.ServerSidecar(4, assMedia)
+        harness.adapter.select(requested)
+        runCurrent()
+        harness.port.completeStage(
+            candidate(
+                id = "hls-burn-in",
+                selectedIndex = 4,
+                mode = PlaybackSubtitleModeV3.BURN_IN,
+                hasSidecar = false,
+                selectedSubtitleIdentity = requested,
+            ),
+        )
+        runCurrent()
+        assertEquals(SubtitleIdentity.ServerBurnIn(4, assMedia), harness.adapter.snapshot.committedIdentity)
+        val persistedBefore = harness.persistence.persisted.size
+
+        harness.adapter.select(requested)
+        runCurrent()
+
+        assertEquals(1, harness.port.requests.size)
+        assertNull(harness.adapter.snapshot.pendingIdentity)
+        // Still the viewer's explicit pick: saved like a commit.
+        assertEquals(persistedBefore + 1, harness.persistence.persisted.size)
+        assertEquals(SubtitleIdentity.ServerBurnIn(4, assMedia), harness.persistence.persisted.last().identity)
     }
 
     @Test
@@ -1609,6 +1693,21 @@ class MobileSubtitleTransactionAdapterTest {
         advanceTimeBy(1)
         runCurrent()
         assertEquals(listOf(4, 4, 4), failures)
+
+        // Tracks appearing 100 ms before the 30 s cap still get a full 5 s confirmation window.
+        var lateTracks = false
+        val late = harness(backgroundScope, onEmbeddedFailure = failures::add, hasMountableTracks = { lateTracks })
+        late.adapter.resetContent(context(), committedIdentity = native)
+        late.adapter.restoreCommittedLocalMount()
+        advanceTimeBy(29_900)
+        runCurrent()
+        lateTracks = true
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(listOf(4, 4, 4), failures)
+        advanceTimeBy(100)
+        runCurrent()
+        assertEquals(listOf(4, 4, 4, 4), failures)
     }
 
     @Test

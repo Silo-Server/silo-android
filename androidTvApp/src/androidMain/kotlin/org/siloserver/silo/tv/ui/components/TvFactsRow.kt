@@ -1,5 +1,7 @@
 package org.siloserver.silo.tv.ui.components
 
+import org.siloserver.silo.common.ui.components.EpisodeRangeCountTag
+import androidx.compose.ui.platform.LocalDensity
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +30,8 @@ import org.siloserver.silo.common.ui.WholeTokenRow
 import org.siloserver.silo.model.catalog.DisplayRating
 import org.siloserver.silo.tv.ui.theme.SuccessGreen
 import java.util.Locale
+import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.i18n.text
 
 /**
  * Tokens for a hero facts row, mirroring tvOS `TVHeroFactToken`.
@@ -52,11 +56,17 @@ sealed class TvHeroFactToken {
     ) : TvHeroFactToken()
     data class ResToken(@StringRes val id: Int, val args: List<Any> = emptyList()) : TvHeroFactToken()
 
+    /** Shared-module text (a sports episode's air date), resolved when drawn. */
+    data class UiTextToken(val text: UiText) : TvHeroFactToken()
+
     /** A number such as a release year, written in the app's digits when drawn (D77). */
     data class NumberToken(val value: LocaleInteger) : TvHeroFactToken()
     data class ExternalRating(val rating: DisplayRating) : TvHeroFactToken()
     data class Rating(val value: String) : TvHeroFactToken()
     data class Chip(val value: String) : TvHeroFactToken()
+
+    /** "2 episodes" with a stack icon: the row's one video plays [count] episodes. */
+    data class EpisodeCount(val count: Int) : TvHeroFactToken()
 }
 
 /**
@@ -138,6 +148,12 @@ private fun FactToken(token: TvHeroFactToken, style: TextStyle) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        is TvHeroFactToken.UiTextToken -> Text(
+            text = token.text.text(),
+            style = style,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         is TvHeroFactToken.ExternalRating -> RatingEntry(
             rating = token.rating,
             style = style,
@@ -155,6 +171,12 @@ private fun FactToken(token: TvHeroFactToken, style: TextStyle) {
             )
             Text(text = token.value, style = style, maxLines = 1)
         }
+        is TvHeroFactToken.EpisodeCount -> EpisodeRangeCountTag(
+            count = token.count,
+            color = style.color,
+            fontSize = style.fontSize,
+            iconSize = with(LocalDensity.current) { style.fontSize.toDp() },
+        )
         is TvHeroFactToken.Chip -> Text(
             text = formatChipLabel(token.value),
             style = style.merge(
