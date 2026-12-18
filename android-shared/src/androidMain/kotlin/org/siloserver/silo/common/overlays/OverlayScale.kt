@@ -8,8 +8,8 @@ import org.siloserver.silo.model.settings.CardPosterSize
 import org.siloserver.silo.overlays.POSTER_REFERENCE_WIDTH
 
 /**
- * How large a card's overlay layer draws: every badge length and the
- * watch-status corner are their reference lengths times this.
+ * Metadata lengths follow the card scale. Watch status uses its own sizes
+ * with the same text factor.
  *
  * It is the card's scale times the viewer's text size, so badges grow with
  * the card and with a larger system font the way the card's title does. The
