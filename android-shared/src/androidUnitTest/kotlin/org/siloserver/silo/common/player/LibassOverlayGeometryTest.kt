@@ -28,9 +28,9 @@ class LibassOverlayGeometryTest {
         for (case in cases) {
             assertEquals(case.name, case.expected, libassOverlayRectInCanvas(case.video, case.canvas))
         }
-        // The phone's docked menu pads the canvas's right side; ASS stays left of it.
+        // The phone's docked menu pads the canvas's right side; keep the script proportional and centered on the video.
         assertEquals(
-            SubtitleVideoRect(left = 0, top = 0, width = 1200, height = 800),
+            SubtitleVideoRect(left = 0, top = 150, width = 1200, height = 500),
             libassOverlayRectInCanvas(letterboxed, letterboxed.copy(height = 940), canvasPaddingRight = 720),
         )
     }

@@ -1006,8 +1006,8 @@ internal fun subtitleCanvasRectFor(
  * frame edges. Both rects are in the content frame's space.
  *
  * A side the canvas pads (the phone's docked player menu pads the right)
- * still bounds the overlay, as it bounds Media3's cues, so ASS re-centres in
- * the part of the picture left visible.
+ * bounds the overlay. Fit the script proportionally in the remaining width
+ * and center it on the video, even when the canvas extends into a bar.
  */
 internal fun libassOverlayRectInCanvas(
     videoRect: SubtitleVideoRect,
@@ -1020,10 +1020,13 @@ internal fun libassOverlayRectInCanvas(
     var right = left + videoRect.width
     if (canvasPaddingLeft > 0) left = maxOf(left, canvasPaddingLeft)
     if (canvasPaddingRight > 0) right = minOf(right, canvasRect.width - canvasPaddingRight)
-    return videoRect.copy(
+    val width = (right - left).coerceAtLeast(1)
+    val height = (videoRect.height * (width.toDouble() / videoRect.width)).roundToInt().coerceAtLeast(1)
+    return SubtitleVideoRect(
         left = left,
-        top = videoRect.top - canvasRect.top,
-        width = (right - left).coerceAtLeast(1),
+        top = videoRect.top - canvasRect.top + (videoRect.height - height) / 2,
+        width = width,
+        height = height,
     )
 }
 
@@ -1730,7 +1733,7 @@ private class SubtitleVideoRectSync(
             libassBridge?.fillHost() == true
         } else {
             // The bridge scales this frame above the TV controls on layout.
-            libassBridge?.placeOverlay(overlayRect.left, overlayRect.top, overlayRect.width, overlayRect.height) == true
+            libassBridge.placeOverlay(overlayRect.left, overlayRect.top, overlayRect.width, overlayRect.height)
         }
         applyLayoutParams(
             subtitleView = subtitleView,
