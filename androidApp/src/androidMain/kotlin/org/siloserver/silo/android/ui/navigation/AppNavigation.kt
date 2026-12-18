@@ -832,21 +832,12 @@ fun AppNavigation(
     // One hand-off shared by every media source. It also carries the browse
     // deck used by the horizontally paged detail sheet.
     val heroSourceHandoff = remember { HeroSourceHandoff() }
-    val personalLibraryNavigation = remember(navController) {
-        PersonalLibraryNavigation(
-            onWatchlist = { navController.navigate(Route.Watchlist.route) },
-            onFavorites = { navController.navigate(Route.Favorites.route) },
-            onHistory = { navController.navigate(Route.History.route) },
-            onCollections = { navController.navigate(Route.Collections().route) },
-        )
-    }
     CompositionLocalProvider(
         LocalManagement provides metadata.management,
         LocalSharedTransitionScope provides this,
         LocalHeroSourceHandoff provides heroSourceHandoff,
         LocalProfileSwitch provides switchProfile,
         LocalAddProfile provides addProfile,
-        LocalPersonalLibraryNavigation provides personalLibraryNavigation,
         LocalAudiobookSession provides audiobookSession,
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
