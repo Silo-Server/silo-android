@@ -47,15 +47,6 @@ object OverlayScale {
 }
 
 /**
- * The text factor for the system font scale. Read from the configuration
- * rather than [androidx.compose.ui.platform.LocalDensity], which the TV theme
- * recalibrates for its own type scale.
- */
-@Composable
-@ReadOnlyComposable
-internal fun overlayTextFactor(): Float = OverlayScale.textFactor(LocalConfiguration.current.fontScale)
-
-/**
  * A wide card's [OverlayScale]: the poster-size multiplier times the text
  * factor. Wide cards that draw their own watched check (episode thumbnails)
  * scale it by this, so the check matches the badges.

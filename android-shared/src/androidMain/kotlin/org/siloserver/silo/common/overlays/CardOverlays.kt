@@ -322,7 +322,7 @@ private fun BoxScope.OverlayLayer(
             } else {
                 EdgeStack(
                     badges.topLeft, metrics, StackPlacement.TopLeft, insets.side, insets.top, end,
-                    rail = null, modifier = Modifier.weight(1f),
+                    rail = null, modifier = Modifier.weight(1f), besideStatus = statusMetrics != null,
                 )
             }
             if (statusMetrics != null && watchStatus != null) WatchStatusContent(watchStatus, statusMetrics)
@@ -378,10 +378,11 @@ private fun EdgeStack(
     end: Int,
     rail: OverlayRail?,
     modifier: Modifier = Modifier,
+    besideStatus: Boolean = false,
 ) {
     Layout(
         content = {
-            for (badge in badges) key(badge.id) { OverlayBadge(badge, metrics, rail) }
+            for (badge in badges) key(badge.id) { OverlayBadge(badge, metrics, rail, besideStatus) }
         },
         modifier = modifier.fillMaxSize(),
     ) { measurables, constraints ->
