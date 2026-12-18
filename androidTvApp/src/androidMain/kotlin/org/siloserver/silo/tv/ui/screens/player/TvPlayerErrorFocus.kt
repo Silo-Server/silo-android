@@ -58,6 +58,18 @@ internal fun tvPlayerRootKeyRevealsControls(
     !showingError
 
 /**
+ * Whether Back hides the transport controls instead of leaving the player.
+ * Not while an error shows: a play starts with its controls marked visible,
+ * the error screen does not draw them, and a Back spent on hiding them does
+ * nothing a viewer can see.
+ */
+internal fun tvPlayerBackHidesControls(
+    showControls: Boolean,
+    isPaused: Boolean,
+    showingError: Boolean,
+): Boolean = showControls && !isPaused && !showingError
+
+/**
  * The player's error screen. [focusRequester] lands on its first button,
  * Retry where there is one, and focus goes there as the screen appears.
  */

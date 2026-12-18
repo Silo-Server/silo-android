@@ -40,7 +40,8 @@ import org.siloserver.silo.common.R as CommonR
  * second one.
  *
  * Not covered here: the rest of TvPlayerScreen (its view model, the key
- * bridge, which returns early while an error shows, and the BackHandler).
+ * bridge, which returns early while an error shows, and the BackHandler's
+ * other steps).
  * Runs on the debug variant only, as every Robolectric suite in this module.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -145,6 +146,16 @@ class TvPlayerErrorFocusTest {
         button(retryLabel).assertIsFocused()
         button(switchLabel).assertIsNotFocused()
         assertTrue(actions.isEmpty())
+    }
+
+    @Test
+    fun backLeavesAnErrorScreenInsteadOfHidingControlsThatAreNotDrawn() {
+        // A play starts with its controls marked visible; a start that fails shows the error over them.
+        assertFalse(tvPlayerBackHidesControls(showControls = true, isPaused = false, showingError = true))
+        // A running play is as before: Back hides the controls first, and leaves when paused.
+        assertTrue(tvPlayerBackHidesControls(showControls = true, isPaused = false, showingError = false))
+        assertFalse(tvPlayerBackHidesControls(showControls = true, isPaused = true, showingError = false))
+        assertFalse(tvPlayerBackHidesControls(showControls = false, isPaused = false, showingError = false))
     }
 
     @Test

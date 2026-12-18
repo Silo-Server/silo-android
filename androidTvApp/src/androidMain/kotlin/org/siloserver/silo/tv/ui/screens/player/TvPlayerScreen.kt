@@ -1306,8 +1306,10 @@ fun TvPlayerScreen(
             // While PLAYING, Back steps controls -> hidden before exiting.
             // While PAUSED, hiding controls would just strand a frozen frame,
             // so Back falls through to the exit (or room-leave) flow instead —
-            // Apple parity (silo-apple f12a928).
-            state.showControls && !state.isPaused -> viewModel.setControlsVisible(false)
+            // Apple parity (silo-apple f12a928). The same under an error
+            // screen, where the controls are not drawn.
+            tvPlayerBackHidesControls(state.showControls, state.isPaused, showingError) ->
+                viewModel.setControlsVisible(false)
             // In a party: Back opens the party panel over the retained
             // player (Leave, and for the host Stop and End). Never an exit.
             watchParty != null -> showPartyPanel = true
