@@ -118,9 +118,13 @@ class DirectSpeedLegTest {
             events += "record ${reading.transport} ${reading.source}"
             readings += reading
         }
-        override suspend fun recordDirect(binding: DirectBinding, reading: Reading) {
+        /** Whether the client takes a Direct reading handed to it. */
+        var takesDirect = true
+        override suspend fun recordDirect(binding: DirectBinding, reading: Reading): Boolean {
+            if (!takesDirect) return false
             record(TARGET.scope, reading)
             recordedThrough += binding
+            return true
         }
         override fun comparison(): DirectSpeedComparison? = null
 
@@ -645,6 +649,70 @@ class DirectSpeedLegTest {
         harness.direct.openings += DirectProbeOpening.Unavailable(ACCOUNT)
         harness.scheduler.runNow()
         assertTrue(assertNotNull(harness.drop).drops(measured.startedUnixMs))
+    }
+
+    @Test
+    fun `a second leg that finds no path after a clock set back leaves the drop where it was`() = runTest {
+        var wall = WALL
+        val harness = Harness(this, wallClock = { wall })
+        harness.direct.openings += DirectProbeOpening.Unavailable(ACCOUNT)
+        harness.scheduler.runNow()
+        val dropped = assertNotNull(harness.dropped)
+
+        // The bundle still holds a reading from just before that leg; the clock goes back past it.
+        wall = WALL - 3_600_000
+        harness.direct.openings += DirectProbeOpening.Unavailable(ACCOUNT)
+        harness.scheduler.runNow()
+        assertEquals(dropped, harness.dropped)
+        assertTrue(assertNotNull(harness.drop).drops(dropped - 100))
+    }
+
+    @Test
+    fun `a leg that finds no path drops the reading measured since the last one, whatever the clock says`() = runTest {
+        var wall = WALL
+        val harness = Harness(this, wallClock = { wall })
+        harness.direct.openings += DirectProbeOpening.Unavailable(ACCOUNT)
+        harness.scheduler.runNow()
+        wall = WALL + 60_000
+        harness.scheduler.runNow()
+        val measured = assertIs<DirectLegOutcome.Measured>(harness.scheduler.directLeg.value)
+        assertTrue(measured.startedUnixMs > assertNotNull(harness.dropped), "measured after the drop, by the clock too")
+
+        // The clock goes back to before both, and a leg finds no path.
+        wall = WALL - 3_600_000
+        harness.direct.openings += DirectProbeOpening.Unavailable(ACCOUNT)
+        harness.scheduler.runNow()
+        assertTrue(assertNotNull(harness.drop).drops(measured.startedUnixMs))
+    }
+
+    @Test
+    fun `a leg that finds no path drops the reading its client holds, also one the clock dates later`() = runTest {
+        val harness = Harness(this)
+        // Nothing was dropped before, and the client holds a reading from before the clock was set back.
+        val held = WALL + 3_600_000
+        harness.direct.openings += DirectProbeOpening.Unavailable(ACCOUNT, heldStartedUnixMs = held)
+        harness.scheduler.runNow()
+        assertTrue(assertNotNull(harness.drop).drops(held))
+    }
+
+    @Test
+    fun `a measured leg whose reading its client did not take keeps nothing from the drop`() = runTest {
+        var wall = WALL
+        val harness = Harness(this, wallClock = { wall })
+        harness.direct.openings += DirectProbeOpening.Unavailable(ACCOUNT)
+        harness.scheduler.runNow()
+        wall = WALL - 3_600_000
+        harness.scheduler.runNow()
+        val first = assertIs<DirectLegOutcome.Measured>(harness.scheduler.directLeg.value)
+        assertEquals(first.startedUnixMs, harness.drop?.keptStartedUnixMs)
+
+        // The next leg measures, and the client is gone or refuses the reading: the first one's still stands.
+        wall += 30_000
+        harness.direct.takesDirect = false
+        harness.scheduler.runNow()
+        val second = assertIs<DirectLegOutcome.Measured>(harness.scheduler.directLeg.value)
+        assertTrue(second.startedUnixMs != first.startedUnixMs)
+        assertEquals(first.startedUnixMs, harness.drop?.keptStartedUnixMs)
     }
 
     @Test

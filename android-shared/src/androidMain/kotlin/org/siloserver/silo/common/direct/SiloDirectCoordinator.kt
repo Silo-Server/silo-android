@@ -697,15 +697,26 @@ class SiloDirectCoordinator(
                 log("speed probe not opened: ${nameOf(e)}")
                 if ((e as? SiloDirectException)?.code != ErrorCode.NOT_READY) return DirectProbeOpening.Failed
                 // A client replaced meanwhile answers for no one's path.
-                if (retried) return if (isServed(bound)) DirectProbeOpening.Unavailable(key) else DirectProbeOpening.Failed
+                if (retried) return if (isServed(bound)) noPath(bound, key) else DirectProbeOpening.Failed
             }
             retried = true
             val pathUp = withTimeoutOrNull(PROBE_PATH_WAIT_MS) {
                 _state.first { !isServed(bound) || it.status?.path == DIRECT_PATH }
             }
             if (!isServed(bound)) return DirectProbeOpening.Failed
-            if (pathUp == null) return DirectProbeOpening.Unavailable(key)
+            if (pathUp == null) return noPath(bound, key)
         }
+    }
+
+    /** No direct path for [bound]'s client, with the start of the direct reading it holds now, which no longer stands. */
+    private fun noPath(bound: DirectBinding, key: String): DirectProbeOpening.Unavailable {
+        val held = try {
+            bound.client.speedComparison().direct?.startedUnixMs
+        } catch (e: Throwable) {
+            log("speed comparison not read: ${nameOf(e)}")
+            null
+        }
+        return DirectProbeOpening.Unavailable(key, held)
     }
 
     /**

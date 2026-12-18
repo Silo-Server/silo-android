@@ -33,9 +33,8 @@ class SiloDirectSpeedTests(
         coordinator()?.recordSpeedReading(scope, reading)
     }
 
-    override suspend fun recordDirect(binding: DirectBinding, reading: Reading) {
-        coordinator()?.recordReading(binding, reading)
-    }
+    override suspend fun recordDirect(binding: DirectBinding, reading: Reading): Boolean =
+        coordinator()?.recordReading(binding, reading) == true
 
     override fun comparison(): DirectSpeedComparison? = coordinator()?.speedComparison()
 

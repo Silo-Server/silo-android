@@ -69,8 +69,11 @@ interface DirectSpeedTests {
     /** Hands [reading], a finished regular test made as [scope], to the client of that identity when one exists. */
     suspend fun record(scope: AuthScopeSnapshot, reading: Reading)
 
-    /** Hands [reading], a finished Direct leg, to the client [binding] names, the one that opened its probe, while it is served. */
-    suspend fun recordDirect(binding: DirectBinding, reading: Reading)
+    /**
+     * Hands [reading], a finished Direct leg, to the client [binding] names, the one that opened its probe, while
+     * it is served. False when that client is gone or would not take it.
+     */
+    suspend fun recordDirect(binding: DirectBinding, reading: Reading): Boolean
 
     /** The bundle's direct and regular readings, or null with no client. */
     fun comparison(): DirectSpeedComparison?
@@ -83,7 +86,7 @@ interface DirectSpeedTests {
             override suspend fun runsDirectLeg(scope: AuthScopeSnapshot) = false
             override suspend fun openProbe(scope: AuthScopeSnapshot, sizeBytes: Long) = DirectProbeOpening.NoLeg
             override suspend fun record(scope: AuthScopeSnapshot, reading: Reading) = Unit
-            override suspend fun recordDirect(binding: DirectBinding, reading: Reading) = Unit
+            override suspend fun recordDirect(binding: DirectBinding, reading: Reading) = false
             override fun comparison(): DirectSpeedComparison? = null
             override fun clientKey(): String? = null
         }

@@ -1728,7 +1728,18 @@ class SiloDirectCoordinatorTest {
         advanceTimeBy(SiloDirectCoordinator.PROBE_PATH_WAIT_MS + 1)
         val noPath = assertIs<DirectProbeOpening.Unavailable>(waited.await())
         assertEquals(key, noPath.clientKey)
+        assertNull(noPath.heldStartedUnixMs, "the client holds no direct reading")
         assertTrue(key !in "$opened $noPath")
+
+        // With a reading held, "no path" says when it began: it is the one that no longer stands.
+        client.comparison = DirectSpeedComparison(
+            direct = DirectSpeedReading(kbps = 90_000, lowerBound = false, startedUnixMs = 4_200, ageSeconds = 60),
+            regular = null,
+        )
+        client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
+        val again = async { direct.openSpeedProbe(own, 500, "bearer") }
+        advanceTimeBy(SiloDirectCoordinator.PROBE_PATH_WAIT_MS + 1)
+        assertEquals(4_200, assertIs<DirectProbeOpening.Unavailable>(again.await()).heldStartedUnixMs)
     }
 
     @Test
@@ -1763,7 +1774,7 @@ class SiloDirectCoordinatorTest {
         val speedTests = SiloDirectSpeedTests(coordinator = { direct }, bearer = { "bearer" })
         val directReading = probeReading.copy(transport = org.siloserver.direct.Reading.Transport.DIRECT)
         val first = assertIs<DirectProbeOpening.Opened>(speedTests.openProbe(own, 500))
-        speedTests.recordDirect(first.binding, directReading)
+        assertTrue(speedTests.recordDirect(first.binding, directReading), "the client took it")
         assertEquals(listOf("reading  80000"), clients.single().calls.filter { it.startsWith("reading") })
 
         // The client is replaced during the leg: the new one serves the same account, and gets nothing.
@@ -1771,7 +1782,7 @@ class SiloDirectCoordinatorTest {
         direct.update(account.copy(deviceId = "device-2"))
         runCurrent()
         assertEquals(2, clients.size)
-        speedTests.recordDirect(opened.binding, directReading)
+        assertFalse(speedTests.recordDirect(opened.binding, directReading), "its client is gone")
         assertEquals(1, clients.first().calls.count { it.startsWith("reading") })
         assertEquals(0, clients.first().answersAfterClose)
         assertTrue(clients.last().calls.none { it.startsWith("reading") })
@@ -1780,7 +1791,7 @@ class SiloDirectCoordinatorTest {
         val last = assertIs<DirectProbeOpening.Opened>(speedTests.openProbe(own, 500))
         direct.update(account.copy(deviceId = "device-2", signedIn = false))
         runCurrent()
-        speedTests.recordDirect(last.binding, directReading)
+        assertFalse(speedTests.recordDirect(last.binding, directReading))
         assertTrue(clients.last().calls.none { it.startsWith("reading") })
         assertEquals(0, clients.last().answersAfterClose)
     }
