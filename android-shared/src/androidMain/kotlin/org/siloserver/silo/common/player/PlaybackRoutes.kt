@@ -110,11 +110,11 @@ sealed interface RouteOpening {
  * Whether a Direct-only device ([directOnly]) refuses [plan] (contract v1
  * step 7 item 5, Silo rule 5): a plan whose attempt asked Silo Direct, or that
  * a Direct-only device sent with no client on its Local route
- * ([PlaybackPlanV3.localOnlyScope]), or of an Automatic device's Watch Party
- * attempt ([PlaybackPlanV3.watchPartyScope]), that is not Direct, and whose
- * stream the active Local route ([localRoute]) does not carry. A plan whose
- * attempt never reached Silo Direct otherwise (Cast, a borrowed identity, an
- * Automatic device with no client) is not refused.
+ * ([PlaybackPlanV3.localOnlyScope]), or that an Automatic device sent as a
+ * regular start Silo Direct gave no answer to ([PlaybackPlanV3.unansweredScope]),
+ * that is not Direct, and whose stream the active Local route ([localRoute])
+ * does not carry. A plan whose attempt never reached Silo Direct otherwise
+ * (Cast, a borrowed identity) is not refused.
  */
 fun directOnlyRefuses(directOnly: Boolean, plan: PlaybackPlanV3, localRoute: LocalRoute?): Boolean {
     val identity = directOnlyIdentity(directOnly, plan) ?: return false
@@ -136,7 +136,7 @@ fun directOnlyStreamLeftLocalRoute(directOnly: Boolean, plan: PlaybackPlanV3, mo
 
 /** The identity that sent [plan]'s attempt when Silo rule 5 judges the plan on this device, else null. */
 private fun directOnlyIdentity(directOnly: Boolean, plan: PlaybackPlanV3): AuthScopeSnapshot? =
-    (plan.directSource?.scope ?: plan.localOnlyScope ?: plan.watchPartyScope)
+    (plan.directSource?.scope ?: plan.localOnlyScope ?: plan.unansweredScope)
         ?.takeIf { directOnly && plan.mediaTransport != MEDIA_TRANSPORT_DIRECT }
 
 /**
@@ -387,7 +387,7 @@ class DirectPlanNotOpenedException : java.io.IOException()
  * Direct, which a Watch Party start does on a Direct-only device alone. There
  * a regular plan plays only on that route ([directOnlyRefuses]), so a
  * Direct-only member at home can play at all. An Automatic member's plan
- * ([PlaybackPlanV3.watchPartyScope]) stays on the saved address even once the
+ * ([PlaybackPlanV3.unansweredScope]) stays on the saved address even once the
  * device is Direct only: rule 5 has its session started again instead.
  */
 fun streamMayTakeLocalRoute(inWatchParty: Boolean, plan: org.siloserver.silo.model.playback.PlaybackExecutionPlan?): Boolean =

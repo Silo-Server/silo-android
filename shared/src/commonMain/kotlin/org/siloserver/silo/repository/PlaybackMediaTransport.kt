@@ -38,8 +38,11 @@ fun interface PlaybackMediaTransport {
      * [MediaTransportAdvice.Send]. A Direct-only device follows Silo rule 5
      * there too: [MediaTransportAdvice.LocalOnly] or
      * [MediaTransportAdvice.Stop]. Everything else is not eligible.
+     * [decided]: the start already waited for [scope] before its journal lock
+     * ([awaitDirect] or [awaitRuleFive]), so the wait for its stored path and
+     * client is not made again.
      */
-    suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot): MediaTransportAdvice = MediaTransportAdvice.NotEligible
+    suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot, decided: Boolean = false): MediaTransportAdvice = MediaTransportAdvice.NotEligible
 
     /**
      * [awaitDirect] for a Watch Party start, which asks Silo Direct on a
@@ -54,9 +57,12 @@ fun interface PlaybackMediaTransport {
      * Whether a start [scope] sends must follow Silo rule 5, as the setting
      * stands now: its account's connection path is Direct only, or not known
      * yet. Waits for nothing and asks the client nothing, so it may be read
-     * under the journal lock. Only a Watch Party start asks this.
+     * under the journal lock. A Watch Party start asks Silo Direct only while
+     * this holds; any start that does not is an Automatic device's, whose
+     * regular plans with no answer from Silo Direct are marked
+     * ([org.siloserver.silo.model.playback.PlaybackPlanV3.unansweredScope]).
      */
-    suspend fun followsRuleFive(scope: AuthScopeSnapshot): Boolean = false
+    fun followsRuleFive(scope: AuthScopeSnapshot): Boolean = false
 
     companion object {
         /** No Silo Direct: every request goes out without `media_transport`. */

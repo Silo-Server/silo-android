@@ -117,12 +117,14 @@ class SiloDirectCoordinator(
 
     /**
      * The saved account ([DirectAccount.localAccountId]) whose stored value
-     * [connectionPath] holds, wrapped so "none read yet" differs from "read
-     * for no account". Only a coordinator that `awaitsConnectionPath` reads it.
+     * [connectionPath] holds, with that value, wrapped so "none read yet"
+     * differs from "read for no account". The two are published together, so
+     * a reader on another thread never pairs one account with another's value
+     * ([followsRuleFive]). Only a coordinator that `awaitsConnectionPath` reads it.
      */
     private val pathOwner = MutableStateFlow<PathOwner?>(null)
 
-    private data class PathOwner(val localAccountId: String?)
+    private data class PathOwner(val localAccountId: String?, val path: ConnectionPath)
 
     /** Whether this device's connection path is `direct_only`, as last set. Read from any thread. */
     val isDirectOnly: Boolean get() = connectionPath == ConnectionPath.DIRECT_ONLY
@@ -287,8 +289,10 @@ class SiloDirectCoordinator(
                 client?.let { guarded("connection path") { it.setConnectionPath(path) } }
                 _state.value = _state.value.copy(directOnly = isDirectOnly)
             }
-            // Last: a start waiting for it reads the published state next.
-            pathOwner.value = PathOwner(localAccountId)
+            // Last: a start waiting for it reads the published state next. The path is written
+            // before the state the session manager's check follows (`directOnly`), so that check
+            // reads the new value when the state says it changed.
+            pathOwner.value = PathOwner(localAccountId, path)
         }
     }
 
@@ -469,11 +473,14 @@ class SiloDirectCoordinator(
     /**
      * [mediaTransport] for a start whose server cannot serve Silo Direct to
      * it (no header-authenticated media): the client is not asked, and a
-     * Direct-only device gets the answer it gets with no client.
+     * Direct-only device gets the answer it gets with no client. [decided]:
+     * the start already waited for [scope]'s decision before its journal lock
+     * ([awaitDirect], [awaitRuleFive]), so it is not waited for again; only
+     * [withoutClient]'s wait for the Local route remains.
      */
-    suspend fun mediaTransportWithoutDirect(scope: AuthScopeSnapshot): MediaTransportAdvice =
+    suspend fun mediaTransportWithoutDirect(scope: AuthScopeSnapshot, decided: Boolean = false): MediaTransportAdvice =
         withContext(confined) {
-            awaitDecision(scope)
+            if (!decided) awaitDecision(scope)
             if (pathHeldFor(scope)) withoutClient(scope) else unknownPath()
         }
 
@@ -482,20 +489,30 @@ class SiloDirectCoordinator(
      * stored path is Direct only, or is not held ([pathHeldFor]), which a
      * start that still finds it so is not sent ([unknownPath]). Reads the
      * inputs as they stand, from any thread: it waits for nothing and asks
-     * the client nothing.
+     * the client nothing. The account and its value are read in one read, so
+     * half way through an account switch the new account's value is never
+     * taken for the old account's start.
      */
-    fun followsRuleFive(scope: AuthScopeSnapshot): Boolean = !pathHeldFor(scope) || isDirectOnly
+    fun followsRuleFive(scope: AuthScopeSnapshot): Boolean {
+        if (!awaitsOwnPath(scope)) return isDirectOnly
+        // One read: the account and its value as published together.
+        val held = pathOwner.value?.takeIf { it.localAccountId == scope.accountId } ?: return true
+        return held.path == ConnectionPath.DIRECT_ONLY
+    }
 
     /**
      * [awaitDirect] for a Watch Party start: while it [followsRuleFive], the
      * waits for its account's stored path and client ([awaitDecision]), as
      * any start's; never the Automatic wait for Direct ([awaitDirectPath]).
-     * An Automatic device whose path is held waits for nothing.
+     * An Automatic device whose path is held waits for nothing, and does not
+     * queue on this coordinator's thread.
      */
-    suspend fun awaitRuleFive(scope: AuthScopeSnapshot): Unit = withContext(confined) {
-        if (!followsRuleFive(scope)) return@withContext
-        log("direct transport: asked (Watch Party start)")
-        awaitDecision(scope)
+    suspend fun awaitRuleFive(scope: AuthScopeSnapshot) {
+        if (!followsRuleFive(scope)) return
+        withContext(confined) {
+            log("direct wait: stored path and client (Watch Party start)")
+            awaitDecision(scope)
+        }
     }
 
     /** The answer while the start's account has no stored path held ([pathHeldFor]): not sent, and said in the log. */
@@ -580,7 +597,7 @@ class SiloDirectCoordinator(
      * Direct only: the start is not sent.
      */
     private fun pathHeldFor(scope: AuthScopeSnapshot): Boolean =
-        !awaitsOwnPath(scope) || pathOwner.value == PathOwner(scope.accountId)
+        !awaitsOwnPath(scope) || pathOwner.value?.localAccountId == scope.accountId
 
     /**
      * Opens [plan], the server's `playback_plan` JSON, on the client

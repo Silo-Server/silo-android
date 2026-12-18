@@ -70,18 +70,26 @@ class WatchPartyRuleFiveTest {
     )
     private val account = DirectAccount("entry-1", "local-1", "https://silo.example/base", "device-1", "server-1", "user-1", "profile-1", true)
 
-    /** A client that says [advice] and counts how often it was asked. */
+    /** A client that says [advice] (or fails, [fails]) and counts how often it was asked. */
     private class Client : DirectClient {
         var asked = 0
         var advice = DirectAdvice(MediaTransport.DIRECT, false)
+        /** The bundle's call fails: no answer from Silo Direct. */
+        var fails = false
+        /** Runs as the coordinator hands the client a new connection path, half way through taking it. */
+        var onConnectionPath: (ConnectionPath) -> Unit = {}
         override val statuses = emptyFlow<DirectStatus>()
         override suspend fun setCapability(document: String) = Unit
-        override fun setConnectionPath(path: ConnectionPath) = Unit
+        override fun setConnectionPath(path: ConnectionPath) = onConnectionPath(path)
         override fun setLocalRoute(active: Boolean) = Unit
         override fun setTicket(enrollId: String, ticket: String, expiresAtUnixMs: Long) = Unit
         override suspend fun enrollFailed(enrollId: String, code: String) = Unit
         override fun noteIntent(intent: Intent) = Unit
-        override suspend fun mediaTransport(): DirectAdvice { asked++; return advice }
+        override suspend fun mediaTransport(): DirectAdvice {
+            asked++
+            if (fails) throw IllegalStateException("bundle call failed")
+            return advice
+        }
         override suspend fun openPlan(plan: String, bearer: String): DirectRoute = error("no plan opens here")
         override fun closePlan(route: DirectRoute) = Unit
         override fun updateAuthorization(route: DirectRoute, bearer: String) = Unit
@@ -220,10 +228,11 @@ class WatchPartyRuleFiveTest {
             }
             override suspend fun awaitDirect(scope: AuthScopeSnapshot) = record("awaitDirect") { playback.awaitDirect(scope) }
             override suspend fun awaitRuleFive(scope: AuthScopeSnapshot) = record("awaitRuleFive") { playback.awaitRuleFive(scope) }
-            override suspend fun followsRuleFive(scope: AuthScopeSnapshot) = record("followsRuleFive") { playback.followsRuleFive(scope) }
+            override fun followsRuleFive(scope: AuthScopeSnapshot) = playback.followsRuleFive(scope).also { events += "followsRuleFive 0ms" }
             override suspend fun advise(scope: AuthScopeSnapshot) = record("advise") { playback.advise(scope) }
             override suspend fun adviseWithoutWait(scope: AuthScopeSnapshot) = record("adviseWithoutWait") { playback.adviseWithoutWait(scope) }
-            override suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot) = record("adviseWithoutDirect") { playback.adviseWithoutDirect(scope) }
+            override suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot, decided: Boolean) =
+                record("adviseWithoutDirect") { playback.adviseWithoutDirect(scope, decided) }
         }
         val identity = Identity(scope)
         val store = object : PlaybackJournalStore {
@@ -288,7 +297,7 @@ class WatchPartyRuleFiveTest {
         assertEquals(listOf(true), startsOnSavedAddress)
         assertNull(plan.directSource)
         assertNull(plan.localOnlyScope)
-        assertEquals(own, plan.watchPartyScope, "rule 5 judges it once the device is Direct only")
+        assertEquals(own, plan.unansweredScope, "rule 5 judges it once the device is Direct only")
         assertEquals(0, client.asked)
 
         // Direct only: the client is asked once, under the lock, at once, and the request may take the Local route.
@@ -303,7 +312,7 @@ class WatchPartyRuleFiveTest {
         assertEquals("direct", starts.single().transport())
         assertEquals(listOf(false), startsOnSavedAddress)
         assertEquals(own, direct.directSource?.scope)
-        assertNull(direct.watchPartyScope)
+        assertNull(direct.unansweredScope)
         assertEquals(1, client.asked)
     }
 
@@ -324,7 +333,7 @@ class WatchPartyRuleFiveTest {
             val borrowed = own.copy(credentialGenerationId = "borrowed")
             val decided = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(journal(direct, scope = borrowed).start(request(watchParty = true))).data
             assertFalse(decided.asked())
-            assertNull(decided.playbackPlan!!.watchPartyScope, "a borrowed identity's play is never judged")
+            assertNull(decided.playbackPlan!!.unansweredScope, "a borrowed identity's play is never judged")
             assertEquals(listOf(true), startsOnSavedAddress)
         }
         // A server without header-authenticated media, on the Local route: a Local-only start, marked, on the route.
@@ -355,11 +364,163 @@ class WatchPartyRuleFiveTest {
             backgroundScope.launchAfter(1_000) { direct.connectionPath(ConnectionPath.AUTOMATIC, "local-2") }
             val decided = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(journal(direct, scope = second).start(request(watchParty = true))).data
             assertFalse(decided.asked())
-            assertEquals(second, decided.playbackPlan!!.watchPartyScope)
+            assertEquals(second, decided.playbackPlan!!.unansweredScope)
             assertEquals(listOf(true), startsOnSavedAddress)
         }
     }
 
     private fun kotlinx.coroutines.CoroutineScope.launchAfter(ms: Long, block: () -> Unit) =
         launch { delay(ms); block() }
+
+    // Item 3: after the wait made before the lock, the advice under it does not wait for the decision again
+
+    /**
+     * One start on a server without header-authenticated media, as [watchParty] or not, with the
+     * stored path [set] before the start ([readAt] null) or [readAt] ms into its wait (never with
+     * [set] null): the calls the journal made, with their virtual times, and the start's result.
+     */
+    private suspend fun TestScope.startWithoutDirect(
+        watchParty: Boolean, set: ConnectionPath?, readAt: Long? = null, localRoute: Boolean = false,
+    ): Pair<List<String>, ApiResult<PlaybackDecisionResponseV3>> {
+        events.clear()
+        val direct = coordinator()
+        if (localRoute) direct.localRoute("entry-1")
+        if (set != null && readAt == null) direct.connectionPath(set, "local-1")
+        runCurrent()
+        if (set != null && readAt != null) backgroundScope.launchAfter(readAt) { direct.connectionPath(set, "local-1") }
+        val result = journal(direct, headerAuthenticatedMedia = false).start(request(watchParty).copy(playbackAttemptId = java.util.UUID.randomUUID().toString()))
+        return events.toList() to result
+    }
+
+    @Test
+    fun `a path never read is waited for once, before the lock, by a party start and an ordinary one`() = runTest {
+        for (watchParty in listOf(true, false)) {
+            val wait = if (watchParty) "awaitRuleFive" else "awaitDirect"
+            var events: List<String> = emptyList()
+            val took = timed {
+                val (calls, result) = startWithoutDirect(watchParty, set = null)
+                events = calls
+                assertEquals(DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(result).error)
+            }
+            assertEquals(
+                listOf("$wait ${SiloDirectCoordinator.DECISION_WAIT_MS}ms", "playback/capabilities", "account/me", "followsRuleFive 0ms", "adviseWithoutDirect 0ms"),
+                events, "party: $watchParty",
+            )
+            assertEquals(SiloDirectCoordinator.DECISION_WAIT_MS, took, "party: $watchParty")
+        }
+    }
+
+    @Test
+    fun `a path read during the wait is not waited for again under the lock`() = runTest {
+        for (watchParty in listOf(true, false)) {
+            val wait = if (watchParty) "awaitRuleFive" else "awaitDirect"
+            val (calls, result) = startWithoutDirect(watchParty, set = ConnectionPath.DIRECT_ONLY, readAt = 1_000, localRoute = true)
+            assertEquals(
+                listOf("$wait 1000ms", "playback/capabilities", "account/me", "followsRuleFive 0ms", "adviseWithoutDirect 0ms", "playback/start"),
+                calls, "party: $watchParty",
+            )
+            assertEquals(own, assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(result).data.playbackPlan!!.localOnlyScope)
+        }
+    }
+
+    @Test
+    fun `with the path held, the one wait under the lock is a Direct-only start's for its Local route`() = runTest {
+        for (watchParty in listOf(true, false)) {
+            val wait = if (watchParty) "awaitRuleFive" else "awaitDirect"
+            // Direct only, no client usable on this server, the route not up: the route wait, at most its bound.
+            val (calls, result) = startWithoutDirect(watchParty, set = ConnectionPath.DIRECT_ONLY)
+            assertEquals(
+                listOf("$wait 0ms", "playback/capabilities", "account/me", "followsRuleFive 0ms", "adviseWithoutDirect ${SiloDirectCoordinator.LOCAL_ROUTE_WAIT_MS}ms"),
+                calls, "party: $watchParty",
+            )
+            assertEquals(DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(result).error)
+        }
+        // Automatic, held: a party start waits for nothing and asks nothing; an ordinary one's advice under the lock waits for nothing.
+        val (party, _) = startWithoutDirect(watchParty = true, set = ConnectionPath.AUTOMATIC)
+        assertEquals(listOf("awaitRuleFive 0ms", "playback/capabilities", "account/me", "followsRuleFive 0ms", "playback/start"), party)
+        val (ordinary, _) = startWithoutDirect(watchParty = false, set = ConnectionPath.AUTOMATIC)
+        assertEquals(listOf("playback/capabilities", "account/me", "followsRuleFive 0ms", "adviseWithoutDirect 0ms", "playback/start"), ordinary.drop(1))
+    }
+
+    // Item 2: an ordinary start an Automatic device sent with no answer from Silo Direct carries the mark
+
+    @Test
+    fun `an Automatic device's ordinary start Silo Direct gave no answer to is marked, and nothing else is`() = runTest {
+        fun plan(result: ApiResult<PlaybackDecisionResponseV3>) = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(result).data.playbackPlan!!
+        suspend fun start(direct: SiloDirectCoordinator, headerAuthenticatedMedia: Boolean = true) =
+            journal(direct, headerAuthenticatedMedia = headerAuthenticatedMedia)
+                .start(request(watchParty = false).copy(playbackAttemptId = java.util.UUID.randomUUID().toString()))
+        fun automatic() = coordinator().also { it.connectionPath(ConnectionPath.AUTOMATIC, "local-1") }
+        // The client's call failed.
+        client.fails = true
+        val failed = plan(start(automatic().also { runCurrent() }))
+        assertEquals(own, failed.unansweredScope)
+        // A server without header-authenticated media.
+        client.fails = false
+        assertEquals(own, plan(start(automatic().also { runCurrent() }, headerAuthenticatedMedia = false)).unansweredScope)
+        // Answered (regular): the answer's own source marks it, not this.
+        client.advice = DirectAdvice(MediaTransport.REGULAR, false)
+        val answered = plan(start(automatic().also { runCurrent() }))
+        assertNull(answered.unansweredScope)
+        assertEquals(own, answered.directSource?.scope)
+        // A Direct-only device: answered as before, no mark.
+        client.fails = true
+        val directOnly = coordinator().also {
+            it.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+            it.localRoute("entry-1")
+            runCurrent()
+        }
+        val local = plan(start(directOnly))
+        assertNull(local.unansweredScope)
+        assertEquals(own, local.localOnlyScope)
+        // Every start sent the same bytes it sent before: no transport where no answer came.
+        assertEquals(listOf(null, null, "regular", null), starts.map { it.transport() })
+    }
+
+    // Item 4: the coordinator's order, and an account switch half way
+
+    @Test
+    fun `the stored path is written before the state the session manager follows says it changed`() = runTest {
+        val direct = coordinator()
+        val seen = Collections.synchronizedList(mutableListOf<Pair<Boolean, Boolean>>())
+        // Run where the state is set, as soon as it is: what the check reads at that moment.
+        backgroundScope.launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
+            direct.state.collect { seen += it.directOnly to direct.isDirectOnly }
+        }
+        for (path in listOf(ConnectionPath.DIRECT_ONLY, ConnectionPath.AUTOMATIC, ConnectionPath.DIRECT_ONLY)) {
+            direct.connectionPath(path, "local-1")
+            runCurrent()
+        }
+        assertTrue(seen.count { it.first } >= 2, "$seen")
+        assertTrue(seen.all { (published, read) -> published == read }, "$seen")
+    }
+
+    @Test
+    fun `half way through an account switch the new account's path is never read for the old account's start`() = runTest {
+        val direct = coordinator()
+        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
+        runCurrent()
+        val read = mutableListOf<Boolean>()
+        // The bundle call sits between the device's path and the account it belongs to.
+        client.onConnectionPath = { read += direct.followsRuleFive(own) }
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-2")
+        runCurrent()
+        assertEquals(listOf(false), read, "local-1 is Automatic")
+        assertTrue(direct.followsRuleFive(own), "once local-2 is held, local-1's path is not held: unknown")
+        assertTrue(direct.followsRuleFive(own.copy(accountId = "local-2")))
+    }
+
+    @Test
+    fun `an Automatic party start whose path is held never queues on the coordinator's thread`() = runTest {
+        val busy = kotlinx.coroutines.test.TestCoroutineScheduler()
+        val direct = SiloDirectCoordinator(
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.test.StandardTestDispatcher(busy)), { client }, server,
+            log = { logs += it }, awaitsConnectionPath = true,
+        )
+        direct.update(account)
+        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
+        busy.runCurrent()
+        // From here its thread runs nothing (a synchronous bundle call holds it).
+        kotlin.test.assertNotNull(kotlinx.coroutines.withTimeoutOrNull(1_000) { direct.awaitRuleFive(own) })
+    }
 }

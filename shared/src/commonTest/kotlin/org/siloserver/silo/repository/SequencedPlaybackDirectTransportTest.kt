@@ -67,15 +67,18 @@ class SequencedPlaybackDirectTransportTest {
             askedWithoutWait += scope
             return advise(scope)
         }
-        override suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot): MediaTransportAdvice {
+        /** Per [adviseWithoutDirect] call: whether the start had already waited for its identity. */
+        val withoutDirectDecided = mutableListOf<Boolean>()
+        override suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot, decided: Boolean): MediaTransportAdvice {
             askedWithoutDirect += scope
+            withoutDirectDecided += decided
             return withoutDirect
         }
         /** The device's connection path is Direct only. */
         var directOnly = false
-        /** The Watch Party starts that read the setting. */
+        /** The starts that read the setting. */
         val readSetting = mutableListOf<AuthScopeSnapshot>()
-        override suspend fun followsRuleFive(scope: AuthScopeSnapshot): Boolean {
+        override fun followsRuleFive(scope: AuthScopeSnapshot): Boolean {
             readSetting += scope
             return directOnly
         }
@@ -912,12 +915,14 @@ class SequencedPlaybackDirectTransportTest {
                 assertNull(server.starts.single().transport(), name)
             } finally { c.close() }
         }
-        // A start outside a party never reads it: the advice decides there.
+        // A start outside a party asks whatever the setting: the setting only marks its plans.
         val advisor = Advisor(MediaTransportAdvice.NotEligible)
         val (runtime, c) = runtime(Server().apply { startDecision = decision("regular") }, advisor)
         try {
-            runtime.start(request())
-            assertEquals(emptyList(), advisor.readSetting)
+            val plan = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(runtime.start(request())).data.playbackPlan!!
+            assertEquals(1, advisor.asked.size)
+            assertTrue(advisor.readSetting.isNotEmpty())
+            assertNotNull(plan.unansweredScope, "an Automatic device's unanswered start is marked")
         } finally { c.close() }
     }
 }

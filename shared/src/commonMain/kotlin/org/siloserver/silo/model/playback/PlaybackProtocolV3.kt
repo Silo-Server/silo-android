@@ -482,13 +482,16 @@ data class PlaybackPlanV3(
      */
     @Transient val localOnlyScope: org.siloserver.silo.network.AuthScopeSnapshot? = null,
     /**
-     * The identity that sent this plan's attempt, a Watch Party start an
-     * Automatic device sent without asking Silo Direct: once the device is
-     * Direct only, Silo rule 5 judges the plan as it judges one that asked.
-     * Its stream stays on the saved address all the same. Not on the wire:
+     * The identity that sent this plan's attempt as a regular start Silo
+     * Direct gave no answer to, on an Automatic device: a Watch Party start,
+     * which does not ask there, or an ordinary one answered not eligible (no
+     * client for the account, the client's call failed, or a server without
+     * header-authenticated media). Once the device is Direct only, Silo rule 5
+     * judges the plan as it judges one that asked. A party stream stays on the
+     * saved address all the same. Not on the wire:
      * [org.siloserver.silo.repository.SequencedPlayback] sets it.
      */
-    @Transient val watchPartyScope: org.siloserver.silo.network.AuthScopeSnapshot? = null,
+    @Transient val unansweredScope: org.siloserver.silo.network.AuthScopeSnapshot? = null,
 )
 
 /**

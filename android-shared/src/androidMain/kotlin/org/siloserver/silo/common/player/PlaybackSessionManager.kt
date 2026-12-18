@@ -91,6 +91,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.withIndex
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
@@ -797,7 +799,7 @@ open class PlaybackSessionManager(
     /** The last session [restartIfOffLocalRoute] acted on, so it is acted on once. */
     private val leftLocalRoute = AtomicReference<String?>()
 
-    /** When [restartIfOffLocalRoute] last asked for a restart ([nowEpochMillis]), or null. */
+    /** When [restartIfOffLocalRoute] last asked for a restart a failing route caused ([nowEpochMillis]), or null. */
     @Volatile
     private var lastOffLocalRouteRestartAtMs: Long? = null
 
@@ -809,15 +811,20 @@ open class PlaybackSessionManager(
 
     /**
      * Contract v1 step 7 item 5 after adoption: from the first start on, the
-     * plan the active attempt plays is checked again at each change of the
-     * active Local route or of the connection path, at each mount, and when a
-     * rollback puts an earlier plan back. The bundle raises nothing for a regular plan, and the player
-     * by itself sends its stream on to the saved address once the route
-     * fails, so a Direct-only device's session is restarted here.
+     * plan on screen is checked again at each change of the active Local
+     * route or of the connection path, at each mount, when a deferred
+     * publication is confirmed, and when a rollback puts an earlier plan
+     * back. The bundle raises nothing for a regular plan, and the player by
+     * itself sends its stream on to the saved address once the route fails,
+     * so a Direct-only device's session is restarted here.
      */
     private fun watchLocalRoute() {
         if (routes === PlaybackRouteOpener.None || !localRouteWatched.compareAndSet(false, true)) return
-        directRecoveryScope.launch { merge(localRouteUpdates, directOnlyUpdates).collect { restartIfOffLocalRoute() } }
+        directRecoveryScope.launch {
+            // The setting's first value is where the watch starts, not a change.
+            merge(localRouteUpdates.map { false }, directOnlyUpdates.withIndex().map { it.index > 0 })
+                .collect { settingChanged -> restartIfOffLocalRoute(settingChanged) }
+        }
     }
 
     /** [restartIfOffLocalRoute] off the caller's path, once the route is watched. */
@@ -832,18 +839,26 @@ open class PlaybackSessionManager(
      * ([directOnlyStreamLeftLocalRoute]). A stream that left a route stays
      * off it for the rest of its mount, so only a new start can use the route
      * again; that start waits for it ([org.siloserver.silo.common.direct.SiloDirectCoordinator.mediaTransport]).
-     * Within [OFF_LOCAL_ROUTE_RESTART_INTERVAL_MS] of the last restart asked,
-     * a route that keeps failing gets the Direct-unavailable stop instead. With
-     * no screen, or one that does not take the restart, the session stops.
+     * Within [OFF_LOCAL_ROUTE_RESTART_INTERVAL_MS] of the last restart a
+     * failing route caused, a route that keeps failing gets the
+     * Direct-unavailable stop instead. A restart the viewer's change of the
+     * connection path caused is always a restart, and does not start that
+     * interval: one asked as the setting changes ([settingChanged]), and any
+     * for a plan an Automatic device sent ([PlaybackPlanV3.unansweredScope]),
+     * which only a change of the setting brings under rule 5, whichever check
+     * (the setting's, a mount's, a route change's) gets to it first. With no
+     * screen, or one that does not take the restart, the session stops.
      *
      * Takes no lock: a start or a replan holds them across its network calls,
      * and the session playing meanwhile must not go on over the regular path
      * until those end. A plan adopted after a check is checked again when the
-     * player mounts it. While a staged replacement is the active attempt, the
-     * plan still mounted is not judged until the commit or the rollback.
+     * player mounts it. The plan judged is the one on screen ([onScreenAttempt]):
+     * while a replacement's publication is deferred (a next episode staged),
+     * its predecessor, restarted or stopped through the screen that shows it;
+     * the replacement is judged once its publication is confirmed and it mounts.
      */
-    private suspend fun restartIfOffLocalRoute() {
-        val active = activeVideoAttempt.get() ?: return
+    private suspend fun restartIfOffLocalRoute(settingChanged: Boolean = false) {
+        val active = onScreenAttempt() ?: return
         val route = localRoute()
         val directOnly = routes.isDirectOnly
         val mount = lastMount?.takeIf { active.mounts(it.streamUrl) }
@@ -853,11 +868,13 @@ open class PlaybackSessionManager(
         if (!off || leftLocalRoute.getAndSet(active.sessionId) == active.sessionId) return
         val sessionId = active.sessionId
         val now = nowEpochMillis()
-        val restart = lastOffLocalRouteRestartAtMs.let { it == null || now - it >= OFF_LOCAL_ROUTE_RESTART_INTERVAL_MS }
-        Log.w(TAG, "direct_only_local_route_lost restart=$restart")
+        val becameDirectOnly = settingChanged || active.plan.unansweredScope != null
+        val restart = becameDirectOnly ||
+            lastOffLocalRouteRestartAtMs.let { it == null || now - it >= OFF_LOCAL_ROUTE_RESTART_INTERVAL_MS }
+        Log.w(TAG, "direct_only_local_route_lost restart=$restart setting_changed=$becameDirectOnly")
         try {
             if (restart) {
-                lastOffLocalRouteRestartAtMs = now
+                if (!becameDirectOnly) lastOffLocalRouteRestartAtMs = now
                 if (directRecoveryTarget?.restartForDirect(sessionId) != true) stopDirectOnly(sessionId)
             } else {
                 stopDirectOnly(sessionId)
@@ -867,6 +884,17 @@ open class PlaybackSessionManager(
         } catch (e: Exception) {
             Log.w(TAG, "direct_only_restart_failed error=${e::class.simpleName}")
         }
+    }
+
+    /**
+     * The attempt whose plan the screen shows: the active one, or, while the
+     * active one is a replacement whose publication is deferred, its
+     * predecessor (null when there is none: nothing of this manager shows yet).
+     */
+    private fun onScreenAttempt(): ActiveVideoAttempt? {
+        val active = activeVideoAttempt.get() ?: return null
+        val pending = pendingVideoPublication?.takeIf { it.replacement.sessionId == active.sessionId } ?: return active
+        return pending.predecessor
     }
 
     override suspend fun reopenForDirect(route: PlaybackRoute): Boolean {
@@ -2857,6 +2885,8 @@ open class PlaybackSessionManager(
             true to predecessorSessionId
         } ?: return false
 
+        // The replacement is on screen from now on: judged now, and again where the player mounts it.
+        checkLocalRoute()
         val predecessorSessionId = confirmation.second
         if (predecessorSessionId != null) {
             scheduleRegisteredCommittedSessionCleanup(
@@ -3018,8 +3048,8 @@ open class PlaybackSessionManager(
                 }
             }
         } ?: return false
-        // The predecessor plays again with no adoption of its own: a route that went while the
-        // replacement was the active attempt was not checked against its plan.
+        // The predecessor plays again with no adoption of its own: its plan may have been opened
+        // again on new URLs, which are judged here (it was judged while staged as the plan on screen).
         checkLocalRoute()
         return try {
             try {
