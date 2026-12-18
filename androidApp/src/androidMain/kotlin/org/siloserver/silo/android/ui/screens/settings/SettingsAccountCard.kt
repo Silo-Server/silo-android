@@ -38,6 +38,7 @@ import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.ui.components.avatarRef
 import org.siloserver.silo.common.ui.settings.TheatreGlassColors
 import org.siloserver.silo.common.ui.settings.profileAmbientAccentColor
+import org.siloserver.silo.common.ui.marquee.MarqueeColors
 import org.siloserver.silo.model.auth.User
 import org.siloserver.silo.model.profile.Profile
 
@@ -81,7 +82,7 @@ fun SettingsAccountCard(
             .fillMaxWidth()
             .clip(SettingsGroupShape)
             .background(TheatreGlassColors.Glass)
-            .background(Brush.horizontalGradient(listOf(accent.copy(alpha = 0.14f), Color.Transparent)))
+            .background(Brush.horizontalGradient(listOf(MarqueeColors.BrandBlue.copy(alpha = 0.14f), Color.Transparent)))
             .border(1.dp, TheatreGlassColors.GlassBorder, SettingsGroupShape)
             .clickable(role = Role.Button, onClickLabel = switchLabel, onClick = onClick)
             .padding(SettingsDimens.rowHorizontalPadding),

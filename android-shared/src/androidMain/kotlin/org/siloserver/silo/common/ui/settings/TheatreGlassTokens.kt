@@ -7,6 +7,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.ui.marquee.MarqueeColors
 import org.siloserver.silo.model.profile.Profile
 import kotlin.math.abs
 
@@ -91,7 +92,7 @@ private val PROFILE_AMBIENT_PALETTE = listOf(
 
 /**
  * Deterministic subtle ambient accent derived from the active profile's avatar
- * or name, tinting the top radial wash over the `#060608` Theatre Glass canvas.
+ * or name for the account badge.
  */
 fun profileAmbientAccentColor(profile: Profile?): Color {
     val seed = profile?.avatar?.takeIf { it.isNotBlank() }
@@ -107,14 +108,10 @@ fun profileAmbientAccentColor(seed: String?): Color {
     return PROFILE_AMBIENT_PALETTE[index]
 }
 
-/**
- * Paints the `#060608` deep theatre canvas with a subtle top radial ambient
- * wash tinted by [accentColor].
- */
-fun Modifier.theatreGlassCanvas(
-    accentColor: Color,
-    washAlpha: Float = 0.14f,
-): Modifier = drawBehind {
+/** All Settings pages use the Silo blue glow, regardless of the active profile. */
+fun Modifier.theatreGlassCanvas(): Modifier = drawBehind {
+    val accentColor = MarqueeColors.BrandBlue
+    val washAlpha = 0.18f
     drawRect(color = TheatreGlassColors.Canvas)
     val radius = (size.maxDimension * 0.72f).coerceAtLeast(1f)
     drawRect(

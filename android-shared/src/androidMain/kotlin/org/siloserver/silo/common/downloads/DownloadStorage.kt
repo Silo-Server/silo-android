@@ -966,12 +966,20 @@ class MediaStorePublicDownloadStore(context: Context) : PublicDownloadStore {
 
     override fun totalBytesUsed(): Long {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0L
-        val projection = arrayOf(MediaStore.MediaColumns.SIZE)
-        val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? ESCAPE '\\'"
+        val projection = arrayOf(MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.IS_PENDING, MediaStore.MediaColumns._ID)
+        val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
         var total = 0L
         PublicDownloadCollection.entries.forEach { collection ->
-            resolver.query(collection.contentUri(), projection, selection, arrayOf("${collection.relativeRoot}/Silo/%"), null)?.use { cursor ->
-                while (cursor.moveToNext()) total += cursor.getLong(0)
+            // Collection queries normally omit partial transfers. Their SIZE
+            // stays stale until publication, so stat just the pending rows.
+            val uri = collection.contentUri()
+            @Suppress("DEPRECATION")
+            val query = MediaStore.setIncludePending(uri)
+            resolver.query(query, projection, selection, arrayOf("${collection.relativeRoot}/Silo/%"), null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    total += if (cursor.getInt(1) == 0) cursor.getLong(0)
+                        else partialSize(android.content.ContentUris.withAppendedId(uri, cursor.getLong(2)).toString())
+                }
             }
         }
         return total

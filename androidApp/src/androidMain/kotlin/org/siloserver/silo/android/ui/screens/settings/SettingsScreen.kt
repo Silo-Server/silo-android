@@ -71,7 +71,6 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.ui.settings.SettingsAcknowledgements
 import org.siloserver.silo.common.ui.settings.TheatreGlassColors
-import org.siloserver.silo.common.ui.settings.profileAmbientAccentColor
 import org.siloserver.silo.common.ui.settings.theatreGlassCanvas
 
 /** Silo's privacy policy URL, kept here for Diagnostics / About compatibility. */
@@ -186,12 +185,11 @@ fun SettingsScreen(
     val visibleCategories = remember(showDownloadsCategory) {
         MobileSettingsCategory.entries.filter { it != MobileSettingsCategory.Downloads || showDownloadsCategory }
     }
-    val accentColor = profileAmbientAccentColor(state.activeProfile)
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .theatreGlassCanvas(accentColor),
+            .theatreGlassCanvas(),
     ) {
         val isTabletTwoPane = maxWidth >= 600.dp
 
@@ -538,7 +536,6 @@ private fun TabletTwoPaneSettings(
                             onOpenExternalSignIn = { detailSubpage = TabletDetailSubpage.ExternalSignIn },
                         )
                         MobileSettingsCategory.SupportAbout -> SettingsSupportAboutPane(
-                            viewModel = viewModel,
                             diagnosticsViewModel = diagnosticsViewModel,
                             onReportSelected = onReportSelected,
                             onOpenAcknowledgements = { detailSubpage = TabletDetailSubpage.Acknowledgements },

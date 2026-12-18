@@ -13,6 +13,10 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.siloserver.silo.common.downloads.DownloadStorage
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -57,11 +61,9 @@ import org.siloserver.silo.common.settings.profileLaunchTitle
 import org.siloserver.silo.common.settings.shownIn
 import org.siloserver.silo.common.settings.text
 import org.siloserver.silo.common.ui.settings.SettingsAcknowledgements
-import org.siloserver.silo.common.ui.settings.profileAmbientAccentColor
 import org.siloserver.silo.common.ui.settings.theatreGlassCanvas
 import org.siloserver.silo.common.watchparty.WatchPartyExperiment
 import org.siloserver.silo.domain.settings.ProfileSettingsController
-import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.settings.LanguageOptions
 import org.siloserver.silo.model.settings.SeekMedia
 import org.siloserver.silo.model.settings.SettingKeys
@@ -70,21 +72,19 @@ import org.siloserver.silo.watchtogether.RoomSession
 
 /**
  * Shared Theatre Glass Settings page scaffold for pushed Phone sub-pages.
- * Paints the `#060608` cinema canvas with an avatar-tinted top ambient wash.
+ * Uses the same Silo blue background as the Settings overview.
  */
 @Composable
 internal fun SettingsPageScaffold(
     title: String,
     onBackClick: () -> Unit,
-    activeProfile: Profile? = null,
     stickyHeader: (@Composable () -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
-    val accent = profileAmbientAccentColor(activeProfile)
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .theatreGlassCanvas(accent),
+            .theatreGlassCanvas(),
     ) {
         Scaffold(
             topBar = {
@@ -139,25 +139,21 @@ internal fun SettingsPageScaffold(
 
 @Composable
 fun SettingsGeneralRoute(viewModel: SettingsViewModel, onBackClick: () -> Unit) {
-    val state by viewModel.uiState.collectAsState()
     SettingsGeneralHost(
         viewModel = viewModel,
         inPane = false,
         title = stringResource(CommonR.string.settings_category_general),
         onBackClick = onBackClick,
-        activeProfile = state.activeProfile,
     )
 }
 
 @Composable
 internal fun SettingsGeneralPane(viewModel: SettingsViewModel) {
-    val state by viewModel.uiState.collectAsState()
     SettingsGeneralHost(
         viewModel = viewModel,
         inPane = true,
         title = stringResource(CommonR.string.settings_category_general),
         onBackClick = {},
-        activeProfile = state.activeProfile,
     )
 }
 
@@ -167,7 +163,6 @@ private fun SettingsGeneralHost(
     inPane: Boolean,
     title: String,
     onBackClick: () -> Unit,
-    activeProfile: Profile?,
 ) {
     val state by viewModel.uiState.collectAsState()
     val appLanguageStore: AppLanguageStore = koinInject()
@@ -292,7 +287,6 @@ private fun SettingsGeneralHost(
         SettingsPageScaffold(
             title = title,
             onBackClick = onBackClick,
-            activeProfile = activeProfile,
             content = body,
         )
     }
@@ -317,23 +311,19 @@ private fun SettingsGeneralHost(
 
 @Composable
 fun SettingsInterfaceScreen(viewModel: SettingsViewModel, onBackClick: () -> Unit) {
-    val state by viewModel.uiState.collectAsState()
     SettingsAppearanceHost(
         viewModel = viewModel,
         inPane = false,
         onBackClick = onBackClick,
-        activeProfile = state.activeProfile,
     )
 }
 
 @Composable
 internal fun SettingsAppearancePane(viewModel: SettingsViewModel) {
-    val state by viewModel.uiState.collectAsState()
     SettingsAppearanceHost(
         viewModel = viewModel,
         inPane = true,
         onBackClick = {},
-        activeProfile = state.activeProfile,
     )
 }
 
@@ -342,7 +332,6 @@ private fun SettingsAppearanceHost(
     viewModel: SettingsViewModel,
     inPane: Boolean,
     onBackClick: () -> Unit,
-    activeProfile: Profile?,
 ) {
     val state by viewModel.uiState.collectAsState()
     var showHomeSectionsEditor by rememberSaveable { mutableStateOf(false) }
@@ -418,13 +407,12 @@ private fun SettingsAppearanceHost(
         SettingsPageScaffold(
             title = stringResource(CommonR.string.settings_category_appearance),
             onBackClick = onBackClick,
-            activeProfile = activeProfile,
             content = body,
         )
     }
 
     if (showHomeSectionsEditor) {
-        HomeSectionsEditor(onDismiss = { showHomeSectionsEditor = false }, activeProfile = activeProfile)
+        HomeSectionsEditor(onDismiss = { showHomeSectionsEditor = false }, activeProfile = state.activeProfile)
     }
 }
 
@@ -438,13 +426,11 @@ fun SettingsPlaybackScreen(
     onBackClick: () -> Unit,
     onOpenAdvanced: () -> Unit = {},
 ) {
-    val state by viewModel.uiState.collectAsState()
     SettingsPlaybackHost(
         viewModel = viewModel,
         inPane = false,
         onBackClick = onBackClick,
         onOpenAdvanced = onOpenAdvanced,
-        activeProfile = state.activeProfile,
     )
 }
 
@@ -453,13 +439,11 @@ internal fun SettingsPlaybackPane(
     viewModel: SettingsViewModel,
     onOpenAdvanced: () -> Unit,
 ) {
-    val state by viewModel.uiState.collectAsState()
     SettingsPlaybackHost(
         viewModel = viewModel,
         inPane = true,
         onBackClick = {},
         onOpenAdvanced = onOpenAdvanced,
-        activeProfile = state.activeProfile,
     )
 }
 
@@ -469,7 +453,6 @@ private fun SettingsPlaybackHost(
     inPane: Boolean,
     onBackClick: () -> Unit,
     onOpenAdvanced: () -> Unit,
-    activeProfile: Profile?,
 ) {
     val state by viewModel.uiState.collectAsState()
     val seekIntervals by viewModel.seekIntervals.state.collectAsState()
@@ -572,7 +555,6 @@ private fun SettingsPlaybackHost(
         SettingsPageScaffold(
             title = stringResource(CommonR.string.settings_category_playback),
             onBackClick = onBackClick,
-            activeProfile = activeProfile,
             content = body,
         )
     }
@@ -584,7 +566,6 @@ fun SettingsPlaybackAdvancedScreen(viewModel: SettingsViewModel, onBackClick: ()
     SettingsPageScaffold(
         title = stringResource(CommonR.string.settings_playback_advanced),
         onBackClick = onBackClick,
-        activeProfile = state.activeProfile,
     ) {
         item(key = "advanced") {
             PlaybackAdvancedSection(
@@ -622,23 +603,19 @@ internal fun SettingsPlaybackAdvancedPane(viewModel: SettingsViewModel) {
 
 @Composable
 fun SettingsSubtitlesScreen(viewModel: SettingsViewModel, onBackClick: () -> Unit) {
-    val state by viewModel.uiState.collectAsState()
     SettingsSubtitlesHost(
         viewModel = viewModel,
         inPane = false,
         onBackClick = onBackClick,
-        activeProfile = state.activeProfile,
     )
 }
 
 @Composable
 internal fun SettingsSubtitlesPane(viewModel: SettingsViewModel) {
-    val state by viewModel.uiState.collectAsState()
     SettingsSubtitlesHost(
         viewModel = viewModel,
         inPane = true,
         onBackClick = {},
-        activeProfile = state.activeProfile,
     )
 }
 
@@ -647,7 +624,6 @@ private fun SettingsSubtitlesHost(
     viewModel: SettingsViewModel,
     inPane: Boolean,
     onBackClick: () -> Unit,
-    activeProfile: Profile?,
 ) {
     val state by viewModel.uiState.collectAsState()
     var previewRange by rememberSaveable { mutableStateOf(SubtitleDynamicRange.Sdr) }
@@ -716,7 +692,6 @@ private fun SettingsSubtitlesHost(
         SettingsPageScaffold(
             title = stringResource(CommonR.string.settings_category_subtitles),
             onBackClick = onBackClick,
-            activeProfile = activeProfile,
             stickyHeader = stickyPreview,
             content = body,
         )
@@ -733,13 +708,11 @@ fun SettingsDownloadsScreen(
     downloadsViewModel: DownloadsViewModel,
     onBackClick: () -> Unit,
 ) {
-    val state by viewModel.uiState.collectAsState()
     SettingsDownloadsHost(
         viewModel = viewModel,
         downloadsViewModel = downloadsViewModel,
         inPane = false,
         onBackClick = onBackClick,
-        activeProfile = state.activeProfile,
     )
 }
 
@@ -748,13 +721,11 @@ internal fun SettingsDownloadsPane(
     viewModel: SettingsViewModel,
     downloadsViewModel: DownloadsViewModel,
 ) {
-    val state by viewModel.uiState.collectAsState()
     SettingsDownloadsHost(
         viewModel = viewModel,
         downloadsViewModel = downloadsViewModel,
         inPane = true,
         onBackClick = {},
-        activeProfile = state.activeProfile,
     )
 }
 
@@ -764,11 +735,17 @@ private fun SettingsDownloadsHost(
     downloadsViewModel: DownloadsViewModel,
     inPane: Boolean,
     onBackClick: () -> Unit,
-    activeProfile: Profile?,
 ) {
     val state by viewModel.uiState.collectAsState()
     val downloadsState by downloadsViewModel.uiState.collectAsState()
     var showRemoveAllDownloadsConfirm by rememberSaveable { mutableStateOf(false) }
+    val storage: DownloadStorage = koinInject()
+    // The space shown beside the limit includes other profiles. Deletion stays scoped.
+    val deviceUsage by produceState(downloadsState.totalBytesUsed, downloadsState.totalBytesUsed) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { storage.totalBytesUsed() }.getOrDefault(downloadsState.totalBytesUsed)
+        }
+    }
 
     val body: LazyListScope.() -> Unit = {
         item(key = "downloads") {
@@ -798,10 +775,14 @@ private fun SettingsDownloadsHost(
             }
         }
         item(key = "storage") {
-            SettingsSection(title = stringResource(CommonR.string.settings_downloads_storage)) {
+            SettingsSection(
+                title = stringResource(CommonR.string.settings_downloads_storage),
+                footer = stringResource(CommonR.string.downloads_device_storageHelp),
+            ) {
+                DownloadLimitRow()
                 SettingsNavigationRow(
                     label = stringResource(CommonR.string.settings_downloads_used),
-                    value = formatBytes(downloadsState.totalBytesUsed, currentFormatLocale()),
+                    value = formatBytes(deviceUsage, currentFormatLocale()),
                 )
                 if (!downloadsState.isEmpty || downloadsState.totalBytesUsed > 0L) {
                     SettingsDestructiveRow(
@@ -826,7 +807,6 @@ private fun SettingsDownloadsHost(
         SettingsPageScaffold(
             title = stringResource(CommonR.string.settings_category_downloads),
             onBackClick = onBackClick,
-            activeProfile = activeProfile,
             content = body,
         )
     }
@@ -869,7 +849,6 @@ fun SettingsAccountServerScreen(
     onPairDevice: () -> Unit,
     onOpenExternalSignIn: () -> Unit,
 ) {
-    val state by viewModel.uiState.collectAsState()
     SettingsAccountServerHost(
         viewModel = viewModel,
         signInViewModel = signInViewModel,
@@ -879,7 +858,6 @@ fun SettingsAccountServerScreen(
         onNavigateToServers = onNavigateToServers,
         onPairDevice = onPairDevice,
         onOpenExternalSignIn = onOpenExternalSignIn,
-        activeProfile = state.activeProfile,
     )
 }
 
@@ -892,7 +870,6 @@ internal fun SettingsAccountServerPane(
     onPairDevice: () -> Unit,
     onOpenExternalSignIn: () -> Unit,
 ) {
-    val state by viewModel.uiState.collectAsState()
     SettingsAccountServerHost(
         viewModel = viewModel,
         signInViewModel = signInViewModel,
@@ -902,7 +879,6 @@ internal fun SettingsAccountServerPane(
         onNavigateToServers = onNavigateToServers,
         onPairDevice = onPairDevice,
         onOpenExternalSignIn = onOpenExternalSignIn,
-        activeProfile = state.activeProfile,
     )
 }
 
@@ -916,7 +892,6 @@ private fun SettingsAccountServerHost(
     onNavigateToServers: () -> Unit,
     onPairDevice: () -> Unit,
     onOpenExternalSignIn: () -> Unit,
-    activeProfile: Profile?,
 ) {
     val state by viewModel.uiState.collectAsState()
     val signInState by signInViewModel.uiState.collectAsState()
@@ -959,7 +934,6 @@ private fun SettingsAccountServerHost(
         SettingsPageScaffold(
             title = stringResource(CommonR.string.settings_category_accountServer),
             onBackClick = onBackClick,
-            activeProfile = activeProfile,
             content = body,
         )
     }
@@ -967,15 +941,12 @@ private fun SettingsAccountServerHost(
 
 @Composable
 fun SettingsExternalSignInScreen(
-    viewModel: SettingsViewModel,
     signInViewModel: SignInSettingsViewModel = koinViewModel(),
     onBackClick: () -> Unit,
 ) {
-    val state by viewModel.uiState.collectAsState()
     SettingsPageScaffold(
         title = stringResource(CommonR.string.settings_signIn_title),
         onBackClick = onBackClick,
-        activeProfile = state.activeProfile,
     ) {
         item(key = "external-sign-in") {
             SignInSection(viewModel = signInViewModel)
@@ -1000,38 +971,32 @@ internal fun SettingsExternalSignInPane(
 
 @Composable
 fun SettingsSupportAboutScreen(
-    viewModel: SettingsViewModel,
     diagnosticsViewModel: DiagnosticsViewModel,
     onBackClick: () -> Unit,
     onReportSelected: (String) -> Unit,
     onOpenAcknowledgements: () -> Unit,
 ) {
-    val state by viewModel.uiState.collectAsState()
     SettingsSupportAboutHost(
         diagnosticsViewModel = diagnosticsViewModel,
         inPane = false,
         onBackClick = onBackClick,
         onReportSelected = onReportSelected,
         onOpenAcknowledgements = onOpenAcknowledgements,
-        activeProfile = state.activeProfile,
     )
 }
 
 @Composable
 internal fun SettingsSupportAboutPane(
-    viewModel: SettingsViewModel,
     diagnosticsViewModel: DiagnosticsViewModel,
     onReportSelected: (String) -> Unit,
     onOpenAcknowledgements: () -> Unit,
 ) {
-    val state by viewModel.uiState.collectAsState()
     SettingsSupportAboutHost(
         diagnosticsViewModel = diagnosticsViewModel,
         inPane = true,
         onBackClick = {},
         onReportSelected = onReportSelected,
         onOpenAcknowledgements = onOpenAcknowledgements,
-        activeProfile = state.activeProfile,
     )
 }
 
@@ -1042,7 +1007,6 @@ private fun SettingsSupportAboutHost(
     onBackClick: () -> Unit,
     onReportSelected: (String) -> Unit,
     onOpenAcknowledgements: () -> Unit,
-    activeProfile: Profile?,
 ) {
     val diagnosticsState by diagnosticsViewModel.state.collectAsState()
     val uriHandler = LocalUriHandler.current
@@ -1091,7 +1055,6 @@ private fun SettingsSupportAboutHost(
         SettingsPageScaffold(
             title = stringResource(CommonR.string.settings_category_supportAbout),
             onBackClick = onBackClick,
-            activeProfile = activeProfile,
             content = body,
         )
     }
@@ -1109,14 +1072,11 @@ private fun SettingsSupportAboutHost(
 
 @Composable
 fun SettingsAcknowledgementsScreen(
-    viewModel: SettingsViewModel,
     onBackClick: () -> Unit,
 ) {
-    val state by viewModel.uiState.collectAsState()
     SettingsAcknowledgementsHost(
         inPane = false,
         onBackClick = onBackClick,
-        activeProfile = state.activeProfile,
     )
 }
 
@@ -1125,7 +1085,6 @@ internal fun SettingsAcknowledgementsPane() {
     SettingsAcknowledgementsHost(
         inPane = true,
         onBackClick = {},
-        activeProfile = null,
     )
 }
 
@@ -1133,7 +1092,6 @@ internal fun SettingsAcknowledgementsPane() {
 private fun SettingsAcknowledgementsHost(
     inPane: Boolean,
     onBackClick: () -> Unit,
-    activeProfile: Profile?,
 ) {
     val uriHandler = LocalUriHandler.current
     val body: LazyListScope.() -> Unit = {
@@ -1177,7 +1135,6 @@ private fun SettingsAcknowledgementsHost(
         SettingsPageScaffold(
             title = stringResource(CommonR.string.settings_about_acknowledgements),
             onBackClick = onBackClick,
-            activeProfile = activeProfile,
             content = body,
         )
     }
@@ -1193,7 +1150,6 @@ fun SettingsNotificationsScreen(viewModel: SettingsViewModel, onBackClick: () ->
     SettingsPageScaffold(
         title = stringResource(CommonR.string.settings_notifications_title),
         onBackClick = onBackClick,
-        activeProfile = state.activeProfile,
     ) {
         item(key = "in-app") {
             SettingsSection(

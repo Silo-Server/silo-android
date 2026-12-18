@@ -128,7 +128,6 @@ import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.components.profileAvatarDisplayText
 import org.siloserver.silo.common.ui.components.rememberProfileAvatarImage
 import org.siloserver.silo.common.ui.settings.TheatreGlassColors
-import org.siloserver.silo.common.ui.settings.profileAmbientAccentColor
 import org.siloserver.silo.common.ui.settings.theatreGlassCanvas
 import org.siloserver.silo.common.ui.withSubtitleBrightness
 import org.siloserver.silo.common.watchparty.WatchPartyExperiment
@@ -496,14 +495,10 @@ private fun SettingsSplitLayout(
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
     onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit = { _, _ -> },
 ) {
-    val ambientAccent = remember(state.profileAvatar, state.profileName) {
-        profileAmbientAccentColor(state.profileAvatar.avatar ?: state.profileName)
-    }
-
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .theatreGlassCanvas(ambientAccent, washAlpha = 0.14f)
+            .theatreGlassCanvas()
             .padding(
                 start = 40.dp,
                 top = Spacing.safeArea,

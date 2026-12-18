@@ -1706,14 +1706,12 @@ fun AppNavigation(
         }
         composable(Route.SettingsExternalSignIn.route) { entry ->
             SettingsExternalSignInScreen(
-                viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 signInViewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 onBackClick = { navController.popBackStack() },
             )
         }
         composable(Route.SettingsSupportAbout.route) { entry ->
             SettingsSupportAboutScreen(
-                viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 diagnosticsViewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 onBackClick = { navController.popBackStack() },
                 onReportSelected = { reportId ->
@@ -1722,9 +1720,8 @@ fun AppNavigation(
                 onOpenAcknowledgements = { navController.navigate(Route.SettingsAcknowledgements.route) },
             )
         }
-        composable(Route.SettingsAcknowledgements.route) { entry ->
+        composable(Route.SettingsAcknowledgements.route) {
             SettingsAcknowledgementsScreen(
-                viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 onBackClick = { navController.popBackStack() },
             )
         }

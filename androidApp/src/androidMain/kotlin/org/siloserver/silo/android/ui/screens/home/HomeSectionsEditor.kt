@@ -100,7 +100,6 @@ import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.rememberViewerAccessKey
 import org.siloserver.silo.common.ui.settings.rememberSectionLibraries
 import org.siloserver.silo.common.ui.settings.TheatreGlassColors
-import org.siloserver.silo.common.ui.settings.profileAmbientAccentColor
 import org.siloserver.silo.common.ui.settings.theatreGlassCanvas
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.common.settings.PlayerSettingsStore
@@ -190,7 +189,7 @@ private fun SectionPagesDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Scaffold(
-            modifier = Modifier.fillMaxSize().theatreGlassCanvas(profileAmbientAccentColor(activeProfile)),
+            modifier = Modifier.fillMaxSize().theatreGlassCanvas(),
             containerColor = Color.Transparent,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
