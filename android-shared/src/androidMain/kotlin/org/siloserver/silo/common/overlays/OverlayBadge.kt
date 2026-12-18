@@ -262,10 +262,6 @@ internal fun OverlayBadge(
             TextBadge(badge, metrics, rail, iconImage, badge.videoParts.first(), fitTop)
             TextBadge(badge, metrics, rail, null, badge.videoParts.last(), fitTop, showIcon = false)
         }
-    } else if (fitTop && iconImage == null && !metrics.preset.sourceChips && badge.score != null && badge.sourceMark != null) {
-        // Non-plate ratings keep one space-separated string when they fit on one line,
-        // and stack source above the complete score only when space runs out.
-        TextBadge(badge, metrics, rail, null, badge.label.text(), fitTop, stackRating = true)
     }
 }
 
@@ -278,7 +274,6 @@ private fun TextBadge(
     label: String,
     fitTop: Boolean,
     showIcon: Boolean = true,
-    stackRating: Boolean = false,
 ) {
     val preset = metrics.preset
     val paint = badge.paint
@@ -286,11 +281,14 @@ private fun TextBadge(
     val sourceMark = badge.sourceMark?.text()
     // An uploaded image beside a rating stands for its source, so the label
     // drops the mark; the plate preset draws the mark as a chip instead.
-    val sourceChip = iconImage == null && (preset.sourceChips || stackRating) && sourceMark != null
+    val sourceChip = iconImage == null && preset.sourceChips && sourceMark != null
     val scoreOnly = (iconImage != null || sourceChip) && score != null
     // An uploaded image or a chip takes the icon's place.
     val iconId = if (showIcon && iconImage == null && !sourceChip) badge.iconId else null
     val wordmark = iconId?.let(::overlayWordmark)
+    // Non-plate ratings keep one space-separated string when they fit on one
+    // line, and stack source above the complete score when space runs out.
+    val stackedScoreFallback = iconImage == null && !sourceChip && iconId == null && sourceMark != null && score != null
     // As on web, a label the resolved wordmark spells is dropped even when
     // an uploaded image stands in for the mark.
     val badgeWordmark = if (showIcon) badge.iconId?.let(::overlayWordmark) else null
@@ -338,13 +336,14 @@ private fun TextBadge(
         left = (leftBorder + padding).roundToInt(),
         right = (rightBorder + padding).roundToInt(),
         gap = if (hasLeading && hasText) gap else 0,
+        stackGap = gap,
     )
     val policy = BadgeMeasurePolicy(
         hasLeading = hasLeading,
         preserveAspect = iconImage != null || (iconId != null && wordmark == null),
         hasText = hasText,
         scoreOnly = scoreOnly,
-        forceStack = stackRating,
+        hasStackedScoreFallback = stackedScoreFallback,
         paddingVertical = (metrics.borderWidth + metrics.paddingBlock).roundToInt(),
         normal = spacing(metrics.paddingInline, metrics.iconGap),
         compact = if (fitTop) {
@@ -363,12 +362,6 @@ private fun TextBadge(
                     // shows the bare score, so it carries the source's name.
                     contentDescription = if (scoreOnly) sourceMark else null,
                 )
-                sourceChip && !preset.sourceChips -> BasicText(
-                    text = if (preset.uppercase) sourceMark.uppercaseForUi() else sourceMark,
-                    style = style,
-                    maxLines = 1,
-                    softWrap = false,
-                )
                 sourceChip -> SourceChip(
                     mark = sourceMark.let { if (preset.uppercase) it.uppercaseForUi() else it },
                     color = badge.accent ?: OverlayColor.White,
@@ -386,13 +379,33 @@ private fun TextBadge(
                     overflow = if (scoreOnly) TextOverflow.Visible else TextOverflow.Ellipsis,
                 )
             }
+            if (stackedScoreFallback) {
+                BasicText(
+                    text = if (preset.uppercase) sourceMark.uppercaseForUi() else sourceMark,
+                    style = style,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                BasicText(
+                    text = if (preset.uppercase) score.uppercaseForUi() else score,
+                    style = style,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Visible,
+                )
+            }
         },
         modifier = Modifier.drawWithCache { frame.draw(this) },
         measurePolicy = policy,
     )
 }
 
-internal data class BadgeSpacing(val left: Int, val right: Int, val gap: Int) {
+internal data class BadgeSpacing(
+    val left: Int,
+    val right: Int,
+    val gap: Int,
+    val stackGap: Int = gap,
+) {
     val width = left + right + gap
 }
 
@@ -404,14 +417,15 @@ internal data class BadgeMeasurePolicy(
     val preserveAspect: Boolean,
     val hasText: Boolean,
     val scoreOnly: Boolean,
-    val forceStack: Boolean = false,
+    val hasStackedScoreFallback: Boolean = false,
     val paddingVertical: Int,
     val normal: BadgeSpacing,
     val compact: BadgeSpacing?,
 ) : MeasurePolicy {
     override fun IntrinsicMeasureScope.minIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int): Int {
-        val icon = if (hasLeading) measurables.first().maxIntrinsicWidth(height) else 0
-        val label = if (hasText) measurables.last().maxIntrinsicWidth(height) else 0
+        val icon = if (hasLeading) measurables[0].maxIntrinsicWidth(height) else 0
+        val labelIndex = if (hasLeading) 1 else 0
+        val label = if (hasText) measurables[labelIndex].maxIntrinsicWidth(height) else 0
         return if (compact != null) compact.width + icon + (label * CONDENSED).roundToInt()
         else normal.width + icon + label
     }
@@ -419,42 +433,49 @@ internal data class BadgeMeasurePolicy(
     override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
         val limit = constraints.maxWidth
         val leadConstraints = if (preserveAspect) Constraints(maxWidth = limit) else Constraints()
-        val lead = if (hasLeading) measurables.first().measure(leadConstraints) else null
-        val label = if (hasText) measurables.last() else null
-        val natural = if ((compact != null || scoreOnly) && label != null) {
+        val initialLead = if (hasLeading) measurables[0].measure(leadConstraints) else null
+        val labelIndex = if (hasLeading) 1 else 0
+        val label = if (hasText) measurables[labelIndex] else null
+        val natural = if ((compact != null || scoreOnly || hasStackedScoreFallback) && label != null) {
             label.maxIntrinsicWidth(Constraints.Infinity)
         } else 0
-        val icon = lead?.width ?: 0
-        val tight = forceStack || (compact != null && normal.width + icon + natural > limit)
+        val initialIcon = initialLead?.width ?: 0
+        val tight = compact != null && normal.width + initialIcon + natural > limit
         val spacing = if (tight && compact != null) compact else normal
         val inner = (limit - spacing.left - spacing.right).coerceAtLeast(0)
         if (constraints.hasBoundedWidth && inner <= 0) {
             return layout(0, 0) {}
         }
         // A source plus a partial score is misleading. Stack them inside one
-        // plate if the complete condensed score cannot fit beside its source,
+        // badge if the complete condensed score cannot fit on one line,
         // including when compact top-row spacing is disabled.
-        val stack = forceStack || (
+        val stackFallback = constraints.hasBoundedWidth &&
+            hasStackedScoreFallback &&
+            labelIndex + 2 < measurables.size &&
+            (natural * CONDENSED).roundToInt() > inner
+        val stack = stackFallback || (
             constraints.hasBoundedWidth &&
                 hasLeading &&
                 scoreOnly &&
-                icon + spacing.gap + (natural * CONDENSED).roundToInt() > inner
+                initialIcon + spacing.gap + (natural * CONDENSED).roundToInt() > inner
             )
-        val leadWidth = min(icon, inner)
+        val lead = if (stackFallback) measurables[labelIndex + 1].measure(Constraints()) else initialLead
+        val leadWidth = min(lead?.width ?: 0, inner)
         val room = if (stack) inner else (inner - leadWidth - spacing.gap).coerceAtLeast(0)
+        val textMeasurable = if (stackFallback) measurables[labelIndex + 2] else label
         val textLimit = when {
-            scoreOnly || !constraints.hasBoundedWidth -> Constraints.Infinity
+            scoreOnly || hasStackedScoreFallback || !constraints.hasBoundedWidth -> Constraints.Infinity
             tight -> (room / CONDENSED).roundToInt()
             else -> room
         }
-        val text = label?.measure(Constraints(maxWidth = textLimit))
+        val text = textMeasurable?.measure(Constraints(maxWidth = textLimit))
         val textWidth = min(text?.width ?: 0, room)
         if (leadWidth <= 0 && textWidth <= 0) {
             return layout(0, 0) {}
         }
         val leadHeight = lead?.height ?: 0
         val textHeight = text?.height ?: 0
-        val contentHeight = if (stack) leadHeight + spacing.gap + textHeight else max(leadHeight, textHeight)
+        val contentHeight = if (stack) leadHeight + spacing.stackGap + textHeight else max(leadHeight, textHeight)
         val contentWidth = if (stack) max(leadWidth, textWidth) else leadWidth + spacing.gap + textWidth
         val width = (spacing.left + contentWidth + spacing.right).coerceIn(constraints.minWidth, limit)
         val height = (contentHeight + paddingVertical * 2).coerceIn(constraints.minHeight, constraints.maxHeight)
@@ -462,11 +483,11 @@ internal data class BadgeMeasurePolicy(
             if (lead != null) {
                 val x = if (stack) (contentWidth - leadWidth) / 2 else 0
                 val y = if (stack) 0 else (contentHeight - leadHeight) / 2
-                placeFitted(lead, spacing.left + x, paddingVertical + y, leadWidth, preserveAspect)
+                placeFitted(lead, spacing.left + x, paddingVertical + y, leadWidth, preserveAspect && !stackFallback)
             }
             if (text != null) {
                 val x = if (stack) (contentWidth - textWidth) / 2 else leadWidth + spacing.gap
-                val y = if (stack) leadHeight + spacing.gap else (contentHeight - textHeight) / 2
+                val y = if (stack) leadHeight + spacing.stackGap else (contentHeight - textHeight) / 2
                 placeFitted(text, spacing.left + x, paddingVertical + y, textWidth)
             }
         }

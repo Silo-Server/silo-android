@@ -433,15 +433,6 @@ private fun TopStack(
             val whole = choices.first()
             if (choices.size == 1 || fits(whole)) {
                 addLine(whole)
-            } else if (choices.size == 2) {
-                // Non-plate rating fallback: drop below the count if a later badge can fit
-                // on one line at full width, otherwise stack source above the complete score.
-                if (rows.isNotEmpty() && y < below) {
-                    y = below
-                    addLine(if (fits(whole)) whole else choices[1])
-                } else {
-                    addLine(choices[1])
-                }
             } else {
                 val first = choices[1]
                 if (choices.size > 3 && !fits(first)) {

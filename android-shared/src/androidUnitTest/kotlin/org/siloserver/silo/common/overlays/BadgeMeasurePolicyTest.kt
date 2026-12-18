@@ -242,4 +242,64 @@ class BadgeMeasurePolicyTest {
         assertEquals(0, result.height)
         assertNull(label.placed)
     }
+
+    @Test
+    fun nonPlateRatingStacksSourceAboveScoreWhenCrowdedWithoutFitTop() {
+        // Non-plate rating (e.g. "IMDb 8.5") on an unwatched card, rail, or bottom corner
+        // (fitTop = false, compact = null) stacks when condensed single-line width exceeds inner.
+        val singleLine = FakeMeasurable(naturalWidth = 60, naturalHeight = 12)
+        val source = FakeMeasurable(naturalWidth = 30, naturalHeight = 12)
+        val score = FakeMeasurable(naturalWidth = 20, naturalHeight = 12)
+        val policy = BadgeMeasurePolicy(
+            hasLeading = false,
+            preserveAspect = false,
+            hasText = true,
+            scoreOnly = false,
+            hasStackedScoreFallback = true,
+            paddingVertical = 3,
+            normal = BadgeSpacing(left = 4, right = 4, gap = 0, stackGap = 3),
+            compact = null,
+        )
+
+        // maxWidth = 48 -> inner = 40; condensed single-line = 60 * 0.8 = 48 > 40 -> stack.
+        val result = measureAndPlace(policy, listOf(singleLine, source, score), Constraints(maxWidth = 48))
+
+        assertEquals(4 + 30 + 4, result.width)
+        assertEquals(3 + 12 + 3 + 12 + 3, result.height)
+        assertNull(singleLine.placed)
+        val placedSource = assertNotNull(source.placed)
+        val placedScore = assertNotNull(score.placed)
+        assertEquals(4, placedSource.x)
+        assertEquals(3, placedSource.y)
+        assertEquals(4 + (30 - 20) / 2, placedScore.x)
+        assertEquals(3 + 12 + 3, placedScore.y)
+    }
+
+    @Test
+    fun nonPlateRatingStaysSingleLineWhenItFitsWithoutFitTop() {
+        val singleLine = FakeMeasurable(naturalWidth = 50, naturalHeight = 12)
+        val source = FakeMeasurable(naturalWidth = 28, naturalHeight = 12)
+        val score = FakeMeasurable(naturalWidth = 18, naturalHeight = 12)
+        val policy = BadgeMeasurePolicy(
+            hasLeading = false,
+            preserveAspect = false,
+            hasText = true,
+            scoreOnly = false,
+            hasStackedScoreFallback = true,
+            paddingVertical = 3,
+            normal = BadgeSpacing(left = 4, right = 4, gap = 0, stackGap = 3),
+            compact = null,
+        )
+
+        val result = measureAndPlace(policy, listOf(singleLine, source, score), Constraints(maxWidth = 80))
+
+        assertEquals(4 + 50 + 4, result.width)
+        assertEquals(3 + 12 + 3, result.height)
+        val placedLine = assertNotNull(singleLine.placed)
+        assertEquals(4, placedLine.x)
+        assertEquals(3, placedLine.y)
+        assertEquals(1f, placedLine.scaleX)
+        assertNull(source.placed)
+        assertNull(score.placed)
+    }
 }
