@@ -347,9 +347,9 @@ class TvVideoPlaybackStarter(
                     deferPublication = true,
                     expectedMetadataOwner = expectedMetadataOwner,
                     allowAlternateVersions = allowAlternateVersions,
-                    // Watch Party playback stays on the saved address, admission included, but on a
-                    // Direct-only device: its stream plays a regular plan only on the Local route.
-                    allowsLocalRoute = (request.roomId.isNullOrBlank() && room == null) || playbackSessionManager.isDirectOnly,
+                    // Watch Party playback stays on the saved address, admission included, unless its attempt
+                    // asks Silo Direct: the shared start decides that, for the request as for the stream.
+                    allowsLocalRoute = request.roomId.isNullOrBlank() && room == null,
                     pausedTimeout = true,
                     headerAuthenticatedMedia = true,
                     watchPartyPreparation = room?.preparation,

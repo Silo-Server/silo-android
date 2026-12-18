@@ -90,6 +90,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.siloserver.silo.common.player.audio.PassthroughSuppressionRegistry
@@ -226,6 +228,11 @@ open class PlaybackSessionManager(
     private val localRoute: () -> LocalRoute? = { LocalRoutes.state.active.value },
     /** Each change of the app's active Local route, which [localRoute] then reads; see [watchLocalRoute]. */
     private val localRouteUpdates: Flow<LocalRoute?> = LocalRoutes.state.active,
+    /**
+     * Whether the device's connection path is Direct only ([PlaybackRouteOpener.isDirectOnly]),
+     * at each change: the playing plan is judged again then ([watchLocalRoute]).
+     */
+    private val directOnlyUpdates: Flow<Boolean> = emptyFlow(),
 ) : DirectSessionControl {
     private data class ActiveVideoAttempt(
         val fileId: Int,
@@ -803,14 +810,14 @@ open class PlaybackSessionManager(
     /**
      * Contract v1 step 7 item 5 after adoption: from the first start on, the
      * plan the active attempt plays is checked again at each change of the
-     * active Local route, at each mount, and when a rollback puts an earlier
-     * plan back. The bundle raises nothing for a regular plan, and the player
+     * active Local route or of the connection path, at each mount, and when a
+     * rollback puts an earlier plan back. The bundle raises nothing for a regular plan, and the player
      * by itself sends its stream on to the saved address once the route
      * fails, so a Direct-only device's session is restarted here.
      */
     private fun watchLocalRoute() {
         if (routes === PlaybackRouteOpener.None || !localRouteWatched.compareAndSet(false, true)) return
-        directRecoveryScope.launch { localRouteUpdates.collect { restartIfOffLocalRoute() } }
+        directRecoveryScope.launch { merge(localRouteUpdates, directOnlyUpdates).collect { restartIfOffLocalRoute() } }
     }
 
     /** [restartIfOffLocalRoute] off the caller's path, once the route is watched. */
@@ -1459,7 +1466,11 @@ open class PlaybackSessionManager(
         /**
          * Whether admission may take the local route: pass what the stream's
          * media gets, since the server caps the session for the network it
-         * was admitted through. Replans keep that cap.
+         * was admitted through. Replans keep that cap. False for a Watch
+         * Party start: the shared start lets it take the route when its
+         * attempt asks Silo Direct, as its stream then may
+         * ([streamMayTakeLocalRoute]); it carries no reading taken over the
+         * route.
          */
         allowsLocalRoute: Boolean = false,
         /**

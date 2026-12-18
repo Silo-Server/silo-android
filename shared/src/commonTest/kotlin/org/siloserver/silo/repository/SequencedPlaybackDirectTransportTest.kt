@@ -79,6 +79,13 @@ class SequencedPlaybackDirectTransportTest {
             readSetting += scope
             return directOnly
         }
+        /** As the coordinator's: a party start waits only while it follows rule 5, and the wait counts in [awaited]. */
+        override suspend fun awaitRuleFive(scope: AuthScopeSnapshot) {
+            ruleFiveWaits += scope
+            if (followsRuleFive(scope)) awaitDirect(scope)
+        }
+        /** Every party start's call to [awaitRuleFive], whether it waited or not. */
+        val ruleFiveWaits = mutableListOf<AuthScopeSnapshot>()
     }
 
     private val installation = "11111111-1111-4111-8111-111111111111"

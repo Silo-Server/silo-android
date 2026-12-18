@@ -478,15 +478,24 @@ class SiloDirectCoordinator(
         }
 
     /**
-     * Whether a start [scope] sends follows Silo rule 5: its account's stored
-     * path is Direct only, or is still not held ([pathHeldFor]) after the wait
-     * every start makes for it ([awaitDecision]); such a start is not sent
-     * ([unknownPath]). The client is not asked, and an Automatic device whose
-     * path is held waits for nothing.
+     * Whether a start [scope] sends follows Silo rule 5 now: its account's
+     * stored path is Direct only, or is not held ([pathHeldFor]), which a
+     * start that still finds it so is not sent ([unknownPath]). Reads the
+     * inputs as they stand, from any thread: it waits for nothing and asks
+     * the client nothing.
      */
-    suspend fun followsRuleFive(scope: AuthScopeSnapshot): Boolean = withContext(confined) {
-        if (!pathHeldFor(scope)) awaitDecision(scope)
-        !pathHeldFor(scope) || isDirectOnly
+    fun followsRuleFive(scope: AuthScopeSnapshot): Boolean = !pathHeldFor(scope) || isDirectOnly
+
+    /**
+     * [awaitDirect] for a Watch Party start: while it [followsRuleFive], the
+     * waits for its account's stored path and client ([awaitDecision]), as
+     * any start's; never the Automatic wait for Direct ([awaitDirectPath]).
+     * An Automatic device whose path is held waits for nothing.
+     */
+    suspend fun awaitRuleFive(scope: AuthScopeSnapshot): Unit = withContext(confined) {
+        if (!followsRuleFive(scope)) return@withContext
+        log("direct transport: asked (Watch Party start)")
+        awaitDecision(scope)
     }
 
     /** The answer while the start's account has no stored path held ([pathHeldFor]): not sent, and said in the log. */

@@ -481,6 +481,14 @@ data class PlaybackPlanV3(
      * [org.siloserver.silo.repository.SequencedPlayback] sets it.
      */
     @Transient val localOnlyScope: org.siloserver.silo.network.AuthScopeSnapshot? = null,
+    /**
+     * The identity that sent this plan's attempt, a Watch Party start an
+     * Automatic device sent without asking Silo Direct: once the device is
+     * Direct only, Silo rule 5 judges the plan as it judges one that asked.
+     * Its stream stays on the saved address all the same. Not on the wire:
+     * [org.siloserver.silo.repository.SequencedPlayback] sets it.
+     */
+    @Transient val watchPartyScope: org.siloserver.silo.network.AuthScopeSnapshot? = null,
 )
 
 /**
@@ -905,9 +913,10 @@ data class PlaybackStartRequestV3(
     /** Set only by [withMediaTransport], at encode; absent otherwise. */
     @SerialName("media_transport") val mediaTransport: String? = null,
     /**
-     * A Watch Party start, with or without a [watchPartyPreparation]: it never
-     * asks Silo Direct for a transport, so it and its replans go out as they
-     * did before Silo Direct. Not on the wire.
+     * A Watch Party start, with or without a [watchPartyPreparation]: on an
+     * Automatic device it never asks Silo Direct for a transport, so it and
+     * its replans go out as they did before Silo Direct; on a Direct-only
+     * device it asks as any start does (Silo rule 5). Not on the wire.
      */
     @Transient val watchParty: Boolean = false,
 )
