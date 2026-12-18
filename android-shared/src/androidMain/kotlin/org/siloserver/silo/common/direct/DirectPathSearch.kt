@@ -79,6 +79,8 @@ internal class DirectPathSearch(
     private var endings = 0L
     /** The search under way met a fact of the bundle's: no start waits on it, the fact gone again or not. */
     private var metFact = false
+    /** Facts the status listed when the network changed: the old network's, not counted until the bundle has reported without them. */
+    private var staleFacts = emptySet<String>()
     /** When a search last ran out with no path ([now]); null with no such finding. */
     private var foundNothingAt: Long? = null
     /** Moves on every change a waiting start must look at again, a search's end among them. */
@@ -95,7 +97,10 @@ internal class DirectPathSearch(
     }
 
     /** The client's latest status: a search begins when its engine starts or it loses its path, and ends with a path or a stopped engine. */
-    fun observe(next: DirectStatus) {
+    fun observe(reported: DirectStatus) {
+        // The bundle may not have noticed a network change yet and still list what the old network left.
+        staleFacts = staleFacts intersect reported.facts.toSet()
+        val next = if (staleFacts.isEmpty()) reported else reported.copy(facts = reported.facts - staleFacts)
         val before = status
         status = next
         when {
@@ -108,6 +113,12 @@ internal class DirectPathSearch(
             // waiting on it end now. One a start woke that has not come up yet keeps that start's search.
             !running(next) -> if (running(before)) ended("engine stopped")
             !running(before) -> begin("engine start")
+            // The client's statuses keep only the newest: an engine seen active and then starting
+            // was stopped in between, and looks from the start again.
+            before?.engine == "active" && next.engine == "starting" -> {
+                ended("engine stopped")
+                begin("engine start")
+            }
             // Only a path that was there can be lost: Direct only's advice with none is not one,
             // and a change of connection path alone begins nothing and ends nothing.
             before != null && hasPath(before) && searchable(next) -> begin("path lost")
@@ -139,15 +150,18 @@ internal class DirectPathSearch(
 
     /**
      * The default network changed: a finding goes ([rearm]), and so do the
-     * facts of the last status, which were the old network's (the bundle drops
-     * them there and reports the new network's). An engine running with no
+     * facts of the last status, which were the old network's: they are not
+     * counted again until the bundle has reported without them, since it may
+     * notice the change later than this does. An engine running with no
      * path looks again on the new network, so its search begins again there. A
      * start waiting on the search it replaces waits on, no longer than it would
      * have ([await]).
      */
     fun networkChanged() {
         rearm("network change")
-        val status = status?.copy(facts = emptyList()) ?: return
+        val last = status ?: return
+        staleFacts = staleFacts + last.facts
+        val status = last.copy(facts = emptyList())
         this.status = status
         if (localRoute || !running(status) || hasPath(status)) return
         // The new search takes the old one's place: a start waiting on the old one waits on.
@@ -163,6 +177,7 @@ internal class DirectPathSearch(
         status = null
         localRoute = false
         foundNothingAt = null
+        staleFacts = emptySet()
         changes.value++
     }
 

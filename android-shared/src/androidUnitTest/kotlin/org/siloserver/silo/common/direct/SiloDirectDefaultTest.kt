@@ -469,6 +469,62 @@ class SiloDirectDefaultTest {
     }
 
     @Test
+    fun `on Automatic a play that fell back leaves no wait behind when its fact runs out`() = runTest {
+        val held = status("active", "regular", "direct_unavailable", facts = listOf("direct_unavailable"))
+        // The path's loss and the fact in one status, or the path first; and with the engine restarted in that minute.
+        for (together in listOf(true, false)) for (restarted in listOf(false, true)) {
+            val case = "fact with the path's loss: $together, engine restarted: $restarted"
+            logs.clear()
+            clients.clear()
+            val direct = started(this@SiloDirectDefaultTest.direct)
+            if (!together) {
+                client.emit(searching)
+                advanceTimeBy(1_000)
+            }
+            client.emit(held)
+            assertEquals("regular" to 0L, timed { direct.mediaTransport(own) }, case)
+            assertTrue("direct wait: none (direct_unavailable)" in logs, "$case: $logs")
+            if (restarted) {
+                advanceTimeBy(20_000)
+                client.emit(held.copy(engine = "off"))
+                advanceTimeBy(10_000)
+                client.emit(held.copy(engine = "starting"))
+                client.emit(held)
+            }
+
+            // The fact lasts a minute. When it is gone the engine is running with no search under way.
+            advanceTimeBy(61_000)
+            client.emit(searching)
+            assertEquals("regular" to 0L, timed { direct.mediaTransport(own) }, case)
+            assertTrue("direct wait: none (engine running, no search)" in logs, "$case: $logs")
+            assertTrue(logs.none { it.contains("starts do not wait") }, "$case: $logs")
+        }
+    }
+
+    @Test
+    fun `an engine seen active and then starting was stopped in between, and its search begins again`() = runTest {
+        val direct = started(searching)
+        advanceTimeBy(5_000)
+        // The stop between the two statuses was never delivered: the client keeps only the newest.
+        client.emit(starting)
+        assertTrue("direct search: ended (engine stopped)" in logs, "$logs")
+        assertEquals(2, logs.count { it == "direct search: began (engine start)" }, "$logs")
+        val answer = async { timed { direct.mediaTransport(own) } }
+        runCurrent()
+        assertTrue(logs.any { it.startsWith("direct wait: waiting up to $search of $search ms") }, "$logs")
+        advanceTimeBy(1_000)
+        client.emit(this@SiloDirectDefaultTest.direct)
+        assertEquals("direct" to 1_000L, answer.await())
+
+        // A start that was waiting on the search the stop ended goes on at once, as after a stop it was told of.
+        client.emit(searching)
+        val waiting = async { timed { direct.mediaTransport(own) } }
+        advanceTimeBy(2_000)
+        client.emit(starting)
+        assertEquals("regular" to 2_000L, waiting.await())
+    }
+
+    @Test
     fun `a network change forgets the old network's fact until the bundle reports again`() = runTest {
         // After a stop during a play and the switch: the reason reads not_enrolled, the fact is the old network's.
         val direct = onDirectOnly(this@SiloDirectDefaultTest.direct)
@@ -477,10 +533,13 @@ class SiloDirectDefaultTest {
         toAutomatic(direct, gone)
         assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
 
-        // The device moves to another network before the bundle has reported it: the start waits for a path there.
+        // The device moves to another network before the bundle has noticed: the start waits for a path there,
+        // also when the bundle reports once more with the old network's fact still listed.
         direct.networkAvailable()
         runCurrent()
-        advanceTimeBy(2_000)
+        advanceTimeBy(1_000)
+        client.emit(gone)
+        advanceTimeBy(1_000)
         val answer = async { timed { direct.mediaTransport(own) } }
         advanceTimeBy(1_000)
         assertFalse(answer.isCompleted, "$logs")
