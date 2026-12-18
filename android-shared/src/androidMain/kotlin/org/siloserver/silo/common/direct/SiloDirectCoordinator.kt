@@ -172,7 +172,15 @@ class SiloDirectCoordinator(
     /** The last capability fetch brought no document; a network that comes up fetches again. */
     private var capabilityFailed = false
     /** The served client's search for a path, which an Automatic start waits on ([awaitDirect]). */
-    private val search = DirectPathSearch(scope, directSearchMs, now, log)
+    private val search = DirectPathSearch(scope, directSearchMs, now, log, enrolled = { enrolled })
+    /**
+     * The served client took a ticket, and since then the bundle has not asked
+     * for another, the connection path has not changed (the bundle stops
+     * counting the ticket) and the client is the same. Off for as long as an
+     * enrollment is under way, a renewal ahead of time included: off wrongly
+     * only costs a finding that is not recorded ([DirectPathSearch]).
+     */
+    private var enrolled = false
 
     private var inForeground = false
     /** The plans open on the served client, each a play of its account's own login: they hold [presence] in the background. */
@@ -274,6 +282,7 @@ class SiloDirectCoordinator(
         scope.launch {
             if (path != connectionPath) {
                 connectionPath = path
+                enrolled = false
                 client?.let { guarded("connection path") { it.setConnectionPath(path) } }
                 _state.value = _state.value.copy(directOnly = isDirectOnly)
             }
@@ -298,7 +307,7 @@ class SiloDirectCoordinator(
     /** The default network came up or changed. Fetches the document again only when the last fetch brought none. */
     fun networkAvailable() {
         scope.launch {
-            search.rearm("network change")
+            search.networkChanged()
             if (!capabilityFailed) return@launch
             lifecycle.withLock { if (capabilityFailed) fetchCapability() }
         }
@@ -928,6 +937,7 @@ class SiloDirectCoordinator(
         waitingForLogin = false
         capabilityFailed = false
         localRouteActive = false
+        enrolled = false
         publish(reason)
         return stopped
     }
@@ -1126,6 +1136,9 @@ class SiloDirectCoordinator(
             when (action) {
                 is DirectAction.Enroll -> {
                     started += action.id
+                    // The bundle asks because its ticket does not count, or soon will not. Cleared in the
+                    // step that reads the status, before the search's bound can read it once more.
+                    enrolled = false
                     log("enroll ${action.id} (${action.reason})")
                     actionJobs[action.id] = scope.launch { enroll(from, action, acting) }
                 }
@@ -1184,6 +1197,7 @@ class SiloDirectCoordinator(
             when (answer) {
                 is EnrollAnswer.Ticket -> {
                     from.setTicket(action.enrollId, answer.ticket, answer.expiresAtUnixMs)
+                    enrolled = true
                     log("enrolled ${action.id}")
                     if (enrollRefusal != null) {
                         enrollRefusal = null
