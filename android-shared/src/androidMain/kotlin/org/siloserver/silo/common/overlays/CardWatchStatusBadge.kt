@@ -76,6 +76,7 @@ fun CardWatchStatusBadge(
     isTv: Boolean = false,
 ) {
     if (status == CardWatchStatus.None) return
+    if (variant != CardOverlayVariant.Poster && status is CardWatchStatus.EpisodesLeft) return
     BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = AbsoluteAlignment.TopRight) {
         val metrics = WatchStatusMetrics(maxWidth, maxHeight, variant, isTv, LocalConfiguration.current.fontScale)
         WatchStatusContent(status, metrics)

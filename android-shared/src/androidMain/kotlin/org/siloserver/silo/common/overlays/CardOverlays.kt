@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -119,7 +120,8 @@ fun CardOverlays(
     watchStatus: CardWatchStatus? = null,
     isTv: Boolean = false,
 ) {
-    val status = watchStatus ?: CardWatchStatus.None
+    val effectiveWatchStatus = effectiveWatchStatusForVariant(watchStatus, variant)
+    val status = effectiveWatchStatus ?: CardWatchStatus.None
     if (data == null) {
         CardWatchStatusBadge(status, modifier, variant, isTv)
         return
@@ -147,7 +149,7 @@ fun CardOverlays(
             val unit = base * density.density *
                 OverlayScale.value(OverlayScale.cardScale(variant, width.value, posterSize), fontScale)
             val statusMetrics = if (hasStatus) WatchStatusMetrics(width, height, variant, isTv, fontScale) else null
-            OverlayLayer(badges, preset, unit, density, variant, scale, bottomInset, hasProgressBar, watchStatus, statusMetrics)
+            OverlayLayer(badges, preset, unit, density, variant, scale, bottomInset, hasProgressBar, effectiveWatchStatus, statusMetrics)
         }
 
         if (variant == CardOverlayVariant.Poster && cardWidth != null && cardWidth.isSpecified && cardWidth > 0.dp) {
@@ -164,6 +166,16 @@ fun CardOverlays(
 }
 
 private const val MIN_SCALE = 0.1f
+
+/** Wide and hero cards draw only the watched check, never remaining episode counts. */
+internal fun effectiveWatchStatusForVariant(
+    watchStatus: CardWatchStatus?,
+    variant: CardOverlayVariant,
+): CardWatchStatus? = when {
+    watchStatus == null -> null
+    variant != CardOverlayVariant.Poster && watchStatus is CardWatchStatus.EpisodesLeft -> CardWatchStatus.None
+    else -> watchStatus
+}
 
 /** The share of the card's width a rail's badges may take (web `max-w-[60%]`). */
 private const val RAIL_MAX_WIDTH = 0.6f
@@ -300,7 +312,14 @@ private fun BoxScope.OverlayLayer(
             ((EDGE_INSET + WATCH_STATUS_RESERVE) * unit).roundToInt()
         } else insets.side
         if (band && badges.topLeft.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth().align(Alignment.TopEnd).bandScrim(top = true)) {
+            val scrimBottom = with(density) { (insets.edge * 3).toDp() }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopEnd)
+                    .bandScrim(top = true)
+                    .padding(bottom = scrimBottom),
+            ) {
                 BandStrip(
                     marks = badges.topLeft,
                     metrics = metrics,
@@ -308,7 +327,7 @@ private fun BoxScope.OverlayLayer(
                     paddingLeft = insets.side,
                     paddingRight = if (statusMetrics == null) end else insets.edgeGap,
                     paddingTop = insets.top,
-                    paddingBottom = insets.edge * 3,
+                    paddingBottom = 0,
                     modifier = Modifier.weight(1f),
                 )
                 if (statusMetrics != null && watchStatus != null) WatchStatusContent(watchStatus, statusMetrics)
@@ -362,9 +381,10 @@ private fun TopStack(
     status: CardWatchStatus?,
     statusMetrics: WatchStatusMetrics?,
 ) {
+    val hasStatus = statusMetrics != null && status != null
     val slots = buildList<@Composable () -> Unit> {
         add { if (statusMetrics != null && status != null) WatchStatusContent(status, statusMetrics) }
-        for (badge in badges) add { key(badge.id) { OverlayBadge(badge, metrics, fitTop = true) } }
+        for (badge in badges) add { key(badge.id) { OverlayBadge(badge, metrics, fitTop = hasStatus) } }
     }
     Layout(contents = slots, modifier = Modifier.fillMaxSize()) { groups, constraints ->
         val width = constraints.maxWidth
@@ -389,6 +409,15 @@ private fun TopStack(
             val whole = choices.first()
             if (choices.size == 1 || fits(whole)) {
                 addLine(whole)
+            } else if (choices.size == 2) {
+                // Non-plate rating fallback: drop below the count if a later badge can fit
+                // on one line at full width, otherwise stack source above the complete score.
+                if (rows.isNotEmpty() && y < below) {
+                    y = below
+                    addLine(if (fits(whole)) whole else choices[1])
+                } else {
+                    addLine(choices[1])
+                }
             } else {
                 val first = choices[1]
                 if (choices.size > 3 && !fits(first)) {

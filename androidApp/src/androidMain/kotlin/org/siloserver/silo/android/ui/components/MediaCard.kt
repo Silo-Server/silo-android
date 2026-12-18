@@ -214,7 +214,7 @@ fun MediaCard(
                 prefs = overlayState.prefs,
                 variant = if (artworkAspectRatio > 1f) CardOverlayVariant.Wide else CardOverlayVariant.Poster,
                 watchStatus = CardWatchStatus.of(userState),
-                hasProgressBar = hasProgressBar,
+                hasProgressBar = hasProgressBar && artworkAspectRatio <= 1f,
                 cardWidth = width.takeIf { widthIsExact && it.isSpecified },
             )
 

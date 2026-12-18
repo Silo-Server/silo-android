@@ -256,6 +256,10 @@ internal fun OverlayBadge(
             TextBadge(badge, metrics, rail, iconImage, onFailure, badge.videoParts.first(), fitTop)
             TextBadge(badge, metrics, rail, null, onFailure, badge.videoParts.last(), fitTop, showIcon = false)
         }
+    } else if (fitTop && iconImage == null && !metrics.preset.sourceChips && badge.score != null && badge.sourceMark != null) {
+        // Non-plate ratings keep one space-separated string when they fit on one line,
+        // and stack source above the complete score only when space runs out.
+        TextBadge(badge, metrics, rail, null, onFailure, badge.label.text(), fitTop, stackRating = true)
     }
 }
 
@@ -269,6 +273,7 @@ private fun TextBadge(
     label: String,
     fitTop: Boolean,
     showIcon: Boolean = true,
+    stackRating: Boolean = false,
 ) {
     val preset = metrics.preset
     val paint = badge.paint
@@ -276,7 +281,7 @@ private fun TextBadge(
     val sourceMark = badge.sourceMark?.text()
     // An uploaded image beside a rating stands for its source, so the label
     // drops the mark; the plate preset draws the mark as a chip instead.
-    val sourceChip = iconImageUrl == null && (preset.sourceChips || fitTop) && sourceMark != null
+    val sourceChip = iconImageUrl == null && (preset.sourceChips || stackRating) && sourceMark != null
     val scoreOnly = (iconImageUrl != null || sourceChip) && score != null
     // An uploaded image or a chip takes the icon's place.
     val iconId = if (showIcon && iconImageUrl == null && !sourceChip) badge.iconId else null
@@ -334,6 +339,7 @@ private fun TextBadge(
         preserveAspect = iconImageUrl != null || (iconId != null && wordmark == null),
         hasText = hasText,
         scoreOnly = scoreOnly,
+        forceStack = stackRating,
         paddingVertical = (metrics.borderWidth + metrics.paddingBlock).roundToInt(),
         normal = spacing(metrics.paddingInline, metrics.iconGap),
         compact = if (fitTop) {
@@ -394,6 +400,7 @@ private data class BadgeMeasurePolicy(
     val preserveAspect: Boolean,
     val hasText: Boolean,
     val scoreOnly: Boolean,
+    val forceStack: Boolean = false,
     val paddingVertical: Int,
     val normal: BadgeSpacing,
     val compact: BadgeSpacing?,
@@ -412,12 +419,15 @@ private data class BadgeMeasurePolicy(
         val label = if (hasText) measurables.last() else null
         val natural = if (compact != null && label != null) label.maxIntrinsicWidth(Constraints.Infinity) else 0
         val icon = lead?.width ?: 0
-        val tight = compact != null && normal.width + icon + natural > limit
-        val spacing = if (tight) compact else normal
+        val tight = forceStack || (compact != null && normal.width + icon + natural > limit)
+        val spacing = if (tight && compact != null) compact else normal
         val inner = (limit - spacing.left - spacing.right).coerceAtLeast(0)
+        if (constraints.hasBoundedWidth && inner <= 0) {
+            return layout(0, 0) {}
+        }
         // A source plus a partial score is misleading. Stack them inside one
         // plate if the complete condensed score cannot fit beside its source.
-        val stack = tight && scoreOnly && icon + spacing.gap + (natural * CONDENSED).roundToInt() > inner
+        val stack = forceStack || (tight && scoreOnly && icon + spacing.gap + (natural * CONDENSED).roundToInt() > inner)
         val leadWidth = min(icon, inner)
         val room = if (stack) inner else (inner - leadWidth - spacing.gap).coerceAtLeast(0)
         val textLimit = when {
@@ -487,6 +497,7 @@ private class BadgeFrame(
     fun draw(scope: CacheDrawScope): DrawResult = with(scope) {
         val w = size.width
         val h = size.height
+        if (w <= 0f || h <= 0f) return onDrawBehind {}
         val r = min(radius ?: (h / 2f), min(w, h) / 2f)
         val left = if (rail == OverlayRail.Left) 0f else r
         val right = if (rail == OverlayRail.Right) 0f else r

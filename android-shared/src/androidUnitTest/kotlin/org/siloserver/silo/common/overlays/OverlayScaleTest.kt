@@ -2,8 +2,10 @@ package org.siloserver.silo.common.overlays
 
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.model.settings.CardPosterSize
+import org.siloserver.silo.overlays.CardWatchStatus
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class OverlayScaleTest {
 
@@ -70,5 +72,15 @@ class OverlayScaleTest {
         assertEquals(18.dp, WatchStatusMetrics(240.dp, 135.dp, wide, isTv = false, fontScale = 1f).checkDiameter)
         assertEquals(24.dp, WatchStatusMetrics(480.dp, 270.dp, wide, isTv = false, fontScale = 1f).checkDiameter)
         assertEquals(12.5.dp, WatchStatusMetrics(180.dp, 100.dp, wide, isTv = true, fontScale = 1f).checkDiameter)
+    }
+
+    @Test
+    fun wideAndHeroVariantsSuppressRemainingEpisodeCounts() {
+        val count = CardWatchStatus.EpisodesLeft(12)
+        assertEquals(count, effectiveWatchStatusForVariant(count, CardOverlayVariant.Poster))
+        assertEquals(CardWatchStatus.None, effectiveWatchStatusForVariant(count, CardOverlayVariant.Wide))
+        assertEquals(CardWatchStatus.None, effectiveWatchStatusForVariant(count, CardOverlayVariant.Hero))
+        assertEquals(CardWatchStatus.Watched, effectiveWatchStatusForVariant(CardWatchStatus.Watched, CardOverlayVariant.Wide))
+        assertNull(effectiveWatchStatusForVariant(null, CardOverlayVariant.Poster))
     }
 }
