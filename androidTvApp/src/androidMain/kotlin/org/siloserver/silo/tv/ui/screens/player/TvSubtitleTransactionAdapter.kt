@@ -192,6 +192,9 @@ internal interface TvSubtitleStagedReplanPort {
 
     suspend fun discard(candidate: TvStagedSubtitleCandidate)
 
+    /** Rechecked inside lifecycle adoption, after any stop ahead of it has finished. */
+    fun canAdoptReplan(sessionId: String): Boolean = true
+
     suspend fun confirmCommitted(playback: TvSubtitleCommittedPlayback) = Unit
 
     suspend fun abandonCommitted(playback: TvSubtitleCommittedPlayback)
@@ -1590,8 +1593,11 @@ internal class TvSubtitleTransactionAdapter(
                     requestedSourcePositionSeconds = adoptionContext.positionSeconds,
                     bufferingQuality = request.bufferingQuality != null,
                     currentOwner = {
+                        // Sequenced replans keep the session ID. A stop can retire
+                        // it after commit without changing the subtitle generation.
                         ownerGeneration == adoptionGeneration &&
-                            !resetDuringCommit
+                            !resetDuringCommit &&
+                            stagedPort.canAdoptReplan(playback.sessionId)
                     },
                     currentPendingIdentity = {
                         queuedPreviewState()?.pending?.identity
@@ -1623,8 +1629,9 @@ internal class TvSubtitleTransactionAdapter(
                         adoptionContext = adoptionContext,
                     )
                     AdoptionOutcome.Superseded -> {
-                        if (rollbackCommittedPlayback(playback, restoreUi = false) != null) {
-                            finishSupersededAdoption()
+                        val rollback = rollbackCommittedPlayback(playback, restoreUi = false)
+                        if (rollback != null) {
+                            finishSupersededAdoption(rollback)
                         } else {
                             retainFailedAdoptionPublication(
                                 requested = requested,
@@ -1875,11 +1882,11 @@ internal class TvSubtitleTransactionAdapter(
         }
     }
 
-    private fun finishSupersededAdoption() {
+    private fun finishSupersededAdoption(rollback: TvSubtitleCommittedRollback) {
         commitInFlight = false
         resetDuringCommit = false
         if (finishAwaitingCommitWithoutPublication()) return
-        applyQueuedMutations()
+        if (rollback == TvSubtitleCommittedRollback.Released) invalidateNow() else applyQueuedMutations()
     }
 
     private fun finishAwaitingCommitWithoutPublication(): Boolean {
@@ -2332,8 +2339,11 @@ internal class TvSubtitleTransactionAdapter(
     ) {
         restoreRollbackOwner(owner)
         val released = rollback == TvSubtitleCommittedRollback.Released
-        // Ends any retry the failed mount waits to start on that session.
-        if (released) subtitleIntentGeneration += 1
+        if (released) {
+            // Neither a mount retry nor another queued choice can target the stopped session.
+            subtitleIntentGeneration += 1
+            queuedMutations.clear()
+        }
         failureMessage = TvSubtitleFailure.NotMounted.english.takeIf { compensating && !released }
         drainSettledPublication(
             owner = owner,
@@ -2828,6 +2838,8 @@ internal class PlaybackSessionManagerTvSubtitleStagedReplanPort(
     override suspend fun discard(candidate: TvStagedSubtitleCandidate) {
         candidate.managerHandle?.let { manager.discardStagedVideoReplan(it) }
     }
+
+    override fun canAdoptReplan(sessionId: String): Boolean = lifecycle.ownsSession(sessionId)
 
     override suspend fun confirmCommitted(playback: TvSubtitleCommittedPlayback) {
         check(

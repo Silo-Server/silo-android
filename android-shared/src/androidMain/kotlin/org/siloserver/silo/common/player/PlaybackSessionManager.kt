@@ -4844,7 +4844,9 @@ open class PlaybackSessionManager(
             pendingPublicationStop = videoAttemptMutex.withLock {
                 val pending = pendingVideoPublication
                 when {
-                    pending?.replacement?.sessionId == sessionId -> {
+                    // Only a different session can survive the stop. A same-ID
+                    // replan must release both plans in the predecessor branch.
+                    pending?.replacement?.sessionId == sessionId && pending.predecessor?.sessionId != sessionId -> {
                         rollbackPendingPublicationLocked(sessionId)?.let {
                             Triple(
                                 it.replacementSessionId,

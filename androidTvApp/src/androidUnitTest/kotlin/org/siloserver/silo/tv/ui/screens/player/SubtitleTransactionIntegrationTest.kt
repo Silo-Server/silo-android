@@ -543,9 +543,14 @@ class SubtitleTransactionIntegrationTest {
         runCurrent()
         assertEquals(B_INDEX, (harness.adapter.snapshot.localMountIdentity as? SubtitleIdentity.ServerSidecar)?.serverIndex)
 
-        // The Direct-unavailable stop: it takes the replacement from the
-        // lifecycle and the manager, and the screen shows the stop.
-        assertTrue(harness.lifecycle.stop(expectedSessionId = "s1"))
+        // Use the TV screen's staged stop path for this case.
+        assertTrue(
+            harness.lifecycle.stopTerminalSessionIfCurrent(
+                expectedSessionId = "s1",
+                isCurrent = { true },
+                endStaged = true,
+            ),
+        )
         harness.awaitStopped("s1")
         harness.screen = STOP_SCREEN
 
@@ -586,6 +591,65 @@ class SubtitleTransactionIntegrationTest {
         // No compensating replan goes to the stopped session.
         assertEquals(1, harness.replanBodies.size)
         assertTrue(harness.adapter.invalidateAndAwaitSettlement())
+    }
+
+    @Test
+    fun `a queued selection is not replayed on a session that stopped before settlement`() = runTest {
+        val harness = harness(
+            replanResponse = { _, _ -> response(sidecarPlan("s1", FILE_ID, B_INDEX).asReplan("s2")) },
+        )
+        harness.start(sidecarA)
+        harness.adapter.select(sidecarB)
+        harness.awaitAdoptions(1)
+        assertTrue(harness.lifecycle.stop(expectedSessionId = "s1"))
+        harness.screen = STOP_SCREEN
+
+        // Another intent arrives while the adapter still awaits the old mount.
+        harness.adapter.select(SubtitleIdentity.Off)
+        runCurrent()
+
+        harness.assertNothingPending()
+        assertEquals(sidecarA, harness.adapter.snapshot.committedIdentity)
+        assertEquals(STOP_SCREEN, harness.screen)
+        assertEquals(1, harness.replanBodies.size)
+        assertTrue(harness.persistence.isEmpty())
+        assertTrue(harness.adapter.invalidateAndAwaitSettlement())
+    }
+
+    @Test
+    fun `a stop after commit and before adoption cannot remount the ended session or block the next load`() = runTest {
+        val harness = harness(
+            replanResponse = { _, _ -> response(sidecarPlan("s1", FILE_ID, B_INDEX).asReplan("s2")) },
+        )
+        harness.start(sidecarA)
+        // The manager has committed the new plan for s1, but the lifecycle
+        // still owns the old plan. Stop before the lifecycle checks ownership.
+        val stopped = CompletableDeferred<Boolean>()
+        harness.beforeAdoption = {
+            val current = harness.lifecycle.stopTerminalSessionIfCurrent(
+                expectedSessionId = "s1",
+                isCurrent = { true },
+                endStaged = true,
+            )
+            harness.screen = STOP_SCREEN
+            stopped.complete(current)
+        }
+        harness.adapter.select(sidecarB)
+        harness.awaitReplans(1)
+        assertTrue(stopped.await())
+        runCurrent()
+
+        assertFalse(harness.manager.holdsVideoSession("s1"))
+        assertFalse(harness.lifecycle.holdsSession("s1"))
+        assertEquals(STOP_SCREEN, harness.screen)
+        assertEquals(listOf("s1" to false), harness.rollbacks)
+        harness.assertNothingPending()
+        assertEquals(sidecarA, harness.adapter.snapshot.committedIdentity)
+        assertTrue(harness.adapter.invalidateAndAwaitSettlement())
+        assertTrue(harness.adapter.invalidateAndAwaitSettlement())
+        assertEquals(mapOf("s1" to 1), harness.stopCounts())
+        assertEquals(1, harness.replanBodies.size)
+        assertTrue(harness.persistence.isEmpty())
     }
 
     @Test
@@ -650,6 +714,7 @@ class SubtitleTransactionIntegrationTest {
         data class Screen(val sessionId: String?, val streamUrl: String?, val error: String?)
 
         var screen = Screen(sessionId = "s1", streamUrl = "/api/v2/stream/s1/master.m3u8", error = null)
+        var beforeAdoption: suspend () -> Unit = {}
         private val unpublishedScreens = mutableMapOf<String, Screen>()
 
         /** Each rollback the adapter asked of the screen: the session and whether to restore it. */
@@ -840,6 +905,7 @@ class SubtitleTransactionIntegrationTest {
                 onCommittedPlayback = { adoption ->
                     val candidate = requireNotNull(adoption.playback.ready)
                     adoptedInPlace += candidate.inPlace
+                    beforeAdoption()
                     val adopted = lifecycle.adoptActiveSessionIfCurrent(
                         params = startParams(
                             contentId = CONTENT_ID,

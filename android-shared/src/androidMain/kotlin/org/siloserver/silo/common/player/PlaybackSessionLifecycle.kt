@@ -390,13 +390,16 @@ class PlaybackSessionLifecycle(
         true
     }
 
+    /** May be read by the adoption predicate while it already holds the lifecycle mutex. */
+    fun ownsSession(sessionId: String): Boolean = lastAdoptedSessionId == sessionId
+
     /**
      * Whether this lifecycle still owns [sessionId]: presents it, holds its
      * ownership token, or has it as an unsettled replacement. False after a
      * [stop] that tore it down.
      */
     suspend fun holdsSession(sessionId: String): Boolean = mutex.withLock {
-        lastAdoptedSessionId == sessionId ||
+        ownsSession(sessionId) ||
             (_state.value as? SessionState.Active)?.session?.sessionId == sessionId ||
             pendingActiveSessionPublication?.replacementSessionId == sessionId
     }
